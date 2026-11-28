@@ -99,7 +99,7 @@ Found on the way: `digest._op_render` asked only the run's own style for the pre
 
 Still refused by name (the job keeps converging these): provisional replies, the quota alert, the split reply, Discord, the `cost` template. Next:
 
-9. **A switch's PUT starts the site's converge** (`DIGEST_CFN`): `/admin/slack` creates the job and drives it right away, instead of the next scan's.
+9. **A switch runs in the site** (built): where `GET /api/slack-jobs` says `mode: live`, `/admin/slack`'s switch records the row, then creates the month's converge job and steps it from the page until done (`driveJob`), instead of a Batch job or the next scan.
 10. **The reapply dry run in TS**: the rewrite plan (thrds `plan`) and the switch plan, in the formats the page already reads (`switch.json`'s `PLAN_VERSION` 1), stored where the apply reads them.
 11. **r2 rollout:**
     1. Dev stack in shadow (`DIGEST_CFN = "shadow"`, `DIGEST_CONFIG`, `SLACK_DIGEST_CHANNEL`, `DIGEST_CFN_GRANT` = the job's grant; the profile's `digest.shadow: https://dev.r2.oa.dev`) for a few scans: each audit all `same`.
