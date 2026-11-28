@@ -144,7 +144,10 @@ def test_head_spec():
                 {"deviceName": "nf", "mountPath": "/mnt/disks/nf"},
             ],
             "environment": {
-                "variables": {"DISKY_LABELS": "app=disky,deployment=demo-r2,component=scan", "DT_SCAN_IMAGE": IMAGE,
+                "variables": {"SCAN_RUNS_PROFILE": "/app/job/scan-runs.json", "DUCKDB_MEM": "3GB", "DUCKDB_THREADS": "4",
+                              "AWS_DEFAULT_REGION": "auto", "DT_DATA_MOUNT": "/mnt/disks", "DT_MEM": "6656MiB",
+                              "DT_LIVENESS_PID": "", "GCP_PROJECT": "proj",
+                              "DISKY_LABELS": "app=disky,deployment=demo-r2,component=scan", "DT_SCAN_IMAGE": IMAGE,
                               "DT_RUN_ID": "demo-r2-box-20261128-120000", "DT_NF_DIR": "/app/job/nf",
                               "NXF_OPTS": "-Xms128m -Xmx768m", "DT_TRIGGER": "manual", "DT_TRIGGER_BY": "someone"},
                 "secretVariables": {"CLOUDFLARE_API_TOKEN": "projects/proj/secrets/d1-token/versions/latest",
