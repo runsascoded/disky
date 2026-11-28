@@ -16,7 +16,7 @@
  */
 import { apply, findIds, plan, type SlackClient, SlackApiError } from '@open-athena/thrds'
 import { fallback, type Have } from '@disk-tree/pages-kit/emoji'
-import { type DigestCfg, monthLinks, monthOf, opText, imageRequest, type ReplyCfg, replies, type QuotaRows } from '../../src/digest/index.js'
+import { type DigestCfg, monthLinks, monthOf, opText, imageRequest, type RenderedReply, type ReplyCfg, replies, type QuotaRows } from '../../src/digest/index.js'
 import { decodeParams } from '../../src/digest/codec.js'
 import { MONTHS } from '../../src/digest/pyfmt.js'
 import { loadMonth, parseRoot, type SnapshotStore } from './digestStore.js'
@@ -174,6 +174,31 @@ export interface ConvergeDeps {
   shadow?: { writes: ShadowWrite[]; states: Map<string, ThreadState> }
   log(msg: string): void
 }
+
+/** A state's replies: deleted by a switch (the OP, its split reply and the quota alert carry over). */
+export const REPLY_KEYS = ['posted', 'extra', 'stale', 'provisional']
+/** A state's own bookkeeping, never carried to the style a thread switches to. */
+export const SWITCH_KEYS = ['variant', 'retired_for', 'retired_at', 'switching_from']
+
+/** Every reply a state tracks, as [what, ts] (`digest_switch.replies`): `posted` and `extra` by key, the provisional
+ *  ones, and `stale` ones a switch hasn't deleted yet. */
+export function stateReplies(st: ThreadState): [string, string][] {
+  const byKey: Record<string, Posted> = { ...((st['extra'] as Record<string, Posted> | undefined) ?? {}), ...(st.posted ?? {}) }
+  return [
+    ...Object.entries(byKey).map(([k, e]) => [k, tsOf(e)] as [string, string]),
+    ...Object.entries(st.provisional ?? {}).map(([k, p]) => [`provisional ${k}`, p.ts] as [string, string]),
+    ...(st.stale ?? []).map(ts => ['stale', ts] as [string, string]),
+  ]
+}
+
+/** The admin's `digest_threads` row, parsed: what a switch may delete, edit in place and move. */
+export interface SwitchRow { variant: string; deletes: string[]; edits: string[]; reorder: string[] }
+
+/** What a switch does with the thread's replies (`digest_switch.Replies`). */
+export interface SwitchReplies { edit: [string, string, RenderedReply][]; post: RenderedReply[]; delete: [string, string][] }
+
+/** A switch held back: the live style was converged, and this says why the switch waits. */
+export class SwitchRefused extends Error {}
 
 /** ``c`` under the live settings row (`digest.with_settings`). */
 function withSettings(c: ConvergeConfig, s: ConvergeDeps['settings']): { params: string; reply: Omit<ReplyCfg, 'triggers'> } {
@@ -393,6 +418,165 @@ export class Converger {
     if (s.alert) throw new Error(`digest: ${month}'s state holds a quota alert, which a Worker doesn't converge yet; converge it with the job`)
     await this.save(key, st)
     return st
+  }
+
+  // ---- the switch between styles (`digest_switch.converge_thread`) -----------------------------------------------
+
+  /** Converge ``month``'s thread to ``desired`` (`desired_variant`): the plain converge when it's live (or there's no
+   *  thread yet), else the switch: the old replies whose sender matches a new unit's edited in place, the rest posted,
+   *  the old ones left over deleted. ``row`` is the admin's `digest_threads` row: its `deletes` and `edits` are the only
+   *  old replies a switch (or a resumed retirement) touches, its `reorder` the only people's replies it may move above
+   *  its new ones. Throws `SwitchRefused` (after converging the live style) when it can't switch yet. */
+  async convergeThread(month: string, desired: string, row: SwitchRow | null, current: boolean, rows?: QuotaRows | null): Promise<Versioned<ThreadState> | null> {
+    const c = this.c
+    const states = new Map<string, Versioned<ThreadState>>()
+    for (const v of c.variants) {
+      const got = await this.load(stateKey(c, this.d.channel, v, month))
+      if (Object.keys(got.value).length) states.set(v, got)
+    }
+    const reviewed = new Set([...(row?.deletes ?? []), ...(row?.edits ?? [])])
+    const held: string[] = []
+    for (const [v, st] of states) {
+      if (st.value.retired_for && !st.value.retired_at) {
+        const why = await this.retire(stateKey(c, this.d.channel, v, month), st, reviewed)
+        if (why) held.push(why)
+      }
+    }
+    const live = liveOf(states)
+    if (live === null || live === desired) {
+      const st = await this.converge(month, desired, current, rows)
+      if (held.length) throw new SwitchRefused(`digest: ${month}: ${held.join('; ')}`)
+      return st
+    }
+    const oldKey = stateKey(c, this.d.channel, live, month)
+    const old = states.get(live)!
+    const newKey = stateKey(c, this.d.channel, desired, month)
+    let target: Versioned<ThreadState> = states.get(desired) ?? { value: {}, version: null }
+    if (target.value.retired_for && !target.value.retired_at) held.push(`the ${desired} state is still retiring; it can't take the thread back until its deletes finish`)
+    const unreviewed = stateReplies(old.value).map(([, ts]) => ts).filter(ts => !reviewed.has(ts))
+    if (unreviewed.length) held.push(`switch to ${desired} pending: ${unreviewed.length} of ${live}'s replies aren't in the reviewed dry run (${unreviewed.slice(0, 5).join(', ')}); re-run it`)
+    const resumed = target.value.switching_from === live
+    const data = rows === undefined ? await loadMonth(this.d.store, c.root, month, c.cfg.primary!, c.cfg.unit.bytes) : rows
+    const rs = data ? this.planReplies(data, old.value, live, desired, resumed ? target.value.posted ?? {} : {}) : null
+    if (rs && !held.length) {
+      const moved = await this.scanThread(old.value.op_ts!, rs)
+      const ok = new Set(row?.reorder ?? [])
+      const unmoved = moved.filter(m => !ok.has(m.ts))
+      if (unmoved.length) {
+        held.push(`switch to ${desired} pending: ${unmoved.length} people's replies would end up above its new replies (${unmoved.slice(0, 5).map(m => `${m.ts} by ${m.user}`).join(', ')}) and the switch doesn't allow it; preview it again`)
+      }
+    }
+    if (held.length) {
+      await this.converge(month, live, current, data)
+      throw new SwitchRefused(`digest: ${month}: ${held.join('; ')}`)
+    }
+    if (!resumed) {
+      const carried = Object.fromEntries(Object.entries(old.value).filter(([k]) => !REPLY_KEYS.includes(k) && !SWITCH_KEYS.includes(k)))
+      target = { value: { ...structuredClone(carried), switching_from: live }, version: target.version }
+      await this.save(newKey, target)
+    }
+    this.d.log(`digest: switching ${month} from ${live} to ${desired}`)
+    if (rs) {
+      const posted = (target.value.posted ??= {})
+      for (const [, ts, u] of rs.edit) {
+        await this.edit(ts, u.body)
+        posted[u.key] = c.track_scan || c.edited_variants.includes(desired) ? { ts, scan: u.scan } : ts
+        await this.save(newKey, target)
+        this.d.log(`digest: edited reply ${ts} in place -> ${u.key} (${u.scan})`)
+      }
+    }
+    const fresh = await this.converge(month, desired, current, data)
+    if (!fresh) return fresh
+    const kept = new Set(Object.values(fresh.value.posted ?? {}).map(tsOf))
+    const stale = stateReplies(old.value).map(([, ts]) => ts).filter(ts => !kept.has(ts))
+    for (const k of REPLY_KEYS) delete old.value[k]
+    old.value.retired_for = desired
+    old.value.stale = stale
+    await this.save(oldKey, old)
+    delete fresh.value.switching_from
+    await this.save(newKey, fresh)
+    const why = await this.retire(oldKey, old, reviewed)
+    if (why) throw new SwitchRefused(`digest: ${month}: switched to ${desired}, but ${why}`)
+    this.d.log(`digest: switched ${month} from ${live} to ${desired} (${rs?.edit.length ?? 0} edited in place, ${stale.length} deleted)`)
+    return fresh
+  }
+
+  /** `digest_switch.plan_replies`: ``to``'s units paired with ``frm``'s posted replies in thread order where their
+   *  senders match (edited in place), the units after the first unpaired one posted, the old replies paired with none
+   *  deleted. ``done``: what a resumed switch already made (never posted, edited or deleted again). */
+  planReplies(data: QuotaRows, old: ThreadState, frm: string, to: string, done: Record<string, Posted>): SwitchReplies {
+    const { reply } = withSettings(this.c, this.d.settings)
+    const rc: ReplyCfg = { ...reply, triggers: triggersOf(data, this.d.triggers) }
+    const reused = new Set(Object.values(done).map(tsOf))
+    const oldUnits = new Map(replies(data, this.c.cfg, rc, frm).map(u => [u.key, u]))
+    const units = replies(data, this.c.cfg, rc, to).reverse().filter(u => !(u.key in done))
+    const posted = Object.entries(old.posted ?? {}).map(([k, e]) => [k, tsOf(e)] as [string, string]).filter(([, ts]) => !reused.has(ts))
+    const sender = (u: { username: string; icon_url: string | null; icon_emoji: string | null }) => JSON.stringify([u.username, u.icon_url, u.icon_emoji])
+    const edit: [string, string, RenderedReply][] = []
+    let i = 0
+    for (const u of units) {
+      let j = -1
+      for (let k = i; k < posted.length; k++) {
+        const ou = oldUnits.get(posted[k][0])
+        if (ou && sender(ou) === sender(u)) { j = k; break }
+      }
+      if (j < 0) break
+      edit.push([...posted[j], u])
+      i = j + 1
+    }
+    const kept = new Set(edit.map(([, ts]) => ts))
+    return { edit, post: units.slice(edit.length), delete: stateReplies(old).filter(([, ts]) => !kept.has(ts) && !reused.has(ts)) }
+  }
+
+  /** `digest_switch.scan_thread`'s first half: the people's replies a switch would move above its new ones (after the
+   *  first reply it deletes, when it posts any: Slack only appends). */
+  async scanThread(opTs: string, rs: SwitchReplies): Promise<{ ts: string; user: string | null }[]> {
+    if (!rs.post.length) return []
+    const msgs: { ts: string; user?: string; bot_id?: string; subtype?: string }[] = []
+    let cursor: string | undefined
+    do {
+      const r = await this.d.slack.api('conversations.replies', { channel: this.d.channel, ts: opTs, limit: 200, ...(cursor ? { cursor } : {}) }, { get: true })
+      msgs.push(...((r['messages'] ?? []) as typeof msgs))
+      cursor = (r['response_metadata'] as { next_cursor?: string } | undefined)?.next_cursor || undefined
+    } while (cursor)
+    const gone = new Set(rs.delete.map(([, ts]) => ts))
+    const first = msgs.findIndex(m => gone.has(m.ts))
+    if (first < 0) return []
+    return msgs.slice(first + 1).filter(m => !m.bot_id && (m.subtype === undefined || m.subtype === 'thread_broadcast')).map(m => ({ ts: m.ts, user: m.user ?? null }))
+  }
+
+  /** `digest_switch._retire`: a retiring state's `stale` replies deleted (only reviewed ones), then the state marked
+   *  retired. Returns why it was held back, or null. A step that runs out mid-way keeps what's left in `stale`. */
+  async retire(key: string, st: Versioned<ThreadState>, reviewed: ReadonlySet<string>): Promise<string | null> {
+    const stale = st.value.stale ?? []
+    const unreviewed = stale.filter(ts => !reviewed.has(ts))
+    if (unreviewed.length) return `${unreviewed.length} of the retiring ${st.value.variant} state's replies aren't in the reviewed dry run (${unreviewed.slice(0, 5).join(', ')})`
+    const left = [...stale]
+    const failed: string[] = []
+    while (left.length) {
+      const ts = left[0]
+      try {
+        await this.delete(ts)
+        this.d.log(`digest: deleted old reply ${ts}`)
+      } catch (e) {
+        if (e instanceof SlackApiError && e.code !== 'ratelimited') {
+          this.d.log(`digest: WARN could not delete old reply ${ts}: ${e.code}`)
+          failed.push(ts)
+        } else {
+          st.value.stale = [...failed, ...left]
+          await this.save(key, st)
+          throw e
+        }
+      }
+      left.shift()
+    }
+    if (failed.length) st.value.stale = failed
+    else {
+      delete st.value.stale
+      st.value.retired_at = this.d.now().toISOString().replace(/\.\d+Z$/, '+00:00')
+    }
+    await this.save(key, st)
+    return failed.length ? `${failed.length} of the retiring ${st.value.variant} state's replies not deleted yet (retried next run)` : null
   }
 
   private async writePreview(month: string, variant: string, a: {

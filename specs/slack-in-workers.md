@@ -95,11 +95,13 @@ Built so far (2026-11-28, `[cloud]` commits on r2):
 
 Found on the way: `digest._op_render` asked only the run's own style for the previous month's OP, so r2's December thread (`weekly`, after November's `sender`) would have lost its `← November` link. Fixed in the job too (`[cloud]` 2334998a2, before December 1).
 
-Still refused by name (the job keeps converging these): a switch, a retiring style, provisional replies, the quota alert, the split reply, Discord, the `cost` template. Next:
+8. **The switch** (`Converger.convergeThread`, `planReplies`, `scanThread`, `retire`): `digest_switch.converge_thread` ported; a step that runs out mid-retire keeps what's left in `stale`. Tests: a `sender` thread switched to `weekly` (posted, reviewed deletes, the old state retired), and a switch held for an unreviewed reply (the live style converged).
 
-8. **The switch in TS**, a port of `digest_switch.converge_thread`: post the new style, retire, delete only the row's `deletes`, edit only its `edits`. A switch's PUT creates the job, and the page drives it right away.
-9. **The reapply dry run in TS**: the rewrite plan (thrds `plan`) and the switch plan, in the formats the page already reads (`switch.json`'s `PLAN_VERSION` 1), stored where the apply reads them.
-10. **r2 rollout:**
+Still refused by name (the job keeps converging these): provisional replies, the quota alert, the split reply, Discord, the `cost` template. Next:
+
+9. **A switch's PUT starts the site's converge** (`DIGEST_CFN`): `/admin/slack` creates the job and drives it right away, instead of the next scan's.
+10. **The reapply dry run in TS**: the rewrite plan (thrds `plan`) and the switch plan, in the formats the page already reads (`switch.json`'s `PLAN_VERSION` 1), stored where the apply reads them.
+11. **r2 rollout:**
     1. Dev stack in shadow (`DIGEST_CFN = "shadow"`, `DIGEST_CONFIG`, `SLACK_DIGEST_CHANNEL`, `DIGEST_CFN_GRANT` = the job's grant; the profile's `digest.shadow: https://dev.r2.oa.dev`) for a few scans: each audit all `same`.
     2. With Ryan's go, prod: `DIGEST_CFN = "1"` and the profile's `cfn: true` in one ship. The Batch digest's tokens (`CF_PAGES_TOKEN` in the digest step) then come out of r2's profile.
     3. The switch and reapply move with it.

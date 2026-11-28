@@ -74,7 +74,8 @@ function deps(store: SnapshotStore, slack: SlackClient, over: Partial<ConvergeDe
 }
 
 const KEY = stateKey(CFG, 'C1', 'weekly', '2026-12')
-const writes = (calls: Call[]) => calls.filter(c => c.method !== 'chat.getPermalink').map(c => [c.method, c.body['ts'] ?? c.body['thread_ts'] ?? null, c.body['username'] ?? null])
+/** The calls that write: not the reads (permalinks, a thread's replies). */
+const writes = (calls: Call[]) => calls.filter(c => c.method !== 'chat.getPermalink' && c.method !== 'conversations.replies').map(c => [c.method, c.body['ts'] ?? c.body['thread_ts'] ?? null, c.body['username'] ?? null])
 
 describe('the Workers digest converge', () => {
   it('keys state and the lease as the job does', () => {
@@ -144,6 +145,47 @@ describe('the Workers digest converge', () => {
     expect(shadow.writes.map((w: { method: string; body: Record<string, unknown> }) => [w.method, w.body['thread_ts'] ?? null])).toEqual([
       ['chat.postMessage', null], ['chat.postMessage', 'shadow.1'],
     ])
+  })
+})
+
+describe('the Workers switch between styles', () => {
+  /** December posted as `sender` (OP, a reply a day) by the job, then switched to `weekly` from `/admin/slack`. */
+  async function senderThread() {
+    const store = memStore()
+    const slack = fakeSlack()
+    await new Converger(CFG, deps(store, slack)).converge('2026-12', 'sender', false, rows(2))
+    const sender = store.objects.get(stateKey(CFG, 'C1', 'sender', '2026-12'))!.value as ThreadState
+    return { store, sender }
+  }
+
+  it('posts the new style, deletes only the reviewed old replies, and retires the old state', async () => {
+    const { store, sender } = await senderThread()
+    expect(sender.posted).toEqual({ '2026-12-01': { ts: '100.000002', scan: '2026-12-01T0702' }, '2026-12-02': { ts: '100.000003', scan: '2026-12-02T0702' } })
+    const slack = fakeSlack()
+    const row = { variant: 'weekly', deletes: ['100.000002', '100.000003'], edits: [], reorder: [] }
+    await new Converger(CFG, deps(store, slack)).convergeThread('2026-12', 'weekly', row, false, rows(2))
+    expect(writes(slack.calls)).toEqual([
+      ['chat.update', '100.000001', null],
+      ['chat.postMessage', '100.000001', 'wk of 11/30'],
+      ['chat.delete', '100.000002', null],
+      ['chat.delete', '100.000003', null],
+    ])
+    const old = store.objects.get(stateKey(CFG, 'C1', 'sender', '2026-12'))!.value as ThreadState
+    const now = store.objects.get(stateKey(CFG, 'C1', 'weekly', '2026-12'))!.value as ThreadState
+    expect([old, now]).toEqual([
+      { variant: 'sender', op_ts: '100.000001', retired_for: 'weekly', retired_at: '2026-12-03T08:00:00+00:00' },
+      { op_ts: '100.000001', variant: 'weekly', posted: { 'wk-2026-11-30': { ts: '100.000004', scan: '2026-12-02T0702' } } },
+    ])
+  })
+
+  it('holds a switch whose old replies weren\'t all reviewed, converging the live style', async () => {
+    const { store } = await senderThread()
+    const slack = fakeSlack()
+    const row = { variant: 'weekly', deletes: ['100.000002'], edits: [], reorder: [] }
+    await expect(new Converger(CFG, deps(store, slack)).convergeThread('2026-12', 'weekly', row, false, rows(2)))
+      .rejects.toThrow("digest: 2026-12: switch to weekly pending: 1 of sender's replies aren't in the reviewed dry run (100.000003); re-run it")
+    expect(writes(slack.calls)).toEqual([['chat.update', '100.000001', null]])
+    expect(store.objects.has(stateKey(CFG, 'C1', 'weekly', '2026-12'))).toBe(false)
   })
 })
 
