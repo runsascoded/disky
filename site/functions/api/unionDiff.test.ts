@@ -57,14 +57,24 @@ describe('D1', () => {
     expect((await get(`from=${A}&to=${C}&path=`, { all: { union: ['primary', 'meta'] } })).text).toBe((await get(`from=${A}&to=${C}&path=`, {})).text)
   })
 
-  it('Server-Timing leads with the union\'s own time (`union`) and its parts, then its members\' (root) or the drilled member\'s', async () => {
+  it('Server-Timing leads with the union\'s own time (`union`) and its parts, then its members\' (root: each changed member\'s own entries, `<store>.<name>`) or the drilled member\'s', async () => {
     const names = async (qs: string) => {
       const r = await diff({ request: new Request(`http://localhost/api/diff?w=1280&h=768&${qs}`), env: deployment() })
       expect(r.status).toBe(200)
       return (r.headers.get('server-timing') ?? '').split(', ').map(x => x.split(';')[0])
     }
     const root = await names(`from=${A}&to=${C}&path=`)
-    expect(root).toEqual(['union', 'union-ctxs', 'union-gate', 'union-obs', 'union-cutoff', 'union-roots', 'members'])
+    // both members changed between A and C: each one's entries follow, under its name, and each ends in its `total`
+    const rest = root.slice(7)
+    expect({
+      head: root.slice(0, 7),
+      stores: [...new Set(rest.map(n => n.split('.')[0]))].sort(),
+      totals: rest.filter(n => n.endsWith('.total')).sort(),
+    }).toEqual({
+      head: ['union', 'union-ctxs', 'union-gate', 'union-obs', 'union-cutoff', 'union-roots', 'members'],
+      stores: ['meta', 'primary'],
+      totals: ['meta.total', 'primary.total'],
+    })
     const drill = await names(`from=${A}&to=${C}&path=${(await body(`from=${A}&to=${C}&path=`)).rows.find(r => r.depth === 1 && r.store === 'primary')!.path}`)
     expect([drill.slice(0, 6), drill.length > 6]).toEqual([['union', 'union-ctxs', 'union-gate', 'union-obs', 'union-cutoff', 'union-member'], true])
   })

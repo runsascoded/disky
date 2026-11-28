@@ -276,6 +276,17 @@ export const isPartial = (r: Response): boolean => r.headers.has('x-cache-partia
  * counts ride as `dur` too — DevTools shows them the same way). `mark(name)`: the
  * time from the sink's creation (the request's start) to now, once — the first
  * call sticks (`fixed`: the request's fixed phase, up to its first data read). */
+/** A composite answer's members' Server-Timing entries (a union's stores, a group's buckets), each name prefixed with
+ *  its member (`<member>.<name>`, the member's name made a header token), so the composite keeps what each member's
+ *  read cost: a `vm` member's `vm-status` / `vmd-*`, a reader's phases. The members' `be` entries are left out:
+ *  `stampBe` writes the composite's one. */
+export function memberTimings(members: readonly { name: string; res: Response }[]): string[] {
+  return members.flatMap(({ name, res }) => {
+    const tok = name.replace(/[^A-Za-z0-9!#$%&'*+.^_`|~-]/g, '_')
+    return (res.headers.get('server-timing') ?? '').split(/,\s*/).filter(e => e && !/^be(;|$)/.test(e)).map(e => `${tok}.${e}`)
+  })
+}
+
 export function serverTiming(): { trace: (name: string, ms: number, desc?: string) => void; time: <T>(name: string, p: Promise<T>) => Promise<T>; mark: (name: string) => void; lap: (name: string) => void; header: () => string } {
   const t: Record<string, number> = {}
   // A phase's `desc`: the distinct labels its calls carried (the index sort

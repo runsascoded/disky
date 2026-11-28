@@ -23,7 +23,7 @@ import { hasExtras } from '../_lib/extras.js'
 import { ATTEN_DEFAULT, buildView, FILTER_VIEW_V, LensUnavailable, MIN_AREA_DEFAULT, NotFound, QUANT, readRootAgg, readRootRows, scopedTag, type ViewNode } from '../_lib/view.js'
 import { hexNote, hexQuery, indexedGate, staticTag } from '../_lib/staticFilter.js'
 import { FilterRejected, indexedOnly, pathTerms, rejectBody, rejectQuery, rejectScope } from '../_lib/indexedOnly.js'
-import { cacheEnvTag, cacheKeyFor, cacheMatch, cacheStore, cutReason, isPartial, keepFor, serverTiming, UPGRADE_DETAIL_GROUPS, UPGRADE_DETAILS_MS, UPGRADE_PHASE2_MS, UPGRADE_SEARCH_LIMITS, upgradePartial } from '../_lib/edgeCache.js'
+import { cacheEnvTag, cacheKeyFor, cacheMatch, cacheStore, cutReason, isPartial, keepFor, memberTimings, serverTiming, UPGRADE_DETAIL_GROUPS, UPGRADE_DETAILS_MS, UPGRADE_PHASE2_MS, UPGRADE_SEARCH_LIMITS, upgradePartial } from '../_lib/edgeCache.js'
 import type { SearchLimits } from '../_lib/search.js'
 import { LENS_PRIMARY_ONLY, storeKey, withStore } from '../_lib/stores.js'
 import { lensParam, ME_UNRESOLVED, resolveLens } from '../_lib/me.js'
@@ -368,6 +368,7 @@ async function groupSubtree(ctx0: SubtreeCtx, name: string): Promise<Response> {
     const drawn = held.filter(m => !scoped || m.body.tree.bytes > 0)
     let members = drawn
     let reads = first.reads
+    let names: readonly string[] = group.buckets
     if (depth !== 1) {
       // Each member under the group's threshold; `depth=N` is N − 1 levels below a bucket.
       const below: Record<string, string> = depth && depth > 1 ? { depth: String(depth - 1) } : {}
@@ -375,6 +376,7 @@ async function groupSubtree(ctx0: SubtreeCtx, name: string): Promise<Response> {
       if (second instanceof Response) return second
       members = drawn.flatMap((m, i) => (second.bodies[i] ? [{ bucket: m.bucket, body: second.bodies[i]! }] : []))
       reads = second.reads
+      names = drawn.map(m => m.bucket)
     }
     // A `depth=1` answer is the members alone (each a drillable branch, its children not sent).
     const kids = members.map(({ bucket, body }) => {
@@ -395,7 +397,7 @@ async function groupSubtree(ctx0: SubtreeCtx, name: string): Promise<Response> {
       ...(bs.some(b => b.budgetCut) ? { budgetCut: true } : {}),
       group: groupBlock(group),
       tree: groupRoot(group.label, kids),
-    }), { headers: unionHeaders(reads) }), beOf(ctx0.request, ctx0.env, reads))
+    }), { headers: unionHeaders(reads, names) }), beOf(ctx0.request, ctx0.env, reads))
   } catch (e) {
     const refused = ivRefusal(e)
     if (refused) return refused
@@ -412,11 +414,16 @@ const UNION_ROOT_UNSCOPED = ['lens', 'o', 'by', 'cl', 'g'] as const
 
 /** A union answer's headers: as private as its members' answers; a member's uncacheable one (a budget-cut
  *  partial) makes it so. */
-const unionHeaders = (reads: readonly Response[]): Record<string, string> => ({
-  'content-type': 'application/json; charset=utf-8',
-  'cache-control': reads.map(r => r.headers.get('cache-control')).find(c => c === 'no-store') ?? reads[0]?.headers.get('cache-control') ?? 'no-store',
-  'x-cache': reads.map(r => r.headers.get('x-cache') ?? '-').join(','),
-})
+const unionHeaders = (reads: readonly Response[], names: readonly string[]): Record<string, string> => {
+  const timing = memberTimings(reads.map((res, i) => ({ name: names[i], res })))
+  return {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': reads.map(r => r.headers.get('cache-control')).find(c => c === 'no-store') ?? reads[0]?.headers.get('cache-control') ?? 'no-store',
+    'x-cache': reads.map(r => r.headers.get('x-cache') ?? '-').join(','),
+    // each member's own entries (`<member>.<name>`): a `vm` member's `vmd-*` survive the composite
+    ...(timing.length ? { 'server-timing': timing.join(', ') } : {}),
+  }
+}
 
 type FilteredBody = FilteredRoot & { tier: string; index: string; nodes: number; truncated: boolean; budgetCut?: true }
 
@@ -466,7 +473,7 @@ async function unionFilteredRoot(ctx0: SubtreeCtx, view: UnionView, resolved: Re
     ...fields,
     ...(bs.some(x => x.budgetCut) ? { budgetCut: true } : {}),
     tree,
-  }), { headers: unionHeaders(answered.map(i => reads[i])) }), beOf(ctx0.request, ctx0.env, answered.map(i => reads[i])))
+  }), { headers: unionHeaders(answered.map(i => reads[i]), answered.map(i => ready[i].store)) }), beOf(ctx0.request, ctx0.env, answered.map(i => reads[i])))
 }
 
 /**
@@ -520,7 +527,7 @@ async function unionSubtree(ctx0: SubtreeCtx, view: UnionView): Promise<Response
       union: vectorOf(resolved),
       ...(bodies.some(x => x.budgetCut) ? { budgetCut: true } : {}),
       tree,
-    }), { headers: unionHeaders(reads) }), beOf(ctx0.request, ctx0.env, reads))
+    }), { headers: unionHeaders(reads, ready.map(m => m.store)) }), beOf(ctx0.request, ctx0.env, reads))
   } catch (e) {
     const refused = ivRefusal(e)
     if (refused) return refused
