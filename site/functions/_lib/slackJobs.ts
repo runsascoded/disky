@@ -93,6 +93,9 @@ export class Budget {
 export interface DigestJobEnv extends StoreEnv {
   DB?: D1Database
   SLACK_BOT_TOKEN?: string
+  /** The digest bot's token, when the stack's `SLACK_BOT_TOKEN` is unset (a dev stack: activity posts read that one, and
+   *  must stay off there); a shadow only reads with it. */
+  SLACK_DIGEST_TOKEN?: string
   SLACK_DIGEST_CHANNEL?: string
   DIGEST_CONFIG?: string
   /** `"1"`: converges write; `"shadow"`: a converge records the writes it would make, and audits the thread against
@@ -100,6 +103,9 @@ export interface DigestJobEnv extends StoreEnv {
   DIGEST_CFN?: string
   SLACK_STEP_CALLS?: string
 }
+
+/** The Slack methods a shadow may call: reads only. */
+export const SHADOW_READS = new Set(['emoji.list', 'chat.getPermalink', 'conversations.replies', 'conversations.history', 'auth.test'])
 
 export const cfnMode = (env: DigestJobEnv): 'live' | 'shadow' | null =>
   env.DIGEST_CFN === '1' ? 'live' : env.DIGEST_CFN === 'shadow' ? 'shadow' : null
@@ -188,13 +194,18 @@ async function digestStep(env: DigestJobEnv, job: SlackJob, memo: JobMemo, budge
   const c = convergeConfig(env.DIGEST_CONFIG)
   const missing = unsupported(c)
   if (missing.length) throw new Error(`a Worker doesn't converge this digest yet: it uses ${missing.join(', ')}`)
-  if (!env.SLACK_BOT_TOKEN || !env.SLACK_DIGEST_CHANNEL || !env.DB) throw new Error('needs SLACK_BOT_TOKEN, SLACK_DIGEST_CHANNEL and DB')
+  const token = env.SLACK_DIGEST_TOKEN ?? env.SLACK_BOT_TOKEN
+  if (!token || !env.SLACK_DIGEST_CHANNEL || !env.DB) throw new Error('needs SLACK_DIGEST_TOKEN (or SLACK_BOT_TOKEN), SLACK_DIGEST_CHANNEL and DB')
   const db = env.DB
   const channel = env.SLACK_DIGEST_CHANNEL
   const { month, current } = JSON.parse(job.args) as DigestArgs
   const shadow = job.shadow ? { writes: [] as ShadowWrite[], states: new Map<string, ThreadState>() } : undefined
   const store = storeFor(env, c.root)
-  const slack = new SlackClient({ token: env.SLACK_BOT_TOKEN, channel, maxRetryWaitMs: MAX_WAIT_MS, beforeCall: budget.check })
+  // A shadow's client refuses every write, whatever asks (its converge records writes instead of making them).
+  const beforeCall = shadow
+    ? (method: string) => { if (!SHADOW_READS.has(method)) throw new Error(`shadow: refused Slack ${method}`); budget.check() }
+    : budget.check
+  const slack = new SlackClient({ token, channel, maxRetryWaitMs: MAX_WAIT_MS, beforeCall })
   const log = deps.log ?? ((m: string) => console.log(m))
 
   const release = shadow ? null : await threadLease(store, leaseKey(c, channel, month), `site:${job.id}`, deps.now)
