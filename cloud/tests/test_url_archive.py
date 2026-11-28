@@ -165,6 +165,42 @@ def test_over_time_groups_reads_and_publishes_under_the_root(monkeypatch, archiv
     assert json.loads((local / f"l2/{g2}/index/G9/over-time.scans.json").read_text()) == dates[2:]
 
 
+def test_over_time_groups_check_rebuilds_a_sealed_group_and_compares(monkeypatch, archive, tmp_path):
+    """`over-time-groups -c GID`: the sealed group is rebuilt under -o and compared with the published one, row for row
+    and its scan list; nothing is published or synced, and a difference exits 1."""
+    from dt_cloud import index_footer as IF
+
+    root, local = archive
+    for d, rows in OT_SCANS.items():
+        _write_dir_index(local / f"l2/{d}/index/G0/path-index.parquet", rows)
+    dates = list(OT_SCANS)
+    g1, g2 = dates[1], dates[3]
+    monkeypatch.setattr(IF, "synced_variants", lambda store: [(d, "path") for d in dates])
+    monkeypatch.setattr(IF, "index_dir", lambda d, variant, store: f"l2/{d}/index/{'G9' if variant == 'over-time' else 'G0'}")
+    sealed: set[str] = set()
+    monkeypatch.setattr(OT, "synced_groups", lambda store: set(sealed))
+    synced: list[str] = []
+    monkeypatch.setattr(IF, "sync_d1", lambda date, path, *, variant, gen, key, store: synced.append(date) or 1)
+    monkeypatch.setattr(OT, "sync_manifest", lambda row: sealed.add(row["key"]))
+    monkeypatch.delenv("DATA_BUCKET")
+    args = ["over-time-groups", "-g", "G9", "-K", "2", "-l", "l2/{scan}/", "-p", root, "-m", "1GB", "-t", "2"]
+    assert CliRunner().invoke(main, [*args, "-o", str(tmp_path / "work")]).exit_code == 0
+    assert (synced, sealed) == ([g1, g2], {g1, g2})
+    published = files(local)
+
+    def check(gid: str, out: str):
+        r = CliRunner().invoke(main, [*args, "-o", str(tmp_path / out), "-c", gid])
+        lines = r.output.strip().split("\n")
+        return r.exit_code, {**json.loads(lines[-1]), "seconds": "<s>"}
+
+    assert check(g2, "check") == (0, {"group": g2, "equal": True, "rows": 3, "published_rows": 3, "seconds": "<s>"})
+    (local / f"l2/{g2}/index/G9/over-time.scans.json").write_text(json.dumps(dates[1:3]) + "\n")
+    assert check(g2, "check2") == (1, {"group": g2, "equal": False, "rows": 3, "published_rows": 3, "seconds": "<s>"})
+    assert files(local) == published and synced == [g1, g2]
+    r = CliRunner().invoke(main, [*args, "-o", str(tmp_path / "check3"), "-c", dates[0]])
+    assert (r.exit_code, r.output.strip().split("\n")[-1]) == (2, f"Error: -c {dates[0]}: not the last scan of a sealed group in the manifest")
+
+
 def test_over_time_index_reads_url_sorts_like_local_ones(fake_r2, tmp_path):
     """`write_over_time_index` over `r2://` sorts gives exactly the local run's intervals."""
     out = {}

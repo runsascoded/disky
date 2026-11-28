@@ -878,6 +878,7 @@ def index_recut(check: bool, mem: str, threads: int, row_group_rows: int, tiers:
 
 @main.command("over-time-groups")
 @option("-b", "--bucket", envvar="DATA_BUCKET", default=None, help="Data bucket whose Batch mount (/gcs/<bucket>) is the default -p; default $DATA_BUCKET")
+@option("-c", "--check", "check_gid", default=None, help="Rebuild this sealed group (its last scan id) under -o and compare it with the published one, row for row; publish and sync nothing (exit 1 if they differ)")
 @option("-g", "--gen", required=True, help="Generation id for the published index dirs (the run's, e.g. the job's $GEN)")
 @option("-I", "--interval-store", default=None, help="Store to reconstruct retired scans from (default: primary's data root; secondary stores must name their own)")
 @option("-K", "--group-size", default=None, type=int, help="Scans per sealed group (default: dt_cloud.overtime.OVER_TIME_GROUP_SIZE)")
@@ -892,6 +893,7 @@ def index_recut(check: bool, mem: str, threads: int, row_group_rows: int, tiers:
 @option("-T", "--tmp", "tmp_dir", type=Path, default=None, help="DuckDB spill dir (default: <out>/.duckdb-tmp)")
 def over_time_groups(
     bucket: str | None,
+    check_gid: str | None,
     gen: str,
     interval_store: str | None,
     group_size: int | None,
@@ -922,10 +924,11 @@ def over_time_groups(
     is uploaded beside its last scan's layer 2."""
     import time
 
+    import pyarrow.parquet as pq
     from disk_tree import blobfs
 
     from .index_footer import index_dir, sync_d1, synced_variants
-    from .overtime import OVER_TIME_GROUP_SIZE, group_source, multiscan_row, sealed_groups, sync_manifest, synced_groups, write_over_time_index
+    from .overtime import OVER_TIME_FILE, OVER_TIME_GROUP_SIZE, OVER_TIME_SCANS, OVER_TIME_VARIANT, group_sources, multiscan_row, sealed_groups, sync_manifest, synced_groups, write_over_time_index
 
     K = group_size or OVER_TIME_GROUP_SIZE
     l2 = resolve_layer2(layer2_prefix, "-l/--layer2-prefix")
@@ -937,6 +940,10 @@ def over_time_groups(
     done = synced_groups(store=store)
     todo = [g for g in sealed_groups(dates, K) if g[-1] not in done]
     err(f"over-time-groups: {len(dates)} indexed scans → {len(sealed_groups(dates, K))} sealed groups of {K}, {len(done)} in the manifest, {len(todo)} to build")
+    if check_gid is not None:
+        todo = [g for g in sealed_groups(dates, K) if g[-1] == check_gid and check_gid in done]
+        if not todo:
+            raise UsageError(f"-c {check_gid}: not the last scan of a sealed group in the manifest")
     if dry_run:
         for g in todo:
             err(f"  would build {g[-1]}: {g[0]}..{g[-1]} ({len(g)} scans)")
@@ -945,15 +952,34 @@ def over_time_groups(
     built: list[str] = []
     for g in todo:
         gid = g[-1]
-        pairs: list[tuple[str, str]] = []
+        t0 = time.time()
+        paths: list[tuple[str, str]] = []
         for d in g:
             dir_ = index_dir(d, "path", store=store)
             if dir_ is None:
                 raise SystemExit(f"over-time-groups: no `path` pointer for {d} (group {gid})")
-            source = group_source(d, f"{data}/{dir_}/path-index.parquet", out_dir / gid,
-                                  interval_store=interval_store or (data if store == "primary" else None), mem=mem, threads=threads)
-            pairs.append((d, source))
+            paths.append((d, f"{data}/{dir_}/path-index.parquet"))
+        pairs = group_sources(paths, out_dir / gid, interval_store=interval_store or (data if store == "primary" else None), mem=mem, threads=threads)
         summ = write_over_time_index(pairs, out_dir / gid, mem=mem, threads=threads, tmp_dir=tmp_dir)
+        if check_gid is not None:
+            pub = index_dir(gid, OVER_TIME_VARIANT, store=store)
+            if pub is None:
+                raise SystemExit(f"over-time-groups: -c {gid}: no `{OVER_TIME_VARIANT}` pointer")
+            ours = pq.read_table(summ["file"])
+            theirs = blobfs.read_table(f"{root}/{pub}/{OVER_TIME_FILE}")
+            scans_pub = f"{root}/{pub}/{OVER_TIME_SCANS}"
+            if blobfs.is_url(scans_pub):
+                with blobfs.open_read(scans_pub) as f:
+                    published_scans = f.read()
+            else:
+                published_scans = Path(scans_pub).read_bytes()
+            same = ours.equals(theirs) and Path(summ["scans_file"]).read_bytes() == published_scans
+            err(f"over-time-groups: -c {gid}: {ours.num_rows:,} rows rebuilt in {time.time() - t0:.0f}s, "
+                f"published {theirs.num_rows:,}: {'equal' if same else 'DIFFERENT'}")
+            print(json.dumps({"group": gid, "equal": same, "rows": ours.num_rows, "published_rows": theirs.num_rows, "seconds": round(time.time() - t0)}))
+            if not same:
+                raise SystemExit(1)
+            return
         key = f"{l2.format(scan=gid).rstrip('/')}/index/{gen}"
         dest = f"{root}/{key}"
         for f in (summ["file"], summ["scans_file"]):
