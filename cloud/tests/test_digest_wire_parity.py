@@ -17,13 +17,16 @@ GOLDEN = FIX / "wire" / "payloads.json"
 BUST = "29747712"
 #: A plot line that asks for a fresh cache-bust token (`{bust}`), a lone image line mid-body (stays text), an emoji
 #: image (`![:name:](…)`, collapsed to `:name:`), a long body over image blocks (split into sections at its blank
-#: lines), and a struck-through alert.
+#: lines), a struck-through alert, and a long body with no image.
 EXTRA = {
     "bust-image": "**R2 — November**\nline *one* · [link](https://x.example/a?b=1)\n\n![plot](https://p.example/plot.png?v=3){bust}",
     "mid-image": "head\n![not lifted](https://p.example/a.png)\ntail",
     "emoji-image": "a ![:arrow_deg30:](arrow_deg30.png) b",
     "long-over-image": "\n\n".join(f"para {i} " + "x" * 600 for i in range(8)) + "\n\n![plot](https://p.example/p.png)",
     "struck-alert": "~:warning: quota over~\n~line two~\nresolved 11/3",
+    # past Slack's 4,000-character `text`, no image: sections (one paragraph past a section's 3,000 split at its
+    # lines), the text cut to fit as the fallback
+    "long": "\n\n".join(f"para {i} " + "x" * 600 for i in range(8)) + "\n\n" + "\n".join(f"line {i} " + "y" * 200 for i in range(20)),
 }
 
 

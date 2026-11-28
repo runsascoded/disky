@@ -1,6 +1,6 @@
 /**
  * The Slack payloads a digest post or edit sends, built as the job's thrds `SlackClient.post` / `.edit` (the version
- * `uv.lock` pins) build them, so a Worker's converge writes exactly what the job would (specs/slack-in-workers.md;
+ * `uv.lock` pins: `bcc8a60`) build them, so a Worker's converge writes exactly what the job would (specs/slack-in-workers.md;
  * goldens: `./digestWire.test.ts` over `cloud/tests/fixtures/digest/wire/payloads.json`, captured from thrds by
  * `cloud/tests/test_digest_wire_parity.py`):
  *
@@ -8,7 +8,8 @@
  *   `*italic*` → `_italic_`, `**bold**` → `*bold*`, in that order;
  * - the trailing run of `![alt](url)` lines lifted into `image` blocks under the body's `section` blocks
  *   (`split_trailing_images`, `section_blocks`), `{bust}` adding a `thrds_bust` token to the URL;
- * - a body over 4,000 characters with no image refused, as thrds refuses it;
+ * - a body over 4,000 characters sent as `section` blocks (a paragraph past a section's 3,000 split at its line
+ *   breaks), its `text` cut to fit as the notification fallback (`fallback_text`);
  * - an edit with no image clears the message's blocks (`blocks: []`), so a plot dropped from the body leaves Slack too;
  * - unfurls off; the sender (name, then `icon_url` over `icon_emoji`) on a post only (Slack fixes it at post time).
  *
@@ -69,17 +70,37 @@ const len = (s: string): number => [...s].length
 
 export interface Block { type: string; [k: string]: unknown }
 
-/** `thrds.slack.section_blocks` (paragraphs packed into sections of at most 3,000 characters; one over it is refused). */
+/** `thrds.slack._line_chunks`: a paragraph's lines packed in order into pieces of at most 3,000 characters. */
+function lineChunks(para: string): string[] {
+  const out: string[] = []
+  for (const line of para.split('\n')) {
+    if (len(line) > SLACK_SECTION_LIMIT) throw new Error(`Message body has a line over Slack's ${SLACK_SECTION_LIMIT}-char section limit (${len(line)} chars)`)
+    if (out.length && len(out[out.length - 1]) + 1 + len(line) <= SLACK_SECTION_LIMIT) out[out.length - 1] += `\n${line}`
+    else out.push(line)
+  }
+  return out
+}
+
+/** `thrds.slack.section_blocks(text, lines=True)` (a plain client's): paragraphs packed into sections of at most 3,000
+ *  characters, one over it split at its line breaks. */
 export function sectionBlocks(text: string): Block[] {
   const chunks: string[] = []
   for (const para of text.split('\n\n')) {
-    if (len(para) > SLACK_SECTION_LIMIT) {
-      throw new Error(`Message body has a paragraph over Slack's ${SLACK_SECTION_LIMIT}-char section limit (${len(para)} chars); break it with a blank line or shorten it`)
-    }
-    if (chunks.length && len(chunks[chunks.length - 1]) + 2 + len(para) <= SLACK_SECTION_LIMIT) chunks[chunks.length - 1] += `\n\n${para}`
+    if (len(para) > SLACK_SECTION_LIMIT) chunks.push(...lineChunks(para))
+    else if (chunks.length && len(chunks[chunks.length - 1]) + 2 + len(para) <= SLACK_SECTION_LIMIT) chunks[chunks.length - 1] += `\n\n${para}`
     else chunks.push(para)
   }
   return chunks.map(c => ({ type: 'section', text: { type: 'mrkdwn', text: c } }))
+}
+
+/** `thrds.slack.fallback_text`: a block message's `text` within 4,000 characters, cut at the last line break that
+ *  leaves room for `…`. */
+export function fallbackText(wire: string): string {
+  if (len(wire) <= SLACK_MESSAGE_LIMIT) return wire
+  const cps = [...wire]
+  const head = cps.slice(0, SLACK_MESSAGE_LIMIT - 1).join('')
+  const cut = head.lastIndexOf('\n')
+  return cut > 0 ? `${[...head.slice(0, cut)].join('')}\n…` : `${head}…`
 }
 
 export const BUST_PARAM = 'thrds_bust'
@@ -113,15 +134,12 @@ const imageBlock = (ref: ImageRef, token: string): Block =>
 /** The body's wire text and (with images) its blocks. */
 function wire(content: string, token: string): { text: string; blocks?: Block[] } {
   const { body, images } = splitTrailingImages(content)
-  if (!images.length && len(content) > SLACK_MESSAGE_LIMIT) {
-    throw new Error(`Message exceeds Slack's ${SLACK_MESSAGE_LIMIT} char limit (${len(content)} chars)`)
-  }
   const text = toSlack(body)
-  if (!images.length) return { text }
+  if (!images.length && len(text) <= SLACK_MESSAGE_LIMIT) return { text }
   if (!text.trim()) throw new Error('Message is only image lines; Slack needs body text alongside image blocks — add at least one line')
   const blocks = [...sectionBlocks(text), ...images.map(r => imageBlock(r, token))]
   if (blocks.length > SLACK_BLOCKS_LIMIT) throw new Error(`Message has ${blocks.length} blocks, over Slack's ${SLACK_BLOCKS_LIMIT}`)
-  return { text, blocks }
+  return { text: fallbackText(text), blocks }
 }
 
 export interface Sender { username?: string | null; icon_url?: string | null; icon_emoji?: string | null }
