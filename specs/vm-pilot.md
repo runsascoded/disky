@@ -180,7 +180,7 @@ hf likewise (tenant `hf`, secret `vm-pilot-vmd-key-hf`, project `oa-hf-usage`, d
 Not built (open): `VM_SHARE` as an `/admin` setting (a D1 row the middleware reads) rather than a var; the status object copied to the store (step 4's first form; the Worker reads `/v1/status` itself, cached per isolate); `vmd` answering search with match lists, owner scopes with the live ledger's regions (§2.1), a Δ cell rule for `dm=delta`, series and the name summary; per-node `mtime` / owners in the pack (§7.2).
 ## A scan on the box (Order step 1)
 
-Built 2026-11-28 (`[cloud]`), not yet run: [`cloud/src/dt_cloud/scan_box.py`] (`dt-cloud scan box submit|report`), on the local backend's gcsfuse volumes, existing disks, per-job metadata server and usage sampling ("`Local`" above); `bootstrap.sh` installs gcsfuse.
+Built 2026-11-28 (`[cloud]`); first run the same day ("First run", below): [`cloud/src/dt_cloud/scan_box.py`] (`dt-cloud scan box submit|report`), on the local backend's gcsfuse volumes, existing disks, per-job metadata server and usage sampling ("`Local`" above); `bootstrap.sh` installs gcsfuse.
 
 ### The gap, and the way through it
 
@@ -233,6 +233,33 @@ box dt-cloud scan box report <job>                                    # after it
 ```
 
 Abort: `dt-cloud local-job cancel <job>` (or `systemctl stop disky-job-<job>`): the head gets its TERM, has 60 s to finish its run record, and the job's mount, network and metadata server go with it.
+
+### First run (2026-11-28, r2)
+
+`oa-r2-box-20261128-173531`: scan 2026-11-28T1735 on r2's image `scan@sha256:8a681ca0…` (r2 b25aa7fb7), `-x CF_PAGES_TOKEN -S gcp-cost -S run-cost`, recorded on /scans as manual. **Succeeded** in 65.6 min, with no OOM kill: `memory.peak` 7.73 GiB (the page cache, as expected), max `anon` 5.57 GiB, 4,842 CPU s.
+
+| task | wall | trace peak RSS | max anon | Batch (expected, above) |
+|---|---|---|---|---|
+| `list_source (r2://marin-na)` | 532 s | 3.2 GB | 2.89 GiB | 7m17s–7m24s |
+| the other three sources | 7–21 s | 0.39–1.4 GB | ≤ 1.38 GiB | 14–24 s |
+| `pre` | 69 s | 2.6 GB | 2.66 GiB | 1m30s |
+| `index` | 103 s | 3.5 GB | 3.6 GiB | 51–54 s |
+| `index_rows`, `publish_r2` | 10–13 s | ≤ 0.49 GB | ≤ 0.77 GiB | 13–18 s |
+| `static_names` | 1,023 s | 5.8 GB | 5.57 GiB | 9m–14m28s |
+| `interval_store` | 262 s | 1.4 GB | 1.59 GiB | 2m05s–2m10s |
+| `post` | 1,795 s | 3.3 GB | 3.16 GiB | 13m24s–13m57s |
+
+`static_names`, the one at risk, fit at the 3 GB DuckDB cap (its slice reached 8.00 GiB with the page cache; anon stayed at 5.57). `post` is the slow one: `age-store` 642 s and `warm-cache` 944 s; the rest of it ≤ 98 s each. The digest failed softly, as expected without the Pages token (its plot's `wrangler pages deploy`); the site-run digest (specs/slack-in-workers.md) stores the plot in D1 and needs no token. `vm-pack` published the pack `vmd` pulls.
+
+What it took to get there, all `[cloud]` the same day:
+- The job's metadata server answers the host's own addresses (`local_addresses`): the host's gcsfuse mounts reached it from the VM's primary address, refused at first.
+- The bootstrap rebuilds the box's `dt-cloud` venv when its packages differ from the checkout (`--reinstall-package`: uv caches a non-editable path package's wheel by its `pyproject.toml`).
+- The head gets its profile's `env:` (`head_spec`), as a Batch head does: without it the run record failed (no Cloudflare account), the steps' phase records created the run with no start, and every `nominal` report on r2 failed until that row was closed (r2's D1, by hand) and `record` gave a run's first write a start.
+
+Still open:
+- **A box run's reconcile.** `scan-run reconcile` looks a run's job up on Batch; a box run records none, so one whose head dies without its exit record stays `running` on /scans (`no Batch job recorded; left running`). It needs the local backend's job state (`local-job status`) as a lookup.
+- **`post`'s two slow sub-steps** (`age-store`, `warm-cache`) against Batch's: the 3 GB DuckDB cap, the 4 CPUs, or the box's network (Cloud NAT).
+- Nextflow's reports stay on the box's disk (`/mnt/disks/nf/runs/<scan>/`), not GCS.
 
 ## Runbook (the box's infra)
 
