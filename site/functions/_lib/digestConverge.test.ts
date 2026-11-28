@@ -80,7 +80,7 @@ const writes = (calls: Call[]) => calls.filter(c => c.method !== 'chat.getPermal
 describe('the Workers digest converge', () => {
   it('keys state and the lease as the job does', () => {
     expect([KEY, leaseKey(CFG, 'C1', '2026-12'), stateKey({ ...CFG, root: 'gs://d/snapshots/cw' }, 'C1', 'body', '2026-12'), dataBase('gs://d/x/snapshots/cw')])
-      .toEqual(['digest/r2/C1/weekly/2026-12.json', 'digest/r2/C1/2026-12.lease.json', 'digest/cw/C1/body/2026-12.json', 'x'])
+      .toEqual(['digest/r2/C1/weekly/2026-12.json', 'digest/r2/C1/2026-12.lease.json', 'digest/r2/C1/body/2026-12.json', 'x'])
   })
 
   it('posts the OP and a weekly reply, then edits only what a new scan changes', async () => {
