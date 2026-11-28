@@ -172,6 +172,10 @@ def head_spec(profile: dict, *, image: str, account: str, project: str, job_id: 
     names = profile.get("secrets") or {}
     secrets = {k: f"projects/{project}/secrets/{names[k]}/versions/latest" for k in HEAD_SECRETS if records and k in names}
     variables = {
+        # the profile's `env:` (its account, D1, site, R2 endpoint, the box's DuckDB caps), as a Batch head gets it from
+        # its rendered spec: without it the head's run record failed (`need CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID`,
+        # the box's first r2 scan, 2026-11-28)
+        **{k: str(v) for k, v in (profile.get("env") or {}).items()},
         "DISKY_LABELS": ",".join(f"{k}={v}" for k, v in labels.items()),
         "DT_SCAN_IMAGE": image,
         "DT_RUN_ID": job_id,
