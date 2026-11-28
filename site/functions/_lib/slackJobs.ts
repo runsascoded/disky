@@ -216,12 +216,11 @@ async function digestStep(env: DigestJobEnv, job: SlackJob, memo: JobMemo, budge
     const ps = prevLive ? prev.get(prevLive)!.value : null
     if (ps && (Object.keys(ps.provisional ?? {}).length || ps.alert)) throw new Error(`${priorMonth(month)}'s thread holds a provisional reply or a quota alert, which a Worker doesn't close yet`)
 
-    const states = await threadStates(store, c, channel, month)
-    const live = liveOf(states)
+    const live = liveOf(await threadStates(store, c, channel, month))
     const desired = desiredVariant(row, live, settings?.variant ?? null, c.variant)
-    if (live && live !== desired) throw new Error(`${month}'s thread is ${live}, wanted ${desired}: a switch, which a Worker doesn't run yet`)
-    if ([...states.values()].some(s => s.value.retired_for && !s.value.retired_at)) throw new Error(`${month}'s thread has a retiring style, which a Worker doesn't finish yet`)
-    const st = await conv.converge(month, desired, current)
+    const list = (v: string | null | undefined): string[] => (v ? (JSON.parse(v) as string[]) : [])
+    const switchRow = row ? { variant: row.variant, deletes: list(row.deletes), edits: list(row.edits), reorder: list(row.reorder) } : null
+    const st = await conv.convergeThread(month, desired, switchRow, current)
     if (!shadow) return { month, variant: desired, op_ts: st?.value.op_ts ?? null }
     return { month, variant: desired, writes: shadow.writes.map(summarize), audit: await audit(conv, c, slack, channel, month, desired, store) }
   } finally {
