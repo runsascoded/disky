@@ -160,6 +160,15 @@ class VmBox(ComponentResource):
             source_subnetwork_ip_ranges_to_nat="LIST_OF_SUBNETWORKS",
             subnetworks=[gcp.compute.RouterNatSubnetworkArgs(name=self.subnet.id, source_ip_ranges_to_nats=["ALL_IP_RANGES"])],
             log_config=gcp.compute.RouterNatLogConfigArgs(enable=True, filter="ERRORS_ONLY"),
+            # Ports enough for a scan's bursts to one host: the default 64 per VM, each held 120 s after its connection
+            # closes, dropped `warm-cache`'s new connections to the site's Cloudflare addresses (145 drops, 18:22–18:36Z
+            # 2026-11-28; ~25 requests stalled 121 s, the phase 944 s against Batch's ~90). Dynamic allocation grows a
+            # VM's ports from the minimum as it needs them; TIME_WAIT is held 30 s.
+            enable_dynamic_port_allocation=True,
+            enable_endpoint_independent_mapping=False,
+            min_ports_per_vm=1024,
+            max_ports_per_vm=16384,
+            tcp_time_wait_timeout_sec=30,
             opts=child,
         )
 
