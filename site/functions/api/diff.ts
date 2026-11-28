@@ -24,7 +24,7 @@ import { classKey, parseClasses, parseOwner, queryParam, QueryError } from '../_
 import { ATTEN_DEFAULT, buildDiff, type DiffRow, type DiffSides, FILTER_VIEW_V, LensUnavailable, lookupCapOf, MIN_AREA_DEFAULT, NotFound, QUANT, readRootAgg, scopedTag, WALK_V } from '../_lib/view.js'
 import { hexNote, hexQuery, indexedGate, staticTag } from '../_lib/staticFilter.js'
 import { FilterRejected, indexedOnly, pathTerms, rejectBody, rejectQuery, rejectScope } from '../_lib/indexedOnly.js'
-import { cacheEnvTag, cacheKeyFor, cacheMatch, cacheStore, cutReason, isPartial, keepFor, serverTiming, UPGRADE_PHASE2_MS, UPGRADE_SEARCH_LIMITS, UPGRADE_WALK_MS, upgradePartial } from '../_lib/edgeCache.js'
+import { cacheEnvTag, cacheKeyFor, cacheMatch, cacheStore, cutReason, isPartial, keepFor, memberTimings, serverTiming, UPGRADE_PHASE2_MS, UPGRADE_SEARCH_LIMITS, UPGRADE_WALK_MS, upgradePartial } from '../_lib/edgeCache.js'
 import type { SearchLimits } from '../_lib/search.js'
 import { LENS_PRIMARY_ONLY, storeKey, withStore } from '../_lib/stores.js'
 import { lensParam, ME_UNRESOLVED, resolveLens } from '../_lib/me.js'
@@ -351,10 +351,10 @@ async function unionDiff(ctx0: DiffCtx, view: UnionView): Promise<Response> {
       const pre = performance.now() - t0
       const answer = await unionFilteredDiff(view, comparable, (p, threshold) => ask(p, { id: un.id, ...(threshold === undefined ? {} : { threshold }) }), { w, h, minArea })
       if (answer instanceof Response) return answer
-      const { reads, refused, ...body } = answer
+      const { reads, stores, refused, ...body } = answer
       return stampBe(new Response(JSON.stringify({ prev: cf.date, curr: ct.date, path, q, ...body, union: { view: view.key, sources: sources.map(s => refusedOf(s, refused)) } }), { headers: {
         'content-type': 'application/json; charset=utf-8',
-        'server-timing': `${unionTiming(pre, marks)}, members;dur=${Math.round(performance.now() - t0 - pre)}`,
+        'server-timing': [`${unionTiming(pre, marks)}, members;dur=${Math.round(performance.now() - t0 - pre)}`, ...memberTimings(reads.map((res, i) => ({ name: stores[i], res })))].join(', '),
         'cache-control': reads.map(r => r.headers.get('cache-control')).find(c => c === 'no-store') ?? reads[0]?.headers.get('cache-control') ?? 'no-store',
       } }), beOf(ctx0.request, ctx0.env, reads))
     }
@@ -388,7 +388,7 @@ async function unionDiff(ctx0: DiffCtx, view: UnionView): Promise<Response> {
       union: { view: view.key, sources },
     }), { headers: {
       'content-type': 'application/json; charset=utf-8',
-      'server-timing': `${unionTiming(pre, marks)}, members;dur=${Math.round(performance.now() - t0 - pre)}`,
+      'server-timing': [`${unionTiming(pre, marks)}, members;dur=${Math.round(performance.now() - t0 - pre)}`, ...memberTimings(reads.map((res, i) => ({ name: changed[i].store, res })))].join(', '),
       'cache-control': reads.map(r => r.headers.get('cache-control')).find(c => c === 'no-store') ?? reads[0]?.headers.get('cache-control') ?? 'no-store',
     } }), beOf(ctx0.request, ctx0.env, reads))
   } catch (e) {
@@ -532,7 +532,7 @@ async function unionFilteredDiff<P extends Comparable>(
   comparable: readonly P[],
   ask: (p: P, threshold?: number) => Promise<Response>,
   o: { w: number; h: number; minArea: number },
-): Promise<Response | Record<string, unknown> & { reads: Response[]; refused: Refusal[] }> {
+): Promise<Response | Record<string, unknown> & { reads: Response[]; stores: string[]; refused: Refusal[] }> {
   const reads = await Promise.all(comparable.map(p => ask(p)))
   const refused: Refusal[] = []
   const bodies = new Map<number, MemberDiffBody>()
@@ -570,6 +570,7 @@ async function unionFilteredDiff<P extends Comparable>(
     ...(bs.some(b => b.budgetCut) ? { budgetCut: true } : {}),
     ...unionFilterFields(members, refused),
     reads: answered.map(i => reads[i]),
+    stores: answered.map(i => comparable[i].store),
     refused,
   }
 }
