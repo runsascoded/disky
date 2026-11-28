@@ -1,7 +1,7 @@
 /** Slack jobs on `/admin/slack` (specs/slack-in-workers.md, `_lib/slackJobs.ts`): the recent ones, one in full, a new
  * digest converge, and a step of one (the page drives a job it started, or resumes one whose driver went away).
  *
- *   GET  /api/slack-jobs                                 → {jobs}                                       admin
+ *   GET  /api/slack-jobs                                 → {mode, jobs}  (`DIGEST_CFN`: live | shadow | null) admin
  *   GET  /api/slack-jobs/<id>                            → {job}                                        admin
  *   POST /api/slack-jobs {kind: 'digest-converge', month?} → {job}   (created or joined, then one step) admin
  *   POST /api/slack-jobs/<id>/step                       → {job}                                        admin
@@ -25,7 +25,7 @@ export const onRequest = async (ctx: Ctx): Promise<Response> => {
   if (!env.DB) return json({ error: 'no D1' }, 503)
   const segs = new URL(ctx.request.url).pathname.split('/').filter(Boolean).slice(2)
   const method = ctx.request.method
-  if (method === 'GET' && segs.length === 0) return json({ jobs: (await recentJobs(env.DB)).map(jobView) }, 200, NO_STORE)
+  if (method === 'GET' && segs.length === 0) return json({ mode: cfnMode(env), jobs: (await recentJobs(env.DB)).map(jobView) }, 200, NO_STORE)
   if (method === 'GET' && segs.length === 1 && ID_RE.test(segs[0])) {
     const j = await getJob(env.DB, segs[0])
     return j ? json({ job: jobView(j) }, 200, NO_STORE) : json({ error: 'no such job' }, 404)
