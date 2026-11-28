@@ -44,14 +44,15 @@ def test_digest_cfn_steps_until_done(monkeypatch):
 
 
 def test_digest_cfn_prints_a_shadows_audit_and_fails_a_failed_job(monkeypatch):
-    audit = [{"what": "op", "ts": "1.1", "same": True}, {"what": "wk-2026-11-30", "ts": "1.2", "same": False, "live": "a", "want": "b"}]
+    audit = [{"what": "op", "ts": "1.1", "same": "same"}, {"what": "2026-11-01", "ts": "1.3", "same": "slugs"},
+             {"what": "wk-2026-11-30", "ts": "1.2", "same": "differs", "live": "a", "want": "b"}]
     answers = [_job("done", 1, shadow=True, report={"month": "2026-12", "variant": "weekly", "audit": audit, "writes": [{}]}),
                _job("failed", 1, error="a switch, which a Worker doesn't run yet")]
     monkeypatch.setenv("SITE_TOKEN", "t")
     monkeypatch.setattr(site, "post_json", lambda url, token, path, body, **kw: json.dumps({"job": answers.pop(0)}).encode())
     r = CliRunner().invoke(cli.main, ["digest-cfn", "-u", "https://dev.r2.example.org"])
     assert (r.exit_code, r.stdout.split("\n")) == (0, [
-        "shadow 2026-12 (weekly): 1/2 messages as rendered; 1 writes it would make",
+        "shadow 2026-12 (weekly): 2/3 messages as rendered (1 up to their links' slug forms); 1 writes it would make",
         "  differs: wk-2026-11-30 1.2",
         "    live: 'a'",
         "    want: 'b'",

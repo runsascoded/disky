@@ -252,28 +252,44 @@ function summarize(w: ShadowWrite): Record<string, unknown> {
   return { method: w.method, ts: b['ts'] ?? b['thread_ts'] ?? null, text: typeof b['text'] === 'string' ? (b['text'] as string).slice(0, 400) : undefined }
 }
 
-export interface AuditLine { what: string; ts: string; same: boolean; live?: string; want?: string }
+/** An audited message: `same` (exactly as rendered), `slugs` (the same but for its `?d=` links' slug forms: a scan's
+ *  shortest unambiguous slug shortens as its day and hour close, so a reply posted earlier carries a longer form than a
+ *  render now; the job never edits a `sender` reply), or `differs`. */
+export interface AuditLine { what: string; ts: string; same: 'same' | 'slugs' | 'differs'; live?: string; want?: string }
 
-/** The shadow's audit: each message the thread's state names (the OP, each reply) as Slack holds it, against what this
- *  converge renders for it, wire text to wire text (`postPayload`: as the job's thrds sends it, the workspace's emoji
- *  fallback applied). An image block's URL isn't compared: the job's plot is hosted elsewhere. */
+interface LiveMessage { ts: string; text?: string; blocks?: { type: string; text?: { text?: string } }[] }
+
+/** A message's body as Slack shows it: its `section` blocks' text, paragraphs apart (a block message's flat `text` is
+ *  only its notification fallback, which Slack stores with its newlines flattened), else its text; entities unescaped. */
+const shown = (m: { text?: unknown; blocks?: unknown }): string => {
+  const sections = ((m.blocks ?? []) as { type: string; text?: { text?: string } }[]).filter(b => b.type === 'section').map(b => b.text?.text ?? '')
+  return unescape(sections.length ? sections.join('\n\n') : (m.text as string | undefined) ?? '') ?? ''
+}
+
+/** ``s`` with each `?d=` slug cut to its day (`YYMMDD`), its look-back span kept. */
+export const daySlugs = (s: string): string => s.replace(/\?d=(\d{6})\d*/g, '?d=$1')
+
+/** The shadow's audit: each message the thread's state names (the OP, each reply) as Slack shows it, against what this
+ *  converge renders for it, as the job's thrds would send it (`postPayload`, the workspace's emoji fallback applied).
+ *  An image block isn't compared: the job's plot is hosted elsewhere. */
 async function audit(conv: Converger, c: ConvergeConfig, slack: SlackClient, channel: string, month: string, variant: string, store: SnapshotStore): Promise<AuditLine[]> {
   const st = (await store.getJson<ThreadState>(stateKey(c, channel, variant, month)))?.value
   if (!st?.op_ts) return []
-  const thread: Record<string, string> = {}
+  const thread: Record<string, LiveMessage> = {}
   let cursor: string | undefined
   do {
     const r = await slack.api('conversations.replies', { channel, ts: st.op_ts, limit: 200, ...(cursor ? { cursor } : {}) }, { get: true })
-    for (const m of (r['messages'] ?? []) as { ts: string; text?: string }[]) thread[m.ts] = m.text ?? ''
+    for (const m of (r['messages'] ?? []) as LiveMessage[]) thread[m.ts] = m
     cursor = (r['response_metadata'] as { next_cursor?: string } | undefined)?.next_cursor || undefined
   } while (cursor)
   const rendered = conv.rendered
   const out: AuditLine[] = []
   const line = (what: string, ts: string, body: string | undefined) => {
     if (body === undefined) return
-    const want = postPayload(channel, fallback(body, conv.d.have), { bust: '0' })['text'] as string
-    const live = unescape(thread[ts])
-    out.push(live === want ? { what, ts, same: true } : { what, ts, same: false, live: live?.slice(0, 600), want: want.slice(0, 600) })
+    const want = shown(postPayload(channel, fallback(body, conv.d.have), { bust: '0' }))
+    const live = thread[ts] ? shown(thread[ts]) : undefined
+    const same = live === want ? 'same' : live !== undefined && daySlugs(live) === daySlugs(want) ? 'slugs' : 'differs'
+    out.push(same === 'differs' ? { what, ts, same, live: live?.slice(0, 600), want: want.slice(0, 600) } : { what, ts, same })
   }
   line('op', st.op_ts, rendered.op)
   for (const [key, p] of Object.entries(st.posted ?? {})) line(key, typeof p === 'string' ? p : p.ts, rendered.replies[key])

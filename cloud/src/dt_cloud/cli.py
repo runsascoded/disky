@@ -3803,8 +3803,10 @@ def digest_cfn(month: str | None, max_steps: int, url: str | None, max_wait: flo
             if job["shadow"]:
                 report = job.get("report") or {}
                 audit = report.get("audit", [])
-                bad = [a for a in audit if not a["same"]]
-                print(f"shadow {report.get('month')} ({report.get('variant')}): {len(audit) - len(bad)}/{len(audit)} messages as rendered; "
+                bad = [a for a in audit if a["same"] in ("differs", False)]
+                slugs = sum(a["same"] == "slugs" for a in audit)
+                print(f"shadow {report.get('month')} ({report.get('variant')}): {len(audit) - len(bad)}/{len(audit)} messages as rendered"
+                      + (f" ({slugs} up to their links' slug forms)" if slugs else "") + "; "
                       f"{len(report.get('writes', []))} writes it would make"
                       + ("" if report.get("create_only_refused") is None else f"; the store refused a create-only write over a record: {report['create_only_refused']}"))
                 for a in bad:

@@ -548,7 +548,7 @@ function Bundle({ b, cands, setCands }: { b: PreviewBundle; cands: string[]; set
   </>
 }
 
-interface AuditLine { what: string; ts: string; same: boolean; live?: string; want?: string }
+interface AuditLine { what: string; ts: string; same: 'same' | 'slugs' | 'differs'; live?: string; want?: string }
 interface SlackJob {
   id: string; kind: string; key: string; args: { month: string; current: boolean }; state: string; shadow: boolean; done: boolean
   report: { month: string; variant: string; op_ts?: string | null; audit?: AuditLine[]; writes?: { method: string; ts: string | null; text?: string }[]; create_only_refused?: boolean | null } | null
@@ -589,12 +589,13 @@ function SlackJobs() {
       <p className="dim">The digest converged by the site itself, a step at a time. A <b>shadow</b> (the dev stack) writes nothing: it renders the thread and compares each message with Slack's copy, the gate for moving a deployment's converge into the site.</p>
       {jobs.data.jobs.map(j => {
         const audit = j.report?.audit ?? []
-        const bad = audit.filter(a => !a.same)
+        const bad = audit.filter(a => a.same === 'differs')
+        const slugs = audit.filter(a => a.same === 'slugs').length
         return (
           <details key={j.id} open={!j.done || bad.length > 0}>
             <summary>
               {j.args.month} · {j.shadow ? 'shadow' : 'live'} · <b className={j.state === 'failed' ? 'err' : undefined}>{j.state}</b> · {j.steps} step{j.steps === 1 ? '' : 's'}, {j.calls} Slack calls · {new Date(j.updated_at).toISOString().slice(0, 16).replace('T', ' ')}Z
-              {j.shadow && j.state === 'done' && <> · {audit.length - bad.length}/{audit.length} as rendered</>}
+              {j.shadow && j.state === 'done' && <> · {audit.length - bad.length}/{audit.length} as rendered{slugs ? ` (${slugs} up to their links' slug forms)` : ''}</>}
               {!j.done && <> <button disabled={step.isPending} onClick={e => { e.preventDefault(); step.mutate(j.id) }}>resume</button></>}
             </summary>
             {j.error && <p className={j.state === 'failed' ? 'err' : 'dim'}>{j.error}</p>}

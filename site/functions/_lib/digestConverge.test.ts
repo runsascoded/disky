@@ -5,7 +5,7 @@ import type { SlackClient } from '@open-athena/thrds'
 import { Converger, type ConvergeConfig, type ConvergeDeps, dataBase, leaseKey, relinkText, stateKey, type ThreadState } from './digestConverge'
 import type { SnapshotStore } from './digestStore'
 import type { QuotaRows, QuotaScan } from '../../src/digest/quota'
-import { Budget, OutOfBudget } from './slackJobs'
+import { Budget, daySlugs, OutOfBudget } from './slackJobs'
 
 /** r2's converge config (`dt-cloud digest-config -T quota -C job/digest.yml`), its buckets cut to two. */
 const CFG: ConvergeConfig = {
@@ -207,5 +207,12 @@ describe('relinkText', () => {
       `a\n\n${line}`, `a\n\n${line}\n\nb`, `a\nb\n\n${line}`, `see <${URL}1|← August> here\n\n${line}`, 'a', 'a',
       `a b *Weekly* c ${line}`, `a b ${line}`, 'a b',
     ])
+  })
+})
+
+describe('the shadow audit\'s slug forms', () => {
+  it('cuts each `?d=` slug to its day, keeping its look-back', () => {
+    expect(daySlugs('<https://r2.oa.dev/marin-na?d=2611010716-1d#over-time|marin-na> <https://r2.oa.dev/?d=26112819-27d22h#x|a> ?d=261120'))
+      .toBe('<https://r2.oa.dev/marin-na?d=261101-1d#over-time|marin-na> <https://r2.oa.dev/?d=261128-27d22h#x|a> ?d=261120')
   })
 })
