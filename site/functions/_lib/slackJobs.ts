@@ -208,7 +208,11 @@ async function digestStep(env: DigestJobEnv, job: SlackJob, memo: JobMemo, budge
   const slack = new SlackClient({ token, channel, maxRetryWaitMs: MAX_WAIT_MS, beforeCall })
   const log = deps.log ?? ((m: string) => console.log(m))
 
-  const release = shadow ? null : await threadLease(store, leaseKey(c, channel, month), `site:${job.id}`, deps.now)
+  // A shadow takes a lease of its own beside the thread's (never the thread's: the job's converge holds that), so the
+  // store's compare-and-swap is exercised live, and checks that a create-only write over it is refused.
+  const lease = shadow ? leaseKey(c, channel, month).replace(/\.lease\.json$/, '.shadow-lease.json') : leaseKey(c, channel, month)
+  const release = await threadLease(store, lease, `site:${job.id}`, deps.now)
+  const createOnly = shadow ? (await store.putJson(lease, { probe: job.id }, null)) === null : null
   try {
     const settings = await db.prepare('SELECT params, quota_marks, variant FROM digest_settings WHERE template = ?').bind(c.template)
       .first<{ params: string; quota_marks: string; variant: string | null }>().catch(() => null)
@@ -233,9 +237,9 @@ async function digestStep(env: DigestJobEnv, job: SlackJob, memo: JobMemo, budge
     const switchRow = row ? { variant: row.variant, deletes: list(row.deletes), edits: list(row.edits), reorder: list(row.reorder) } : null
     const st = await conv.convergeThread(month, desired, switchRow, current)
     if (!shadow) return { month, variant: desired, op_ts: st?.value.op_ts ?? null }
-    return { month, variant: desired, writes: shadow.writes.map(summarize), audit: await audit(conv, c, slack, channel, month, desired, store) }
+    return { month, variant: desired, create_only_refused: createOnly, writes: shadow.writes.map(summarize), audit: await audit(conv, c, slack, channel, month, desired, store) }
   } finally {
-    await release?.()
+    await release()
   }
 }
 

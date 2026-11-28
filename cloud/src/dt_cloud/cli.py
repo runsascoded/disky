@@ -3805,7 +3805,8 @@ def digest_cfn(month: str | None, max_steps: int, url: str | None, max_wait: flo
                 audit = report.get("audit", [])
                 bad = [a for a in audit if not a["same"]]
                 print(f"shadow {report.get('month')} ({report.get('variant')}): {len(audit) - len(bad)}/{len(audit)} messages as rendered; "
-                      f"{len(report.get('writes', []))} writes it would make")
+                      f"{len(report.get('writes', []))} writes it would make"
+                      + ("" if report.get("create_only_refused") is None else f"; the store refused a create-only write over a record: {report['create_only_refused']}"))
                 for a in bad:
                     print(f"  differs: {a['what']} {a['ts']}\n    live: {a.get('live')!r}\n    want: {a.get('want')!r}")
             return

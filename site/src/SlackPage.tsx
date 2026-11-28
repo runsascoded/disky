@@ -551,7 +551,7 @@ function Bundle({ b, cands, setCands }: { b: PreviewBundle; cands: string[]; set
 interface AuditLine { what: string; ts: string; same: boolean; live?: string; want?: string }
 interface SlackJob {
   id: string; kind: string; key: string; args: { month: string; current: boolean }; state: string; shadow: boolean; done: boolean
-  report: { month: string; variant: string; op_ts?: string | null; audit?: AuditLine[]; writes?: { method: string; ts: string | null; text?: string }[] } | null
+  report: { month: string; variant: string; op_ts?: string | null; audit?: AuditLine[]; writes?: { method: string; ts: string | null; text?: string }[]; create_only_refused?: boolean | null } | null
   retry_at: number | null; calls: number; steps: number; error: string | null; created_by: string; updated_at: number
 }
 
@@ -604,6 +604,7 @@ function SlackJobs() {
                 <pre>live: {a.live}{'\n'}want: {a.want}</pre>
               </div>
             ))}
+            {j.report?.create_only_refused === false && <p className="err">The store accepted a create-only write over an existing record: its compare-and-swap can't be trusted for a live converge.</p>}
             {j.report?.writes?.length ? <p className="dim">{j.report.writes.length} write{j.report.writes.length === 1 ? '' : 's'} it would make: {j.report.writes.map(w => w.method).join(', ')}</p> : null}
           </details>
         )
