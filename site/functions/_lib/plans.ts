@@ -7,6 +7,7 @@ import type { D1Database } from "@cloudflare/workers-types"
 import type { RunOutcome } from "../../src/runs.js"
 import type { ScanDeletion } from "../../src/stagedScan.js"
 import { addBatchDeletion, type BatchDeletion } from "../../src/batchDeletion.js"
+import { refusalOf, type StageRefusal } from "./stageRefuse.js"
 
 // A plan prefix stored as `<scheme><bucket>/<path>/` (the deployment's
 // `STORE_SCHEME`: `s3://`, `gs://`, `file:///`); normalized to a relative key
@@ -169,7 +170,9 @@ export async function stageItems(
   asOf: string | null,
   /** Which of these canonical items hold data at the newest scan; the rest aren't staged (`gone`). */
   present?: (keys: string[]) => Promise<Set<string>>,
-): Promise<{ /** null: nothing staged and no plan open */ plan_id: number | null; /** null: nothing new (every item already staged, covered or gone), so no batch */ batch_id: number | null; staged: string[]; /** The staged items that are exact objects (absent: none). */ staged_objects?: string[]; covered: string[]; absorbed: string[]; /** Refused: nothing under them at the newest scan (absent: none). */ gone?: string[]; as_of: string | null } | { error: string }> {
+  /** The deployment's `STAGE_REFUSE` rules: a matching item isn't staged (`refused`, with why). */
+  refuse: readonly StageRefusal[] = [],
+): Promise<{ /** null: nothing staged and no plan open */ plan_id: number | null; /** null: nothing new (every item already staged, covered, gone or refused), so no batch */ batch_id: number | null; staged: string[]; /** The staged items that are exact objects (absent: none). */ staged_objects?: string[]; covered: string[]; absorbed: string[]; /** Refused: nothing under them at the newest scan (absent: none). */ gone?: string[]; /** Refused by the deployment's `STAGE_REFUSE` (absent: none). */ refused?: { key: string; why: string }[]; as_of: string | null } | { error: string }> {
   const { prefixes: rawPrefixes = [], objects: rawObjects = [] } = Array.isArray(raw) ? { prefixes: raw } : raw
   const items: PlanItem[] = []
   const add = (i: PlanItem) => { if (!items.some(x => x.key === i.key && x.kind === i.kind)) items.push(i) }
@@ -184,13 +187,18 @@ export async function stageItems(
     add({ key: c, kind: 'object' })
   }
   if (!items.length) return { error: 'prefixes or objects required' }
+  // What the deployment's executor can't delete (`STAGE_REFUSE`) never becomes a plan row.
+  const refused = refuse.length
+    ? items.flatMap(i => { const why = refusalOf(refuse, relItem(i, bucketOf(i.key, shape.buckets))); return why ? [{ key: i.key, why }] : [] })
+    : []
+  if (refused.length) items.splice(0, items.length, ...items.filter(i => !refused.some(r => r.key === i.key)))
   // An item the newest scan holds nothing under (deleted since the scan it was picked at, or never there)
   // would be a plan row with nothing to delete, which `/staged` settles and the map ignores (gcs 2026-10-02:
   // a restore of old marks re-staged 5 prefixes a real run had deleted on 09-11).
   const holding = present ? await present(items.map(i => i.key)) : null
   const gone = holding ? items.filter(i => !holding.has(i.key)).map(i => i.key) : []
   if (gone.length) items.splice(0, items.length, ...items.filter(i => holding!.has(i.key)))
-  const goneOut = gone.length ? { gone } : {}
+  const goneOut = { ...(gone.length ? { gone } : {}), ...(refused.length ? { refused } : {}) }
   const ts = Math.floor(Date.now() / 1000)
   const open = await db.prepare("SELECT id FROM plans WHERE state = 'open' ORDER BY created_ts DESC LIMIT 1").first<{ id: number }>()
   if (!items.length) return { plan_id: open?.id ?? null, batch_id: null, staged: [], covered: [], absorbed: [], ...goneOut, as_of: asOf }

@@ -10,6 +10,7 @@ import { FaRegCopy } from 'react-icons/fa6'
 import { pathCopy, pathCrumbs, pathLead, pathText } from './pathCrumbs'
 import { PrefixStageAction, tableCoverItem, useStagedIndex } from './StageAction'
 import { useCanStage } from './auth'
+import { stageRefusal } from './stageRefuse'
 import { cellAction, type CellHrefs } from './objects'
 import { canonId, UserChip, ghHandle, shortName } from './UserChip'
 import { newestLabel, shareOfTotal } from './viewNums'
@@ -516,7 +517,7 @@ export function Treemap({ root, mode, shade = 'none', userIdx, dateRange, readRa
           <div className="root-owner">
             {/* The folder itself, beside its owner: the same trash as its row one level up (never a whole bucket). */}
             <OwnerControls uri={uriOf(path)} idx={ownerIdx!} node={node} lensed={ownerLensed} userIdx={userIdx} onPickUser={onPickUser}
-              stage={stageHere && store.staging && canStage
+              stage={stageHere && store.staging && canStage && !stageRefusal(path.slice(1).map(n => n.name), true)
                 ? <PrefixStageAction item={tableCoverItem(node, path.slice(1).map(n => n.name).join('/'))} scheme={schemeOf(path)} fmtBytes={fmtBytes} mark={staged?.markOf(uriOf(path), true) ?? null} />
                 : null} />
             {keys}

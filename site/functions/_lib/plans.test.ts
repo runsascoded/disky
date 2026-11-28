@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { auditRunControl, bucketOf, canonicalPrefix, covers, emptiedBatches, mergeBatches, planBucket, planDetail, planDigest, PlanSpansBuckets, planStaging, prefixShape, relPrefix, type RunRow, stageItems, uncovered } from './plans'
+import { parseStageRefuse } from './stageRefuse'
 import { type Sqlite, sqliteD1 } from './testD1'
 
 // An S3 deployment scanning two buckets, the first its primary.
@@ -221,6 +222,31 @@ describe('D1', () => {
       ]).toEqual([
         { plan_id: 1, batch_id: 1, staged: ['gs://b/here/', 'gs://b/g.bin'], staged_objects: ['gs://b/g.bin'], covered: [], absorbed: [], gone: ['gs://b/gone/', 'gs://b/f.bin'], as_of: '2026-08-24' },
         [{ prefix: 'gs://b/g.bin', kind: 'object' }, { prefix: 'gs://b/here/', kind: null }],
+      ])
+    })
+    it("an item the deployment's `STAGE_REFUSE` names is refused with its reason, never a plan row", async () => {
+      const { db, raw } = await sqliteD1()
+      const HF = prefixShape({ STORE_SCHEME: 'hf://', STORE_BUCKETS: 'org' })!
+      const refuse = parseStageRefuse(JSON.stringify([
+        { re: '^(models|datasets|spaces)/[^/]+/$', why: 'a whole repo' },
+        { re: '/@history/@unlisted(/|$)', why: 'unlisted history' },
+      ]))
+      const before = dump(raw)
+      expect([await stageItems(db, ['hf://org/models/m/'], 'ann', null, HF, '2026-11-28', undefined, refuse), dump(raw)]).toEqual([
+        { plan_id: null, batch_id: null, staged: [], covered: [], absorbed: [], refused: [{ key: 'hf://org/models/m/', why: 'a whole repo' }], as_of: '2026-11-28' },
+        before,
+      ])
+      expect([
+        await stageItems(db, { prefixes: ['hf://org/models/m/', 'hf://org/models/m/@history/step-1/', 'hf://org/models/m/@history/@unlisted/'], objects: ['hf://org/models/m/w.bin'] }, 'ann', null, HF, '2026-11-28', undefined, refuse),
+        raw.prepare('SELECT prefix, kind FROM plan_items ORDER BY prefix').all(),
+      ]).toEqual([
+        {
+          plan_id: 1, batch_id: 1,
+          staged: ['hf://org/models/m/@history/step-1/', 'hf://org/models/m/w.bin'], staged_objects: ['hf://org/models/m/w.bin'], covered: [], absorbed: [],
+          refused: [{ key: 'hf://org/models/m/', why: 'a whole repo' }, { key: 'hf://org/models/m/@history/@unlisted/', why: 'unlisted history' }],
+          as_of: '2026-11-28',
+        },
+        [{ prefix: 'hf://org/models/m/@history/step-1/', kind: null }, { prefix: 'hf://org/models/m/w.bin', kind: 'object' }],
       ])
     })
   })

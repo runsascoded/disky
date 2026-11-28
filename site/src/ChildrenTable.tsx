@@ -17,6 +17,7 @@ import { AssignSelect } from './AssignSelect'
 import { OwnerFactChip } from './OwnerFactChip'
 import { useRowSelection, useRowSelectionKeys } from './rowSelection'
 import { PrefixStageAction, tableCoverItem, useStagedIndex } from './StageAction'
+import { stageRefusal } from './stageRefuse'
 import { actionItem, rowTarget } from './objects'
 import { idleLabel, idleness, readThrough } from './readLens'
 import type { Meta, TreeNode } from './types'
@@ -191,7 +192,10 @@ export function ChildrenTable({ node, segs, scheme, bucketSchemes, scan, flatOk 
   // Rows select (click / shift / ⌘, checkboxes, j/k) into one set keyed by
   // uri; the bar above the table stages or assigns the whole selection at once.
   // Under a filter a row stands for its matches (resolved on the click), never its whole prefix.
-  const acts = (k: TreeNode) => !k.name.startsWith('(')
+  // A path the deployment never stages (`STAGE_REFUSE`: hf's whole repos, `@history/@unlisted`) offers no trash;
+  // on a store without assignment it doesn't select either.
+  const refusal = (k: TreeNode) => (canTrash ? stageRefusal(segsOf(k), k.kind !== 'file') : null)
+  const acts = (k: TreeNode) => !k.name.startsWith('(') && (assigning || !refusal(k))
   const selectable = useMemo(() => shown.filter(acts), [shown])
   const sel = useRowSelection(selectable, uriOfKid)
   const tblFocus = useRowSelectionKeys(sel, 'tbl', 'Children table')
@@ -243,7 +247,7 @@ export function ChildrenTable({ node, segs, scheme, bucketSchemes, scan, flatOk 
     const label = lab?.label ?? k.name
     const fullSegs = lab ? [...segs, ...lab.segs] : kidSegs
     const mark = staged && !synthetic ? staged.markOf(uri, k.kind !== 'file') : null
-    return { k, synthetic, kidSegs, fullSegs, label, count: lab?.count, atLeast: !!lab?.atLeast, uri, to, shares: ownerShares(k), cl, si: selectable.indexOf(k), mark }
+    return { k, synthetic, kidSegs, fullSegs, label, count: lab?.count, atLeast: !!lab?.atLeast, uri, to, shares: ownerShares(k), cl, si: selectable.indexOf(k), mark, refused: synthetic ? null : refusal(k) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [shown, path, scheme, bucketSchemes, ownerIdx, selectable, filter, rowMatches, staged, flat])
   // Every hook above runs on every render: an empty page (a drill can leave
@@ -360,7 +364,7 @@ export function ChildrenTable({ node, segs, scheme, bucketSchemes, scan, flatOk 
           </tr>
         </thead>
         <tbody>
-          {rowData.map(({ k, synthetic, kidSegs, fullSegs, label, count, atLeast, uri, to, shares, cl, si, mark }) => {
+          {rowData.map(({ k, synthetic, kidSegs, fullSegs, label, count, atLeast, uri, to, shares, cl, si, mark, refused }) => {
             const rowItem = actionItem(uri, k.kind)
             // A row's hover is intent to act on it (under a filter: its matches are fetched after a short dwell).
             // A flat row brushes the node's child it sits in.
@@ -460,8 +464,9 @@ export function ChildrenTable({ node, segs, scheme, bucketSchemes, scan, flatOk 
                     )}
                     {!synthetic && !filter && (
                       <>
-                        {canTrash && (
-                          <PrefixStageAction item={tableCoverItem(k, kidSegs.join('/'))} scheme={scheme} fmtBytes={fmtBytes} mark={mark} />
+                        {canTrash && (refused
+                          ? <Tooltip placement="right" content={<>Can’t be staged here: {refused}</>}><span className="no-stage">not stageable</span></Tooltip>
+                          : <PrefixStageAction item={tableCoverItem(k, kidSegs.join('/'))} scheme={scheme} fmtBytes={fmtBytes} mark={mark} />
                         )}
                         {assigning && <AssignSelect items={rowItem} assigned={cl?.who ?? null} compact />}
                       </>

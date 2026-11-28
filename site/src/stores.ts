@@ -180,7 +180,13 @@ export function resolveStores(primary: string | undefined, extra: string | undef
   return out
 }
 
-export const STORES: Store[] = resolveStores(import.meta.env.VITE_STORE, import.meta.env.VITE_STORES_EXTRA)
+/** The build's `STAGING = "1"` (wrangler `[vars]` or the environment's vars) turns staging on for the primary store,
+ *  as it does the Functions' staging routes; unset keeps the store's own `staging`. */
+export function withStaging(stores: Store[], staging: string | undefined): Store[] {
+  return staging === '1' ? [{ ...stores[0], staging: true }, ...stores.slice(1)] : stores
+}
+
+export const STORES: Store[] = withStaging(resolveStores(import.meta.env.VITE_STORE, import.meta.env.VITE_STORES_EXTRA), import.meta.env.VITE_STAGING)
 
 /** The primary store: `/`, and every request as it was before stores existed. */
 export const DEFAULT_STORE = STORES[0]

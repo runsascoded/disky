@@ -114,6 +114,8 @@ export interface Env {
    *  (`POST /api/plans/stage`, `stage_batches` in this D1); mirrors the
    *  client's `Store.staging`. Unset = admins curate plans directly. */
   STAGING?: string
+  /** Paths never staged here (`_lib/stageRefuse.ts`): a JSON array of `{re, why}` over bucket-relative keys. Unset: none. */
+  STAGE_REFUSE?: string
   /** `1`: the scan's duplicate-candidate report (`/api/dups`, the `/dups` page; specs/dups.md), read from the
    *  `dups.{json,parquet}` the `dups` scan step writes beside each scan's index. Unset = 404. */
   DUPS?: string

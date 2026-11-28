@@ -8,7 +8,7 @@
 //   DELETE /api/plans/:id/items    { prefixes: [...] }                     admin
 //   POST   /api/plans/:id/batches/merge { into, ids: [...], note? } -> { into, merged, items }
 //                                                                          admin, or the batches' stager
-//   POST   /api/plans/stage        { prefixes: [...], objects?: [...], note?, as_of? } -> { plan_id, batch_id, staged, staged_objects, covered, absorbed, gone, as_of }
+//   POST   /api/plans/stage        { prefixes: [...], objects?: [...], note?, as_of? } -> { plan_id, batch_id, staged, staged_objects, covered, absorbed, gone, refused, as_of }
 //                                                                          stager (`STAGING` deployments)
 //   GET    /api/plans/staged       the shared open plan (+ items, batches, emptied batches, runs), or { plan: null }   viewer
 //   GET    /api/plans/run?id=<run> one run's record + its per-band rows      viewer
@@ -23,6 +23,7 @@ import { type Ctx, type Env as AuthEnv, json, requireAdmin, requireStager, requi
 import { audit, canonicalPrefix, mergeBatches, NO_SHAPE, openPlanId, planDetail, type PlanRow, type PrefixShape, prefixShape, runDetail, stageItems } from "../../_lib/plans.js"
 import { pathScans, storeReady, withPathStore } from "../../_lib/index.js"
 import { MAX_PREFIXES, prefixesAt } from "../../_lib/prefixes.js"
+import { parseStageRefuse } from "../../_lib/stageRefuse.js"
 import { notifyPlan, refreshClosed, refreshStagedCard, refreshThread, type NotifyEnv } from "../../_lib/stagedSlack.js"
 import { batchConfig, type BatchEnv } from "../../_lib/batchConfig.js"
 import { gcpToken } from "../../_lib/gcp.js"
@@ -200,7 +201,7 @@ export const onRequest = async (ctx0: Ctx & { env: Env; waitUntil?: Bg }): Promi
       }
       return held
     } : undefined
-    const res = await stageItems(db, { prefixes, objects }, by, note, shape, asOf, present)
+    const res = await stageItems(db, { prefixes, objects }, by, note, shape, asOf, present, parseStageRefuse(ctx.env.STAGE_REFUSE))
     if ("error" in res) return json(res, 400)
     // Announce the batch in the plan's Slack thread (specs/done/staged-slack.md),
     // after the response — a Slack hiccup never fails the gesture.

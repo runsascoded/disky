@@ -2544,6 +2544,8 @@ a.staged-chip {
   background: color-mix(in srgb, var(--s3) 10%, transparent); text-decoration: none; white-space: nowrap;
   &:hover { background: color-mix(in srgb, var(--s3) 20%, transparent); }
 }
+// A row the deployment never stages (`STAGE_REFUSE`): a quiet note in place of the trash, its reason in the tooltip.
+.children-tbl td.actions span.no-stage { font-size: 11px; color: var(--ink-2); white-space: nowrap; cursor: help; }
 .children-tbl a.staged-n { color: var(--s3); text-decoration: none; &:hover { text-decoration: underline; } }
 .bulkbar .bb-acts { min-width: 18em; justify-content: flex-start; }
 .children-tbl .sel-bar .sel-acts { min-width: 16em; }

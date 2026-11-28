@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canRead, knownBucket, resolveStores, storeDefaultColor, storeEmailAuth, storeFetch, storeForPath, storeQuery, storeUrl, type Store } from './stores'
+import { canRead, knownBucket, resolveStores, withStaging, storeDefaultColor, storeEmailAuth, storeFetch, storeForPath, storeQuery, storeUrl, type Store } from './stores'
 import { TEST_REGISTRY } from './testStores'
 
 // The build-time store resolution (specs/done/multi-store.md phase 2): `VITE_STORE`
@@ -27,6 +27,14 @@ it('preserves owner/tree defaults unless a store explicitly selects another axis
 it('shows email-code sign-in by default and hides it only for explicit Google-only stores', () => {
   expect([storeEmailAuth({}), storeEmailAuth({ emailSignIn: true }), storeEmailAuth({ emailSignIn: false })])
     .toEqual([{ startEndpoint: '/auth/email/start', verifyEndpoint: '/auth/email/code' }, { startEndpoint: '/auth/email/start', verifyEndpoint: '/auth/email/code' }, false])
+})
+
+describe('withStaging', () => {
+  it("the build's `STAGING = \"1\"` stages the primary store only; unset or anything else keeps each store's own", () => {
+    const stores = resolveStores('r2', 'meta', TEST_REGISTRY)
+    expect([withStaging(stores, '1'), withStaging(stores, ''), withStaging(stores, undefined)].map(ss => ss.map(s => [s.key, s.staging])))
+      .toEqual([[['r2', true], ['meta', false]], [['r2', false], ['meta', false]], [['r2', false], ['meta', false]]])
+  })
 })
 
 describe('resolveStores', () => {
