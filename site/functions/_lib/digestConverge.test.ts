@@ -42,9 +42,9 @@ function memStore(): SnapshotStore & { objects: Map<string, { value: unknown; ve
 
 interface Call { method: string; body: Record<string, unknown> }
 
-/** Slack: posts get sequential ts; every call is recorded; `budget` counts them as a step's client would. */
-function fakeSlack(budget?: Budget): SlackClient & { calls: Call[] } {
-  let n = 0
+/** Slack: posts get sequential ts (after ``first``: a later run's client continues the thread's); every call is recorded; `budget` counts them as a step's client would. */
+function fakeSlack(budget?: Budget, first = 0): SlackClient & { calls: Call[] } {
+  let n = first
   const calls: Call[] = []
   return {
     calls,
@@ -161,7 +161,7 @@ describe('the Workers switch between styles', () => {
   it('posts the new style, deletes only the reviewed old replies, and retires the old state', async () => {
     const { store, sender } = await senderThread()
     expect(sender.posted).toEqual({ '2026-12-01': { ts: '100.000002', scan: '2026-12-01T0702' }, '2026-12-02': { ts: '100.000003', scan: '2026-12-02T0702' } })
-    const slack = fakeSlack()
+    const slack = fakeSlack(undefined, 3)
     const row = { variant: 'weekly', deletes: ['100.000002', '100.000003'], edits: [], reorder: [] }
     await new Converger(CFG, deps(store, slack)).convergeThread('2026-12', 'weekly', row, false, rows(2))
     expect(writes(slack.calls)).toEqual([
