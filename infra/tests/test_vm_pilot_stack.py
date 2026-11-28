@@ -108,6 +108,11 @@ def test_gcp_box(monkeypatch):
         assert {k: fw[k] for k in ("name", "direction", "sourceRanges", "targetServiceAccounts", "allows")} == {
             "name": "disky-vm-pilot-iap-ssh", "direction": "INGRESS", "sourceRanges": ["35.235.240.0/20"], "targetServiceAccounts": [EMAIL],
             "allows": [{"protocol": "tcp", "ports": ["22"]}]}
+        nat = r[("gcp:compute/routerNat:RouterNat", "vm-pilot")]
+        assert {k: nat[k] for k in ("enableDynamicPortAllocation", "enableEndpointIndependentMapping", "minPortsPerVm",
+                                    "maxPortsPerVm", "tcpTimeWaitTimeoutSec")} == {
+            "enableDynamicPortAllocation": True, "enableEndpointIndependentMapping": False, "minPortsPerVm": 1024,
+            "maxPortsPerVm": 16384, "tcpTimeWaitTimeoutSec": 30}
         assert r[("gcp:compute/network:Network", "vm-pilot")]["autoCreateSubnetworks"] is False
         sub = r[("gcp:compute/subnetwork:Subnetwork", "vm-pilot")]
         assert (sub["ipCidrRange"], sub["privateIpGoogleAccess"], sub["region"]) == ("10.64.0.0/24", True, "us-west1")
