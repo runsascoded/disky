@@ -266,6 +266,19 @@ def test_record_start_phases_exit():
 
 
 
+def test_a_runs_first_write_starts_it_even_a_phase():
+    """A step's phase record that comes before any start (its head never recorded) creates the run started: at the
+    phase's stated begin, else now; a later start doesn't move it."""
+    s = sink()
+    t0 = ts("2026-11-28T15:56:32")
+    record(s, PROFILE, "2026-11-28", "box-1", t0 + 40, store=STORE, phase="listing", began=t0 + 5)
+    record(s, PROFILE, "2026-11-28", "box-1", t0 + 60, store=STORE, start=True)
+    record(s, PROFILE, "2026-11-28", "box-2", t0 + 40, store=STORE, phase="listing")
+    assert rows(s, "SELECT run_id, status, started_ts - %d FROM scan_runs ORDER BY run_id" % t0) == [
+        ("box-1", "running", 5),
+        ("box-2", "running", 40),
+    ]
+
 def test_record_trigger():
     """What started the run: set at start, kept by the later writes (which don't state it)."""
     s = sink()
@@ -359,9 +372,10 @@ def test_record_start_with_a_job_not_yet_running_keeps_the_start():
 
 
 def test_record_nop_and_first_call_without_start():
+    """A first call that isn't a start still starts the run (`nominal` orders runs by their start)."""
     s = sink()
     record(s, PROFILE, "2026-10-08", "uid-3", 500, nop=True)
-    assert rows(s, "SELECT status, started_ts, finished_ts FROM scan_runs") == [("nop", None, 500)]
+    assert rows(s, "SELECT status, started_ts, finished_ts FROM scan_runs") == [("nop", 500, 500)]
 
 
 def test_record_dry_run_prints_the_sql(capsys):

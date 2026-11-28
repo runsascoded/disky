@@ -789,9 +789,13 @@ def record(
         status = "succeeded" if exit_code == 0 else "failed"
     elif start or (phase and not phase_start):
         status = "running" if status != "nop" else status
+    # A run's first write starts it, whichever it is: a step's phase record can come first when its head never
+    # recorded (the box's first r2 attempt, 2026-11-28: the head lacked its profile's env), and a row with no start
+    # breaks every reader that orders runs (`nominal.ordered`). The phase's own begin when it states one.
+    first = row is None and not start
     run = Run(run_id=run_id, scan=scan, kind=kind, status=status, store=profile.store, parent=parent,
-              started_ts=now if start and not started else None, gen=gen, source="job", trigger=trigger,
-              trigger_by=trigger_by)
+              started_ts=(began if first and began is not None else now) if (start or first) and not started else None,
+              gen=gen, source="job", trigger=trigger, trigger_by=trigger_by)
     if exit_code is not None or nop:
         run = replace(run, finished_ts=now)
         if exit_code:
