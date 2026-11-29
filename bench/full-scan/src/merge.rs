@@ -78,9 +78,15 @@ pub struct Tree {
     /// node at its path; the folder's root is the tree's own).
     #[serde(skip)]
     pub roots: Vec<(SRoot, bool)>,
+    /// The roots the shards counted but didn't send (`ShardAnswer::roots_rest`): `[count, bytes, objects]`.
+    #[serde(skip)]
+    pub roots_rest: [u64; 3],
     /// …and its excluded paths.
     #[serde(skip)]
     pub excluded: Vec<SRoot>,
+    /// The live excluded paths the shards counted but didn't send.
+    #[serde(skip)]
+    pub excluded_rest: u64,
     /// Asked for ages (any shard's answer was).
     #[serde(skip)]
     pub ages: bool,
@@ -212,6 +218,13 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
     }
     let roots = sum_roots(answers.iter_mut().map(|a| std::mem::take(&mut a.roots)).collect());
     let excluded = sum_roots(answers.iter_mut().map(|a| std::mem::take(&mut a.excluded)).collect());
+    let (mut roots_rest, mut excluded_rest) = ([0u64; 3], 0u64);
+    for a in &answers {
+        for k in 0..3 {
+            roots_rest[k] += a.roots_rest[k];
+        }
+        excluded_rest += a.excluded_rest;
+    }
     let mut nodes = kway(&answers);
     let at: HashMap<String, usize> = nodes.iter().enumerate().map(|(i, n)| (n.path.clone(), i)).collect();
     let nonzero = |n: &SNode| n.a != [0, 0] || n.b != [0, 0];
@@ -347,7 +360,7 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
             (r, d)
         })
         .collect();
-    Tree { path: path.to_string(), diff, total, nodes: count, root, capped: (tight > 0).then_some(*cut), delta_total: delta_g, roots, excluded, ages }
+    Tree { path: path.to_string(), diff, total, nodes: count, root, capped: (tight > 0).then_some(*cut), delta_total: delta_g, roots, roots_rest, excluded, excluded_rest, ages }
 }
 
 impl Tree {

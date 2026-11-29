@@ -542,6 +542,14 @@ fn fixtures_through_vmd() {
                                 .collect();
                             let ans: Vec<Value> = answers.iter().map(|b| json!([answer_of(b), b["answer"]])).collect();
                             assert_eq!([&ans[1], &ans[2]], [&ans[0], &ans[0]], "{g} {rq}: the shard layouts differ");
+                            // Without the flat answer, each shard sends only the roots the lists may need (the rest
+                            // counted): the same answer.
+                            let mut lean = rq.clone();
+                            lean.as_object_mut().unwrap().remove("flat");
+                            for t in [g.to_string(), format!("{g}-l3"), format!("{g}-p3")] {
+                                let (st, b) = call(&t, "/v1/view", lean.clone());
+                                assert_eq!((st, answer_of(&b)), (200, answer_of(&answers[0])), "{t} {lean}: the listed roots differ from every root's lists");
+                            }
                             let b = &answers[0];
                             // The roots and excluded paths: the brute force's.
                             let (roots, excl) = brute(&objs, sides, path, &q);

@@ -20,9 +20,9 @@ use crate::cell::Cell;
 use crate::merge::{merge, Tree};
 use crate::pack::Pack;
 use crate::query::{Expr, OwnerSel, Query};
-use crate::shard::{Floor, SRoot, ShardAnswer};
+use crate::shard::{cmp_js, Floor, SRoot, ShardAnswer};
 use crate::slim::SlimIndex;
-use crate::slim_scan::{compile, shard_pass, Touched};
+use crate::slim_scan::{compile, shard_pass, SCompiled, Touched};
 use crate::util::{err, Result};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -669,10 +669,11 @@ impl Server {
                 let n = l.parts[0].n_o();
                 (&l.parts[0], (n * i / l.shards, n * (i + 1) / l.shards))
             };
-            // Logical shards share one pack: its query (the search's dictionary pass, the staged spans) once.
+            // Logical shards share one pack: its query (the search's dictionary pass, the staged spans) once. The flat
+            // answer (the parity checks') lists every match root, so its shards send every one.
             if l.parts.len() > 1 || shared.is_none() {
                 shared = Some(match self.pool.install(|| compile(ix, &query, self.threads)) {
-                    Ok(c) => c,
+                    Ok(c) => SCompiled { all_roots: rq.flat, ..c },
                     Err(e) => return error(400, "bad-request", e.to_string()),
                 });
             }
@@ -734,11 +735,6 @@ pub const MATCH_LIST_CAP: usize = 200;
 /// The most excluded paths an answer lists (the heaviest).
 pub const EXCLUDED_CAP: usize = 1000;
 
-/// Paths as JavaScript compares them (UTF-16 code units), so a list cut here is the Worker's.
-fn cmp_js(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
-}
-
 /// A search's lists (specs/vm-mode.md §4.2), as the index reader's filtered answers carry them (`view.ts` `matchLists`):
 /// - `match_count`: every match root's count and summed bytes and objects. A view's roots are those holding a live
 ///   object at its scan (counted, or excluded by the negatives), each at its sums there; a diff's, those holding one on
@@ -760,9 +756,10 @@ fn say_matches(b: &mut Value, tree: &Tree) {
             listed.then_some((r, *drawn, s, if diff && s & 2 != 0 { r.b } else { r.a }))
         })
         .collect();
-    let count = roots.len();
-    let bytes: u64 = roots.iter().map(|x| x.3[0]).sum();
-    let objects: u64 = roots.iter().map(|x| x.3[1]).sum();
+    // The roots the shards counted but didn't send (none the list could need: `slim_scan` `listable`) count too.
+    let count = roots.len() + tree.roots_rest[0] as usize;
+    let bytes: u64 = roots.iter().map(|x| x.3[0]).sum::<u64>() + tree.roots_rest[1];
+    let objects: u64 = roots.iter().map(|x| x.3[1]).sum::<u64>() + tree.roots_rest[2];
     roots.sort_by(|x, y| y.3[0].cmp(&x.3[0]).then_with(|| cmp_js(&x.0.path, &y.0.path)));
     let capped = count > MATCH_LIST_CAP;
     let mut room = MATCH_LIST_CAP;
@@ -791,7 +788,7 @@ fn say_matches(b: &mut Value, tree: &Tree) {
     }
     if !diff {
         let mut ex: Vec<&SRoot> = tree.excluded.iter().filter(|r| r.a[1] > 0).collect();
-        let cut = ex.len() > EXCLUDED_CAP;
+        let cut = ex.len() + tree.excluded_rest as usize > EXCLUDED_CAP;
         if cut {
             ex.sort_by(|x, y| y.a[0].cmp(&x.a[0]).then_with(|| cmp_js(&x.path, &y.path)));
             ex.truncate(EXCLUDED_CAP);
