@@ -8,7 +8,9 @@ primary key on one host; a union's members `vmd` has no tenant for are answered 
 share theirs, so a cold sample counts as cold when its primary member's `x-cache` entry is a miss.
 
 What is timed: the Worker's `mw` (`Server-Timing`, the whole middleware) and the wall time from here; for a `vm` answer
-also `vmd`'s round trip from the Worker (`<member>.vmd`) and its own compute (`<member>.vmd-total`). What is compared:
+also `vmd`'s round trip from the Worker (`<member>.vmd`), its own compute (`<member>.vmd-total`) and its answer's
+bytes on that wire (`<member>.vmd-bytes`, `vmd KB`). `KB` is the Worker's answer as this client reads it (no
+`Accept-Encoding`: uncompressed). What is compared:
 which backend answered (`be`: `vm`, `idx`, `idx-fallback`, with `x-disky-be-note`), the totals (a diff's bytes and
 objects before / after; a view's root), and the drawn sets (`drawn`): a view's named nodes `(path, bytes, objects)`, a
 diff's changed rows `(path, bytes_before, bytes_after)` — how many only one side drew and how many both drew with
@@ -146,6 +148,8 @@ class Sample:
     mw: float | None
     vmd: float | None
     vmd_total: float | None
+    #: `vmd`'s answer as sent to the Worker (`<member>.vmd-bytes`: its encoded Content-Length; gzip once vmd compresses)
+    vmd_bytes: float | None
     cache: str
     size: int
     note: str
@@ -200,7 +204,8 @@ def run(host: str, token: str, reqs_by_canvas: list[tuple[tuple[int, int], list[
                     a = fetch(host, r.route, {**r.q, "be": pin}, token)
                     got[pin, phase] = a
                     samples.append(Sample(r.name, r.kind, w, h, pin, phase, a.status, a.be, a.wall, a.timing.get("mw"),
-                                          member_timing(a.timing, "vmd"), member_timing(a.timing, "vmd-total"), a.cache, a.size, a.note))
+                                          member_timing(a.timing, "vmd"), member_timing(a.timing, "vmd-total"),
+                                          member_timing(a.timing, "vmd-bytes"), a.cache, a.size, a.note))
                     if a.status != 200:
                         print(f"ERR  {r.kind} {r.name} {w}×{h} be={pin} {phase}: {a.status} {a.body}", file=sys.stderr, flush=True)
             ai, av = got["idx", "cold"], got["vm", "cold"]
@@ -221,7 +226,7 @@ def med(xs: list[float]) -> float:
 
 
 def report(samples: list[Sample], cmps: list[tuple[Req, Compare]]) -> list[str]:
-    out = [f"{'request':13} {'n':>3} {'cold mw idx':>11} {'vm':>6} {'vm/idx':>6} {'vmd rt':>6} {'vmd':>5} {'warm s idx':>10} {'vm':>6} {'KB idx':>6} {'vm':>5}  answered by (vm pin)"]
+    out = [f"{'request':13} {'n':>3} {'cold mw idx':>11} {'vm':>6} {'vm/idx':>6} {'vmd rt':>6} {'vmd':>5} {'warm s idx':>10} {'vm':>6} {'KB idx':>6} {'vm':>5} {'vmd KB':>6}  answered by (vm pin)"]
     for kind in sorted({s.kind for s in samples}):
         by: dict[tuple, dict[str, Sample]] = {}
         for s in samples:
@@ -239,7 +244,8 @@ def report(samples: list[Sample], cmps: list[tuple[Req, Compare]]) -> list[str]:
                    f"{med(ratios):6.2f} {med([v['vm'].vmd for v in pairs if v['vm'].vmd is not None]):6.0f} "
                    f"{med([v['vm'].vmd_total for v in pairs if v['vm'].vmd_total is not None]):5.0f} "
                    f"{med([v['idx'].wall for v in warm]):10.3f} {med([v['vm'].wall for v in warm]):6.3f} "
-                   f"{med([v['idx'].size / 1024 for v in pairs]):6.0f} {med([v['vm'].size / 1024 for v in pairs]):5.0f}  "
+                   f"{med([v['idx'].size / 1024 for v in pairs]):6.0f} {med([v['vm'].size / 1024 for v in pairs]):5.0f} "
+                   f"{med([v['vm'].vmd_bytes / 1024 for v in pairs if v['vm'].vmd_bytes is not None]):6.0f}  "
                    + " ".join(f"{k}×{n}" for k, n in sorted(bes.items())))
     out.append("")
     out.append(f"per request, its widest canvas's counts (totals: every canvas's)")
