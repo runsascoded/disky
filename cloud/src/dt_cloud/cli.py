@@ -4172,6 +4172,8 @@ from .diff_check import diff_check_cmd as _diff_check  # noqa: E402
 main.add_command(_diff_check)
 from .diff_bench import diff_bench_cmd as _diff_bench  # noqa: E402
 main.add_command(_diff_bench)
+from .vm_bench import vm_bench_cmd as _vm_bench  # noqa: E402
+main.add_command(_vm_bench)
 from .vm_pack import cli as _vm_pack  # noqa: E402
 main.add_command(_vm_pack)
 from .interval_store import cli as _interval_store  # noqa: E402

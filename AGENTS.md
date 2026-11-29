@@ -276,6 +276,12 @@ dt-cloud diff-bench -a BEFORE -b AFTER [-S STORE] [-v DATE:PATH]… CASES  # The
                           # `Server-Timing` total, the paired Δ (B − A), B-slower count + sign-test p; answers must agree
                           # (totals, rows, nodes). Same reader flags on both (`DIFF_DESCENT` moves the tier). Exit 1 on an error
                           # or a disagreement, 2 if B is slower (p < `-p`); `-o` every sample as TSV
+dt-cloud vm-bench -u HOST [-v DATE:PATH]… [-c TO[:FROM[:PATH]]] CASES  # VM mode against the index reader on one host (`be=vm` /
+                          # `be=idx`, diffs at `dm=max`), diff-bench's requests and cold buckets: per kind, the Worker's `mw`
+                          # median per pin, vm/idx, `vmd`'s round trip and compute, warm walls, body KB, who answered; per
+                          # request, the drawn sets compared (a view's named nodes, a diff's changed rows; `(other)` rests and
+                          # unchanged rows set aside: `vm only` is the cell rule's, `idx only`/`differ` aren't expected).
+                          # `-c`: the kinds `vmd` doesn't serve, once per pin. Exit 1 on an error or totals that disagree
 disk-tree tiers plan SIDECAR P THR  # The reader's span selection run offline over a tier's `.groups.json`
                           # (phase 0's instrument): for `path` it mirrors `readRects` exactly (depth rect
                           # `dP+1..`, path range `[P/, P0)`, `b_max ≥ thr·atten^(d−dP−1)` per group); for
