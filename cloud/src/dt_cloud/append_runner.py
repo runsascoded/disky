@@ -127,12 +127,15 @@ MANIFEST = re.compile(rf"(?P<scan>[^/]+?)(?:\.m(?P<rev>\d{{{REV_DIGITS}}}))?\.js
 LEASE_S = 4 * 3600
 #: A Batch task's longest run (`job_spec`).
 MAX_RUN_S = 4 * 3600
-#: Stages that fold a whole generation on one VM (`compact`): they run longer than `MAX_RUN_S` (gcs's first interval-store
-#: compaction, 2026-10-21: a 2 h 10 min fold, then ~35 min per served sort in series), and always STANDARD, since a
-#: reclaimed spot task restarts from zero (the static one was reclaimed ~3 h in). No merge lease is held through them.
-#: `anchors` too: one backlogged scan's anchored-search build ran past `MAX_RUN_S` twice on cw (2026-10-22, n2-highmem-16,
-#: with its probe joins bounded), each retry from zero.
+#: Stages whose tasks may run past `MAX_RUN_S`, so they get `LONG_RUN_S`: a fold of a whole generation on one VM (`compact`:
+#: gcs's first interval-store compaction, 2026-10-21, a 2 h 10 min fold, then ~35 min per served sort in series; no merge
+#: lease is held through it), and `anchors` (one backlogged scan's anchored-search build ran past `MAX_RUN_S` twice on cw,
+#: 2026-10-22, n2-highmem-16, with its probe joins bounded, each retry from zero).
 LONG_STAGES = ("compact", "anchors")
+#: Of those, the stages always STANDARD, since a reclaimed spot task restarts from zero (the static compaction was reclaimed
+#: ~3 h in). Whether `anchors` is, is the profile's `standard_stages`: one scan's build is ~20–30 min (cw, 2026-11), so a
+#: reclaim costs little; a backlog's runs long either way.
+STANDARD_STAGES = ("compact",)
 LONG_RUN_S = 16 * 3600
 #: A merge job whose carries reach this level runs as a long stage (STANDARD, `LONG_RUN_S`), and its lease lives as long:
 #: a carry's inputs double per level (gcs's level-4 carry, 16 scans' runs: 183 min on a spot n2-highmem-16, 2026-10-16),
@@ -1503,13 +1506,14 @@ def job_spec(p: Profile, name: str, tasks: int, commands: list[str], *, stage: s
              r2: bool = False, machine: str | None = None, ssd_gb: int | None = None, long: bool = False) -> dict:
     """A Batch job of `tasks` tasks (in parallel) running `commands` (one shell script, `&&`-chained) in the image, the
     data bucket (and `scratch`) mounted read-only under /gcs, a local SSD at /stage. `r2`: as the R2 account, with its
-    credentials from Secret Manager. `purpose` labels the job; `component` is its cost label (`cost_labels`). `long`: run it as a
-    `LONG_STAGES` stage (STANDARD, `LONG_RUN_S`) whatever its stage (a merge reaching `LONG_MERGE_LEVEL`)."""
+    credentials from Secret Manager. `purpose` labels the job; `component` is its cost label (`cost_labels`). `long`: run it
+    STANDARD for `LONG_RUN_S` whatever its stage (a merge reaching `LONG_MERGE_LEVEL`). A `LONG_STAGES` stage gets
+    `LONG_RUN_S`; spot unless it's a `STANDARD_STAGES` one or the profile's `standard_stages` names it."""
     per = getattr(p, "machine_for", None)  # a profile with per-stage overrides (static names); else its one machine
     machine = machine or (per(stage) if per else p.machine)
     vcpus = int(machine.rsplit("-", 1)[-1])
+    spot = p.spot and not long and stage not in STANDARD_STAGES and stage not in p.standard_stages
     long = long or stage in LONG_STAGES
-    spot = p.spot and stage not in p.standard_stages and not long
     buckets = [p.bucket, *([p.scratch] if scratch else [])]
     env = {"STATIC_NAMES_BUCKET": p.bucket, "STATIC_NAMES_SCRATCH": p.scratch}
     environment: dict = {"variables": env}

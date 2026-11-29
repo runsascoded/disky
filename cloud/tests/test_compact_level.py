@@ -273,14 +273,20 @@ def test_interval_env_overrides_and_validates_the_level(tmp_path):
     assert str(e.value) == "compact_level must be an integer ≥ 1 or none, not 0"
 
 
-def test_anchors_run_as_a_long_stage():
-    """A static anchors job: STANDARD, `LONG_RUN_S`, no retries; drill (a short stage) keeps the defaults."""
+@pytest.mark.parametrize("standard, shapes", [
+    ((), {"anchors": ("LONG", 3, "SPOT"), "compact": ("LONG", 0, "STANDARD"), "drill": ("MAX", 3, "SPOT")}),
+    (("anchors",), {"anchors": ("LONG", 0, "STANDARD"), "compact": ("LONG", 0, "STANDARD"), "drill": ("MAX", 3, "SPOT")}),
+])
+def test_anchors_run_long_on_the_profiles_provisioning(standard, shapes):
+    """A static anchors job gets `LONG_RUN_S`, spot (3 retries) unless the profile's `standard_stages` names it; compact
+    is always STANDARD for `LONG_RUN_S`, no retries; drill (a short stage) keeps the defaults."""
     spot = _static_runner(5)
-    spot.cfg = Profile(**{**spot.cfg.__dict__, "spot": True})
+    spot.cfg = Profile(**{**spot.cfg.__dict__, "spot": True, "standard_stages": standard})
+    runs = {"LONG": f"{ar.LONG_RUN_S}s", "MAX": f"{ar.MAX_RUN_S}s"}
 
     def shape(stage: str) -> tuple:
         spec = sd.job_spec(spot.cfg, f"sn-{stage}-x", 1, ["true"], stage=stage)
         ts = spec["taskGroups"][0]["taskSpec"]
         return ts["maxRunDuration"], ts["maxRetryCount"], spec["allocationPolicy"]["instances"][0]["policy"]["provisioningModel"]
 
-    assert [shape("anchors"), shape("drill")] == [(f"{ar.LONG_RUN_S}s", 0, "STANDARD"), (f"{ar.MAX_RUN_S}s", 3, "SPOT")]
+    assert {stage: shape(stage) for stage in shapes} == {stage: (runs[r], n, m) for stage, (r, n, m) in shapes.items()}
