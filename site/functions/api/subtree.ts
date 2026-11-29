@@ -158,9 +158,12 @@ async function subtreeGated(
   // The scan (a `d=<slug>` resolved; a miss is the `Response` answered once the gate passes), and its pre-steps that
   // don't depend on who asks: the cache key's extras flag and generation, and whether it is indexed.
   const dated = early.later(async (): Promise<string | Response> => (url.searchParams.has('date') ? date : scanArg(ctx.env, url.searchParams)))
+  // Each pre-step timed on its own (`pre-x`, `pre-gens`, `pre-scan`), beside `pre`: what a cold isolate pays first.
+  const preFacts = (d: string): Promise<[boolean, string, string | null]> =>
+    Promise.all([st.time('pre-x', hasExtras(ctx.env, d)), st.time('pre-gens', pathGens(ctx.env, [d])), st.time('pre-scan', indexedScan(ctx.env, d, true))])
   const facts = early.later(async () => {
     const d = await dated()
-    return d instanceof Response ? null : Promise.all([hasExtras(ctx.env, d), pathGens(ctx.env, [d]), indexedScan(ctx.env, d, true)])
+    return d instanceof Response ? null : preFacts(d)
   })
   const keyOf = (date: string, head: number, xtra: boolean, g: string, lensTag: string) => cacheKeyFor('subtree', cacheEnvTag(ctx.env, ctx.request),
     `${date}/${encodeURIComponent(path)}?w=${w}&h=${h}&a=${minArea}&t=${atten}&l=${lensTag}` +
@@ -224,7 +227,7 @@ async function subtreeGated(
     // The static index's hex-run rule: substrings match where they `occur` under it, static or not (`hexRuns.ts`).
     const hx = await hexQuery(ctx.env, query)
     query = hx.query
-    const facts1 = (): Promise<[boolean, string, string | null]> => facts().then(f => f ?? Promise.all([hasExtras(ctx.env, date), pathGens(ctx.env, [date]), indexedScan(ctx.env, date, true)]))
+    const facts1 = (): Promise<[boolean, string, string | null]> => facts().then(f => f ?? preFacts(date))
     const [head, [xtra, g, indexed]] = await st.time('pre', Promise.all([(lens || owner) && await hasLedger(ctx.env) ? ledgerHead(ctx.env) : Promise.resolve(0), facts1()]))
     if (!indexed) return noScan('date', date)
     const cacheKey = keyOf(date, head, xtra, g, lensTag)
