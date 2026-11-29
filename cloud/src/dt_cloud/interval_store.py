@@ -923,8 +923,9 @@ def _served_writer(out: Path, schema: pa.Schema, page: int | None) -> pq.Parquet
 
 def _file_rows(path: str, start: int, n: int, batch: int, columns: list[str]):
     """Rows `[start, start + n)` of parquet `path` (`columns`), as record batches of at most `batch` rows: only the row
-    groups holding them are decoded, one at a time."""
-    pf = pq.ParquetFile(path)
+    groups holding them are decoded, one at a time. No pre-buffering (`ParquetFile`'s default from pyarrow 26), which
+    would hold every such group's bytes at once, past `tree_mem.worker_bytes`."""
+    pf = pq.ParquetFile(path, pre_buffer=False)
     md = pf.metadata
     rgs, pos, at = [], 0, 0
     for g in range(md.num_row_groups):
@@ -1060,7 +1061,10 @@ class RunSpool:
         starts = self.starts
         g = int(np.searchsorted(starts, a, "right")) - 1
         g1 = int(np.searchsorted(starts, z, "left"))
-        pf = pq.ParquetFile(self.path, metadata=self.md)
+        # No pre-buffering (`ParquetFile`'s default from pyarrow 26; off through 22): this runs inside DuckDB's scan of
+        # `write_served`'s piece reader, on an Arrow pool thread, where a pre-buffered read's `ReadRangeCache` wait
+        # never returned (every `write_served` test hung, on pyarrow 26.0.1). A local spool gains nothing from it.
+        pf = pq.ParquetFile(self.path, metadata=self.md, pre_buffer=False)
         while g < g1:
             e = max(g + 1, min(g1, int(np.searchsorted(starts, starts[g] + batch, "left"))))
             t0 = monotonic()
