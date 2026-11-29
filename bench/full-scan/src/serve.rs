@@ -19,8 +19,8 @@ use sha2::{Digest, Sha256};
 use crate::cell::Cell;
 use crate::merge::{merge, Tree};
 use crate::pack::Pack;
-use crate::query::{Expr, OwnerSel, Query};
-use crate::shard::{cmp_js, Floor, SRoot, ShardAnswer};
+use crate::query::{Expr, OwnerSel, Query, Region};
+use crate::shard::{cmp_js, Floor, Hits, SRoot, ShardAnswer};
 use crate::slim::SlimIndex;
 use crate::slim_scan::{compile, shard_pass, SCompiled, Touched};
 use crate::util::{err, Result};
@@ -295,12 +295,19 @@ pub struct ViewReq {
     pub classes: Option<Vec<u8>>,
     #[serde(default)]
     pub staged: Option<Vec<String>>,
+    /// The live ledger's effective bands (specs/vm-mode.md §2.1, `query.rs`): which owner a file's bytes are under.
+    #[serde(default)]
+    pub owner_regions: Option<Vec<Region>>,
     pub cell: Cell,
     #[serde(default)]
     pub deadline_ms: Option<u64>,
     /// A view's ages too (each node's `mtime` and `last_read`, `merge::TreeNode`); a diff has none.
     #[serde(default)]
     pub ages: bool,
+    /// A view's breakdowns too (each node's `owners`, `class_bytes`, and under a class scope `cl_objects`: `brk.rs`); a
+    /// diff has none. `/v1/view` only: a shard's answer carries none.
+    #[serde(default)]
+    pub breakdown: bool,
     /// Also answer in the bench's flat form (`answer`), for the parity checks.
     #[serde(default)]
     pub flat: bool,
@@ -634,11 +641,13 @@ impl Server {
             owners: rq.owners.clone(),
             classes: rq.classes.clone(),
             staged: rq.staged.clone(),
+            owner_regions: rq.owner_regions.clone(),
             depth: 0,
             min_ppm: 0,
             cell: Some(rq.cell),
             dirs: false,
             ages: rq.ages,
+            breakdown: rq.breakdown && !one_shard,
             tags: Vec::new(),
         };
         let (ga, gb) = (AtomicU64::new(0), AtomicU64::new(0));
@@ -661,7 +670,10 @@ impl Server {
             }),
             Err(e) => return error(400, "bad-request", e.to_string()),
         };
-        let mut shared = None;
+        // Each pack's compiled query (logical shards: one pack's, once) and, for a view's breakdowns, a search's counted
+        // rows in it.
+        let mut compiled: Vec<SCompiled> = Vec::new();
+        let mut hits: Vec<Option<Hits>> = Vec::new();
         for i in which {
             let (ix, range) = if l.parts.len() > 1 {
                 (&l.parts[i], (0, l.parts[i].n_o()))
@@ -671,17 +683,23 @@ impl Server {
             };
             // Logical shards share one pack: its query (the search's dictionary pass, the staged spans) once. The flat
             // answer (the parity checks') lists every match root, so its shards send every one.
-            if l.parts.len() > 1 || shared.is_none() {
-                shared = Some(match self.pool.install(|| compile(ix, &query, self.threads)) {
+            if l.parts.len() > 1 || compiled.is_empty() {
+                compiled.push(match self.pool.install(|| compile(ix, &query, self.threads)) {
                     Ok(c) => SCompiled { all_roots: rq.flat, ..c },
                     Err(e) => return error(400, "bad-request", e.to_string()),
                 });
+                hits.push(None);
             }
-            let c = shared.as_ref().unwrap();
+            let c = compiled.last().unwrap();
             let floor = if one_shard { rq.floor.unwrap_or(Floor::Local) } else { delta.unwrap_or(Floor::Local) };
             match shard_pass(ix, c, range, floor, &self.pool, &ga, &gb) {
-                Ok((a, t, _)) => {
+                Ok((mut a, t, _)) => {
                     touched.add(&t);
+                    if let Some(more) = a.hits.take() {
+                        let h = hits.last_mut().unwrap().get_or_insert_with(Hits::default);
+                        h.roots.extend(more.roots);
+                        h.excl.extend(more.excl);
+                    }
                     answers.push(a);
                 }
                 Err(e) => return error(400, "bad-request", e.to_string()),
@@ -704,8 +722,18 @@ impl Server {
             return reply(200, b);
         }
         let t_m = Instant::now();
-        let tree = merge(answers, &cut, &path, diff);
+        let mut tree = merge(answers, &cut, &path, diff);
         let merge_ms = t_m.elapsed().as_secs_f64() * 1e3;
+        // A view's breakdowns: the folder's rows once more, after the merge drew its nodes (`brk.rs`).
+        let t_b = Instant::now();
+        if compiled.first().is_some_and(|c| c.breakdown) {
+            let ps: Vec<crate::brk::Part> = compiled.iter().zip(hits).enumerate().map(|(i, (c, h))| crate::brk::Part { ix: &l.parts[i], c, hits: h }).collect();
+            match crate::brk::apply(&ps, &mut tree, &self.pool) {
+                Ok(r) => touched.rows += r,
+                Err(e) => return error(400, "bad-request", e.to_string()),
+            }
+        }
+        let brk_ms = t_b.elapsed().as_secs_f64() * 1e3;
         let total = if diff {
             json!({"bytes": tree.total[0], "objects": tree.total[1], "bytes_to": tree.total[2], "objects_to": tree.total[3]})
         } else {
@@ -713,7 +741,7 @@ impl Server {
         };
         let mut b = json!({
             "v": 1, "tenant": tenant, "total": total, "nodes": tree.nodes,
-            "timing": {"pass_ms": pass_ms, "merge_ms": merge_ms, "total_ms": t0.elapsed().as_secs_f64() * 1e3, "rows": touched.rows, "dirs": touched.dirs, "shards": l.shards},
+            "timing": {"pass_ms": pass_ms, "merge_ms": merge_ms, "brk_ms": brk_ms, "total_ms": t0.elapsed().as_secs_f64() * 1e3, "rows": touched.rows, "dirs": touched.dirs, "shards": l.shards},
         });
         merge_obj(&mut b, &echo);
         say_capped(&mut b, &rq.cell, &tree);

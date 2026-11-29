@@ -123,6 +123,30 @@ export function fixtureR2(dir: string): R2Bucket {
   return { get, head, list } as unknown as R2Bucket
 }
 
+/** `base` with a scan attribution sidecar (`listing/<date>/attr.tsv`, `lines` in one block keyed by its first prefix, and
+ *  its block index) beside each of `dates`' listings: what `extras.ts` `extrasFor` reads for provenance. */
+export function withAttribution(base: R2Bucket, dates: readonly string[], lines: readonly string[]): R2Bucket {
+  const enc = (t: string) => new TextEncoder().encode(t)
+  const body = lines.map(l => `${l}\n`).join('')
+  const files = new Map<string, Uint8Array>()
+  for (const d of dates) {
+    files.set(`listing/${d}/attr.tsv`, enc(body))
+    files.set(`listing/${d}/attr.tsv.idx.json`, enc(JSON.stringify({ v: 1, n: lines.length, size: enc(body).byteLength, keys: [lines[0].split('\t')[0]], offsets: [0] })))
+  }
+  const b = base as unknown as { get: (k: string, o?: { range?: { offset: number; length: number } }) => Promise<unknown>; head: (k: string) => Promise<unknown>; list: (o: unknown) => Promise<unknown> }
+  return {
+    get: async (k: string, o?: { range?: { offset: number; length: number } }) => {
+      const all = files.get(k)
+      if (!all) return b.get(k, o)
+      const { offset = 0, length = all.byteLength - offset } = o?.range ?? {}
+      const part = all.slice(offset, offset + length)
+      return { size: all.byteLength, arrayBuffer: async () => part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength), json: async () => JSON.parse(new TextDecoder().decode(part)) }
+    },
+    head: async (k: string) => (files.has(k) ? { key: k } : b.head(k)),
+    list: (o: unknown) => b.list(o),
+  } as unknown as R2Bucket
+}
+
 /** Parse a JSON fixture. */
 export async function readJson<T>(rel: string): Promise<T> {
   const fs = await load<NodeFs>('node:fs')

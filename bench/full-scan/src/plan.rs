@@ -24,11 +24,13 @@ fn q(id: &str, tags: &[&str]) -> Query {
         owners: None,
         classes: None,
         staged: None,
+        owner_regions: None,
         depth: DEPTH,
         min_ppm: PPM,
         cell: None,
         dirs: false,
         ages: false,
+        breakdown: false,
         tags: tags.iter().map(|s| s.to_string()).collect(),
     }
 }
@@ -327,6 +329,37 @@ pub fn exhaustive_cells(idx: &Index) -> Vec<Query> {
         });
         out.push(c);
     }
+    // Every owner-scoped twin again under owner regions (the live ledger's bands, specs/vm-mode.md §2.1): the first
+    // folder wholly a new owner's, the next a release inside it, the next the store's last owner's.
+    let folders: Vec<String> = {
+        let mut v = Vec::new();
+        let mut r = 0;
+        while r < idx.n() && v.len() < 3 {
+            if idx.flags[r] & FILE == 0 && idx.flags[r] & crate::index::CONT == 0 {
+                v.push(idx.path_of(r));
+            }
+            r += 1;
+        }
+        v
+    };
+    let last = idx.owners.last().cloned().unwrap_or_default();
+    let regions: Vec<crate::query::Region> = folders
+        .iter()
+        .zip([Some("zed".to_string()), None, Some(last)])
+        .map(|(p, owner)| crate::query::Region { prefix: p.clone(), owner })
+        .collect();
+    let twins: Vec<Query> = out
+        .iter()
+        .filter(|q| q.cell.is_some() && q.owners.is_some())
+        .enumerate()
+        .map(|(i, q)| {
+            let mut r = q.clone();
+            r.id = format!("r{i:04}");
+            r.owner_regions = Some(regions.clone());
+            r
+        })
+        .collect();
+    out.extend(twins);
     out
 }
 

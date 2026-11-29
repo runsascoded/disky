@@ -8,7 +8,8 @@
 //! those bytes: gcs's slots, their order and its packs are unchanged. Re-pinned, deliberately, for pack format 2 (the
 //! ages: the header's version, `mtime`, `last_read` and the directories' read days, `slim.rs`), with the tenth fixture
 //! (`g10`, `fixtures/iv/gen.py`): every pack's bytes moved there, and each pair of fixtures that held the same pack still
-//! does (`g1`, `g3`, `g4`, `g6`; `g2`, `g5`).
+//! does (`g1`, `g3`, `g4`, `g6`; `g2`, `g5`). The eleventh (`g11`: owners × classes, specs/vm-mode.md §7.2) pinned
+//! beside them, the others' unchanged.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -34,7 +35,7 @@ fn fixtures() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/functions/_lib/fixtures/iv/interval-store");
     let mut v: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
     v.sort();
-    assert_eq!(v.len(), 10, "{}: the ten fixture generations", dir.display());
+    assert_eq!(v.len(), 11, "{}: the eleven fixture generations", dir.display());
     v
 }
 

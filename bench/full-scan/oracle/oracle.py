@@ -9,7 +9,9 @@ without the scanner's code, and compared with the scanner's answers exactly (sam
 The semantics are `src/query.rs`'s doc comment. Versions are combined as the reader's `combineLive`: one row per
 `(depth, path, vf)` over the base's and every listed run's `path` sort, the smallest `vt`. A view asking for ages
 (`ages`) answers them too: each kept node's and the folder's newest write (the max `mtime` of the object versions it
-sums) and its own read day (its row's `last_read` at the scan; the root's, its depth-1 rows' max).
+sums) and its own read day (its row's `last_read` at the scan; the root's, its depth-1 rows' max). Owner regions
+(`owner_regions`, the live ledger's bands, specs/vm-mode.md §2.1): a file under one is wholly the innermost one's owner's
+(a release, `null`: its own slices), and an owner selection picks files by that.
 """
 import json
 import re
@@ -102,6 +104,18 @@ def owner_cols(sel: dict) -> str:
            CASE WHEN j IS NULL THEN 1 ELSE len(j) + ({rest} > 0)::INT END AS n_own"""
 
 
+def regioned(regions: list[dict] | None) -> str:
+    """`f` with each file's `us` its owner region's owner's where the innermost region holding it names one (a release's
+    or no region's: its own)."""
+    if not regions:
+        return "SELECT rowid, * FROM f"
+    rows = ", ".join(f"({lit(r['prefix'])}, {len(r['prefix'].split('/')) if r['prefix'] else 0}, {'NULL' if r.get('owner') is None else lit(r['owner'])})"
+                     for r in regions)
+    inner = f"""(SELECT o FROM (VALUES {rows}) reg(p, d, o)
+        WHERE reg.p = '' OR f.path = reg.p OR starts_with(f.path, reg.p || '/') ORDER BY reg.d DESC LIMIT 1)"""
+    return f"SELECT rowid, * REPLACE (coalesce({inner}, us) AS us) FROM f"
+
+
 def class_cols(cls: list[int]) -> str:
     """Per live file: class slices `c2..c4` where positive, class 1 the rest when positive (neither: class 1, 0 B)."""
     c1 = "(size - greatest(c2, 0) - greatest(c3, 0) - greatest(c4, 0))"
@@ -168,7 +182,7 @@ def answer(con, q: dict, scans: dict[str, int], roots: bool = False) -> dict:
     ctes = [f"""live AS (
         SELECT rowid AS key, path, depth, size, mtime, c2, c3, c4, us,
             (vf <= {ta} AND {ta} < vt) AS la, (vf <= {tb} AND {tb} < vt) AS lb{lower}
-        FROM f WHERE {' AND '.join(where)})"""]
+        FROM ({regioned(q.get("owner_regions"))}) WHERE {' AND '.join(where)})"""]
     cls_sql = class_cols(classes) if classes else "size::BIGINT AS cls_sel, true AS cls_pass, 1 AS n_cls"
     join = ""
     own_cols = owner_cols(owners) if owners else "size::BIGINT AS own_sel, true AS own_pass, 1 AS n_own"

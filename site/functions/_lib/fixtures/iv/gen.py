@@ -502,5 +502,121 @@ def ages_gen() -> None:
     print(f"{G10}: {sorted(p.name for p in (out / 'served').iterdir())}", file=sys.stderr)
 
 
+#: `g11`: owners × storage classes (specs/vm-mode.md §7.2), for `vmOwners.test.ts` and `bench/full-scan/tests/owners.rs`
+#: (whose `vmd` answers it pins). Three scans of two buckets whose objects are in every class (1–4) and owned as
+#: labels attribute them: nested (`bk/a` alice, `bk/a/x` carol), per object (`bk/m/p` dave, `bk/m/q` erin, `bk/m/r`
+#: none), none at all (`bk/c`, `zz/f`), one empty object (`bk/a/x/g3`); rewritten into another class (`bk/b/h1`), gone
+#: and back (`bk/a/f2`), added (`bk/a/f4`, `zz/g`), removed (`zz/d/e2`). Each scan's store written as the engine's rows
+#: would be (an object's row; per directory one row per owner of what's under it, sizes, counts and class bytes summed),
+#: the generation by the single-machine build (as `g10`), with its slice sorts, in 8-row groups.
+G11 = "g11"
+G11_SCANS = ["2026-10-04T0000", "2026-10-05T0000", "2026-10-06T0000"]
+G11_T = 1_790_300_000
+
+
+def g11_objects(j: int) -> dict[str, tuple[int, int, str | None]]:
+    """Scan `j`'s objects: path → `(size, storage class, owner or None)`."""
+    objs = {
+        "bk/a/f1": (400 * KiB, 1, "alice"),
+        "bk/a/f3": (100 * KiB, 4, "alice"),
+        "bk/a/x/g1": (1 * MiB, 3, "carol"),
+        "bk/a/x/g2": (50 * KiB, 1, "carol"),
+        "bk/a/x/g3": (0, 1, "carol"),
+        "bk/b/h1": (2 * MiB, 2, "bob") if j == 0 else (2100 * KiB, 1, "bob"),
+        "bk/b/h2": (600 * KiB, 1, "bob"),
+        "bk/b/k/k1": (70 * KiB, 4, "bob"),
+        "bk/c/u1": (900 * KiB, 1, None),
+        "bk/c/u2": (120 * KiB, 2, None),
+        "bk/m/p": ((250 if j < 2 else 260) * KiB, 1, "dave"),
+        "bk/m/q": (80 * KiB, 3, "erin"),
+        "bk/m/r": (30 * KiB, 1, None),
+        "bk/top": (33 * KiB, 2, None),
+        "zz/d/e1": (5 * MiB, 1, "alice"),
+        "zz/d/e3": (300 * KiB, 2, "bob"),
+        "zz/f": (10 * KiB, 3, None),
+    }
+    if j != 1:
+        objs["bk/a/f2"] = (300 * KiB, 2, "alice")
+    if j >= 1:
+        objs["bk/a/f4"] = (500 * KiB, 3, "alice")
+        objs["bk/c/u3"] = (40 * KiB, 4, None)
+    if j == 0:
+        objs["zz/d/e2"] = (700 * KiB, 4, "alice")
+    if j == 2:
+        objs["zz/g/n1"] = (1234 * KiB, 2, None)
+        objs["zz/g/n2"] = (77 * KiB, 4, "bob")
+    return objs
+
+
+def g11_rows(j: int) -> list[dict]:
+    """Scan `j`'s store rows: each object's, and per directory one per owner (`usr`; None: no owner) of the objects
+    under it, their sizes, counts and class bytes summed, `mtime` the newest; the directory's children and descendants
+    on each."""
+    objs = g11_objects(j)
+    paths = sorted(objs)
+    mtime = {p: G11_T - i * HOUR for i, p in enumerate(paths)}
+    cls = lambda size, c: {f"sum_storage_class_id_{k}": size if c == k else 0 for k in (2, 3, 4)}
+    rows = []
+    dirs: dict[str, set] = {}
+    slices: dict[tuple[str, str | None], dict] = {}
+    for p in paths:
+        size, c, usr = objs[p]
+        rows.append({"path": p, "usr": usr, "size": size, "depth": p.count("/") + 1, "kind": "file", "n_files": 1, "n_children": 0, "n_desc": 0,
+                     "mtime": mtime[p], "mtime_mean": float(mtime[p]), "created": mtime[p], **cls(size, c)})
+        parts = p.split("/")
+        for k in range(1, len(parts)):
+            d = "/".join(parts[:k])
+            dirs.setdefault(d, set()).add("/".join(parts[:k + 1]))
+            s = slices.setdefault((d, usr), {"size": 0, "n_files": 0, "mtime": 0, "wts": 0.0, **cls(0, 0)})
+            s["size"] += size
+            s["n_files"] += 1
+            s["mtime"] = max(s["mtime"], mtime[p])
+            s["wts"] += mtime[p] * size
+            for key, v in cls(size, c).items():
+                s[key] += v
+    every = [*objs, *dirs]
+    for (d, usr), s in slices.items():
+        n_desc = sum(1 for q in every if q.startswith(d + "/"))
+        rows.append({"path": d, "usr": usr, "size": s["size"], "depth": d.count("/") + 1, "kind": "dir", "n_files": s["n_files"],
+                     "n_children": len(dirs[d]), "n_desc": n_desc, "mtime": s["mtime"], "mtime_mean": s["wts"] / s["size"] if s["size"] else None,
+                     "created": s["mtime"], **{f"sum_storage_class_id_{k}": s[f"sum_storage_class_id_{k}"] for k in (2, 3, 4)}})
+    return sorted(rows, key=lambda r: (r["depth"], r["path"], r["usr"] or ""))
+
+
+def owned_classes_gen() -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from dt_cloud import interval_local as il
+    from dt_cloud import static_names as sn
+
+    work = HERE / "work11"
+    shutil.rmtree(work, ignore_errors=True)
+    scans = []
+    for j, d in enumerate(G11_SCANS):
+        rows = g11_rows(j)
+        key = f"src/{d}/path-index.parquet"
+        (work / key).parent.mkdir(parents=True)
+        cols = {c: [r.get(c) for r in rows] for c in rows[0]}
+        t = pa.table({
+            **{c: cols[c] for c in ("path", "usr", "size", "kind", "n_files", "n_children", "n_desc", "mtime", "mtime_mean", "created")},
+            "depth": pa.array(cols["depth"], pa.int32()), "last_read": pa.array([None] * len(rows), pa.int32()),
+            **{f"sum_storage_class_id_{k}": cols[f"sum_storage_class_id_{k}"] for k in (2, 3, 4)},
+        })
+        pq.write_table(t, work / key)
+        scans.append({"id": d, "src": key, "ts": sn.scan_epoch(d), "version": 2})
+    s = il.build_gen({"bucket": "b", "scans": scans}, str(work), work / "gen", work / "build", gen=G11, k=1, rg_rows=8, threads=1, mem="1GB")
+    assert s["slices"] is True, s
+    out = HERE / "interval-store" / G11
+    shutil.rmtree(out, ignore_errors=True)
+    (out / "served").mkdir(parents=True)
+    for f in sorted((work / "gen" / "served").glob("*.parquet")):
+        shutil.copy(f, out / "served" / f.name)
+    doc = json.loads((work / "gen" / "scans.json").read_text())
+    (out / "scans.json").write_text(json.dumps({"scans": [{"id": x["id"], "ts": x["ts"]} for x in doc["scans"]], "slices": doc["slices"]}, indent=1) + "\n")
+    shutil.rmtree(work)
+    print(f"{G11}: {sorted(p.name for p in (out / 'served').iterdir())}", file=sys.stderr)
+
+
 if __name__ == "__main__":
-    {"g2": slices_gen, "g7": unowned_gen, "g8": stale_gen, "g9": closed_gen, "g10": ages_gen, "tiered": tiered, "expected": expected_gen}.get(sys.argv[1] if sys.argv[1:] else "", main)()
+    {"g2": slices_gen, "g7": unowned_gen, "g8": stale_gen, "g9": closed_gen, "g10": ages_gen, "g11": owned_classes_gen, "tiered": tiered, "expected": expected_gen}.get(sys.argv[1] if sys.argv[1:] else "", main)()

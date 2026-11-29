@@ -35,6 +35,7 @@ import { cutoffOf, type FilteredRoot, memberOf, memberRequest, membersAt, openUn
 import { filterThreshold } from '../_lib/filter.js'
 import { isPrimary, type UnionView } from '../_lib/stores.js'
 import { BeTrack, beOf, stampBe, vmDiffBody, vmServe, vmWhyNot } from '../_lib/vmServe.js'
+import { vmOwnerScope } from '../_lib/vmRegions.js'
 import { atRoot, groupBlock, groupDiffRows, groupOf, groupReachesHidden, memberRequestOf, requestedGroup } from '../_lib/groups.js'
 
 type DiffCtx = { request: Request; env: Env; waitUntil?: (p: Promise<unknown>) => void }
@@ -213,8 +214,10 @@ async function diffGated(
         const r = await vmServe(ctx, st, {
           scans: [from, to],
           view: { from, to, path, w, h, minArea, atten, maxDepth: summary ? 1 : depth, classes, ...(ast ? { query: ast } : {}), ...(member?.threshold !== undefined ? { floorBytes: member.threshold } : {}), ...(descent ? { delta: true } : {}) },
+          // A lens or an owner pool: its selection and the live ledger's regions under the folder (`vmRegions.ts`).
+          ...(lens || owner ? { scope: () => vmOwnerScope(ctx.env, { path, lens: lens?.key, owner }) } : {}),
           idxKey: cacheKey,
-          body: a => vmDiffBody(a, { from, to, path, top, summary, ...(depth !== undefined ? { depth } : {}), ...(ast ? { query: { q: qRaw, ast } } : {}) }),
+          body: async a => ({ ...(lens ? { lens: lensTag } : {}), ...(owner ? { owner } : {}), ...await vmDiffBody(a, { from, to, path, top, summary, ...(depth !== undefined ? { depth } : {}), ...(ast ? { query: { q: qRaw, ast } } : {}) }) }),
         })
         if (r instanceof Response) {
           be.vm()

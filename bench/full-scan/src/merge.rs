@@ -18,7 +18,7 @@
 //! The cut is final only here: it needs the view's total, which no shard has alone.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -55,6 +55,15 @@ pub struct TreeNode {
     pub mtime: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_read: Option<u32>,
+    /// A view's breakdowns (asked for, `brk.rs`): its bytes by owner (`[name, bytes]`, the named owners, largest
+    /// first), by class (class id → bytes, the classes after 1 that hold any), and under a class scope its objects as
+    /// the index reader counts them (each owner slice's objects scaled by its bytes in the scope).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<(String, u64)>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub class_bytes: BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cl_objects: Option<u64>,
 }
 
 pub const OTHER: &str = "(other)";
@@ -290,6 +299,9 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
         open: false,
         mtime: 0,
         last_read: None,
+        owners: Vec::new(),
+        class_bytes: BTreeMap::new(),
+        cl_objects: None,
     };
     let maxd = cut.maxd();
     // A Δ map marks what opens (the folder: `None`); a node that doesn't has no children and no `(other)`.
@@ -470,7 +482,7 @@ mod tests {
     }
 
     fn dir(name: &str, x: [u64; 2], children: Vec<TreeNode>) -> TreeNode {
-        TreeNode { name: name.into(), kind: "dir", bytes: x[0], objects: x[1], bytes_to: None, objects_to: None, matched: false, children, folded: None, open: false, mtime: 0, last_read: None }
+        TreeNode { name: name.into(), kind: "dir", bytes: x[0], objects: x[1], bytes_to: None, objects_to: None, matched: false, children, folded: None, open: false, mtime: 0, last_read: None, owners: vec![], class_bytes: BTreeMap::new(), cl_objects: None }
     }
 
     fn other(x: [u64; 2], folded: u64) -> TreeNode {
@@ -535,7 +547,7 @@ mod tests {
     }
 
     fn side(name: &str, kind: &'static str, a: [u64; 2], b: [u64; 2], open: bool, children: Vec<TreeNode>) -> TreeNode {
-        TreeNode { name: name.into(), kind, bytes: a[0], objects: a[1], bytes_to: Some(b[0]), objects_to: Some(b[1]), matched: false, children, folded: None, open, mtime: 0, last_read: None }
+        TreeNode { name: name.into(), kind, bytes: a[0], objects: a[1], bytes_to: Some(b[0]), objects_to: Some(b[1]), matched: false, children, folded: None, open, mtime: 0, last_read: None, owners: vec![], class_bytes: BTreeMap::new(), cl_objects: None }
     }
 
     fn rest(a: [u64; 2], b: [u64; 2], folded: u64) -> TreeNode {

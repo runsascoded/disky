@@ -11,7 +11,8 @@
 //! full path), so a scan's point is its match roots' totals less what its negatives exclude: the index reader's filtered
 //! series (the static name index's per-scan roots). One walk of the directories under the path finds those rows as
 //! spans (a directory whose matched atoms decide the expression for every descendant is one span, or none), then the same
-//! difference-array pass sums the spans. A filter's match roots (`paths`) are each summed whole and added.
+//! difference-array pass sums the spans. A filter's match roots (`paths`) are each summed whole and added. A class scope
+//! (`classes`, with `paths` or none) is `brk::class_series`'.
 //!
 //! Physical shard packs (`slim::Edge`) each sum their own rows and the sums add, children by name; logical shards
 //! don't enter (the pass is already parallel over the rows).
@@ -557,6 +558,11 @@ pub struct SeriesReq {
     /// A filter's match roots: each one's series whole, summed (`path` unused); not with `q` or `roots`.
     #[serde(default)]
     pub paths: Option<Vec<String>>,
+    /// A class scope (class ids the pack holds): the path's (or each of `paths`') bytes in them, and its objects as the
+    /// index reader counts them there (`brk::class_series`). Not with `roots` or `q`, which the index reader doesn't
+    /// scope by class either (a filter's class-scoped series is its match roots', `paths`).
+    #[serde(default)]
+    pub classes: Option<Vec<u8>>,
     #[serde(default)]
     pub deadline_ms: Option<u64>,
 }
@@ -609,7 +615,17 @@ pub fn serve(srv: &Server, tenant: &str, body: &[u8]) -> Reply {
         (None, None) => Scope::All,
     };
     let t_pass = Instant::now();
-    let s = match series(&l.parts, path, rq.scans.as_deref(), rq.roots, scope, &srv.pool) {
+    let s = match (&rq.classes, scope) {
+        (Some(_), _) if rq.roots => Err("a class-scoped series has no per-root split (`split=roots` is the unscoped root's)".into()),
+        (Some(_), Scope::Q(_)) => Err("a class-scoped series takes no name filter (`q`): a filter's is its match roots' (`paths`), as the index reader's".into()),
+        (Some(cl), Scope::Paths(ps)) => {
+            let ps: Vec<&str> = ps.iter().map(|p| p.trim_end_matches('/')).collect();
+            crate::brk::class_series(&l.parts, &ps, rq.scans.as_deref(), cl, &srv.pool).map(|s| (serde_json::to_value(&s).unwrap(), s.rows))
+        }
+        (Some(cl), _) => crate::brk::class_series(&l.parts, &[path], rq.scans.as_deref(), cl, &srv.pool).map(|s| (serde_json::to_value(&s).unwrap(), s.rows)),
+        (None, scope) => series(&l.parts, path, rq.scans.as_deref(), rq.roots, scope, &srv.pool).map(|s| (serde_json::to_value(&s).unwrap(), s.rows)),
+    };
+    let (s, rows): (serde_json::Value, u64) = match s {
         Ok(s) => s,
         Err(e) => return error(400, "bad-request", e.to_string()),
     };
@@ -631,10 +647,10 @@ pub fn serve(srv: &Server, tenant: &str, body: &[u8]) -> Reply {
             }
         }
     }
-    for (k, v) in serde_json::to_value(&s).unwrap().as_object().unwrap() {
+    for (k, v) in s.as_object().unwrap() {
         b[k] = v.clone();
     }
-    b["timing"] = json!({"pass_ms": pass_ms, "total_ms": total_ms, "rows": s.rows, "shards": l.shards});
+    b["timing"] = json!({"pass_ms": pass_ms, "total_ms": total_ms, "rows": rows, "shards": l.shards});
     Reply { status: 200, body: b, headers: Vec::new() }
 }
 

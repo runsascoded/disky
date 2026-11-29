@@ -1,6 +1,7 @@
 //! Design A of `specs/full-scan-serving-bench.md`: an interval store held in RAM in depth-first path order, every
 //! view (scan or diff, folder, search, owner, class, staged) answered by one bounded pass.
 
+pub mod brk;
 pub mod cell;
 pub mod classes;
 pub mod col;

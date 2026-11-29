@@ -709,7 +709,7 @@ export async function readPathHistory(env: Env, dates: string[], path: string, s
 const assignerMemo = new IsoMap<string, Promise<Map<string, string>>>('assignerMemo')
 /** email → canonical user id (`user_emails`), memoized per isolate — to match
  * an assignment's assigner (`actions.actor`, an email) against a `by=` (canonical). */
-async function assignerMap(env: Env): Promise<Map<string, string>> {
+export async function assignerMap(env: Env): Promise<Map<string, string>> {
   return shared(assignerMemo, 'ue', async () => {
     const m = new Map<string, string>()
     const ue = await readerMetadata(env)!.prepare('SELECT email, user FROM user_emails').all<{ email: string; user: string }>()

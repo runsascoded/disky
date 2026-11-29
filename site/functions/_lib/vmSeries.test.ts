@@ -10,7 +10,7 @@ import { termInPath } from './staticAnchors'
 import { type HitSource, injectedStores } from './staticFilter'
 import { type Hit, scanAt } from './staticNames'
 import { sqliteD1 } from './testD1'
-import { fixtureR2, readJson } from './testStore'
+import { fixtureR2, readJson, withAttribution } from './testStore'
 import { fakeVmd, type FakeVmd, VM_ENV } from './testVmd'
 import { buildView, type ViewNode } from './view'
 import { hydrateProvenance, type VmPins, type VmSeries } from './vmAdapter'
@@ -295,32 +295,11 @@ describe('the name summary through VM mode is the index reader\'s', () => {
   })
 })
 
-describe('provenance on a VM view\'s nodes is the index reader\'s', () => {
-  const enc = (t: string) => new TextEncoder().encode(t)
-  /** A scan's attribution sidecar (`attr.tsv`, one block, by key) beside its listing: the bucket's (inherited by every
-   *  node `alice` tops), deeper prefixes of `bob` (a node `bob` tops below one inherits it; a tie `alice` tops skips it),
-   *  and a source the sidecar leaves out (`carol`'s, read as `unknown`). */
+describe('provenance hydrated over the index reader\'s own owners is its own (vmOwners.test.ts: over vmd\'s)', () => {
+  /** A scan's attribution sidecar: the bucket's (inherited by every node `alice` tops), deeper prefixes of `bob` (a node
+   *  `bob` tops below one inherits it; a tie `alice` tops skips it), and a source the sidecar leaves out (`carol`'s,
+   *  read as `unknown`). */
   const ATTR = ['bk\talice\trule\tr1', 'bk/m/big/b\tbob\twandb-run\tent/p/1', 'bk/m/split\tbob\tmanual\t', 'bk/s\tcarol\t\t', 'bk/w\tbob\tmanual\t', 'bk/w/d0001\tbob\trule\tr2']
-  const withAttr = (base: R2Bucket, dates: string[]): R2Bucket => {
-    const body = ATTR.map(l => `${l}\n`).join('')
-    const files = new Map<string, Uint8Array>()
-    for (const d of dates) {
-      files.set(`listing/${d}/attr.tsv`, enc(body))
-      files.set(`listing/${d}/attr.tsv.idx.json`, enc(JSON.stringify({ v: 1, n: ATTR.length, size: enc(body).byteLength, keys: ['bk'], offsets: [0] })))
-    }
-    const b = base as unknown as { get: (k: string, o?: { range?: { offset: number; length: number } }) => Promise<unknown>; head: (k: string) => Promise<unknown>; list: (o: unknown) => Promise<unknown> }
-    return {
-      get: async (k: string, o?: { range?: { offset: number; length: number } }) => {
-        const all = files.get(k)
-        if (!all) return b.get(k, o)
-        const { offset = 0, length = all.byteLength - offset } = o?.range ?? {}
-        const part = all.slice(offset, offset + length)
-        return { size: all.byteLength, arrayBuffer: async () => part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength), json: async () => JSON.parse(new TextDecoder().decode(part)) }
-      },
-      head: async (k: string) => (files.has(k) ? { key: k } : b.head(k)),
-      list: (o: unknown) => b.list(o),
-    } as unknown as R2Bucket
-  }
   const strip = (n: ViewNode): ViewNode => {
     const { provenance: _, ...rest } = n
     return { ...rest, ...(n.children ? { children: n.children.map(strip) } : {}) }
@@ -329,7 +308,7 @@ describe('provenance on a VM view\'s nodes is the index reader\'s', () => {
 
   it('each node\'s top owner\'s deepest attributing prefix, hydrated from the scan\'s attribution as the index reader reads it', async () => {
     const dates = ['2026-09-30T0007', '2026-09-30T0009']
-    const env = { ...plainEnv('g2'), SERVED_R2: '1', INDEX_R2: withAttr(fixtureR2('iv'), dates) } as Env
+    const env = { ...plainEnv('g2'), SERVED_R2: '1', INDEX_R2: withAttribution(fixtureR2('iv'), dates, ATTR) } as Env
     const bad: unknown[] = []
     let views = 0, nodes = 0, owned = 0, attributed = 0, ties = 0
     for (const date of dates) {

@@ -389,21 +389,23 @@ async function seriesAt(ctx: SeriesCtx, gate: (ctx: SeriesCtx) => Promise<Identi
 
   // A `vm` session: `vmd` sums a path's series over its pack (the store root's per bucket, `split=roots`), under the name
   // filter the response is keyed by (`keyed`: each scan's own matches, as the static name index answers it) or for a
-  // filter's match roots (`paths=`), kept under this key plus the backend and the pack's pins; a scope it doesn't take,
-  // or `vmd` unable to answer (down, loading, a scan its pack lacks), falls through to the index reader, and the
-  // response says why.
+  // filter's match roots (`paths=`), in a class scope (`cl=`) or none, kept under this key plus the backend and the
+  // pack's pins; a scope it doesn't take, or `vmd` unable to answer (down, loading, a scan its pack lacks), falls through
+  // to the index reader, and the response says why.
   if (be.pin === 'vm') {
-    const not = vmSeriesWhyNot({ primary: isPrimary(env), store: storeKey(env), restricted: !!restriction, query: qp.query, lens, owner, classes })
+    const not = vmSeriesWhyNot({ primary: isPrimary(env), store: storeKey(env), restricted: !!restriction, query: qp.query, lens, owner, classes, filtered: !!keyed, paths: paths.length > 0 })
     if (not?.outside) be.outside(not.why)
     else if (not) be.fallback(not.why)
     else {
-      const ask = { path, scans: dates, roots: !!split, ...(keyed ? { query: keyed.ast } : paths.length ? { paths } : {}) }
+      // A class scope sums the filter's match roots (`paths=`) as the index reader does, never each scan's own matches.
+      const byQuery = !!keyed && !classes
+      const ask = { path, scans: dates, roots: !!split, ...(byQuery ? { query: keyed.ast } : paths.length ? { paths } : {}), ...(classes ? { classes } : {}) }
       const r = await vmServeWith(ctx, st, {
         scans: dates,
         idxKey: cacheKey,
         ask: pins => vmSeries(env, ask, pins),
         body: a => {
-          const got = seriesPoints(a, !!split, !!keyed)
+          const got = seriesPoints(a, !!split, byQuery)
           return bodyOf(got.points, got.roots, [], [])
         },
       })

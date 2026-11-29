@@ -15,7 +15,7 @@ describe('vmRequest', () => {
     ])
     const q = { alts: [[{ kind: 'sub' as const, text: 'ckpt' }]], neg: [] }
     expect(vmRequest({ pins, date: '2026-11-13T1734', path: 'b1/', query: q, owner: 'owned', classes: new Set(['3', '2']), w: 1280, h: 768, minArea: 12, atten: 2, deadlineMs: 5000 })).toEqual({
-      pins, scan: '2026-11-13T1734', path: 'b1', q, owners: { not_in: [''] }, classes: [2, 3], cell: { share: [12, 983_040], atten_log2: 1 }, deadline_ms: 5000, ages: true,
+      pins, scan: '2026-11-13T1734', path: 'b1', q, owners: { not_in: [''] }, classes: [2, 3], cell: { share: [12, 983_040], atten_log2: 1 }, deadline_ms: 5000, ages: true, breakdown: true,
     })
     expect(vmRequest({ pins, from: 'a', to: 'b', path: '', w: 256, h: 256, minArea: 16, atten: 1, maxDepth: 3 })).toEqual({
       pins, from: 'a', to: 'b', path: '', cell: { share: [16, 65_536], atten_log2: 0, depth: 3 },
@@ -23,15 +23,15 @@ describe('vmRequest', () => {
     // No `atten`: the Worker's own halving (`ATTEN_DEFAULT` = 2), named in the request. A view asks for its nodes' ages; a
     // diff (above) doesn't.
     expect(vmRequest({ pins, date: 'a', path: '', w: 390, h: 844, minArea: 8 })).toEqual({
-      pins, scan: 'a', path: '', cell: { share: [8, 329_160], atten_log2: 1 }, ages: true,
+      pins, scan: 'a', path: '', cell: { share: [8, 329_160], atten_log2: 1 }, ages: true, breakdown: true,
     })
     // The node cap rides in the cell, under a share or a floor.
     expect([
       vmRequest({ pins, date: 'a', path: '', w: 390, h: 844, minArea: 8, maxNodes: 4096 }),
       vmRequest({ pins, date: 'a', path: '', w: 1280, h: 768, minArea: 12, floorBytes: 999.5, maxNodes: 4096 }),
     ]).toEqual([
-      { pins, scan: 'a', path: '', cell: { share: [8, 329_160], atten_log2: 1, max_nodes: 4096 }, ages: true },
-      { pins, scan: 'a', path: '', cell: { atten_log2: 1, floor_bytes: 1000, depth: 18, max_nodes: 4096 }, ages: true },
+      { pins, scan: 'a', path: '', cell: { share: [8, 329_160], atten_log2: 1, max_nodes: 4096 }, ages: true, breakdown: true },
+      { pins, scan: 'a', path: '', cell: { atten_log2: 1, floor_bytes: 1000, depth: 18, max_nodes: 4096 }, ages: true, breakdown: true },
     ])
   })
 
@@ -100,6 +100,28 @@ describe('answers as the API bodies', () => {
         { name: 'b1', kind: 'dir', bytes: 150, objects: 4, last_read: 0,
           children: [{ name: 'x', kind: 'file', bytes: 150, objects: 4, mtime: 1_789_000_000 }, { name: '(other)', kind: 'dir', bytes: 0, objects: 0, last_read: 0, folded: 2 }] },
         { name: '(other)', kind: 'dir', bytes: 10, objects: 2, mtime: 1_790_000_000, last_read: 20_700, folded: 1 },
+      ],
+    })
+  })
+
+  it('a view\'s breakdowns: owners and classes as the index reader names them, a class scope\'s objects as it counts them', () => {
+    // `vmd`'s breakdowns (specs/vm-mode.md §7.2): `owners` largest first, `class_bytes` by class id, and under a class
+    // scope `cl_objects`, which the node's `objects` becomes (an `(other)`'s too); none listed, none given.
+    const a: VmAnswer = {
+      ...answer(false),
+      tree: {
+        name: '', kind: 'dir', bytes: 160, objects: 6, cl_objects: 4, owners: [['bob', 100], ['ann', 0]], class_bytes: { 2: 60 },
+        children: [
+          { name: 'b1', kind: 'dir', bytes: 150, objects: 4, cl_objects: 3, owners: [['bob', 100]], class_bytes: { 2: 50, 4: 100 }, children: [] },
+          { name: '(other)', kind: 'dir', bytes: 10, objects: 2, cl_objects: 1, owners: [], class_bytes: {}, folded: 1 },
+        ],
+      },
+    }
+    expect(subtreeBody(a, { date: 'a', w: 1280, h: 800, minArea: 12, atten: 2, rootLabel: 'all buckets' }).tree).toEqual({
+      name: 'all buckets', kind: 'dir', bytes: 160, objects: 4, owners: [['bob', 100], ['ann', 0]], class_bytes: { 2: 60 },
+      children: [
+        { name: 'b1', kind: 'dir', bytes: 150, objects: 3, owners: [['bob', 100]], class_bytes: { 2: 50, 4: 100 } },
+        { name: '(other)', kind: 'dir', bytes: 10, objects: 1, folded: 1 },
       ],
     })
   })
@@ -220,9 +242,11 @@ describe('series', () => {
     expect([
       vmSeriesRequest({ pins: sp, path: 'bk/a/', scans: ['s2', 's1'], deadlineMs: 6000 }),
       vmSeriesRequest({ pins: sp, path: '', scans: [], roots: true }),
+      vmSeriesRequest({ pins: sp, path: 'bk', scans: ['s1'], classes: new Set(['4', '2']) }),
     ]).toEqual([
       { pins: sp, path: 'bk/a', scans: ['s2', 's1'], deadline_ms: 6000 },
       { pins: sp, path: '', scans: [], roots: true },
+      { pins: sp, path: 'bk', scans: ['s1'], classes: [2, 4] },
     ])
   })
 
@@ -234,6 +258,12 @@ describe('series', () => {
   }
   it('a scan where the path holds no object has no point', () => {
     expect(seriesPoints(a, false)).toEqual({ points: [{ date: 's2', b: 30, o: 3 }, { date: 's3', b: 0, o: 1 }], roots: new Map() })
+  })
+  it('a class scope\'s: a point wherever the path holds a file of any class, its objects as the index reader counts them', () => {
+    // `s1`: nothing there; `s2`: 30 B in the classes over 3 files holding one, 2 as the index reader counts them; `s3`: a
+    // file there, none in the classes (a point of 0, not a gap).
+    const cl: VmSeries = { ...a, roots: undefined, bytes: [0, 30, 0], objects: [0, 3, 0], cl_objects: [0, 2, 0], live: [0, 4, 1] }
+    expect(seriesPoints(cl, false)).toEqual({ points: [{ date: 's2', b: 30, o: 2 }, { date: 's3', b: 0, o: 0 }], roots: new Map() })
   })
   it('`split`: every scan a point, its roots those holding an object then', () => {
     expect(seriesPoints(a, true)).toEqual({

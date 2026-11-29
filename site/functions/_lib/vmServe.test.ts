@@ -129,8 +129,10 @@ describe('what answered', () => {
       vmWhyNot({ primary: true, query: { ast: q('cafe1234'), hexRuns: hex } }),
       vmWhyNot({ primary: true, query: { ast: q('^c.*t$', 'regex') } }),
       vmWhyNot({ primary: true, query: {} }),
+      // An owner scope: with the live ledger's regions (`vmRegions.ts`).
       vmWhyNot({ primary: true, owner: 'owned' }),
-      vmWhyNot({ primary: true, by: 'u1' }),
+      vmWhyNot({ primary: true, lens: 'u1', by: 'u1' }),
+      vmWhyNot({ primary: true, restricted: true, owner: 'owned' }),
     ]).toEqual([
       null,
       { why: 'store \'meta\' has no vmd tenant', outside: true },
@@ -140,30 +142,46 @@ describe('what answered', () => {
       { why: 'name filter (q=): the hex-run rule changes this term\'s matches, and vmd doesn\'t apply it (specs/vm-mode.md 4.4)' },
       { why: 'name filter (q=): a glob or regex isn\'t in vmd\'s search language (specs/vm-mode.md 4.4)' },
       { why: 'name filter (q=): a glob or regex isn\'t in vmd\'s search language (specs/vm-mode.md 4.4)' },
-      { why: 'owner scope (lens, o, by): vmd doesn\'t fold the live ledger yet (specs/vm-mode.md 2.1)' },
-      { why: 'owner scope (lens, o, by): vmd doesn\'t fold the live ledger yet (specs/vm-mode.md 2.1)' },
+      null,
+      null,
+      { why: 'path-restricted link: never sent to vmd' },
     ])
   })
 
-  it('which series `vmd` takes: a path\'s, under a name filter in its language, or a filter\'s match roots; not a class scope', () => {
+  it('which series `vmd` takes: a path\'s, under a name filter in its language, a filter\'s match roots, a class scope alone or over match roots; not an owner scope, nor a class scope over a filter with no match roots', () => {
     const hex = { min: 16, tail: 8 }
     const q = (text: string) => ({ alts: [[{ kind: 'sub' as const, text }]], neg: [] })
+    const cl = new Set(['1'])
     expect([
       vmSeriesWhyNot({ primary: true }),
-      vmSeriesWhyNot({ primary: false, store: 'meta', classes: new Set(['1']) }),
-      vmSeriesWhyNot({ primary: true, owner: 'owned' }),
-      vmSeriesWhyNot({ primary: true, query: { ast: q('ckpt') } }),
-      vmSeriesWhyNot({ primary: true, query: { ast: q('cafe1234'), hexRuns: hex } }),
+      vmSeriesWhyNot({ primary: false, store: 'meta', classes: cl }),
+      vmSeriesWhyNot({ primary: true, query: { ast: q('ckpt') }, filtered: true }),
+      vmSeriesWhyNot({ primary: true, query: { ast: q('cafe1234'), hexRuns: hex }, filtered: true }),
       vmSeriesWhyNot({ primary: true, query: { ast: { alts: [[{ kind: 'regex', source: 'x' }]], neg: [] } } }),
-      vmSeriesWhyNot({ primary: true, classes: new Set(['1']) }),
+      vmSeriesWhyNot({ primary: true, paths: true }),
+      vmSeriesWhyNot({ primary: true, classes: cl }),
+      vmSeriesWhyNot({ primary: true, classes: cl, paths: true }),
+      // A class scope over a filter: its match roots' (`paths=`, as the index reader sums them), or none to sum.
+      vmSeriesWhyNot({ primary: true, query: { ast: q('ckpt') }, filtered: true, classes: cl, paths: true }),
+      vmSeriesWhyNot({ primary: true, query: { ast: q('ckpt') }, filtered: true, classes: cl }),
+      // The query holding on the view root itself (nothing keyed by it): the folder's plain class-scoped series.
+      vmSeriesWhyNot({ primary: true, query: { ast: q('ckpt') }, classes: cl }),
+      vmSeriesWhyNot({ primary: true, owner: 'owned' }),
+      vmSeriesWhyNot({ primary: true, lens: 'u1', classes: cl }),
     ]).toEqual([
       null,
       { why: 'store \'meta\' has no vmd tenant', outside: true },
-      { why: 'owner scope (lens, o, by): vmd doesn\'t fold the live ledger yet (specs/vm-mode.md 2.1)' },
       null,
       { why: 'name filter (q=): the hex-run rule changes this term\'s matches, and vmd doesn\'t apply it (specs/vm-mode.md 4.4)' },
       { why: 'name filter (q=): a glob or regex isn\'t in vmd\'s search language (specs/vm-mode.md 4.4)' },
-      { why: 'class scope (cl=): vmd has no class-scoped series yet (specs/vm-mode.md 4.5)' },
+      null,
+      null,
+      null,
+      null,
+      { why: 'class scope under a name filter (cl= with q=): a filter\'s class-scoped series is its match roots\' (paths=), and none were sent' },
+      null,
+      { why: 'owner scope (lens, o): vmd has no owner-scoped series yet (specs/vm-mode.md 4.5)' },
+      { why: 'owner scope (lens, o): vmd has no owner-scoped series yet (specs/vm-mode.md 4.5)' },
     ])
   })
 
@@ -290,7 +308,7 @@ describe('the vmd client', () => {
     let reply: { status: number; body: unknown } = { status: 400, body: { error: 'bad-request', message: 'class 5: this store\'s classes are 1, 2, 3, 4' } }
     const { views: bodies } = fakeVmd({ view: () => reply })
     expect(await vmView(ON, { ...VIEW, classes: new Set(['5']) }, PINS)).toEqual({ why: 'vmd 400: bad-request: class 5: this store\'s classes are 1, 2, 3, 4' })
-    expect(bodies).toEqual([{ pins: PINS, scan: VIEW.date, path: '', classes: [5], cell: { share: [16, 16_384], atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs, ages: true }])
+    expect(bodies).toEqual([{ pins: PINS, scan: VIEW.date, path: '', classes: [5], cell: { share: [16, 16_384], atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs, ages: true, breakdown: true }])
     reply = { status: 503, body: { error: 'loading', message: 'a new pack is loading' } }
     expect(await vmView(ON, VIEW, PINS)).toEqual({ why: 'vmd 503: loading: a new pack is loading' })
     expect(await vmView(ON, { ...VIEW, atten: 3 }, PINS)).toEqual({ why: 'atten 3: VM mode takes a power of 2' })
@@ -333,7 +351,7 @@ describe('the vmd client', () => {
   it('a member read asks under the composite\'s floor', async () => {
     const { views: bodies } = fakeVmd({ view: () => ({ status: 200, body: answer(PINS) }) })
     await vmView(ON, { ...VIEW, floorBytes: 1000.5 }, PINS)
-    expect(bodies).toEqual([{ pins: PINS, scan: VIEW.date, path: '', cell: { atten_log2: 1, floor_bytes: 1001, depth: 11, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs, ages: true }])
+    expect(bodies).toEqual([{ pins: PINS, scan: VIEW.date, path: '', cell: { atten_log2: 1, floor_bytes: 1001, depth: 11, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs, ages: true, breakdown: true }])
   })
 })
 

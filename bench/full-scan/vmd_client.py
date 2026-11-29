@@ -100,7 +100,7 @@ def body_of(q: dict, pins: dict) -> dict | None:
         return None
     cell = q.get("cell") or {"depth": q["depth"], **({"min_ppm": q["min_ppm"]} if q.get("min_ppm") else {})}
     b = {"pins": pins, "path": q.get("path", ""), "cell": cell, "flat": True}
-    for k in ("scan", "from", "to", "owners", "classes", "staged"):
+    for k in ("scan", "from", "to", "owners", "classes", "staged", "owner_regions"):
         if q.get(k) is not None:
             b[k] = q[k]
     if q.get("ages"):

@@ -24,6 +24,14 @@
 //! - **Ages** (`ages`, a view's): per kept node and the folder, `mtime` = the max `mtime` (> 0) of the object versions
 //!   it sums (live at the scan, passing every filter), and `last_read` = its own path's read day at the scan (a
 //!   directory's or an object's row; the root's: its depth-1 rows' max), whatever the filters.
+//! - **Owner regions** (`owner_regions`, the live ledger's effective bands, specs/vm-mode.md §2.1): `[{prefix, owner}]`,
+//!   each a path (a directory's subtree, its own versions included, or an object path's versions). A file under one
+//!   belongs wholly to the innermost region holding it: to its `owner` (one slice of all its bytes), or, where that is
+//!   `null` (a release), to its own slices as above. A file under none keeps its own slices. An `owners` selection
+//!   applies to these effective owners; nothing else changes.
+//! - **Breakdowns** (`breakdown`, a view's): per drawn node, its bytes by effective owner and by class, as the index
+//!   reader's `owners` / `class_bytes`, and under a class scope its objects as the index reader apportions them
+//!   (`brk.rs`).
 
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +67,15 @@ pub enum OwnerSel {
     NotIn(Vec<String>),
 }
 
+/// One of the live ledger's effective bands (`Query::owner_regions`): every file at or under `prefix` is wholly
+/// `owner`'s (`None`: a release, the files' own slices), unless a region nested in it says otherwise.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Region {
+    pub prefix: String,
+    #[serde(default)]
+    pub owner: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Query {
     pub id: String,
@@ -78,6 +95,9 @@ pub struct Query {
     pub classes: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged: Option<Vec<String>>,
+    /// The live ledger's effective bands (the module doc): which owner a file's bytes are under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_regions: Option<Vec<Region>>,
     #[serde(default)]
     pub depth: u8,
     #[serde(default)]
@@ -93,6 +113,9 @@ pub struct Query {
     /// object versions that pass the query's filters, and its own read day at the scan (`slim.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ages: bool,
+    /// Also each drawn node's breakdown (a view's, not a diff's; the slim pass only, `brk.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub breakdown: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }
@@ -325,6 +348,9 @@ pub fn compile(idx: &Index, q: &Query, parts: usize) -> Result<Compiled> {
     });
     if q.dirs && (q.q.is_some() || q.owners.is_some() || q.classes.is_some() || q.staged.is_some()) {
         return err(format!("{}: directory totals answer only unfiltered views", q.id));
+    }
+    if q.owner_regions.is_some() || q.breakdown {
+        return err(format!("{}: owner regions and breakdowns are the slim pass's (`slim_scan`, `brk`)", q.id));
     }
     Ok(Compiled {
         dirs: q.dirs,

@@ -105,6 +105,18 @@ pub struct ShardAnswer {
     pub mtime: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_read: Option<u32>,
+    /// A search's counted rows here, for a view's breakdowns (`brk.rs`): in-process only, never on the wire.
+    #[serde(skip)]
+    pub hits: Option<Hits>,
+}
+
+/// A search's counted rows in a shard (`ShardAnswer::hits`), as row spans of its pack: its match roots' rows and, under
+/// them, its excluded paths'. A row the view counts is in a root's span and in no excluded path's (`query.rs`
+/// `Search::pos_lut`: a root's positive part holds for everything under it, its negatives at the excluded paths).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hits {
+    pub roots: Vec<(u32, u32)>,
+    pub excl: Vec<(u32, u32)>,
 }
 
 /// Paths compared segment by segment (so a directory sorts directly before its subtree).
