@@ -14,6 +14,7 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use full_scan::cell::{Cell, Measure};
+use full_scan::classes::{self, ClassCols};
 use full_scan::load::load;
 use full_scan::merge::merge;
 use full_scan::query::Query;
@@ -22,6 +23,7 @@ use full_scan::shard::Floor;
 use full_scan::slim::SlimIndex;
 use full_scan::slim_scan::{compile, shard_pass};
 use full_scan::store::{self, OPEN};
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::ArrowWriter;
 use serde_json::{json, Value};
 
@@ -71,9 +73,18 @@ fn generation(dir: &Path, rows: &[(i32, &str, i64, i64, &str, i64, i64)]) -> Pat
     dir.to_path_buf()
 }
 
+/// `gen`'s class columns (between `wb` and `us`, whatever the branch's fixtures call them: cloud's `c2`..`c4`, hf's
+/// `private_bytes`, `git_bytes`), numbered from 2 as a `-C` would name them. Nothing here asks for a class, so which
+/// id a column gets doesn't change an answer; on cloud's fixtures it is `2=c2,3=c3,4=c4`, what the load reads unnamed.
+fn fixture_classes(gen: &Path) -> ClassCols {
+    let f = File::open(gen.join("served/path.parquet")).unwrap();
+    let names: Vec<String> = ParquetRecordBatchReaderBuilder::try_new(f).unwrap().schema().fields().iter().map(|f| f.name().clone()).collect();
+    classes::region(&names).unwrap().into_iter().enumerate().map(|(i, c)| (i as u8 + 2, c)).collect()
+}
+
 /// `gen`'s slim pack at `out` (and `ix`, the index it holds).
 fn pack(gen: &Path, out: &Path) -> SlimIndex {
-    let idx = load(&store::open(gen).unwrap(), None).unwrap();
+    let idx = load(&store::open(gen).unwrap(), Some(fixture_classes(gen).as_slice())).unwrap();
     let ix = SlimIndex::from_index(&idx).unwrap();
     ix.write(out).unwrap();
     ix
