@@ -213,7 +213,7 @@ dt-cloud vm-pack build -o STORE [-w WORK] [-f FSB] [-k N] [-C K=COL,…]  # VM m
                           # `options.vm-pack.batch` (its keys = submit's options) it submits; without, builds in the task. `fsb`
                           # in the image: `job/Dockerfile` build arg `FSB=build` (default `none`). The
                           # server is `bench/full-scan`'s `vmd -c CONF` (tenants' packs mapped; `/v1/view`, `/v1/shard`, `/v1/merge`,
-                          # `/v1/status`, HMAC per tenant); `fsb shard PACK -n N` cuts physical shard packs. CI's `full-scan`
+                          # `/v1/series`, `/v1/status`, HMAC per tenant); `fsb shard PACK -n N` cuts physical shard packs. CI's `full-scan`
                           # job runs the crate's `cargo test` and the release `fsb` / `vmd` build (the Dockerfile's Rust).
                           # `vm-pack pull -o STORE -d DIR`: the serving side's (the VM pilot's pack sync): the pointer's pack
                           # to `DIR/current.fsb` (sha256-checked, renamed into place) + `DIR/current.json`; `state` pulled |

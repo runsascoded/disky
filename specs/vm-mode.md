@@ -98,6 +98,7 @@ The boundary is what a fan-out over big serverless functions would use ([serverl
 | `POST /v1/view` | the Worker | one view or diff, answered whole (shards merged) |
 | `POST /v1/shard` | a merging caller | one shard's partial answer (`shard`: its index; `floor`) |
 | `POST /v1/merge` | a merging caller | shards' partial answers (`answers`, from any machines) merged and cut: the view's answer (no pack needed) |
+| `POST /v1/series` | the Worker | a path's bytes and objects at each asked scan, and the store root's per top-level child (§ 4.5) |
 | `GET /v1/status` | the Worker, the waker, ops | per tenant: `state`, `gen`, `manifest`, `scans`, `classes` (the class ids a request may name, § 6.1), `loaded_at`, `pack_bytes`, `shards` |
 | `GET /healthz` | the load balancer | `ok` (unsigned, no tenant data) |
 
@@ -164,6 +165,44 @@ The search language is the site's, and which backend answers never changes what 
 - `vmd` maps the AST onto the bench's atoms: `sub` without `/` → a name term (anchors `start` / `end` as `^` / `$`); `sub` with `/` → a path term; `alts` → OR of ANDs; `neg` → AND NOT (OR of them). The semantics are the search language's: case-insensitive, a match of any segment covers its subtree.
 - `glob` and `regex` matchers are not in the indexed-only language today and are refused with `422 unsupported`; the language version pins when they enter.
 - The hex-run rule ([static-hex-runs]) isn't implemented in `vmd`: a tenant configured `hex_runs: true` refuses searches (`422`) until it is, rather than answering differently from the Worker.
+
+### 4.5 `POST /v1/series`
+
+The size-over-time chart's numbers (`/api/series`): a path's bytes and objects at each scan, and at the store root each top-level child's (`/api/series`' `split=roots`, one trace per bucket). Built 2026-11-28 (`src/series.rs`).
+
+Request body (JSON):
+
+```json
+{
+  "pins": {"gen": "…", "manifest": "…"},
+  "path": "marin-us-central2/checkpoints",
+  "scans": ["2026-11-12T1734", "2026-11-13T1734"],
+  "roots": false,
+  "deadline_ms": 6000
+}
+```
+
+`scans` are scan ids, answered in the order given (absent: every scan the pack holds, oldest first); `roots: true` only with `path: ""`. Response `200`:
+
+```json
+{
+  "v": 1, "tenant": "gcs", "pins": {"gen": "…", "manifest": "…"}, "path": "marin-us-central2/checkpoints",
+  "scans": ["2026-11-12T1734", "2026-11-13T1734"],
+  "bytes": [0, 0], "objects": [0, 0],
+  "roots": [{"name": "marin-us-central2", "bytes": [0, 0], "objects": [0, 0]}],
+  "timing": {"pass_ms": 0.0, "total_ms": 0.0, "rows": 0, "shards": 1}
+}
+```
+
+Every array is aligned with `scans`. `roots` (only when asked) lists, by name, each top-level child holding an object at any asked scan.
+
+**Semantics.** A scan's point is the sum over every object version under the path (the path itself when it is an object, a directory's subtree, and a directory's own versions where the path was also an object) that is live at the scan (`vf ≤ s < vt`, as the view's pass counts it): what the index reader's row(s) for the path hold, its directory row and its object row together (`readRootAgg` sums every row at the path). A path absent from a scan sums to 0 objects; the Worker drops that scan's point, as the index reader has no row there (`vmAdapter.ts` `seriesPoints`). A root's entry is 0 where it holds nothing.
+
+**The pass.** One pass over the path's rows: each version is added at its `vf` and taken away at its `vt` in a difference array over scan ordinals (one per 64K-row piece, the pieces in parallel on the pool, then summed), and a prefix sum gives every scan's total: O(rows + scans), however many scans are asked. `roots` runs it per top-level child (each child's rows are contiguous) and sums them for the total. Physical shard packs each sum their own rows and the sums add (roots by name; an object path whose versions straddle a cut is found by its rows' names, not its first row); logical shards don't enter. Cost, estimated and not measured: the whole root is gcs's 720M rows (§ 11.3), four scattered adds per row into a difference array that stays in L1, so ~0.1–0.3 s on 16 threads; a bucket proportionally less.
+
+**Errors**: as `/v1/view`'s (`409 pins` with `have`, `503 loading`, `504 deadline` checked after the pass), and `400 bad-request` for an unknown scan (`no scan <id>`; the Worker then answers from the indexes, naming it) or `roots` below the root.
+
+**Not taken** (the Worker's series falls back to the indexes for these): owner scopes and lenses (the live ledger, § 2.1); a class scope, whose object counts the index reader apportions by bytes (`classRow`: `round(n_files · class bytes / bytes)`), not a count `vmd` has; a name filter (`q=`) or a filter's match roots (`paths=`).
 
 ## 5. Multi-tenant layout
 
@@ -300,7 +339,7 @@ For all nine interval-store fixture generations, the exhaustive query mix with c
 ### 11.1 Where the code is
 
 The engine and the server are `bench/full-scan/` (the crate graduates to its own directory when the site is wired):
-- `src/cell.rs` the cell rule; `src/classes.rs` the class columns and slots (§ 6.1); `src/shard.rs` / `src/merge.rs` the two layers; `src/slim_scan.rs` the pass (`shard_pass`, `run_sharded`); `src/slim.rs` the slim index (+ `slice`: physical shards; `dever`: § 11.4); `src/serve.rs` + `src/bin/vmd.rs` the server.
+- `src/cell.rs` the cell rule; `src/classes.rs` the class columns and slots (§ 6.1); `src/shard.rs` / `src/merge.rs` the two layers; `src/slim_scan.rs` the pass (`shard_pass`, `run_sharded`); `src/slim.rs` the slim index (+ `slice`: physical shards; `dever`: § 11.4); `src/serve.rs` + `src/bin/vmd.rs` the server; `src/series.rs` `/v1/series` (§ 4.5; its end-to-end test `tests/series.rs`).
 - `fsb pack-slim`, `fsb shard`, `fsb plan -c` (the exhaustive mix plus cell-rule twins).
 - `check-vmd` (+ `oracle/vmd_check.py`), `run-vmd` + `vmd_bench.py` + `vmd_summary.py` (the measurements), `vmd_client.py` (the signed client), `worker_parity.py` (§ 11.3).
 - `cloud/src/dt_cloud/vm_pack.py` (`dt-cloud vm-pack build|submit|current`: `job_id`, `job_spec`, `submit`), the `vm-pack` step (`scan_steps.py`, `options.vm-pack.batch`), tests `cloud/tests/test_vm_pack.py` + `test_scan_steps.py`.

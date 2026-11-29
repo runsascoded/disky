@@ -13,6 +13,7 @@ pub mod plan;
 pub mod query;
 pub mod scan;
 pub mod serve;
+pub mod series;
 pub mod shard;
 pub mod slim;
 pub mod slim_scan;

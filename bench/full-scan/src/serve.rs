@@ -301,7 +301,7 @@ fn reply(status: u16, body: Value) -> Reply {
     Reply { status, body, headers: Vec::new() }
 }
 
-fn error(status: u16, code: &str, message: impl Into<String>) -> Reply {
+pub(crate) fn error(status: u16, code: &str, message: impl Into<String>) -> Reply {
     reply(status, json!({"error": code, "message": message.into()}))
 }
 
@@ -502,6 +502,7 @@ impl Server {
             ("GET", "/v1/status") => self.status(tenant),
             ("POST", "/v1/view") | ("POST", "/v1/shard") => self.view(tenant, body, path == "/v1/shard"),
             ("POST", "/v1/merge") => merge_req(tenant, body),
+            ("POST", "/v1/series") => crate::series::serve(self, tenant, body),
             _ => error(404, "not-found", path),
         };
         (r, Some(key))
