@@ -65,7 +65,8 @@ pub struct ShardAnswer {
     pub root_kids: u64,
     /// In path order (`cmp_path`).
     pub nodes: Vec<SNode>,
-    /// A search's match roots holding a live object in the shard, in path order: every one, drawn or not.
+    /// A search's match roots holding a live object in the shard: every one, drawn or not, in no particular order (the
+    /// merge sums them by path).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roots: Vec<SRoot>,
     /// …and its excluded paths holding one.

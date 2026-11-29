@@ -1582,11 +1582,9 @@ fn shard_answer(ix: &SlimIndex, c: &SCompiled, range: (usize, usize), floor: Flo
         stack.push((n.depth, hi, path, opens(&n)));
     }
     out.sort_by(|x, y| cmp_path(&x.path, &y.path));
-    let mut roots: Vec<SRoot> =
-        roots.into_values().map(|r| SRoot { path: r.path, a: [r.a.bytes, r.a.files], b: [r.b.bytes, r.b.files], x: [r.xa, r.xb] }).collect();
-    roots.sort_by(|x, y| cmp_path(&x.path, &y.path));
-    let mut excluded: Vec<SRoot> = excl.into_values().map(|r| SRoot { path: r.path, a: [r.a.bytes, r.a.files], b: [r.b.bytes, r.b.files], x: [0, 0] }).collect();
-    excluded.sort_by(|x, y| cmp_path(&x.path, &y.path));
+    // In no particular order: the merge sums them by path and sorts them once.
+    let roots: Vec<SRoot> = roots.into_values().map(|r| SRoot { path: r.path, a: [r.a.bytes, r.a.files], b: [r.b.bytes, r.b.files], x: [r.xa, r.xb] }).collect();
+    let excluded: Vec<SRoot> = excl.into_values().map(|r| SRoot { path: r.path, a: [r.a.bytes, r.a.files], b: [r.b.bytes, r.b.files], x: [0, 0] }).collect();
     ShardAnswer { total: [ta.bytes, ta.files, tb.bytes, tb.files], root_kids, nodes: out, roots, excluded }
 }
 
