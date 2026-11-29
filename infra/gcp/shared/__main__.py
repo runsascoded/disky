@@ -60,6 +60,8 @@ box_tenants = [
         "store": t["pack"]["store"],
         "pack_env": t["pack"].get("env") or {},
         "pack_secrets": t["pack"].get("secrets") or {},
+        # merged into the tenant's entry in vmd.json (`pack-sync`): `TenantConf` options such as `hex_runs`
+        "vmd": t.get("vmd") or {},
     }
     for t in pilot["tenants"]
 ]

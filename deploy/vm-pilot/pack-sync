@@ -30,7 +30,8 @@ for ((i = 0; i < n; i++)); do
   [ -s "$PACKS/$t/current.fsb" ] && have+=("$t")
 done
 
-# vmd's config: the tenants with a pack, each keyed by `VMD_KEY_<NAME>` (vmd.service's environment, `vmd.secrets`).
+# vmd's config: the tenants with a pack, each keyed by `VMD_KEY_<NAME>` (vmd.service's environment, `vmd.secrets`),
+# plus the tenant's own `vmd` options from the stack config (`TenantConf`: e.g. `hex_runs`).
 names=$(printf '%s\n' ${have[@]+"${have[@]}"} | jq -R . | jq -sc 'map(select(length > 0))')
 tmp=$(mktemp "$CONF.XXXXXX")
 jq --arg packs "$PACKS" --argjson have "$names" '{
@@ -39,7 +40,7 @@ jq --arg packs "$PACKS" --argjson have "$names" '{
     name,
     pack: "\($packs)/\(.name)/current.fsb",
     key_env: ("VMD_KEY_" + (.name | ascii_upcase | gsub("-"; "_")))
-  }]
+  } + (.vmd // {})]
 }' "$TENANTS" > "$tmp"
 chmod 0644 "$tmp"
 if cmp -s "$tmp" "$CONF"; then

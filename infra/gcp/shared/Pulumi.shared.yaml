@@ -30,6 +30,11 @@ config:
         # runtime secrets: R2 source/index keys, the site grant, D1, the Slack bot), never its search token or Pages edit
         jobAccount: oa-r2-usage-vm@oa-internal-450019.iam.gserviceaccount.com
         vmdKeySecret: vm-pilot-vmd-key-oa-r2
+        # vmd's options for the tenant (vmd.json, `TenantConf`): r2's static name index drops hex runs (generation
+        # `2026-10-15r2b.c004`'s `catalog/meta.json`, its profile's `-x 16,8`), so vmd refuses exactly the searches that rule
+        # changes, as the Worker's `hexNote` does
+        vmd:
+          hex_runs: {min: 16, tail: 8}
         # `dt-cloud vm-pack pull`: the store `vm-pack build` publishes to, beside the interval store the site reads; its
         # credentials read as the job account
         pack:

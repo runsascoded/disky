@@ -150,12 +150,14 @@ def test_gcp_box(monkeypatch):
              "pack_env": {"AWS_DEFAULT_REGION": "auto",
                           "DISKY_R2_ENDPOINT_URL": "https://74981a43be0de7712369306c7b19133d.r2.cloudflarestorage.com"},
              "pack_secrets": {"AWS_ACCESS_KEY_ID": "oa-r2-index-access-key-id",
-                              "AWS_SECRET_ACCESS_KEY": "oa-r2-index-secret-access-key"}},
+                              "AWS_SECRET_ACCESS_KEY": "oa-r2-index-secret-access-key"},
+             "vmd": {"hex_runs": {"min": 16, "tail": 8}}},
             {"name": "hf", "job_account": HF_JOB, "vmd_key_secret": "vm-pilot-vmd-key-hf", "store": "r2://oa-hf-usage-index",
              "pack_env": {"AWS_DEFAULT_REGION": "auto"},
              "pack_secrets": {"AWS_ACCESS_KEY_ID": "hf-usage-vm-r2-access-key-id",
                               "AWS_SECRET_ACCESS_KEY": "hf-usage-vm-r2-secret-access-key",
-                              "DISKY_R2_ENDPOINT_URL": "hf-usage-r2-endpoint"}},
+                              "DISKY_R2_ENDPOINT_URL": "hf-usage-r2-endpoint"},
+             "vmd": {}},
         ]
 
     return pulumi.Output.all(box.instance.id, box.nat.id, *[s.id for s in box.secrets.grants.values()]).apply(check)
