@@ -526,5 +526,7 @@
    "icon_url": "https://icons.example.org/arrows/av_deg50.png?v=4",
    "icon_emoji": null
   }
- ]
+ ],
+ "alert": null,
+ "resolved": ":white_check_mark: Resolved as of 11/5 06:01Z: the month closed; its next thread carries any alert."
 }

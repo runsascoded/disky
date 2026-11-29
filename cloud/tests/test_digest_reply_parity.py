@@ -1,6 +1,7 @@
 """The digest replies' goldens: each case under `tests/fixtures/digest/replies/` holds a month's `cfg`, `rows` and
-`reply` as the preview bundle carries them and the replies the job renders from them (`DT_UPDATE_GOLDEN=1` rewrites
-them), which `site/src/digest/replyParity.test.ts` must answer byte for byte."""
+`reply` as the preview bundle carries them and the replies the job renders from them, with the month's quota alert body
+and its resolved note (`DT_UPDATE_GOLDEN=1` rewrites them), which `site/src/digest/replyParity.test.ts` must answer
+byte for byte."""
 from __future__ import annotations
 
 import datetime as dt
@@ -70,6 +71,8 @@ CASES = {
     "warning-weekly": (CFG, "weekly", False),
     "runway-total-weekly": (replace(CFG, quota_marks="runway", total_headline=True), "weekly", True),
     "solo-weekly": (SOLO, "weekly", False),
+    # the quota alert over two pools (`circles`: fullest first), one of them filling within `runway_text_days`
+    "alert-circles-sender": (replace(CFG, quota_marks="circles", alert_pct=80), "sender", False),
 }
 
 
@@ -77,8 +80,10 @@ def golden(name: str) -> dict:
     cfg, variant, closed = CASES[name]
     data = _month(cfg.primary, solo=cfg is SOLO, closed=closed, classes=cfg is CLASSES)
     tpl = E.template(cfg)
+    # the quota alert's body and its resolved note (`converge_slack`); no note without a threshold on an open month
+    resolved = tpl.alert_resolved(data) if cfg.alert_pct is not None or closed else None
     return json.loads(json.dumps({"cfg": E.cfg_json(cfg), "rows": tpl.rows_json(data), "reply": tpl.reply_json(data), "variant": variant,
-                                  "replies": E.replies_json(tpl, data, variant)}))
+                                  "replies": E.replies_json(tpl, data, variant), "alert": tpl.alert(data), "resolved": resolved}))
 
 
 @pytest.mark.parametrize("name", CASES)

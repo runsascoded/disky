@@ -9,7 +9,7 @@ import * as cost from './cost'
 export * from './common'
 export * from './templates'
 export type { QuotaRows, QuotaScan } from './quota'
-export { replies } from './quotaReply'
+export { alertBody, replies, resolvedNote } from './quotaReply'
 export type { RenderedReply, ReplyCell, ReplyCfg, ReplyMarks } from './quotaReply'
 export type { CostRow, CostRows } from './cost'
 

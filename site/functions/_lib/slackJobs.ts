@@ -250,16 +250,23 @@ async function digestStep(env: DigestJobEnv, job: SlackJob, memo: JobMemo, budge
       .first<ThreadRow>().catch(() => null)
     const runs = (await db.prepare("SELECT scan, trigger, started_ts FROM scan_runs WHERE store = 'primary' AND kind = 'scan'").all<{ scan: string; trigger: string | null; started_ts: number | null }>()).results
     const have = await workspaceCustom(slack, 'digest')
-    const conv = new Converger(c, {
-      store, slack, channel, have, settings, triggers: scanTriggers(runs), memo, shadow, log, now: () => new Date(deps.now()),
+    const convDeps = {
+      store, slack, channel, have, settings, triggers: scanTriggers(runs), shadow, log, now: () => new Date(deps.now()),
       plot: shadow ? async () => `${c.cfg.site_url}/a/shadow.png` : deps.plot,
-    })
+    }
+    const conv = new Converger(c, { ...convDeps, memo })
 
-    // The month before: a thread a Worker can't close (its provisional reply, its quota alert) is the job's.
+    // The month before (`close_previous`): a thread still holding a quota alert is converged first, closed now, which
+    // resolves it; one holding a provisional reply is the job's (a Worker doesn't converge those yet).
     const prev = await threadStates(store, c, channel, priorMonth(month))
     const prevLive = liveOf(prev)
     const ps = prevLive ? prev.get(prevLive)!.value : null
-    if (ps && (Object.keys(ps.provisional ?? {}).length || ps.alert)) throw new Error(`${priorMonth(month)}'s thread holds a provisional reply or a quota alert, which a Worker doesn't close yet`)
+    if (ps && Object.keys(ps.provisional ?? {}).length) throw new Error(`${priorMonth(month)}'s thread holds a provisional reply, which a Worker doesn't close yet`)
+    if (ps?.alert && prevLive && !memo.prev_closed) {
+      log(`digest: ${priorMonth(month)} still has a quota alert — closing it first`)
+      await new Converger(c, { ...convDeps, memo: {} }).converge(priorMonth(month), prevLive, false)
+      memo.prev_closed = true
+    }
 
     const live = liveOf(await threadStates(store, c, channel, month))
     const desired = desiredVariant(row, live, settings?.variant ?? null, c.variant)

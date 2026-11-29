@@ -326,5 +326,7 @@
    "icon_url": null,
    "icon_emoji": ":calendar:"
   }
- ]
+ ],
+ "alert": null,
+ "resolved": null
 }
