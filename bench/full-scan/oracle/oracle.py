@@ -64,8 +64,9 @@ def search_sql(e: dict) -> str:
         return f"(NOT {search_sql(v)})"
     if k == "re":
         return f"len(list_filter(segs, s -> regexp_matches(s, {lit(v)}))) > 0"
-    body, a, z = anchors(v.lower())
-    if k == "p" and "/" in body:
+    # A literal's anchors are its fields (a `^` / `$` in its text is the character); `t` / `p` read them in-band.
+    body, a, z = (v["text"].lower(), bool(v.get("start")), bool(v.get("end"))) if k == "lit" else anchors(v.lower())
+    if k in ("p", "lit") and "/" in body:
         hay = ("'/' || " if a else "") + "lp" + (" || '/'" if z else "")
         return f"contains({hay}, {lit(('/' if a else '') + body + ('/' if z else ''))})"
     pred = {(False, False): "contains(s, {})", (True, False): "starts_with(s, {})", (False, True): "ends_with(s, {})", (True, True): "s = {}"}[(a, z)]
@@ -213,9 +214,12 @@ def match_roots(con, base: str, e: dict, dp: int) -> dict:
     at the first prefix below its root where the query fails (its live objects counted there and toward the root, whatever
     the scopes). Rows `[path, bytes, objects, bytes_to, objects_to, excluded, excluded_to]` and `[path, bytes, objects,
     bytes_to, objects_to]` in path order, each key only when it has a row."""
+    # The root (`k = 0`) has no segment: `string_split('', '/')` is `['']`, a segment every empty-anchored term holds
+    # (`{"t": "$"}`), which would make the root a match root where no name holds (`query.rs`).
     pre = f"""{base},
         pre AS (
-            SELECT key, k, string_split(array_to_string(string_split(lower(path), '/')[1:k], '/'), '/') AS segs,
+            SELECT key, k,
+                CASE WHEN k = 0 THEN []::VARCHAR[] ELSE string_split(array_to_string(string_split(lower(path), '/')[1:k], '/'), '/') END AS segs,
                 array_to_string(string_split(lower(path), '/')[1:k], '/') AS lp
             FROM live, range(0, 65) t(k) WHERE k BETWEEN {dp} AND depth),
         pf AS (SELECT key, k, ({pos_sql(e)}) AND ({search_sql(e)}) AS rootable, ({search_sql(e)}) AS ok FROM pre),

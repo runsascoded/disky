@@ -318,8 +318,8 @@ fn matcher(m: &Matcher) -> std::result::Result<Expr, Unsupported> {
     if m.kind != "sub" {
         return Err(Unsupported(format!("a `{}` matcher (not in the indexed-only language)", m.kind)));
     }
-    let t = format!("{}{}{}", if m.start { "^" } else { "" }, m.text.to_lowercase(), if m.end { "$" } else { "" });
-    Ok(if m.text.contains('/') { Expr::P(t) } else { Expr::T(t) })
+    // Its anchors apart from its text: a `^` or `$` the Worker parsed as a character (`"a$"`, `\^x`, a bare `$`) stays one.
+    Ok(Expr::Lit { text: m.text.to_lowercase(), start: m.start, end: m.end })
 }
 
 /// The Worker's AST as the engine's expression (specs/vm-mode.md §4.4).
@@ -935,17 +935,24 @@ mod tests {
 
     #[test]
     fn ast_to_expr() {
+        let lit = |t: &str, start: bool, end: bool| Expr::Lit { text: t.into(), start, end };
         let a = QueryAst { alts: vec![vec![m("Ckpt"), Matcher { start: true, ..m("a/b") }], vec![m("x")]], neg: vec![m("tmp")] };
         let e = expr_of(&a).ok().unwrap().unwrap();
         assert_eq!(
             e,
             Expr::And(vec![
-                Expr::Or(vec![Expr::And(vec![Expr::T("ckpt".into()), Expr::P("^a/b".into())]), Expr::T("x".into())]),
-                Expr::Not(Box::new(Expr::T("tmp".into()))),
+                Expr::Or(vec![Expr::And(vec![lit("ckpt", false, false), lit("a/b", true, false)]), lit("x", false, false)]),
+                Expr::Not(Box::new(lit("tmp", false, false))),
             ])
         );
         let only_neg = QueryAst { alts: vec![vec![]], neg: vec![m("a"), m("b")] };
-        assert_eq!(expr_of(&only_neg).ok().unwrap().unwrap(), Expr::Not(Box::new(Expr::Or(vec![Expr::T("a".into()), Expr::T("b".into())]))));
+        assert_eq!(expr_of(&only_neg).ok().unwrap().unwrap(), Expr::Not(Box::new(Expr::Or(vec![lit("a", false, false), lit("b", false, false)]))));
+        // `$`, `"a$"`, `\^x` as the Worker parses them: characters, never anchors; `x$` its anchor apart.
+        let chars = QueryAst { alts: vec![vec![m("$")], vec![m("a$")], vec![m("^x")], vec![Matcher { end: true, ..m("x") }]], neg: vec![] };
+        assert_eq!(
+            expr_of(&chars).ok().unwrap().unwrap(),
+            Expr::Or(vec![lit("$", false, false), lit("a$", false, false), lit("^x", false, false), lit("x", false, true)])
+        );
         let re = QueryAst { alts: vec![vec![Matcher { kind: "regex".into(), ..m("x") }]], neg: vec![] };
         assert!(matches!(expr_of(&re), Err(Unsupported(_))));
     }

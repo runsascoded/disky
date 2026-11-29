@@ -5,8 +5,10 @@
 //! - **Search** (`q`): a name term (`{"t": …}`, lowercase substring of a path segment; `^q`, `q$`, `^q$` anchor it to
 //!   the segment's start / end / whole) matches a file when some segment of its full path matches, so a folder's match
 //!   covers its subtree. A path term (`{"p": "a/b"}`) matches when the lowercase path holds it (`^` / `$` anchor its ends
-//!   to segment boundaries). A regex (`{"re": …}`) is searched in each lowercase segment. `and` / `or` / `not` combine
-//!   them per file.
+//!   to segment boundaries). A literal (`{"lit": {"text": …, "start": …, "end": …}}`, what the Worker's `sub` matcher
+//!   becomes) is either, by its `/`, its anchors given apart: a `^` or `$` in its text is that character. A regex
+//!   (`{"re": …}`) is searched in each lowercase segment. `and` / `or` / `not` combine them per file. The root (`""`) has
+//!   no segment: no name term holds there, even one every segment holds (`{"t": "$"}`, an empty end-anchored term).
 //! - **Owners**: a file's slices are its `us` (`''` → no owner; a name → that owner, all bytes; JSON → each entry, plus
 //!   the unnamed rest when positive). `{"in": [...]}` sums the named owners' slices (`""` = no owner), `{"not_in": …}`
 //!   the others'; a file counts when it holds a selected slice.
@@ -34,6 +36,16 @@ use crate::util::{err, Result};
 pub enum Expr {
     T(String),
     P(String),
+    /// A literal with its anchors apart from its text (the Worker's `sub` matcher, `serve.rs` `matcher`), so a `^` or `$`
+    /// in `text` is that character: with a `/`, a path term (`P`'s anchoring), else a name term (`T`'s). `T` and `P` read
+    /// a leading `^` / trailing `$` as anchors, and can't say "the character `$` at the end".
+    Lit {
+        text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        start: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        end: bool,
+    },
     Re(String),
     And(Vec<Expr>),
     Or(Vec<Expr>),
@@ -170,8 +182,8 @@ fn eval_pos(e: &Expr, mask: u32, next: &mut u32) -> bool {
     }
 }
 
-/// A name term's predicate: `^`/`$` anchors to the segment's start / end.
-pub fn name_pat(t: &str) -> Pat {
+/// A term's text, lowercase, and its anchors: a leading `^` (the segment's start) and a trailing `$` (its end) stripped.
+fn split_anchors(t: &str) -> (String, bool, bool) {
     let l = lower_of(t);
     let (s, a) = match l.strip_prefix('^') {
         Some(r) => (r, true),
@@ -181,13 +193,23 @@ pub fn name_pat(t: &str) -> Pat {
         Some(r) => (r, true),
         None => (s, false),
     };
-    let s = s.to_string();
+    (s.to_string(), a, z)
+}
+
+/// A name term's predicate on a segment: `s` anywhere, or anchored to its start (`a`) / end (`z`).
+fn pat(s: String, a: bool, z: bool) -> Pat {
     match (a, z) {
         (true, true) => Pat::Equals(s),
         (true, false) => Pat::Starts(s),
         (false, true) => Pat::Ends(s),
         (false, false) => Pat::Contains(s),
     }
+}
+
+/// A name term's predicate: `^`/`$` anchors to the segment's start / end.
+pub fn name_pat(t: &str) -> Pat {
+    let (s, a, z) = split_anchors(t);
+    pat(s, a, z)
 }
 
 /// A search expression's atoms matched against the dictionary (`parts` parallel pieces) and its truth table.
@@ -202,56 +224,50 @@ pub fn compile_search(dict: &Dict, e: &Expr, parts: usize) -> Result<Search> {
     let mut dict_bytes = 0u64;
     for (bit, leaf) in ls.iter().enumerate() {
         let bit = bit as u32;
-        match leaf {
+        // The term's lowercase text, its anchors, and whether a `/` in it makes it a path term.
+        let (s, a, z, path) = match leaf {
             Expr::T(t) => {
-                name_atoms.push((bit, dict.bitset(&name_pat(t), parts)));
-                dict_bytes += dict.lower.len() as u64;
+                let (s, a, z) = split_anchors(t);
+                (s, a, z, false)
             }
+            Expr::P(p) => {
+                let (s, a, z) = split_anchors(p);
+                (s, a, z, true)
+            }
+            Expr::Lit { text, start, end } => (lower_of(text), *start, *end, true),
             Expr::Re(r) => {
                 let re = regex::bytes::Regex::new(r)?;
                 name_atoms.push((bit, dict.regex_bitset(&re, parts)));
                 dict_bytes += dict.lower.len() as u64;
-            }
-            Expr::P(p) => {
-                let l = lower_of(p);
-                let (s, a) = match l.strip_prefix('^') {
-                    Some(r) => (r, true),
-                    None => (l.as_str(), false),
-                };
-                let (s, z) = match s.strip_suffix('$') {
-                    Some(r) => (r, true),
-                    None => (s, false),
-                };
-                let segs: Vec<&str> = s.split('/').collect();
-                if segs.len() < 2 {
-                    // No `/`: a name term.
-                    name_atoms.push((bit, dict.bitset(&name_pat(p), parts)));
-                    dict_bytes += dict.lower.len() as u64;
-                    continue;
-                }
-                let k = segs.len();
-                let pats: Vec<Pat> = segs
-                    .iter()
-                    .enumerate()
-                    .map(|(j, s)| {
-                        let s = s.to_string();
-                        if j == 0 && j == k - 1 {
-                            unreachable!()
-                        } else if j == 0 {
-                            if a { Pat::Equals(s) } else { Pat::Ends(s) }
-                        } else if j == k - 1 {
-                            if z { Pat::Equals(s) } else { Pat::Starts(s) }
-                        } else {
-                            Pat::Equals(s)
-                        }
-                    })
-                    .collect();
-                let parts_bs = pats.iter().map(|p| dict.bitset(p, parts)).collect();
-                dict_bytes += dict.lower.len() as u64 * k as u64;
-                path_atoms.push(PathAtom { bit, parts: parts_bs });
+                continue;
             }
             _ => unreachable!(),
+        };
+        let segs: Vec<&str> = s.split('/').collect();
+        if !path || segs.len() < 2 {
+            // No `/`: a name term.
+            name_atoms.push((bit, dict.bitset(&pat(s.clone(), a, z), parts)));
+            dict_bytes += dict.lower.len() as u64;
+            continue;
         }
+        let k = segs.len();
+        let pats: Vec<Pat> = segs
+            .iter()
+            .enumerate()
+            .map(|(j, s)| {
+                let s = s.to_string();
+                if j == 0 {
+                    if a { Pat::Equals(s) } else { Pat::Ends(s) }
+                } else if j == k - 1 {
+                    if z { Pat::Equals(s) } else { Pat::Starts(s) }
+                } else {
+                    Pat::Equals(s)
+                }
+            })
+            .collect();
+        let parts_bs = pats.iter().map(|p| dict.bitset(p, parts)).collect();
+        dict_bytes += dict.lower.len() as u64 * k as u64;
+        path_atoms.push(PathAtom { bit, parts: parts_bs });
     }
     if path_atoms.iter().any(|a| a.parts.len() > 32) {
         return err("a path term of more than 32 segments");
@@ -366,5 +382,34 @@ mod tests {
             ["^Ab", "ab$", "^ab$", "aB"].iter().map(|t| name_pat(t)).collect::<Vec<_>>(),
             vec![Pat::Starts("ab".into()), Pat::Ends("ab".into()), Pat::Equals("ab".into()), Pat::Contains("ab".into())]
         );
+    }
+
+    #[test]
+    fn literals() {
+        // A literal's anchors are its fields: `$` and `^` in its text are characters (the Worker's `"a$"`, `\^x`, `$`).
+        let lit = |text: &str, start: bool, end: bool| Expr::Lit { text: text.into(), start, end };
+        let e: Expr = serde_json::from_str(r#"{"lit": {"text": "A$"}}"#).unwrap();
+        assert_eq!(e, lit("A$", false, false));
+        assert_eq!(serde_json::to_string(&lit("x", true, false)).unwrap(), r#"{"lit":{"text":"x","start":true}}"#);
+        let names: Vec<Box<str>> = ["$", "^x", "a$", "a$b", "ab", "x", "y$"].iter().map(|s| Box::from(*s)).collect();
+        let dict = Dict::build(&names);
+        let hits = |e: &Expr| -> Vec<String> {
+            let s = compile_search(&dict, e, 1).unwrap();
+            let bs = &s.name_atoms[0].1;
+            (0..dict.len() as u32).filter(|&i| bs.get(i)).map(|i| String::from_utf8_lossy(dict.lower(i)).into_owned()).collect()
+        };
+        let sorted = |mut v: Vec<&str>| {
+            v.sort();
+            v.into_iter().map(String::from).collect::<Vec<_>>()
+        };
+        assert_eq!(hits(&lit("$", false, false)), sorted(vec!["$", "a$", "a$b", "y$"]));
+        assert_eq!(hits(&lit("a$", false, false)), sorted(vec!["a$", "a$b"]));
+        assert_eq!(hits(&lit("$", true, false)), sorted(vec!["$"]));
+        assert_eq!(hits(&lit("^x", false, false)), sorted(vec!["^x"]));
+        assert_eq!(hits(&lit("x", true, true)), sorted(vec!["x"]));
+        // The in-band form reads them as anchors: `$` alone is every name (an empty end-anchored term), `a$` a name
+        // ending `a` (none here).
+        assert_eq!(hits(&Expr::T("$".into())).len(), names.len());
+        assert_eq!(hits(&Expr::T("a$".into())), Vec::<String>::new());
     }
 }
