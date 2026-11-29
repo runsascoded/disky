@@ -40,7 +40,7 @@ The pilot's box is a GCE VM with systemd slices. On CoreWeave the same processes
 - **Outbound only works.** `cw-us-east-02a`'s default egress is `CLUSTER` (the node's host network, unfiltered), so `cloudflared` dials out and nothing needs ingress. Because the pod is on the host network, `vmd` should listen on a port Iris allocates (a fray `JobRequest`'s `ports`, read from `IRIS_PORT_<name>`) or an unlikely fixed one, on localhost.
 - **Resources as §2.2 wants.** Iris sets the pod's memory limit equal to its request (~96 GB). CPU is a request with no limit, so ask for a few cores and the build loop bursts onto idle ones.
 - **Disk is ephemeral** (`--disk`, ~60 GB on the node's NVMe) and goes with the pod: a restart rebuilds the pack from R2 (~7 min).
-- **Restarts.** A node drain may evict it (an INTERACTIVE or BATCH single-task job has `maxUnavailable: 1`), and Iris reschedules it (`max_retries_preemption`). It should run at INTERACTIVE, since BATCH yields to anyone. But an owner past their budget has INTERACTIVE silently downgraded to BATCH (Ryan's on `marin`: limit 1000, `max_band` INTERACTIVE), so a standing 96 GB job likely needs a budget uplift from Marin.
+- **Restarts.** A node drain may evict it (an INTERACTIVE or BATCH single-task job has `maxUnavailable: 1`), and Iris reschedules it (`max_retries_preemption`). It should run at INTERACTIVE, since BATCH yields to anyone. An owner over their budget has INTERACTIVE downgraded to BATCH, but the budget caps what a user holds at once ([cw2.md] §2.1, "The budget"): a 96 GB, 4-CPU job counts 96 + 5 × 4 = 116 of Ryan's 75,000, so it needs no uplift.
 - **Secrets** (the tunnel token, the tenant key, the read-only R2 key) are the job's secret files (`--secret`, `--secret-behavior isolate`). No Kubernetes Secret.
 - **Ownership:** it runs as its submitter, and a resubmit after it fails for good needs that login, with a `marin-iris` client at most 14 days older than the controller's build.
 
@@ -62,7 +62,7 @@ For the requests it answers, yes: exact over every filter combination the view l
 
 ## 4. Open (Ryan's)
 
-1. Where the pod runs: an Iris job on Marin's CPU nodes (Marin's go, a budget uplift; §2.3), a Deployment on them (Marin's go, kube access), or a CoreWeave instance of our own. Or, instead of CoreWeave, the pilot's shared box grown to an n2-highmem-16 on GCP ([vm-pilot.md] "Open questions": cw + gcs + the small tenants ~50 GB of packs); its writer would read R2 the same way (paying only Cloud NAT's $0.045/GB on what it mirrors), so the egress argument (§2.2) barely separates them.
+1. Where the pod runs: an Iris job on Marin's CPU nodes (Marin's go; §2.3), a Deployment on them (Marin's go, kube access), or a CoreWeave instance of our own. Or, instead of CoreWeave, the pilot's shared box grown to an n2-highmem-16 on GCP ([vm-pilot.md] "Open questions": cw + gcs + the small tenants ~50 GB of packs); its writer would read R2 the same way (paying only Cloud NAT's $0.045/GB on what it mirrors), so the egress argument (§2.2) barely separates them.
 
 [cw2.md]: cw2.md
 [vm-pilot.md]: vm-pilot.md

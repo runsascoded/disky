@@ -1,6 +1,6 @@
 # cw2: cw's pipeline and store on CoreWeave, still served from R2
 
-Status: draft, 2026-11-22; revised 2026-11-29 for [vm-pilot.md]'s `JobBackend` (step 1, built 2026-11-26) and pyarrow 26 (landed 2026-11-28). §3 step 2 built 2026-11-29 (`executor.kind: iris`, local tests only; no Iris job has run). Ryan's framing (2026-11-22): a disky stack has three layers that can move to CoreWeave independently: the **pipeline** (scan jobs), the **store** (the work and data dirs) and **serving** (the site and its API). cw2 moves the first two and keeps serving as it is: its outputs go to R2 and a Cloudflare site reads them, exactly as cw's do. [cw3.md] is the independent serving effort. A fully self-hosted stack (no Cloudflare) is the eventual combination, not a goal of either.
+Status: draft, 2026-11-22; revised 2026-11-29 for [vm-pilot.md]'s `JobBackend` (step 1, built 2026-11-26) and pyarrow 26 (landed 2026-11-28). §3 step 2 built 2026-11-29 (`executor.kind: iris`, local tests only). Test 0 submitted 2026-11-29: refused at the handoff for want of Ryan's CoreWeave key (§3.1). Ryan's framing (2026-11-22): a disky stack has three layers that can move to CoreWeave independently: the **pipeline** (scan jobs), the **store** (the work and data dirs) and **serving** (the site and its API). cw2 moves the first two and keeps serving as it is: its outputs go to R2 and a Cloudflare site reads them, exactly as cw's do. [cw3.md] is the independent serving effort. A fully self-hosted stack (no Cloudflare) is the eventual combination, not a goal of either.
 
 | | pipeline | store | serving |
 |---|---|---|---|
@@ -28,10 +28,15 @@ Status: draft, 2026-11-22; revised 2026-11-29 for [vm-pilot.md]'s `JobBackend` (
 - **Submitting the head** (read-only probes, 2026-11-29, with `marin-iris` 0.2.385):
   - Not to `cw-us-east-02a` directly. Its controller is IP-locked to Marin's egress, and an off-cluster caller needs a bearer for a principal in its `allowed_submitters`.
   - Instead, to `marin` (`https://iris.oa.dev`, behind IAP), as a root job pinned with `--target-cluster cw-us-east-02a`. `marin` hands whole root jobs to that peer, which admits the submitter against its `allowed_submitters` (`*@openathena.ai`) and runs the job under the same id. The head's tasks are then its children there (a job tree stays on one cluster), and its env and secrets travel with it.
-  - Ryan's cached `iris login` for `marin` (from July) still works. `GetCurrentUser`: `ryan.williams@openathena.ai`, role `admin` on `marin`. His budget there: limit 1000, `max_band` INTERACTIVE; an unlisted user's INTERACTIVE jobs drop to BATCH past their budget.
+  - Ryan's cached `iris login` for `marin` (from July) still works. `GetCurrentUser`: `ryan.williams@openathena.ai`, role `admin` on `marin`.
+  - **The budget** (`iris user budget get ryan`, 2026-11-29): limit 75,000, `max_band` INTERACTIVE (the researchers tier in `marin.yaml`; an unlisted user gets 1,000). It caps what a user holds at once, not what they use over time: each active non-BATCH task counts `1000 × accelerators + RAM GB + 5 × CPU cores`, and while a user's total is over the limit their INTERACTIVE tasks are scheduled as BATCH. BATCH tasks count nothing. `cw-us-east-02a` keeps its budgets on `marin` (`budget_parent`).
+  - **Each job carries its submitter's own CoreWeave object-storage key** (`CW_KEY_ID`, `CW_KEY_SECRET`): `cw-us-east-02a` refuses a job without them (Test 0, §3.1). Marin's convention is a personal key from the CoreWeave console (`console.coreweave.com/object-storage/access-keys`), sent as `--secret CW_KEY_ID <source> --secret CW_KEY_SECRET <source>` (`env:NAME`, `file:/path` or `gcp-secret://…`, resolved on the submitting machine). Iris delivers them as secret files, and its task-output uploader writes with them. `--secret-behavior inherit` forwards them from the shell's env instead.
   - `list-peers`: `cw-us-east-02a` reachable, 36 nodes (the 4 `cw-use02a-cpu-genoa` CPU nodes and 32 H100 nodes), 278 pods running and 16 pending. It reports allocatable capacity only, not what's requested; root's Grafana numbers cover that.
   - The submitting `marin-iris` must be within 14 days of the controller's build. That applies to root launches only; the head's in-cluster child submissions aren't checked.
-- **The image**: Iris's Kubernetes backend sets no image-pull secrets, and CoreWeave pulls `ghcr.io` and Docker Hub images directly. The scan image is in a private Artifact Registry (`us-central1-docker.pkg.dev/oa-internal-450019/…`), which a CoreWeave pod almost certainly can't pull. cw2 needs it published somewhere public, e.g. `ghcr.io/open-athena/disky-scan`. That's Ryan's call: the image holds no secrets, only the code and profiles the public repo has.
+- **The image**: Iris's Kubernetes backend sets no image-pull secrets, and CoreWeave pulls `ghcr.io` and Docker Hub images directly. Each deployment's scan image is built by Cloud Build (`job/build.sh` → `dt-cloud image build`) and pushed to private Artifact Registry repositories in `oa-internal-450019` (cw's: `us-central1-docker.pkg.dev/oa-internal-450019/cw-s3-usage/scan`, a 12-character sha tag per build and `latest` as the live tag), which a CoreWeave pod can't pull. cw2 needs it public:
+  - Not a public Artifact Registry repository: the project's org policy restricts IAM members to OA's own Workspace (`iam.allowedPolicyMemberDomains`, read 2026-11-29), so `allUsers` can't be granted without an org-policy exception.
+  - `ghcr.io/open-athena/disky-scan`, a public GHCR package: each cw2 build copied there from Artifact Registry by digest (`crane copy`, so the profile pins the same digest in both), by a GitHub Actions job that reads Artifact Registry and pushes with `GITHUB_TOKEN` (`packages: write`).
+  - The image holds no secrets, only the code and profiles the public repo has. Publishing it is Ryan's call.
 - **A task's resources** on Iris: a CPU request but no CPU limit (it bursts onto idle cores; under contention CFS shares CPU by request), and memory as a hard limit equal to the request (overshoot is an OOM kill). Each task therefore exports its request as `DT_NPROC` / `DT_MEM` (built), so a step sizes its threads and DuckDB memory to what it asked for, not the node's 192 cores and 1.5 TB.
 - **Egress**: `cw-us-east-02a` sets no egress allowlist, so a job's default is `CLUSTER` (the node's host network, unfiltered). R2, the Cloudflare API and Slack are reachable. A cluster that later defaults to `ALLOWLIST` would need each such host as an `--egress-allow` rule.
 - **The trigger** (open, §4 item 2): what starts the head on schedule (cw scans every 6 hours). It submits as above, under an identity `marin`'s IAP admits and `cw-us-east-02a` allows. For an unattended runner that is a service account on both lists, like Marin's `iris-ci-smoke@hai-gcp-models…` (impersonated, or through Workload Identity Federation from GitHub Actions); Marin grants both. The alternative is a Kubernetes CronJob in the cluster (needs kube access).
@@ -97,13 +102,14 @@ The bindings: CW keys (scanned buckets read; the cw2 bucket read/write), R2 publ
 3. The bucket (§2.2) and cw2's profile on a `cw2` branch (one deployment, one branch).
 4. Manual scans (§2.5), then the trigger (§2.1), then the schedule.
 
-### 3.1 The first runs on Iris (plan, 2026-11-29; nothing submitted)
+### 3.1 The first runs on Iris (2026-11-29: Test 0 refused at the handoff, no CoreWeave key)
 
-Each stage waits for Ryan's go. All run in the BATCH band (Iris's lowest; anyone else's work preempts it), submitted through `marin` as above. `--secret-behavior isolate` keeps Ryan's own shell credentials out of the job: `inherit`, the default, forwards `HF_TOKEN`, `WANDB_API_KEY` and `CW_KEY_ID`/`CW_KEY_SECRET` when set. Every command runs from an empty directory (`iris job run` bundles a workspace it finds), with the CLI as probed:
+Each stage waits for Ryan's go (Test 0 and a bigger listing test: given 2026-11-29). All run in the BATCH band (Iris's lowest; anyone else's work preempts it), submitted through `marin` as above. `--secret-behavior isolate` sends only the secrets named with `--secret`: `inherit`, the default, forwards `HF_TOKEN`, `WANDB_API_KEY` and `CW_KEY_ID`/`CW_KEY_SECRET` from the shell when set. Every job names Ryan's own CoreWeave key (§2.1, "Each job carries"). Every command runs from an empty directory (`iris job run` bundles a workspace it finds), with the CLI as probed:
 
 ```bash
 iris() { uv run -q --no-project --python 3.13 --with 'marin-iris[iap]==0.2.385.dev46273755097' \
   --with marin-finelog==0.2.90.dev45866220959 iris "$@"; }
+cw_key=(--secret CW_KEY_ID env:CW_KEY_ID --secret CW_KEY_SECRET env:CW_KEY_SECRET)
 ```
 
 **Test 0: the submit path, no disky code** (~1 minute, 0.5 CPU, 512 MB):
@@ -112,7 +118,7 @@ iris() { uv run -q --no-project --python 3.13 --with 'marin-iris[iap]==0.2.385.d
 cd "$(mktemp -d)"
 iris --cluster=marin job run --target-cluster cw-us-east-02a --priority batch \
   --no-sync --task-image python:3.12-slim --cpu 0.5 --memory 512MB --disk 1GB \
-  --secret-behavior isolate --job-name disky-smoke-1 \
+  --secret-behavior isolate "${cw_key[@]}" --job-name disky-smoke-2 \
   -- python -c 'import os; print(os.cpu_count(), open("/sys/fs/cgroup/memory.max").read())'
 ```
 
@@ -121,6 +127,27 @@ It shows:
 - a CPU node scheduling a BATCH pod;
 - a Docker Hub pull;
 - the CPU and memory as a task sees them: 192 CPUs (no CPU limit), and a 512 MB memory cap.
+
+First try, 2026-11-29 17:51Z, without the key (`/ryan/disky-smoke-1`). `marin` took it and federated it, and `cw-us-east-02a` refused it in its launch checks: `CoreWeave jobs require your own object-storage credentials. Missing: CW_KEY_ID, CW_KEY_SECRET`. That check runs after the peer's identity check, so the route and Ryan's admission work. Nothing ran.
+
+**Test 0b: an in-cluster listing, still no image** (~20–40 minutes, 16 CPU, 32 GB, BATCH). cw's primary listing, as its `list` step runs it, from a pod beside the bucket. The engine comes from the public repo's archive at a `cloud` commit, onto Astral's public `uv` image (no `git` needed):
+
+```bash
+sha=<an o/cloud commit>
+iris --cluster=marin job run --target-cluster cw-us-east-02a --priority batch \
+  --no-sync --task-image ghcr.io/astral-sh/uv:python3.13-bookworm-slim --cpu 16 --memory 32GB --disk 100GB \
+  --secret-behavior isolate "${cw_key[@]}" --job-name disky-list-02a-1 -- bash -c '
+    s=${RIGGING_SECRETS_DIR:-/run/rigging/secrets}
+    export AWS_ACCESS_KEY_ID=$(cat $s/CW_KEY_ID) AWS_SECRET_ACCESS_KEY=$(cat $s/CW_KEY_SECRET)
+    uv tool install -q "disk-tree @ https://github.com/Open-Athena/disky/archive/'$sha'.tar.gz"
+    export PATH=$HOME/.local/bin:$PATH
+    time disk-tree bulk-list -a s3://marin-us-east-02a -E https://cwobject.com -o /tmp/l -P 16 -w 8 -x clear
+    cat /sys/fs/cgroup/memory.peak; du -sh /tmp/l; ls /tmp/l | wc -l'
+```
+
+- It reads only (ListObjectsV2 under Ryan's key) and writes only the pod's ephemeral disk. Nothing is kept or published.
+- It compares with cw's own run of the same command on GCP: 22.8 min on an n2-standard-16, CPU-bound (`cw.yml`). `time` gives its wall and CPU time, and the cgroup's `memory.peak` its peak memory.
+- On ~10% of one CPU node in the BATCH band, it yields to anyone else's work.
 
 **Test 1: the scan head, one small source, nothing published.** It needs:
 1. The scan image public, at a commit with `executor.kind: iris`.
@@ -136,7 +163,7 @@ It shows:
 ```bash
 iris --cluster=marin job run --target-cluster cw-us-east-02a --priority batch \
   --no-sync --task-image <the public digest> --cpu 1 --memory 2GB --disk 5GB \
-  --secret-behavior isolate \
+  --secret-behavior isolate "${cw_key[@]}" \
   --secret cw2-s3-key-id gcp-secret://projects/<p>/secrets/cw2-s3-key-id/versions/latest \
   --secret cw2-s3-secret gcp-secret://projects/<p>/secrets/cw2-s3-secret/versions/latest \
   -e DT_RECORD off -e DT_TRIGGER manual -e DISKY_LABELS app=disky,deployment=cw2 \
