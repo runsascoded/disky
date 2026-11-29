@@ -80,9 +80,9 @@ Through `JobBackend`:
 - `dt-cloud scan box submit` ("A scan on the box", below): a deployment's whole scan head as one local job.
 - `vm_pack.submit` and `access_jobs.submit` (submit only, not waited on). `vm-pack`'s spec runs locally as is unless it names `secrets` (a non-GCS store's credentials).
 
-Still on raw Batch (known gaps):
+Outside `JobBackend` (known gaps):
 - `scan_tasks` (`scan-run task`): it clones its worker's spec from its own controller's Batch job (`$BATCH_JOB_UID`) and checks an existing worker against Batch's stored job; it only exists inside a Batch controller.
-- Nextflow's `google-batch` executor (`scan_head`), the Fray backend (`scan_backend_fray`). A scan on the box doesn't use either: its head runs Nextflow's local executor inside a local job of its own.
+- Nextflow's `google-batch` executor (`scan_head`), on Batch; the Fray backend (`scan_backend_fray`), on a fray `Client` (`LocalClient` today, Iris later), not Batch. A scan on the box uses neither: its head runs Nextflow's local executor inside a local job of its own.
 - `batch_events.submit` (a compaction submitted from Batch's own state-change events).
 - The shell's `dt-cloud batch submit`, `job submit-listing` (the listing fan-out, `wait_jobs`), `job submit-reviewed`; `job status|logs|watch|metrics` and `batch-cancel` (`cancel_labelled`) read Batch only.
 - The site's REST submits (`_lib/sweepDispatch.ts`, `_lib/cwBatch.ts`) and `BatchCron` bodies (Cloud Scheduler posts them).
@@ -262,9 +262,12 @@ What it took to get there, all `[cloud]` the same day:
 - The bootstrap rebuilds the box's `dt-cloud` venv when its packages differ from the checkout (`--reinstall-package`: uv caches a non-editable path package's wheel by its `pyproject.toml`).
 - The head gets its profile's `env:` (`head_spec`), as a Batch head does: without it the run record failed (no Cloudflare account), the steps' phase records created the run with no start, and every `nominal` report on r2 failed until that row was closed (r2's D1, by hand) and `record` gave a run's first write a start.
 
+Serving after the day's fixes (dev.hf.oa.dev, cold `?be=vm` maps, 2026-11-28/29): `vm-status` 0 ms after an isolate's first request (the colo's shared status; 370–400 ms before), and `vmd`'s round trip less its own time 79–234 ms (median ~129; 175–495 ms before `vmd` gzipped its replies). r2's `vm-bench`: the full views' round trip ~261 ms (316–418 before gzip), tiny answers at the tunnel's ~85 ms floor; totals and every named node agree with the index reader. `vmd` draws at most 4,096 named nodes (`cell.max_nodes`): a fixed cutoff can land on a size cliff (r2's `datakit` at 2048×3200: 18,346 nodes against the index reader's 686).
+
 Still open:
 - **A box run's reconcile.** `scan-run reconcile` looks a run's job up on Batch; a box run records none, so one whose head dies without its exit record stays `running` on /scans (`no Batch job recorded; left running`). It needs the local backend's job state (`local-job status`) as a lookup.
-- **`post`'s two slow sub-steps** (`age-store`, `warm-cache`) against Batch's: the 3 GB DuckDB cap, the 4 CPUs, or the box's network (Cloud NAT).
+- **`post`'s `warm-cache`** (944 s against Batch's ~90) was the box's Cloud NAT running out of ports (145 `DROPPED` allocations to the site's Cloudflare addresses over the phase); fixed by dynamic port allocation (1,024–16,384 per VM, TIME_WAIT 30 s), to be confirmed by the next box scan. `age-store` (642 s) is within Batch's 404–722.
+- **Paths that are both an object and a folder** (`a/b` beside `a/b/c`): in the synthetic fixtures the store has no object row for the object, only the folder's rollup, so `vmd` (which sums object rows) draws each folder above it short. r2's and hf's real data agree with the index reader everywhere (no such paths, or the store keeps both); a store that has them would show it.
 - Nextflow's reports stay on the box's disk (`/mnt/disks/nf/runs/<scan>/`), not GCS.
 
 ## Runbook (the box's infra)
