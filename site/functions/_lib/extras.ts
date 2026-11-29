@@ -12,7 +12,7 @@
  */
 import type { Env } from './auth.js'
 import { ivAttributes, ivAttribution, servedStore } from './index.js'
-import { IsoMap, joinOf, shared } from './shared.js'
+import { colo, IsoMap, joinOf, shared } from './shared.js'
 import { storeKey } from './stores.js'
 
 export type Provenance = [source: string, evidence: string | null, prefix: string]
@@ -98,10 +98,23 @@ async function indexes(env: Env, date: string) {
   return got
 }
 
+/** How long the colo cache holds a scan's sidecar check (`hasExtras`), seconds: a backfill's sidecar shows up in
+ *  cache keys within it. */
+export const EXTRAS_COLO_S = 600
+
 /** Whether the scan has extras (the store's table covers it, or a sidecar) — for cache keys, so a backfill isn't
- *  hidden behind responses cached before it landed. */
+ *  hidden behind responses cached before it landed. The sidecar check (a listing of the layouts' generation dirs, then a
+ *  read in each) goes through the colo cache for `EXTRAS_COLO_S`: it was every new isolate's slowest pre-step, 300–380
+ *  ms on dev.r2 (2026-11-29, `pre-x`), for a deployment with no sidecars at all. */
 export async function hasExtras(env: Env, date: string): Promise<boolean> {
-  return (await ivAttributes(env, date)) || (await indexes(env, date)) != null
+  if (await ivAttributes(env, date)) return true
+  const host = (env as { PROD_HOST?: string }).PROD_HOST ?? ''
+  const ck = new Request(`https://extras.cache/${encodeURIComponent(host)}/${encodeURIComponent(storeKey(env))}/${date}`)
+  const hit = await Promise.resolve().then(() => colo().match(ck)).catch(() => undefined)
+  if (hit) return (await hit.text()) === '1'
+  const has = (await indexes(env, date)) != null
+  await Promise.resolve().then(() => colo().put(ck, new Response(has ? '1' : '0', { headers: { 'cache-control': `max-age=${EXTRAS_COLO_S}` } }))).catch(() => {})
+  return has
 }
 
 /** Index of the block whose first key ≤ `key` (−1 before the first). */

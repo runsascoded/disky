@@ -22,8 +22,9 @@
  *    starts (2) before the exact check of what it resolves to. Held dates: none.
  *  - **KV** reads: one per response-cache key looked up (a level's every asked directory; one for diff and subtree,
  *    unscoped and unfiltered only).
- *  - **colo** reads: those keys, plus the state's copy (1); for level the footer indexes' (2 per sort read: the base 4,
- *    each run 4), the early plan's footer groups, and the level sort's footer indexes (the base 2, each run 2).
+ *  - **colo** reads: those keys, plus the state's copy (1); for subtree the sidecar check's (1, `hasExtras`); for level
+ *    the footer indexes' (2 per sort read: the base 4, each run 4), the early plan's footer groups, and the level sort's
+ *    footer indexes (the base 2, each run 2).
  *
  *  The gate's own reads are apart (`GATE_COST`): they are any refused request's, overlap or not. */
 export const AHEAD_COST = {
@@ -34,7 +35,7 @@ export const AHEAD_COST = {
     colo: dirs + 1 + 4 + 4 * runs + footers + 2 + 2 * runs,
   }),
   diff: { r2: 3, d1: 2 + 1, kv: 1, colo: 1 + 1 },
-  subtree: { r2: 3, d1: 2 + 1 + 1, kv: 1, colo: 1 + 1 },
+  subtree: { r2: 3, d1: 2 + 1 + 1, kv: 1, colo: 1 + 1 + 1 },
 } as const
 
 /** The gate's own reads of a refused credential, apart from `AHEAD_COST`: a session cookie it can't verify (forged,
