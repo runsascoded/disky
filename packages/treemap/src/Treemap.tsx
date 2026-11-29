@@ -169,6 +169,13 @@ export interface TreemapProps<T> {
    */
   mapOverlay?: ReactNode
   /**
+   * The top-level cell in the spotlight (e.g. a linked table's hovered row): its ring drawn above every cell, so a
+   * branch whose children cover it, or a cell at the map's edge, still shows it, and the rest of the map dimmed toward
+   * the backdrop. The first top-level cell it accepts is lit. Theme: `--dt-treemap-spotlight-ring` (default
+   * `currentColor`), `--dt-treemap-spotlight-dim` (default `rgba(0, 0, 0, 0.35)`). DOM and canvas renderers alike.
+   */
+  spotlight?: (n: T) => boolean
+  /**
    * Right side of the cell size line — e.g. "$1.2/mo". Rendered inline with
    * the size when the cell is big enough to fit a subtitle; `dims` is the
    * cell's box (plus `hasKids`/`fade`) so the consumer can size its content
@@ -537,6 +544,7 @@ export function Treemap<T>({
   renderCrumbSuffix,
   renderFooter,
   mapOverlay,
+  spotlight,
   renderCellSubtitle,
   onCellClick,
   cellHref,
@@ -1645,6 +1653,18 @@ export function Treemap<T>({
         {outlineGroups && size.w > 0 && size.h > 0 && (
           <OutlineOverlay<T> cells={placedCells} width={size.w} height={size.h} groups={outlineGroups} />
         )}
+        {spotlight && (() => {
+          const lit = rects.find(r => !isFolded(r.it) && spotlight(r.it as T))
+          return lit ? (
+            <div className="dt-treemap-spotlight" aria-hidden style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: 3 }}>
+              <div style={{
+                position: 'absolute', left: lit.x, top: lit.y, width: lit.w, height: lit.h, boxSizing: 'border-box',
+                border: '2px solid var(--dt-treemap-spotlight-ring, currentColor)',
+                boxShadow: '0 0 0 9999px var(--dt-treemap-spotlight-dim, rgba(0, 0, 0, 0.35))',
+              }} />
+            </div>
+          ) : null
+        })()}
         {branchOutline && <svg className="dt-treemap-branch-frames" width={size.w} height={size.h} aria-hidden style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1 }}>
           {flattenPlaced(placedCells).filter(c => c.hasKids).map((c, i) => <rect key={i} x={c.x + 0.5} y={c.y + 0.5} width={Math.max(0, c.boxW - 1)} height={Math.max(0, c.boxH - 1)} fill="none" stroke={branchOutline} strokeWidth={1} />)}
         </svg>}

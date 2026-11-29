@@ -19,6 +19,7 @@
   // bars); the core default is a dark constant, so follow the theme instead.
   --dt-treemap-container-bg: var(--panel);
   --dt-treemap-edge: var(--line);
+  --dt-treemap-spotlight-ring: var(--ink);
   // The stacking scale: every z-index on the page is one of these, so a layer's
   // place is a decision made once, here — not a number picked to beat whatever
   // collided last. Bottom to top:

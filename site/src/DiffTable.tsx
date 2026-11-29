@@ -24,7 +24,7 @@ const STATUS_LABEL: Record<DiffTableRow['status'], string> = {
   added: 'added', first: 'first scanned', removed: 'removed', changed: 'changed', unchanged: 'unchanged',
 }
 
-export function DiffTable({ model, scheme, segs, onDrill, onOpen }: {
+export function DiffTable({ model, scheme, segs, onDrill, onOpen, brush, onBrush }: {
   model: DiffModel
   scheme: string
   /** The page's drill: path segments from the store root to the diffed node. */
@@ -34,6 +34,10 @@ export function DiffTable({ model, scheme, segs, onDrill, onOpen }: {
   onDrill: (segs: string[]) => void
   /** A named object row was opened: its segments below the diffed node. */
   onOpen: (segs: string[]) => void
+  /** Brushing with the diff map (by `DiffNode` key): the row of the map's hovered top-level cell is lit, and hovering
+   *  a row puts its cell in the map's spotlight. */
+  brush?: string | null
+  onBrush?: (key: string | null) => void
 }) {
   usePerfCommit('dtable')
   const { root, table, fmtBytes, fmtDelta, fmtN, fmtNDelta } = model
@@ -103,7 +107,8 @@ export function DiffTable({ model, scheme, segs, onDrill, onOpen }: {
             const uri = pathText(scheme, [...segs, ...r.segs])
             const go = () => (r.kind === 'file' ? onOpen : onDrill)(r.segs)
             return (
-              <tr key={r.key}>
+              <tr key={r.key} data-brushed={brush === r.key || undefined}
+                {...(onBrush ? { onMouseEnter: () => onBrush(r.key), onMouseLeave: () => onBrush(null) } : {})}>
                 <td className="prefix">
                   {r.synthetic ? (
                     <span>{elideMid(r.name, NAME_MAX)}</span>

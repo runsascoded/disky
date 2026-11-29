@@ -887,6 +887,38 @@ describe('<Treemap>', () => {
  * measures synchronously in `useLayoutEffect`, so post-mount stubbing (what
  * `mountWithSize` does) is already too late.
  */
+describe('<Treemap> spotlight', () => {
+  /** The spotlight's lit box: its position and size, or null when none is drawn. */
+  const lit = (c: HTMLElement) => {
+    const el = c.querySelector<HTMLElement>('.dt-treemap-spotlight > div')
+    return el && { left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height }
+  }
+  /** A top-level cell's box, by label. */
+  const box = (c: HTMLElement, label: string) => {
+    const el = [...c.querySelectorAll<HTMLElement>('.dt-treemap-map > .dt-treemap-cell')].find(e => e.querySelector('.dt-treemap-lbl')?.childNodes[0]?.textContent === label)!
+    return { left: el.style.left, top: el.style.top }
+  }
+
+  it('lights the first top-level cell it accepts, above every cell, at that cell\'s place', () => {
+    const restore = withLayout()
+    try {
+      const props = { ...accessors, minCellArea: null, tiling: 'shared' as const }
+      const { container, rerender } = render(<Treemap root={tree} {...props} spotlight={n => n.n === 'foo'} />)
+      const foo = lit(container)!
+      expect({ left: foo.left, top: foo.top }).toEqual(box(container, 'foo'))
+      expect(container.querySelector<HTMLElement>('.dt-treemap-spotlight')!.style.zIndex).toEqual('3')
+      rerender(<Treemap root={tree} {...props} spotlight={n => n.n === 'bar' || n.n === 'foo'} />)
+      expect([container.querySelectorAll('.dt-treemap-spotlight').length, lit(container)]).toEqual([1, foo])
+      rerender(<Treemap root={tree} {...props} spotlight={n => n.n === 'a.txt'} />)
+      expect(lit(container)).toEqual(null)
+      rerender(<Treemap root={tree} {...props} />)
+      expect(lit(container)).toEqual(null)
+    } finally {
+      restore()
+    }
+  })
+})
+
 function withLayout(w = 400, h = 300) {
   const saved = (['clientWidth', 'clientHeight'] as const).map(
     k => [k, Object.getOwnPropertyDescriptor(HTMLElement.prototype, k)] as const,
