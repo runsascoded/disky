@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeVmd, VM_ENV as ON } from './testVmd'
 import type { VmAnswer, VmPins, VmSeries } from './vmAdapter'
 import {
-  beOf, beOfResponse, BeTrack, pinCookie, pinOf, resetVmd, stampBe, stampKind, VM_OFF_NOTE, VM_RESPONSE_V, vmDiffBody, VMD, VMD_NO_SHARE, type VmdStatus,
+  beOf, beOfResponse, BeTrack, pinCookie, pinOf, resetVmd, stampBe, stampKind, VM_OFF_NOTE, VM_RESPONSE_V, vmDiffBody, VMD, VMD_NO_BREAKDOWN, VMD_NO_CLASS_SERIES, VMD_NO_FILTER, VMD_NO_SHARE, type VmdStatus,
   vmKey, vmReady, vmSeries, vmSeriesWhyNot, vmShare, vmView, vmWhyNot,
 } from './vmServe'
 
@@ -214,7 +214,7 @@ const hot = (pins = PINS, newest = '2026-11-02T0000'): VmdStatus => ({ tenant: '
 const answer = (pins: VmPins): VmAnswer => ({
   v: 1, tenant: 't1', pins, scan: '2026-11-01T0000', path: '', cell: { share: [16, 16_384], atten_log2: 1 },
   total: { bytes: 10, objects: 1 }, nodes: 1, tree: { name: '', kind: 'dir', bytes: 10, objects: 1, children: [{ name: 'b', kind: 'dir', bytes: 10, objects: 1 }] },
-  timing: { pass_ms: 1, merge_ms: 0, total_ms: 1.4, rows: 1, dirs: 1, shards: 1 },
+  timing: { pass_ms: 1, merge_ms: 0, brk_ms: 0.1, total_ms: 1.4, rows: 1, dirs: 1, shards: 1 },
 })
 const VIEW = { date: '2026-11-01T0000', path: '', w: 128, h: 128, minArea: 16 }
 
@@ -304,6 +304,21 @@ describe('the vmd client', () => {
     expect(bodies.map(b => (b as { cell: unknown }).cell)).toEqual([{ share: [16, 16_384], atten_log2: 1, max_nodes: VMD.maxNodes }])
   })
 
+  it('an answer without breakdowns (a vmd built before them and owner regions) is a reason for a view or a scoped diff', async () => {
+    const old = { ...answer(PINS).timing }
+    delete old.brk_ms
+    const { views: bodies } = fakeVmd({ view: () => ({ status: 200, body: { ...answer(PINS), timing: old } }) })
+    const scoped = { ...VIEW, owners: { not_in: [''] }, regions: [{ prefix: 'b', owner: 'ann' }] }
+    expect([
+      await vmView(ON, VIEW, PINS),
+      await vmView(ON, scoped, PINS),
+      await vmView(ON, { ...scoped, date: undefined, from: 'a', to: 'b' }, PINS),
+      // A plain diff asks for neither: the old vmd's answer stands.
+      'answer' in await vmView(ON, { ...VIEW, date: undefined, from: 'a', to: 'b' }, PINS),
+    ]).toEqual([{ why: VMD_NO_BREAKDOWN }, { why: VMD_NO_BREAKDOWN }, { why: VMD_NO_BREAKDOWN }, true])
+    expect(bodies.map(b => [b.breakdown, b.owner_regions])).toEqual([[true, undefined], [true, [{ prefix: 'b', owner: 'ann' }]], [undefined, [{ prefix: 'b', owner: 'ann' }]], [undefined, undefined]])
+  })
+
   it('an error, a loading pack or an unsigned answer is a reason; the request names the cell rule', async () => {
     let reply: { status: number; body: unknown } = { status: 400, body: { error: 'bad-request', message: 'class 5: this store\'s classes are 1, 2, 3, 4' } }
     const { views: bodies } = fakeVmd({ view: () => reply })
@@ -346,6 +361,30 @@ describe('the vmd client', () => {
     scans = ['2026-11-01T0000']
     expect(await vmSeries(ON, o, NEW)).toEqual({ why: 'vmd\'s series names other scans than asked' })
     expect(calls).toEqual(['POST /v1/series', 'POST /v1/series', 'POST /v1/series', 'POST /v1/series'])
+  })
+
+  it('a class-scoped series asks its classes; an answer without their counts (a vmd built before them) is a reason', async () => {
+    const scans = ['2026-11-01T0000', '2026-11-02T0000']
+    const plain: VmSeries = { v: 1, tenant: 't1', pins: PINS, path: 'bk', scans, bytes: [10, 10], objects: [1, 1], timing: { pass_ms: 1, total_ms: 1.2, rows: 2, shards: 1 } }
+    const scoped: VmSeries = { ...plain, cl_objects: [1, 0], live: [2, 1] }
+    let reply = scoped
+    const { series: asked } = fakeVmd({ series: () => ({ status: 200, body: reply }) })
+    const o = { path: 'bk', scans, classes: new Set(['3', '2']) }
+    expect(await vmSeries(ON, o, PINS)).toEqual({ answer: scoped })
+    reply = plain
+    expect(await vmSeries(ON, o, PINS)).toEqual({ why: VMD_NO_CLASS_SERIES })
+    expect(asked).toEqual([0, 1].map(() => ({ pins: PINS, path: 'bk', scans, classes: [2, 3], deadline_ms: VMD.deadlineMs })))
+    // Over a filter's match roots: each guard on its own, as a box may know one field and not the other. A `vmd` with
+    // class-scoped series but not filtered ones sums the path in the scope and echoes no `paths`; one with filtered
+    // series but not class-scoped ones echoes them with no class counts.
+    const roots = { ...o, path: '', paths: ['bk/a', 'bk/b'] }
+    reply = { ...scoped, path: '' }
+    expect(await vmSeries(ON, roots, PINS)).toEqual({ why: VMD_NO_FILTER })
+    reply = { ...plain, path: '', paths: roots.paths }
+    expect(await vmSeries(ON, roots, PINS)).toEqual({ why: VMD_NO_CLASS_SERIES })
+    reply = { ...scoped, path: '', paths: roots.paths }
+    expect(await vmSeries(ON, roots, PINS)).toEqual({ answer: reply })
+    expect(asked.slice(2)).toEqual([0, 1, 2].map(() => ({ pins: PINS, path: '', scans, paths: ['bk/a', 'bk/b'], classes: [2, 3], deadline_ms: VMD.deadlineMs })))
   })
 
   it('a member read asks under the composite\'s floor', async () => {

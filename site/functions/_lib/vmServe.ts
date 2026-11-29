@@ -349,11 +349,17 @@ export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPi
   const r = await vmPost<VmAnswer>(env, '/v1/view', req)
   // A `vmd` built before the exact share ignores it and draws by no share at all: its answer echoes a cell without one.
   if ('answer' in r && req.cell.share && !r.answer.cell.share) return { why: VMD_NO_SHARE }
+  // One built before breakdowns and owner regions ignores both: a scoped answer without the ledger, nodes without owners.
+  if ('answer' in r && (req.breakdown || req.owner_regions) && r.answer.timing.brk_ms === undefined) return { why: VMD_NO_BREAKDOWN }
   return r
 }
 
 /** Why a view goes to the index reader when `vmd` answered without the exact share it was sent (a box not yet rebuilt). */
 export const VMD_NO_SHARE = 'vmd predates the exact cell share (its answer names none): the box needs the current vmd'
+/** …without breakdowns or owner regions (its timing has no `brk_ms`): it ignored `breakdown` and `owner_regions`. */
+export const VMD_NO_BREAKDOWN = 'vmd predates breakdowns and owner regions (its answer has no brk_ms): the box needs the current vmd'
+/** …a class-scoped series without its counts (no `cl_objects`): it ignored `classes`. */
+export const VMD_NO_CLASS_SERIES = 'vmd predates class-scoped series (its answer has no cl_objects): the box needs the current vmd'
 
 /** A path's series from `vmd` at `pins` (`roots`: each top-level child's too; `query`: only what a name filter holds on;
  *  `paths`: a filter's match roots, summed; `classes`: in a class scope, alone or over `paths`), at `scans`; an answer
@@ -362,8 +368,10 @@ export async function vmSeries(env: VmEnv, o: { path: string; scans: readonly st
   const req = vmSeriesRequest({ ...o, pins, deadlineMs: VMD.deadlineMs })
   const r = await vmPost<VmSeries>(env, '/v1/series', req)
   if ('answer' in r && r.answer.scans.join() !== o.scans.join()) return { why: 'vmd\'s series names other scans than asked' }
-  // A `vmd` built before filtered series ignores `q` / `paths` and sums the path whole: its answer echoes neither.
+  // A `vmd` built before filtered series ignores `q` / `paths` and sums the path whole: its answer echoes neither. One
+  // built before class-scoped series ignores `classes` (each guard on its own: a box may have either and not the other).
   if ('answer' in r && ((req.q !== undefined) !== (r.answer.q !== undefined) || (req.paths !== undefined) !== (r.answer.paths !== undefined))) return { why: VMD_NO_FILTER }
+  if ('answer' in r && o.classes && !(r.answer.cl_objects && r.answer.live)) return { why: VMD_NO_CLASS_SERIES }
   return r
 }
 

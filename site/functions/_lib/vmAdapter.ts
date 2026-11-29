@@ -109,7 +109,8 @@ export interface VmAnswer {
    *  heaviest: `excluded_capped`). */
   excluded?: string[]
   excluded_capped?: true
-  timing: { pass_ms: number; merge_ms: number; total_ms: number; rows: number; dirs: number; shards: number }
+  /** `brk_ms`: the breakdowns' pass (0 when none was asked); a `vmd` that predates breakdowns and owner regions gives none. */
+  timing: { pass_ms: number; merge_ms: number; brk_ms?: number; total_ms: number; rows: number; dirs: number; shards: number }
 }
 
 /** A search's match root as `vmd` lists it: its sums at the scan (a diff's `from`) and, a diff's, at `to`, with where it

@@ -37,7 +37,7 @@ const VIEW: VmAnswer = {
   v: 1, tenant: 't1', pins: PINS, scan: A, path: '', cell: { share: [12, 983_040], atten_log2: 1 },
   total: { bytes: 2048, objects: 9 }, nodes: 2,
   tree: { name: '', kind: 'dir', bytes: 2048, objects: 9, children: [{ name: 'bk', kind: 'dir', bytes: 2048, objects: 9, children: [{ name: 'keep', kind: 'dir', bytes: 2048, objects: 9 }] }] },
-  timing: { pass_ms: 3, merge_ms: 0, total_ms: 3.2, rows: 9, dirs: 4, shards: 1 },
+  timing: { pass_ms: 3, merge_ms: 0, brk_ms: 0.2, total_ms: 3.2, rows: 9, dirs: 4, shards: 1 },
 }
 const DIFF: VmAnswer = {
   v: 1, tenant: 't1', pins: PINS, from: A, to: B, path: 'bk', cell: { share: [12, 983_040], atten_log2: 1 },
