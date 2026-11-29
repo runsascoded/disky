@@ -7,6 +7,7 @@ import { toSlack } from './digestWire'
 import { alertBody, provisionalReply } from '../../src/digest/index'
 import type { SnapshotStore } from './digestStore'
 import type { QuotaRows, QuotaScan } from '../../src/digest/quota'
+import type { CostRows } from '../../src/digest/cost'
 import { Budget, daySlugs, OutOfBudget } from './slackJobs'
 
 /** r2's converge config (`dt-cloud digest-config -T quota -C job/digest.yml`), its buckets cut to two. */
@@ -83,6 +84,27 @@ describe('the Workers digest converge', () => {
   it('keys state and the lease as the job does', () => {
     expect([KEY, leaseKey(CFG, 'C1', '2026-12'), stateKey({ ...CFG, root: 'gs://d/snapshots/cw' }, 'C1', 'body', '2026-12'), dataBase('gs://d/x/snapshots/cw')])
       .toEqual(['digest/r2/C1/weekly/2026-12.json', 'digest/r2/C1/2026-12.lease.json', 'digest/r2/C1/body/2026-12.json', 'x'])
+  })
+
+  it('converges a cost month: the OP, then a reply a day under its size headline, keyed by its day', async () => {
+    const C: ConvergeConfig = {
+      ...CFG, template: 'cost', variant: 'sender', variants: ['sender', 'weekly'], edited_variants: ['weekly'], track_scan: false,
+      cfg: { ...CFG.cfg, template: 'cost', title: 'GCS usage', prices: { 1: 0.02, 2: 0.01, 3: 0.004, 4: 0.0012 } },
+    }
+    const day = (date: string, prev: string, tb: number, dtb: number) =>
+      ({ date, slug: null, tb, cost: Math.round(tb * 20.48), dtb, dcost: 20, std: tb, near: 0, cold: 0, arch: 0, prev })
+    const month: CostRows = { template: 'cost', pre: [], rows: [day('2026-12-01T0702', '2026-11-30T0702', 1000, 1), day('2026-12-02T0702', '2026-12-01T0702', 1002, 2)] }
+    const store = memStore()
+    const slack = fakeSlack()
+    await new Converger(C, deps(store, slack)).converge('2026-12', 'sender', false, month)
+    expect(writes(slack.calls)).toEqual([
+      ['chat.postMessage', null, 'Open Athena R2 — December 2026'],
+      ['chat.postMessage', '100.000001', '12/1 — 1,000 TiB (+1.0, 0.1%)'],
+      ['chat.postMessage', '100.000001', '12/2 — 1,002 TiB (+2.0, 0.2%)'],
+    ])
+    expect(store.objects.get(stateKey(C, 'C1', 'sender', '2026-12'))!.value).toEqual({
+      variant: 'sender', op_ts: '100.000001', posted: { '2026-12-01': '100.000002', '2026-12-02': '100.000003' },
+    })
   })
 
   it('posts the OP and a weekly reply, then edits only what a new scan changes', async () => {

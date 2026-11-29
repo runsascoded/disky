@@ -10,16 +10,17 @@
  * a step must not repeat within one job (the OP's edit, the pin, the previous month's relink, the preview bundle) is
  * remembered in the job's ``memo``.
  *
- * Phase 1 converges what r2 uses: the `quota` template; the `sender`, `body` and `weekly` styles. A config using what
- * it doesn't port yet (the `cost` template, the split reply, Discord) is refused
- * by name (`unsupported`), and that deployment keeps its Batch converge.
+ * It converges both templates (`quota`, `cost`), every style (`sender`, `body`, `weekly`), the quota alert and the
+ * provisional reply. A config using what it doesn't port yet (the split reply, Discord) is refused by name
+ * (`unsupported`), and that deployment keeps its Batch converge.
  */
 import { apply, findIds, plan, type SlackClient, SlackApiError } from '@open-athena/thrds'
 import { fallback, type Have } from '@disk-tree/pages-kit/emoji'
-import { alertBody, type DigestCfg, monthLinks, monthOf, opText, imageRequest, provisionalReply, type RenderedReply, type ReplyCfg, replies, resolvedNote, type QuotaRows } from '../../src/digest/index.js'
+import { alertBody, type DigestCfg, type DigestRows, monthLinks, monthOf, opText, imageRequest, provisionalReply, type RenderedReply, type ReplyCfg, replies, resolvedNote, type QuotaRows } from '../../src/digest/index.js'
+import { costReplies } from '../../src/digest/cost.js'
 import { decodeParams } from '../../src/digest/codec.js'
 import { MONTHS } from '../../src/digest/pyfmt.js'
-import { loadMonth, parseRoot, type SnapshotStore } from './digestStore.js'
+import { loadCostMonth, loadMonth, parseRoot, type SnapshotStore } from './digestStore.js'
 import { editPayload, postPayload, toSlack, type Sender } from './digestWire.js'
 
 /** `digest.CONVERGE_CONFIG_VERSION`: keep identical. */
@@ -59,7 +60,6 @@ export function convergeConfig(raw: string | undefined): ConvergeConfig {
 /** What ``c`` uses that a Worker doesn't converge yet; empty: all of it. */
 export function unsupported(c: ConvergeConfig): string[] {
   return [
-    ...(c.template !== 'quota' ? [`the ${c.template} template`] : []),
     ...(c.split_reply ? ['the split reply'] : []),
     ...(c.discord ? ['the Discord twin'] : []),
   ]
@@ -385,12 +385,12 @@ export class Converger {
   /** `digest.converge_slack` for ``month`` in ``variant``: the OP (posted or edited; with ``current``, pinned and the
    *  previous month linked to it), the preview bundle, then each reply posted, or edited once a later scan lands (an
    *  edited style). Returns the state, or null when the month has no scans. */
-  async converge(month: string, variant: string, current: boolean, rows?: QuotaRows | null): Promise<Versioned<ThreadState> | null> {
+  async converge(month: string, variant: string, current: boolean, rows?: DigestRows | null): Promise<Versioned<ThreadState> | null> {
     const c = this.c
-    const data = rows === undefined ? await loadMonth(this.d.store, c.root, month, c.cfg.primary!, c.cfg.unit.bytes) : rows
+    const data = rows === undefined ? await this.monthRows(month) : rows
     if (!data) { this.d.log(`digest: no scans for ${month}`); return null }
-    const { params, reply } = withSettings(c, this.d.settings)
-    const rc: ReplyCfg = { ...reply, triggers: triggersOf(data, this.d.triggers) }
+    const { params } = withSettings(c, this.d.settings)
+    const rc = this.replyCfg(data)
     const key = stateKey(c, this.d.channel, variant, month)
     const st = await this.load(key)
     const s = st.value
@@ -426,8 +426,8 @@ export class Converger {
       await this.save(key, st)
     }
     // the day replies, oldest first; the open day's provisional one apart (`provisional`, below), in the preview after them
-    const units = replies(data, c.cfg, { ...rc, provisional: false }, variant).reverse()
-    const open = rc.provisional ? provisionalReply(data, c.cfg, rc, variant) : null
+    const units = this.dayReplies(data, rc, variant).reverse()
+    const open = data.template === 'quota' && rc.provisional ? provisionalReply(data, c.cfg, rc, variant) : null
     this.rendered.replies = Object.fromEntries(units.map(u => [u.key, u.body]))
     if (c.preview && !this.d.memo.preview) {
       await this.writePreview(month, variant, { data, params, rc, body, plotUrl, prevUrl, opTs, nextUrl: s.next_url ?? null, units: open ? [...units, open] : units })
@@ -451,13 +451,36 @@ export class Converger {
       }
     }
     await this.convergeProvisional(key, st, open, opTs)
-    await this.convergeAlert(key, st, data, opTs, rc)
+    if (data.template === 'quota') await this.convergeAlert(key, st, data, opTs, rc)
     await this.save(key, st)
     return st
   }
 
+  /** ``month``'s rows for this deployment's template (`Template.load`): a cost month by each day's sender (its scans'
+   *  triggers) and the config's prices; null when it has no scans. */
+  async monthRows(month: string): Promise<DigestRows | null> {
+    const c = this.c
+    return c.template === 'cost'
+      ? loadCostMonth(this.d.store, c.root, month, c.cfg.prices, this.d.triggers)
+      : loadMonth(this.d.store, c.root, month, c.cfg.primary!, c.cfg.unit.bytes)
+  }
+
+  /** The reply config the renderers read: the live settings row's, with the window's scans' triggers (quota). */
+  private replyCfg(data: DigestRows): ReplyCfg {
+    const { reply } = withSettings(this.c, this.d.settings)
+    return { ...reply, triggers: data.template === 'quota' ? triggersOf(data, this.d.triggers) : {} }
+  }
+
+  /** The day replies, newest first (`Template.units`): never the open day's provisional one, which the converge keeps
+   *  apart. */
+  dayReplies(data: DigestRows, rc: ReplyCfg, variant: string): RenderedReply[] {
+    return data.template === 'quota'
+      ? replies(data, this.c.cfg, { ...rc, provisional: false }, variant)
+      : costReplies(data, this.c.cfg, variant, { avatarRev: rc.avatar_rev, opSender: this.c.op_sender })
+  }
+
   /** The OP's body for ``month`` as a converge renders it: its plot drawn and stored, the previous month's OP linked. */
-  private async opBody(month: string, data: QuotaRows, params: string, s: ThreadState): Promise<{ body: string; plotUrl: string | null; prevOp: string | null; prevUrl: string | null }> {
+  private async opBody(month: string, data: DigestRows, params: string, s: ThreadState): Promise<{ body: string; plotUrl: string | null; prevOp: string | null; prevUrl: string | null }> {
     const plotUrl = await this.d.plot(imageRequest(data, month, this.c.cfg, decode(params)))
     const prevOp = await this.prevOp(month)
     const prevUrl = prevOp ? await this.permalink(prevOp) : null
@@ -468,18 +491,18 @@ export class Converger {
    *  they'd render now (under the deps' settings): the OP (``op``: its plot drawn and stored, so a plan's edit names an
    *  image that's served) and the replies keyed by ``days`` (a `weekly` thread's are its weeks, `wk-<Monday>`). A
    *  selected key without a posted reply is skipped and logged. Writes nothing. */
-  async selected(month: string, variant: string, op: boolean, days: readonly string[], rows?: QuotaRows | null): Promise<Change[]> {
+  async selected(month: string, variant: string, op: boolean, days: readonly string[], rows?: DigestRows | null): Promise<Change[]> {
     const c = this.c
-    const data = rows === undefined ? await loadMonth(this.d.store, c.root, month, c.cfg.primary!, c.cfg.unit.bytes) : rows
+    const data = rows === undefined ? await this.monthRows(month) : rows
     if (!data) throw new Error(`digest: no scans for ${month}`)
-    const { params, reply } = withSettings(c, this.d.settings)
+    const { params } = withSettings(c, this.d.settings)
     const s = (await this.load(stateKey(c, this.d.channel, variant, month))).value
     const out: Change[] = []
     if (op) {
       if (!s.op_ts) throw new Error(`digest: ${month} has no OP in ${this.d.channel} yet (converge posts it)`)
       out.push({ what: 'op', ts: s.op_ts, body: (await this.opBody(month, data, params, s)).body })
     }
-    const units = new Map(replies(data, c.cfg, { ...reply, provisional: false, triggers: triggersOf(data, this.d.triggers) }, variant).map(u => [u.key, u]))
+    const units = new Map(this.dayReplies(data, this.replyCfg(data), variant).map(u => [u.key, u]))
     for (const day of [...new Set(days)].sort()) {
       const u = units.get(day)
       const have = s.posted?.[day]
@@ -564,7 +587,7 @@ export class Converger {
    *  the old ones left over deleted. ``row`` is the admin's `digest_threads` row: its `deletes` and `edits` are the only
    *  old replies a switch (or a resumed retirement) touches, its `reorder` the only people's replies it may move above
    *  its new ones. Throws `SwitchRefused` (after converging the live style) when it can't switch yet. */
-  async convergeThread(month: string, desired: string, row: SwitchRow | null, current: boolean, rows?: QuotaRows | null): Promise<Versioned<ThreadState> | null> {
+  async convergeThread(month: string, desired: string, row: SwitchRow | null, current: boolean, rows?: DigestRows | null): Promise<Versioned<ThreadState> | null> {
     const c = this.c
     const states = new Map<string, Versioned<ThreadState>>()
     for (const v of c.variants) {
@@ -593,7 +616,7 @@ export class Converger {
     const unreviewed = stateReplies(old.value).map(([, ts]) => ts).filter(ts => !reviewed.has(ts))
     if (unreviewed.length) held.push(`switch to ${desired} pending: ${unreviewed.length} of ${live}'s replies aren't in the reviewed dry run (${unreviewed.slice(0, 5).join(', ')}); re-run it`)
     const resumed = target.value.switching_from === live
-    const data = rows === undefined ? await loadMonth(this.d.store, c.root, month, c.cfg.primary!, c.cfg.unit.bytes) : rows
+    const data = rows === undefined ? await this.monthRows(month) : rows
     const rs = data ? this.planReplies(data, old.value, live, desired, resumed ? target.value.posted ?? {} : {}) : null
     if (rs && !held.length) {
       const moved = await this.scanThread(old.value.op_ts!, rs)
@@ -641,14 +664,11 @@ export class Converger {
   /** `digest_switch.plan_replies`: ``to``'s units paired with ``frm``'s posted replies in thread order where their
    *  senders match (edited in place), the units after the first unpaired one posted, the old replies paired with none
    *  deleted. ``done``: what a resumed switch already made (never posted, edited or deleted again). */
-  planReplies(data: QuotaRows, old: ThreadState, frm: string, to: string, done: Record<string, Posted>): SwitchReplies {
-    const { reply } = withSettings(this.c, this.d.settings)
-    const rc: ReplyCfg = { ...reply, triggers: triggersOf(data, this.d.triggers) }
+  planReplies(data: DigestRows, old: ThreadState, frm: string, to: string, done: Record<string, Posted>): SwitchReplies {
+    const rc = this.replyCfg(data)
     const reused = new Set(Object.values(done).map(tsOf))
-    // the day replies (`tpl.units`): never the open day's provisional one, which the converge keeps apart
-    const days: ReplyCfg = { ...rc, provisional: false }
-    const oldUnits = new Map(replies(data, this.c.cfg, days, frm).map(u => [u.key, u]))
-    const units = replies(data, this.c.cfg, days, to).reverse().filter(u => !(u.key in done))
+    const oldUnits = new Map(this.dayReplies(data, rc, frm).map(u => [u.key, u]))
+    const units = this.dayReplies(data, rc, to).reverse().filter(u => !(u.key in done))
     const posted = Object.entries(old.posted ?? {}).map(([k, e]) => [k, tsOf(e)] as [string, string]).filter(([, ts]) => !reused.has(ts))
     const sender = (u: { username: string; icon_url: string | null; icon_emoji: string | null }) => JSON.stringify([u.username, u.icon_url, u.icon_emoji])
     const edit: [string, string, RenderedReply][] = []
@@ -691,17 +711,16 @@ export class Converger {
    *  thread read once for the people's replies it would move (`reorder`) and what each deleted reply loses (reactions,
    *  its own replies, files); with ``search`` (a user token's `search.messages`), the messages linking to each deleted
    *  reply (`links`; null: not checked). Writes nothing. */
-  async switchPlan(month: string, frm: string, to: string, search: LinkSearch | null, rows?: QuotaRows | null): Promise<SwitchPlan> {
+  async switchPlan(month: string, frm: string, to: string, search: LinkSearch | null, rows?: DigestRows | null): Promise<SwitchPlan> {
     const c = this.c
-    const data = rows === undefined ? await loadMonth(this.d.store, c.root, month, c.cfg.primary!, c.cfg.unit.bytes) : rows
+    const data = rows === undefined ? await this.monthRows(month) : rows
     if (!data) throw new Error(`digest: no scans for ${month}`)
     const states = await threadStates(this.d.store, c, this.d.channel, month)
     const old = states.get(frm)?.value
     if (!old) throw new Error(`digest: ${month} has no ${frm} thread in ${this.d.channel}`)
     const target = states.get(to)?.value
     const rs = this.planReplies(data, old, frm, to, target?.switching_from === frm ? target.posted ?? {} : {})
-    const { reply } = withSettings(c, this.d.settings)
-    const oldUnits = new Map(replies(data, c.cfg, { ...reply, provisional: false, triggers: triggersOf(data, this.d.triggers) }, frm).map(u => [u.key, u]))
+    const oldUnits = new Map(this.dayReplies(data, this.replyCfg(data), frm).map(u => [u.key, u]))
     const msgs = old.op_ts ? await this.readThread(old.op_ts) : null
     const gone = new Set(rs.delete.map(([, ts]) => ts))
     const moved = msgs && rs.post.length ? movedAbove(msgs, gone) : []
@@ -762,7 +781,7 @@ export class Converger {
   }
 
   private async writePreview(month: string, variant: string, a: {
-    data: QuotaRows; params: string; rc: ReplyCfg; body: string; plotUrl: string | null; prevUrl: string | null; opTs: string
+    data: DigestRows; params: string; rc: ReplyCfg; body: string; plotUrl: string | null; prevUrl: string | null; opTs: string
     nextUrl: string | null; units: ReturnType<typeof replies>
   }): Promise<void> {
     const c = this.c
@@ -774,7 +793,8 @@ export class Converger {
       op_ts: a.opTs, permalink: await this.permalink(a.opTs), plot_url: a.plotUrl, prev_url: a.prevUrl, next_url: a.nextUrl,
       cfg: c.cfg, rows: a.data, params: a.params, op: a.body, image: imageRequest(a.data, month, c.cfg, decode(a.params)),
       replies: [...a.units].reverse().map(u => ({ key: u.key, scan: u.scan, username: u.username, body: u.body, icon_url: u.icon_url, icon_emoji: u.icon_emoji })),
-      reply: a.rc,
+      // the job's bundle carries the reply config only for the template whose replies the site re-renders (quota)
+      reply: a.data.template === 'quota' ? a.rc : null,
     }
     const key = `${prefix.replace(/\/x$/, '')}/${month}.json`
     if (this.d.shadow) { this.d.shadow.writes.push({ method: 'preview', body: { key } }); return }

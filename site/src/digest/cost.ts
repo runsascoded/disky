@@ -4,6 +4,7 @@ import { encodeScan, scanTime } from '../scanSlug'
 import { deg, diffUrl, type DigestCfg, type DigestParams, type OpLinks, monthLinks, pct, span, tb, usd, weekOf, windowLabel, windowStart } from './common'
 import { addDays, dayOf, grouped, iso, md, mon3, monthYear, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
+import { LINK_ARROW, type RenderedReply } from './quotaReply'
 
 /** One day's sender scan: TiB total and per class, $/mo, deltas vs the previous day's (null: none). */
 export interface CostRow {
@@ -118,4 +119,71 @@ export function imageRequest(m: CostRows, month: number, cfg: DigestCfg, p: Dige
     body.diff = { from, to, path: '', title: `What changed — ${md(a)} → ${md(z)}` }
   }
   return body
+}
+
+// ---- the replies (`digest_cost.reply` / `day_line` / `week_summary`, `CostTemplate.units`) ---------------------------
+
+/** ``r``'s interval from the scan before it, in hours (24 when either id has no time: a daily scan keeps the fixed day
+ *  even across a missed one). */
+const hours = (r: CostRow): number => (r.prev && (r.date + r.prev).includes('T') ? (scanTime(r.date) - scanTime(r.prev)) / 3_600_000 : 24)
+/** A signed Δ% (`digest._pct_val`). */
+const pctVal = (dtb: number, total: number): number => { const prev = total - dtb; return prev ? (dtb / prev) * 100 : 0 }
+/** ``r``'s trend arrow: its Δ% projected over its real interval to a weekly rate (a day: ×7). */
+const rowDeg = (r: CostRow): number => { const h = hours(r); return deg(pctVal(r.dtb ?? 0, r.tb), h > 0 ? 168 / h : 7) }
+const diffAt = (r: CostRow, cfg: DigestCfg): string => `${cfg.site_url}/?d=${dlink(r)}#diff`
+const dollars = (v: number): string => `$${grouped(v, 0)}`
+
+/** What a cost reply needs beyond the config: the avatars' cache-buster (`digest.AVATAR_REV`), the OP's sender (a
+ *  `weekly` reply's), the platform (Discord's link reads `view →`). */
+export interface CostReplyOpts { avatarRev: number; opSender: { icon_url?: string | null; icon_emoji?: string | null }; platform?: 'slack' | 'discord' }
+
+/** One day's reply over its sender scan (`digest_cost.reply`): the size headline as its sender, the $/mo and a link to
+ *  the day's diff as its body, its trend arrow as its avatar. */
+function costReply(r: CostRow, cfg: DigestCfg, o: CostReplyOpts): RenderedReply {
+  const dtb = r.dtb ?? 0
+  const url = diffAt(r, cfg)
+  const link = o.platform === 'discord' ? `· [view →](${url})` : `[${LINK_ARROW}](${url})`
+  return {
+    key: r.date.slice(0, 10), scan: r.date,
+    username: `${md(day(r))} — ${grouped(r.tb, 0)} TiB (${tb(dtb)}, ${pct(dtb, r.tb)}%)`,
+    body: `${dollars(r.cost)}/mo (${usd(r.dcost ?? 0)}) ${link}`,
+    icon_url: `${cfg.icons_base}/arrows/av_deg${rowDeg(r)}.png?v=${o.avatarRev}`, icon_emoji: null,
+  }
+}
+
+/** ``r``'s line in a weekly reply (`digest_cost.day_line`). */
+function dayLine(r: CostRow, cfg: DigestCfg): string {
+  const dtb = r.dtb ?? 0
+  return `${code(`trend.${rowDeg(r)}`)} [${md(day(r))}](${diffAt(r, cfg)}) — **${grouped(r.tb, 0)} TiB** (${tb(dtb)}, ${pct(dtb, r.tb)}%) · ${dollars(r.cost)}/mo (${usd(r.dcost ?? 0)})`
+}
+
+/** A weekly reply's first line: the week so far over ``rows`` (its days), its arrow at the week's rate
+ *  (`digest_cost.week_summary`). */
+function weekSummary(rows: CostRow[]): string {
+  const total = rows[rows.length - 1].tb
+  const dtb = pyRound(rows.reduce((a, r) => a + (r.dtb ?? 0), 0), 1)
+  const dcost = rows.reduce((a, r) => a + (r.dcost ?? 0), 0)
+  const h = rows.reduce((a, r) => a + hours(r), 0)
+  const d = deg(pctVal(dtb, total), h > 0 ? 168 / h : 1)
+  return `${code(`trend.${d}`)} *week:* **${tb(dtb)} TiB (${pct(dtb, total)}%)** · ${usd(dcost)}/mo`
+}
+
+/** The month's replies as the converge posts them, newest first (`digest.replies_json` over `CostTemplate.units`): a
+ *  reply a day (`sender`), or a reply a week (`weekly`, `digest.weekly_units`: `wk-<Monday>`, sent as `wk of M/D` with
+ *  the OP's sender, the week so far then each day's line). Never a provisional reply: a day's is posted once its sender
+ *  is known. */
+export function costReplies(m: CostRows, cfg: DigestCfg, variant: string, o: CostReplyOpts): RenderedReply[] {
+  if (variant !== 'weekly') return m.rows.map(r => costReply(r, cfg, o)).reverse()
+  const weeks = new Map<number, number[]>()
+  m.rows.forEach((r, i) => {
+    const wk = weekOf(day(r))
+    weeks.set(wk, [...(weeks.get(wk) ?? []), i])
+  })
+  const out: RenderedReply[] = []
+  for (const [wk, idx] of weeks) {
+    const days = idx.map(i => m.rows[i])
+    const body = [...(days.length > 1 ? [weekSummary(days)] : []), ...days.map(r => dayLine(r, cfg))].join('\n')
+    out.push({ key: `wk-${iso(wk)}`, scan: days[days.length - 1].date, username: `wk of ${md(wk)}`, body, icon_url: o.opSender.icon_url ?? null, icon_emoji: o.opSender.icon_emoji ?? null })
+  }
+  return out.reverse()
 }

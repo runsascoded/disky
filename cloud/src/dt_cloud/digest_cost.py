@@ -188,11 +188,12 @@ def week_summary(rows: list[Scan]) -> str:
 
 
 def load_month(root: str, month: dt.date, prices: dict[str, float], triggers: Mapping[str, str] | None = None,
-               as_of: dt.date | None = None) -> Month | None:
+               as_of: dt.date | None = None, now: dt.datetime | None = None) -> Month | None:
     """Per-day ``Scan`` rows for ``month`` (UTC), over each day's sender (`senders`, by ``triggers``), from ``root``'s
     snapshots (``gs://<bucket>/snapshots``: one ``<id>/meta.json`` per scan), each delta vs. the day before's sender,
     and the OP window's days before it (``pre``, `window_scans`); the earliest day's seeds the first delta and is
-    sliced off; ``as_of``: only the scans through that day (`scans_as_of`). None if the month has no scans."""
+    sliced off; ``as_of``: only the scans through that day (`scans_as_of`); ``now``: the slugs' clock (`scan_slugs`;
+    default the current time). None if the month has no scans."""
     scans = scans_as_of(list_scans(root), as_of)
     w = load_window(root, month, scans)
     if w is None:
@@ -200,7 +201,7 @@ def load_month(root: str, month: dt.date, prices: dict[str, float], triggers: Ma
     lead, in_month = w
     pairs = read_metas(root, window_scans(scans, month, (lead or in_month)[0][0])) + lead + in_month
     keep = set(senders([s for s, _ in pairs], triggers or {}, closed=scans[-1] > in_month[-1][0]))
-    rows = rows_from_meta([p for p in pairs if p[0] in keep], prices, slugs=scan_slugs(pairs))
+    rows = rows_from_meta([p for p in pairs if p[0] in keep], prices, slugs=scan_slugs(pairs, now))
     n_before = len([s for s, _ in pairs[: len(pairs) - len(in_month)] if s in keep])
     # the earliest day only seeds the next one's delta
     return Month(rows=rows[n_before:], pre=rows[1:n_before])

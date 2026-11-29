@@ -46,7 +46,7 @@ export interface ReplyOverrides { marks?: ReplyMarks; total?: boolean; lines?: b
 
 const HOURS_PER_WEEK = 168
 const ALERT_MARK = ':warning:'
-const LINK_ARROW = '↗︎'
+export const LINK_ARROW = '↗︎'
 const PROVISIONAL_ICON = ':hourglass_flowing_sand:'
 const DAY_MS = 86400_000
 const RUNWAY_MARKS: ReplyMarks[] = ['runway', 'runway-hue', 'arrow', 'arrow-disc', 'arrow-chip', 'arrow-circle']
@@ -289,7 +289,6 @@ function weekly(rows: QuotaRows, cfg: DigestCfg, rc: ReplyCfg, marks: ReplyMarks
   return out.reverse()
 }
 
-/** The month's replies as the converge posts them, newest first (`digest.replies_json`). */
 /** The quota alert reply's body (`digest_quota.alert_body`): every pool at or over ``rc.alert_pct`` as of the month's
  *  latest scan, each with its runway as the replies show it (`runwayText`: rate, look-back window, days to full; none
  *  when flat, far off or already over, which its clause says), else null (no threshold, none over, or a closed month:
@@ -329,6 +328,7 @@ export function provisionalReply(rows: QuotaRows, cfg: DigestCfg, rc: ReplyCfg, 
   return open?.provisional ? reply(open, variant, cfg, rc, rc.quota_marks, rc.total_headline, rc.reply_lines ?? false, false) : null
 }
 
+/** The month's replies as the converge posts them, newest first (`digest.replies_json`). */
 export function replies(rows: QuotaRows, cfg: DigestCfg, rc: ReplyCfg, variant: string, over: ReplyOverrides = {}): RenderedReply[] {
   const marks = over.marks ?? rc.quota_marks
   const total = over.total ?? rc.total_headline

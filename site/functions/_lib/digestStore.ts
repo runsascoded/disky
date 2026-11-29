@@ -9,7 +9,8 @@
  */
 import type { R2Bucket } from '@cloudflare/workers-types'
 import { gcpToken } from './gcp.js'
-import { monthIds, monthRows, scanIds, type ScanMeta } from '../../src/digest/load.js'
+import { costMonthRows, monthIds, monthRows, scanIds, type ScanMeta } from '../../src/digest/load.js'
+import type { CostRows } from '../../src/digest/cost.js'
 import type { QuotaRows } from '../../src/digest/quota.js'
 
 export interface Versioned<T> { value: T; version: string }
@@ -134,9 +135,11 @@ export function storeFor(env: StoreEnv, root: string): SnapshotStore {
 /** The number of meta reads in flight at once (Workers allow 6 open connections an invocation). */
 const READS = 6
 
-/** ``month``'s rows from ``root``'s scans (`load_month` → `rows_json`), as of ``now``; null when it has no scans. */
-export async function loadMonth(store: SnapshotStore, root: string, month: string, primary: string, unit: number,
-  { asOf = null, now = new Date() }: { asOf?: string | null; now?: Date } = {}): Promise<QuotaRows | null> {
+type MonthIds = NonNullable<ReturnType<typeof monthIds>>
+
+/** The ids ``month``'s rows are read from (`monthIds`) under ``root`` and each one's `meta.json`; null when it has no
+ *  scans. */
+async function readMonth(store: SnapshotStore, root: string, month: string, asOf: string | null): Promise<{ ids: MonthIds; metas: Record<string, ScanMeta> } | null> {
   const { prefix } = parseRoot(root)
   const ids = monthIds(scanIds((await store.list(`${prefix}/`)).map(k => k.slice(prefix.length))), month, asOf)
   if (!ids) return null
@@ -149,5 +152,20 @@ export async function loadMonth(store: SnapshotStore, root: string, month: strin
       metas[s] = JSON.parse(t) as ScanMeta
     }))
   }
-  return monthRows(ids, metas, primary, unit, now)
+  return { ids, metas }
+}
+
+/** ``month``'s rows from ``root``'s scans (`load_month` → `rows_json`), as of ``now``; null when it has no scans. */
+export async function loadMonth(store: SnapshotStore, root: string, month: string, primary: string, unit: number,
+  { asOf = null, now = new Date() }: { asOf?: string | null; now?: Date } = {}): Promise<QuotaRows | null> {
+  const m = await readMonth(store, root, month, asOf)
+  return m && monthRows(m.ids, m.metas, primary, unit, now)
+}
+
+/** The `cost` template's month (`digest_cost.load_month` → `rows_json`): each day's sender (``triggers``), priced
+ *  (``prices``), as of ``now``; null when it has no scans. */
+export async function loadCostMonth(store: SnapshotStore, root: string, month: string, prices: Readonly<Record<string, number>>,
+  triggers: Readonly<Record<string, string>>, { asOf = null, now = new Date() }: { asOf?: string | null; now?: Date } = {}): Promise<CostRows | null> {
+  const m = await readMonth(store, root, month, asOf)
+  return m && costMonthRows(m.ids, m.metas, prices, triggers, now)
 }
