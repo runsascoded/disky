@@ -39,6 +39,7 @@ from urllib.parse import urlparse
 from . import scan_dag
 from .cost_labels import ENV as LABELS_ENV, check_label, deployment_labels
 from .heartbeat import PUMP_JOIN_S, Tail, clean_line, fmt_secs, set_detail, set_stage
+from .iris_cluster import head_job, region as iris_region
 from .scan_backend import Backend, Run
 from .scan_dag import ScanDag
 from .scan_dag_nf import render
@@ -410,11 +411,15 @@ RUN_FACTS = {"DT_RUN_KIND": "-k", "DT_RUN_MACHINE": "-m", "DT_RUN_REGION": "-R",
 def start_args(profile: ScanProfile, gen: str, scan: str, run_id: str, batch: bool = True, image: str | None = None,
                env: Mapping[str, str] | None = None, recovers: str | None = None) -> list[str]:
     """`scan-run start`'s arguments: the run id (`-r`, the one every task records into), the head's Batch job's facts
-    (`-B`, when the head is one; else `RUN_FACTS` and `DT_RUN_SPOT=1` from `env`), the generation, a store other than
+    (`-B`, when the head is one; else `RUN_FACTS` and `DT_RUN_SPOT=1` from `env`, and an `iris` head's own Iris job as
+    `-j <job> -R iris:<cluster>`), the generation, a store other than
     the primary (`-K`: the run's `store`, which `finish` and every task's phase keep), the image the tasks run (`-i`,
     when the head pins one), and for a re-run of a scan's steps the run it recovers (`-k phase-recovery -p <run>`)."""
     env = env or {}
     facts = [] if batch else [a for k, o in RUN_FACTS.items() if (env.get(k) or "").strip() for a in (o, env[k].strip())]
+    if not batch and profile.executor.kind == "iris" and (job := head_job(env)) and not (env.get("DT_RUN_REGION") or "").strip():
+        # where `scan-run reconcile` finds the head's job if it dies without its exit record (`iris_cluster`)
+        facts += ["-j", job, "-R", iris_region(profile.executor.cluster or "")]
     if not batch and env.get("DT_RUN_SPOT", "").strip() == "1":
         facts.append("--spot")
     return ["-r", run_id, *(["-B"] if batch else []), *facts, "-g", gen, *([] if profile.primary else ["-K", profile.store]),
@@ -433,9 +438,11 @@ def pre_phases(env: Mapping[str, str]) -> list[tuple[str, list[str]]]:
 
 
 def local_run_id(profile: ScanProfile, scan: str) -> str:
-    """A head that isn't a Batch job (a laptop, a scratch run)'s run id: without one, `start` recorded nothing and
-    every task, falling back to its own `BATCH_JOB_UID`, became a run of its own (gcs prod, 2026-10-17T0005: 6)."""
-    return "-".join([profile.deployment, *([] if profile.primary else [profile.store]), "nf", scan]).lower()
+    """A head that isn't a Batch job (a laptop, a scratch run, an Iris job)'s run id: without one, `start` recorded
+    nothing and every task, falling back to its own `BATCH_JOB_UID`, became a run of its own (gcs prod,
+    2026-10-17T0005: 6). The engine's name in it: `nf`, or `iris`."""
+    engine = "iris" if profile.executor.kind == "iris" else "nf"
+    return "-".join([profile.deployment, *([] if profile.primary else [profile.store]), engine, scan]).lower()
 
 
 def finish_args(rc: int, error: str | None, cost: list[str], dag: Path, run_id: str = "", engine: str = "nextflow") -> list[str]:
@@ -655,7 +662,18 @@ class NextflowBackend(Backend):
 
 
 def backend_for(profile: ScanProfile, nf_dir: Path) -> Backend:
-    """The profile's engine: every executor kind (`google-batch`, `awsbatch`, `local`) runs under Nextflow."""
+    """The profile's engine: `iris` runs the DAG over fray's Iris client (`scan_backend_fray`, specs/cw2.md §2.1),
+    connecting when the run starts (`iris_cluster.client`); every other executor kind (`google-batch`, `awsbatch`,
+    `local`) runs under Nextflow."""
+    ex = profile.executor
+    if ex.kind == "iris":
+        from functools import partial
+
+        from . import iris_cluster
+        from .scan_backend_fray import FrayBackend
+
+        return FrayBackend(connect=partial(iris_cluster.client, ex.cluster, ex.controller, ex.user),
+                           limit=profile.queue_size, secret_files=True)
     return NextflowBackend(nf_dir)
 
 
