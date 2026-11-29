@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { attenLog2, checkResponse, diffBody, exactShare, pinsMatch, seriesPoints, shareLog2, signRequest, subtreeBody, type VmAnswer, vmOwners, vmRequest, type VmSeries, vmSeriesRequest, vmThreshold } from './vmAdapter.js'
+import { attenLog2, checkResponse, diffBody, exactShare, pinsMatch, seriesPoints, shareLog2, signRequest, subtreeBody, type VmAnswer, vmDiffMatches, vmOwners, vmRequest, type VmSeries, vmSeriesRequest, vmThreshold } from './vmAdapter.js'
 
 const pins = { gen: '2026-10-09b.g3.c001', manifest: '2026-11-13T1734.m001.json' }
 
@@ -131,6 +131,61 @@ describe('answers as the API bodies', () => {
       row('c/q', 2, 'file', 'changed', 5, 15),
       row('c/r', 2, 'dir', 'unchanged', 0, 0),
     ])
+  })
+})
+
+describe('a name filter\'s fields, as the index reader\'s', () => {
+  const ast = (neg = false) => ({ alts: [[{ kind: 'sub' as const, text: 'b' }]], neg: neg ? [{ kind: 'sub' as const, text: 'tmp' }] : [] })
+  const filtered = (o: Partial<VmAnswer> = {}): VmAnswer => ({
+    ...answer(false), total: { bytes: 150, objects: 4 },
+    tree: { name: '', kind: 'dir', bytes: 150, objects: 4, children: [{ name: 'b1', kind: 'dir', bytes: 150, objects: 4, matched: true, children: [{ name: 'x', kind: 'file', bytes: 150, objects: 4, children: [{ name: '(other)', kind: 'dir', bytes: 150, objects: 4, folded: 0 }] }] }] },
+    matched: [{ path: 'b2', bytes: 0, objects: 0 }, { path: 'b1', bytes: 150, objects: 4 }], match_count: { count: 2, bytes: 150, objects: 4 }, excluded: ['b2/tmp', 'b1/tmp'],
+    ...o,
+  })
+  const o = { date: 'a', w: 1280, h: 800, minArea: 12, atten: 2, rootLabel: 'all buckets' }
+
+  it('subtree: `matchLists` over vmd\'s roots, `excluded` sorted; an object\'s own `(other)` dropped', () => {
+    const b = subtreeBody(filtered(), { ...o, query: { q: 'b -tmp', ast: ast(true) } })
+    expect([b.q, b.matches, b.matched, b.matchCount, b.matchesCapped, b.excluded, b.tree]).toEqual([
+      'b -tmp', ['b1', 'b2'], [{ path: 'b1', bytes: 150, objects: 4 }, { path: 'b2', bytes: 0, objects: 0 }], { count: 2, bytes: 150, objects: 4 }, undefined, ['b1/tmp', 'b2/tmp'],
+      { name: 'all buckets', kind: 'dir', bytes: 150, objects: 4, children: [{ name: 'b1', kind: 'dir', bytes: 150, objects: 4, matched: true, children: [{ name: 'x', kind: 'file', bytes: 150, objects: 4 }] }] },
+    ])
+  })
+
+  it('subtree: past the list cap, the drawn roots and the heaviest others; matches holding no byte, the empty view; the folder as the one root of a query with no negatives, the folder alone', () => {
+    const many = Array.from({ length: 203 }, (_, i) => ({ path: `r${String(i).padStart(3, '0')}`, bytes: i, objects: 1 }))
+    const capped = subtreeBody(filtered({ matched: many, match_count: { count: 250, bytes: 30000, objects: 250 }, matches_capped: true, excluded: [] }), { ...o, query: { q: 'b', ast: ast() } })
+    // `b1` (drawn) wasn't sent: listed are the 200 heaviest of what was, and nothing drawn among them.
+    expect([capped.matched?.length, capped.matched?.[0], capped.matched?.at(-1), capped.matchCount, capped.matchesCapped, capped.excluded]).toEqual([
+      200, { path: 'r202', bytes: 202, objects: 1 }, { path: 'r003', bytes: 3, objects: 1 }, { count: 250, bytes: 30000, objects: 250 }, true, undefined,
+    ])
+    const zero = subtreeBody(filtered({ total: { bytes: 0, objects: 3 }, matched: [{ path: 'b1', bytes: 0, objects: 3 }], match_count: { count: 1, bytes: 0, objects: 3 } }), { ...o, query: { q: 'b', ast: ast() } })
+    expect([zero.matches, zero.matched, zero.matchCount, zero.threshold, zero.nodes, zero.tree]).toEqual([[], [], undefined, 0, 0, { name: 'all buckets', kind: 'dir', bytes: 0, objects: 0 }])
+    const folder = (neg: boolean) => subtreeBody({ ...filtered({ matched: [{ path: 'b1', bytes: 150, objects: 4 }], match_count: { count: 1, bytes: 150, objects: 4 }, excluded: [] }), path: 'b1' }, { ...o, query: { q: 'b', ast: ast(neg) } })
+    expect([folder(false).matches, folder(false).matched, folder(false).matchCount, folder(true).matches, folder(true).matched, folder(true).matchCount]).toEqual([
+      ['b1'], [], undefined, ['b1'], [{ path: 'b1', bytes: 150, objects: 4 }], { count: 1, bytes: 150, objects: 4 },
+    ])
+  })
+
+  it('diff: each root at its `to` sums where it holds an object there, by path; a side whose matches hold no byte lists none, and only a single literal still counts its roots', () => {
+    const d = (o: Partial<VmAnswer>) => ({ ...answer(true), ...o })
+    const roots = [
+      { path: 'b2', bytes: 40, objects: 1, bytes_to: 0, objects_to: 0, on: 1 },
+      { path: 'b1', bytes: 150, objects: 4, bytes_to: 90, objects_to: 3, on: 3 },
+      { path: 'b3', bytes: 0, objects: 0, bytes_to: 10, objects_to: 1, on: 2 },
+    ]
+    expect(vmDiffMatches(d({ matched: roots, match_count: { count: 3, bytes: 140, objects: 5 } }), ast())).toEqual({
+      matched: [{ path: 'b1', bytes: 90, objects: 3 }, { path: 'b2', bytes: 40, objects: 1 }, { path: 'b3', bytes: 10, objects: 1 }],
+      matchCount: { count: 3, bytes: 140, objects: 5 },
+    })
+    // Nothing matched at `from` holds a byte: `b2` isn't listed; a compound query's count is the list's, a single literal's
+    // vmd's (both scans' roots).
+    const noFrom = d({ total: { bytes: 0, objects: 1, bytes_to: 100, objects_to: 4 }, matched: roots, match_count: { count: 3, bytes: 140, objects: 5 } })
+    expect([vmDiffMatches(noFrom, ast(true)), vmDiffMatches(noFrom, ast()).matchCount]).toEqual([
+      { matched: [{ path: 'b1', bytes: 90, objects: 3 }, { path: 'b3', bytes: 10, objects: 1 }], matchCount: { count: 2, bytes: 100, objects: 4 } },
+      { count: 3, bytes: 140, objects: 5 },
+    ])
+    expect(vmDiffMatches(d({ total: { bytes: 0, objects: 0, bytes_to: 0, objects_to: 2 }, matched: [] }), ast())).toEqual({ matched: [] })
   })
 })
 

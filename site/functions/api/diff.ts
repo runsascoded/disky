@@ -209,11 +209,12 @@ async function diffGated(
       if (not?.outside) be.outside(not.why)
       else if (not) be.fallback(not.why)
       else {
+        const ast = query?.ast
         const r = await vmServe(ctx, st, {
           scans: [from, to],
-          view: { from, to, path, w, h, minArea, atten, maxDepth: summary ? 1 : depth, classes, ...(member?.threshold !== undefined ? { floorBytes: member.threshold } : {}), ...(descent ? { delta: true } : {}) },
+          view: { from, to, path, w, h, minArea, atten, maxDepth: summary ? 1 : depth, classes, ...(ast ? { query: ast } : {}), ...(member?.threshold !== undefined ? { floorBytes: member.threshold } : {}), ...(descent ? { delta: true } : {}) },
           idxKey: cacheKey,
-          body: a => vmDiffBody(a, { from, to, path, top, summary, ...(depth !== undefined ? { depth } : {}) }),
+          body: a => vmDiffBody(a, { from, to, path, top, summary, ...(depth !== undefined ? { depth } : {}), ...(ast ? { query: { q: qRaw, ast } } : {}) }),
         })
         if (r instanceof Response) {
           be.vm()

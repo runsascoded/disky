@@ -137,6 +137,32 @@ describe('/api/diff', () => {
   })
 })
 
+describe('a name filter (`q=`)', () => {
+  const KEEP = { alts: [[{ kind: 'sub', text: 'keep' }]], neg: [] }
+  const FVIEW: VmAnswer = {
+    ...VIEW, tree: { name: '', kind: 'dir', bytes: 2048, objects: 9, children: [{ name: 'bk', kind: 'dir', bytes: 2048, objects: 9, children: [{ name: 'keep', kind: 'dir', bytes: 2048, objects: 9, matched: true }] }] },
+    matched: [{ path: 'bk/keep', bytes: 2048, objects: 9 }], match_count: { count: 1, bytes: 2048, objects: 9 }, excluded: [],
+  }
+  const FDIFF: VmAnswer = { ...DIFF, matched: [{ path: 'bk/keep', bytes: 100, objects: 1, bytes_to: 100, objects_to: 1, on: 3 }], match_count: { count: 1, bytes: 100, objects: 1 } }
+
+  it('a `vm` session\'s filtered map and diff come from vmd: the query sent as its `QueryAst`, the bodies with the index reader\'s match fields', async () => {
+    vmd = fakeVmd({ status: () => HOT, view: b => ({ status: 200, body: b.scan ? FVIEW : FDIFF }) })
+    const map = await read(await get(subtree, `${MAP}&q=keep`, { cookie: 'disky_be=vm' }))
+    const d = await read(await get(diff, `from=${A}&to=${B}&path=bk&w=1280&h=768&q=keep`, { cookie: 'disky_be=vm' }))
+    expect([vmd.views.map(v => v.q), map.status, map.be, map.body.q, map.body.matches, map.body.matched, map.body.matchCount, d.status, d.be, d.body.q, d.body.matched, d.body.matchCount]).toEqual([
+      [KEEP, KEEP], 200, 'vm', 'keep', ['bk/keep'], [{ path: 'bk/keep', bytes: 2048, objects: 9 }], { count: 1, bytes: 2048, objects: 9 },
+      200, 'vm', 'keep', [{ path: 'bk/keep', bytes: 100, objects: 1 }], { count: 1, bytes: 100, objects: 1 },
+    ])
+  })
+
+  it('a query outside vmd\'s language (a regex) is the index reader\'s, saying why', async () => {
+    const plain = await read(await get(subtree, `${MAP}&q=${encodeURIComponent('/ke+p/')}`, { vm: false }))
+    expect(await read(await get(subtree, `${MAP}&q=${encodeURIComponent('/ke+p/')}`, { cookie: 'disky_be=vm' })))
+      .toEqual({ ...plain, be: 'idx-fallback', note: 'name filter (q=): a glob or regex isn\'t in vmd\'s search language (specs/vm-mode.md 4.4)' })
+    expect(vmd.views).toEqual([])
+  })
+})
+
 describe('/api/diff, the Δ map (`dm=delta`) where the index reader answers it by descent', () => {
   // The interval store's `g2` (the descent's fixture), `DIFF_DESCENT` on: a `vm` session's Δ map is `vmd`'s (the fake
   // draws it by the rule's reference, `deltaAnswer`), never the index reader's.

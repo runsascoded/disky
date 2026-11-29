@@ -238,11 +238,12 @@ async function subtreeGated(
       if (not?.outside) be.outside(not.why)
       else if (not) be.fallback(not.why)
       else {
+        const ast = query?.ast
         const r = await vmServe(ctx, st, {
           scans: [date],
-          view: { date, path, w, h, minArea, atten, maxDepth: depth, classes, ...(member?.threshold !== undefined ? { floorBytes: member.threshold } : {}) },
+          view: { date, path, w, h, minArea, atten, maxDepth: depth, classes, ...(ast ? { query: ast } : {}), ...(member?.threshold !== undefined ? { floorBytes: member.threshold } : {}) },
           idxKey: cacheKey,
-          body: a => ({ ...subtreeBody(a, { date, w, h, minArea, atten, rootLabel: ctx.env.ROOT_LABEL ?? 'all buckets' }), vm: vmMeta(a) }),
+          body: a => ({ ...subtreeBody(a, { date, w, h, minArea, atten, rootLabel: ctx.env.ROOT_LABEL ?? 'all buckets', ...(ast ? { query: { q: qRaw, ast } } : {}) }), vm: vmMeta(a) }),
         })
         if (r instanceof Response) {
           be.vm(VM_NODE_NOTE)

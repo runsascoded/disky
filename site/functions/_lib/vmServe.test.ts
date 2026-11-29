@@ -117,10 +117,17 @@ describe('what answered', () => {
   })
 
   it('which request kinds `vmd` takes', () => {
+    const hex = { min: 16, tail: 8 }
+    const q = (text: string, kind: 'sub' | 'regex' = 'sub') => ({ alts: [[kind === 'sub' ? { kind, text } : { kind, source: text }]], neg: [{ kind: 'sub' as const, text: 'tmp' }] })
     expect([
       vmWhyNot({ primary: true }),
       vmWhyNot({ primary: false, store: 'meta' }),
       vmWhyNot({ primary: true, restricted: true }),
+      // A name filter in `vmd`'s language: under a hex-run rule too, where it changes none of its matches.
+      vmWhyNot({ primary: true, query: { ast: q('ckpt') } }),
+      vmWhyNot({ primary: true, query: { ast: q('ckpt'), hexRuns: hex } }),
+      vmWhyNot({ primary: true, query: { ast: q('cafe1234'), hexRuns: hex } }),
+      vmWhyNot({ primary: true, query: { ast: q('^c.*t$', 'regex') } }),
       vmWhyNot({ primary: true, query: {} }),
       vmWhyNot({ primary: true, owner: 'owned' }),
       vmWhyNot({ primary: true, by: 'u1' }),
@@ -128,7 +135,11 @@ describe('what answered', () => {
       null,
       { why: 'store \'meta\' has no vmd tenant', outside: true },
       { why: 'path-restricted link: never sent to vmd' },
-      { why: 'name filter (q=): vmd\'s answer has no match lists yet (specs/vm-mode.md 7.2)' },
+      null,
+      null,
+      { why: 'name filter (q=): the hex-run rule changes this term\'s matches, and vmd doesn\'t apply it (specs/vm-mode.md 4.4)' },
+      { why: 'name filter (q=): a glob or regex isn\'t in vmd\'s search language (specs/vm-mode.md 4.4)' },
+      { why: 'name filter (q=): a glob or regex isn\'t in vmd\'s search language (specs/vm-mode.md 4.4)' },
       { why: 'owner scope (lens, o, by): vmd doesn\'t fold the live ledger yet (specs/vm-mode.md 2.1)' },
       { why: 'owner scope (lens, o, by): vmd doesn\'t fold the live ledger yet (specs/vm-mode.md 2.1)' },
     ])
@@ -139,12 +150,14 @@ describe('what answered', () => {
       vmSeriesWhyNot({ primary: true }),
       vmSeriesWhyNot({ primary: false, store: 'meta', classes: new Set(['1']) }),
       vmSeriesWhyNot({ primary: true, owner: 'owned', paths: true }),
+      vmSeriesWhyNot({ primary: true, query: { ast: { alts: [[{ kind: 'sub', text: 'ckpt' }]], neg: [] } } }),
       vmSeriesWhyNot({ primary: true, paths: true }),
       vmSeriesWhyNot({ primary: true, classes: new Set(['1']) }),
     ]).toEqual([
       null,
       { why: 'store \'meta\' has no vmd tenant', outside: true },
       { why: 'owner scope (lens, o, by): vmd doesn\'t fold the live ledger yet (specs/vm-mode.md 2.1)' },
+      { why: 'name filter (q=): vmd\'s series sums one path, unfiltered (specs/vm-mode.md 4.5)' },
       { why: 'match roots (paths=): vmd\'s series sums one path' },
       { why: 'class scope (cl=): vmd has no class-scoped series yet (specs/vm-mode.md 4.5)' },
     ])
