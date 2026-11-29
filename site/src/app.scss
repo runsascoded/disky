@@ -355,8 +355,8 @@ header .hrow {
   position: relative;
   display: inline-flex;
   .sp-trigger {
+    // `.tb-select` draws the one chevron (a second, `▾` glyph read as a dot beside it)
     display: inline-flex; align-items: center; gap: 5px; max-width: none;
-    .sp-caret { color: var(--ink-3); font-size: 10px; }
   }
   .sp-pop {
     position: absolute; z-index: var(--z-popover); top: calc(100% + 3px); left: 0;
@@ -628,10 +628,6 @@ h2 { font-size: 17px; font-weight: 650; margin: 0 0 4px; }
     padding: 1px 4px;
     cursor: pointer;
   }
-  // The diff window's modes, right of the pickers: start (duration | pinned, the duration's spans beside it) and end
-  // (latest | pinned), each a labeled two-way toggle.
-  .d-modes { display: inline-flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-left: 10px; vertical-align: middle; }
-  .d-modes .gran { margin-left: 0; }
   // One-scan steps either side of each diff picker: a finger-sized target, quiet until hovered.
   .nudges { display: inline-flex; align-items: center; gap: 2px; vertical-align: middle; }
   .nudge {
@@ -640,8 +636,6 @@ h2 { font-size: 17px; font-weight: 650; margin: 0 0 4px; }
     &:hover:not(:disabled) { border-color: var(--line, rgba(127,127,127,0.35)); color: var(--ink); }
     &:disabled { opacity: 0.3; cursor: default; }
   }
-  .d-mode { gap: 0; button { border-radius: 0; } button:nth-of-type(1) { border-radius: 5px 0 0 5px; } button:nth-of-type(2) { border-radius: 0 5px 5px 0; margin-left: -1px; } }
-  .d-mode-lbl { color: var(--ink-3); font-size: 11.5px; margin-right: 5px; }
 }
 .prose {
   max-width: 68ch;
@@ -1209,6 +1203,7 @@ body:has(.og) :is(.help-chip, .help-card) { display: none; }
   // The pickers row keeps the old `.sub` styling (it's the same inner markup).
   .sub { margin: 0; }
 }
+.diff-head .dh-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .diff-head .dh-legend {
   display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px;
   font-size: 0.8rem; color: var(--ink-2);
@@ -2805,6 +2800,18 @@ select.assign-sel {
   .li.manual { cursor: default; border-radius: 4px; padding: 1px 5px; margin: -1px -5px; outline: none; }
   .li.manual.lit, .li.manual:focus-visible { color: var(--ink); background: color-mix(in oklab, #f0b72f 18%, transparent); }
 }
+// Each end's mode by its picker: a pin (filled: pinned to the picked scan; outline: the start tracks a duration, the
+// end follows the latest scan)
+.d-pin {
+  display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
+  width: 22px; height: 22px; margin: 0 2px; padding: 0; border: 1px solid transparent; border-radius: 5px;
+  background: none; color: var(--ink-3); cursor: pointer; font-size: 14px;
+  &:hover { color: var(--ink); border-color: var(--line); }
+  &.on { color: var(--s1); }
+  &:focus-visible { outline: 1px solid var(--ink-3); outline-offset: 1px; }
+}
+// The window's own length among the duration buttons when it isn't a preset: lit, as the preset it stands in for
+.spans button.current { font-variant-numeric: tabular-nums; cursor: default; }
 // The diff window's length beside its pickers (`fmtSpan`; its tooltip gives other units)
 .d-span {
   margin-left: 8px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap;

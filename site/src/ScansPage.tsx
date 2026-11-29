@@ -333,7 +333,7 @@ export function ScanDurationChart(props: DurationProps) {
   return <>
     <div className="sr-chart-head" ref={headRef}>
       <h3>End-to-end duration by run</h3>
-      <XRangeControls domain={domain} set={setDomain} fit={fit} />
+      <XRangeControls domain={domain} set={setDomain} fit={fit} shown={{ n: range ? xs.filter(x => x >= range[0] && x <= range[1]).length : xs.length, of: xs.length, unit: 'runs' }} />
       <span className="gran" role="group" aria-label="Y-axis scale">
         <span className="lbl">y-axis</span>
         <Tooltip content="Collapse a large empty interval automatically, with a visible axis break. Run ends and phase transitions stay visible."><button type="button" aria-pressed={yb !== '0'} className={yb !== '0' ? 'on' : ''} onClick={() => setYb(undefined)}>auto break</button></Tooltip>

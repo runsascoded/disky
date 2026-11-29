@@ -95,8 +95,8 @@ export function useDiffModel(data: DiffData | null, atRoot: boolean, label: stri
   return { data, label, setAreaMode, spanMs: spanMs && spanMs > 0 ? spanMs : undefined, ...derived }
 }
 
-/** The 2-row header band above the diff map: scan pickers + presets (passed in
- *  as `controls`) with the colour legend beneath them, the bytes/objects
+/** The header band above the diff map: scan pickers + presets (passed in
+ *  as `controls`) with the colour legend at the end of their row, the bytes/objects
  *  movement table beside them, and the area-mode toggle in the top-right corner
  *  (by the map's fullscreen button). Renders the controls alone when the model
  *  isn't ready (diff loading / errored), so the pickers never disappear. */
@@ -104,7 +104,9 @@ export function DiffHeader({ model, controls }: { model: DiffModel | null; contr
   return (
     <div className="diff-head">
       <div className="dh-left">
-        <div className="dh-controls">{controls}</div>
+        {/* The legend shares the controls' row (before the area-mode toggle), wrapping under them only when the row
+            is full: a row of its own was mostly empty (Ryan, 2026-11-28). */}
+        <div className="dh-controls">{controls}
         {model && (
           <div className="dh-legend">
             <span className="sw" style={{ background: deltaColor(1) }} /> grew
@@ -117,6 +119,7 @@ export function DiffHeader({ model, controls }: { model: DiffModel | null; contr
             </>}
           </div>
         )}
+        </div>
       </div>
       {model && <DiffModes model={model} />}
     </div>

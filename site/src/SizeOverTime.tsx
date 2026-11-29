@@ -509,7 +509,7 @@ export function SizeOverTime({ scans, times, fmt = fmtScan, prefix, user, pool, 
         </>}>
           <span className="info" aria-label="about this chart" tabIndex={0}>ⓘ</span>
         </Tooltip>
-        <XRangeControls domain={xDomain} set={setXDomain} fit={fitTarget ? {
+        <XRangeControls domain={xDomain} set={setXDomain} shown={{ n: total.length, of: fullTotal.length, unit: 'scans' }} fit={fitTarget ? {
           onClick: fitWin, label: 'zoom to the diff window',
           description: 'Zoom to the diff window (with a scan of context each side); the strip under the chart shows where it sits',
         } : undefined} />
