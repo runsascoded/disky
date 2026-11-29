@@ -936,6 +936,7 @@ function Treemap({
   renderCrumbSuffix,
   renderFooter,
   mapOverlay,
+  spotlight,
   renderCellSubtitle,
   onCellClick,
   cellHref,
@@ -1899,6 +1900,19 @@ function Treemap({
                 }
               ) : rects.filter((r) => r.w >= 3 && r.h >= 3).map((r, _i, drawn) => cell(r.it, isFolded(r.it) ? path : [...path, r.it], r, 0, rootMode, Infinity, drawn.length === 1)),
               outlineGroups && size.w > 0 && size.h > 0 && /* @__PURE__ */ jsx(OutlineOverlay, { cells: placedCells, width: size.w, height: size.h, groups: outlineGroups }),
+              spotlight && (() => {
+                const lit = rects.find((r) => !isFolded(r.it) && spotlight(r.it));
+                return lit ? /* @__PURE__ */ jsx("div", { className: "dt-treemap-spotlight", "aria-hidden": true, style: { position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", zIndex: 3 }, children: /* @__PURE__ */ jsx("div", { style: {
+                  position: "absolute",
+                  left: lit.x,
+                  top: lit.y,
+                  width: lit.w,
+                  height: lit.h,
+                  boxSizing: "border-box",
+                  border: "2px solid var(--dt-treemap-spotlight-ring, currentColor)",
+                  boxShadow: "0 0 0 9999px var(--dt-treemap-spotlight-dim, rgba(0, 0, 0, 0.35))"
+                } }) }) : null;
+              })(),
               branchOutline && /* @__PURE__ */ jsx("svg", { className: "dt-treemap-branch-frames", width: size.w, height: size.h, "aria-hidden": true, style: { position: "absolute", inset: 0, pointerEvents: "none", zIndex: 1 }, children: flattenPlaced(placedCells).filter((c) => c.hasKids).map((c, i) => /* @__PURE__ */ jsx("rect", { x: c.x + 0.5, y: c.y + 0.5, width: Math.max(0, c.boxW - 1), height: Math.max(0, c.boxH - 1), fill: "none", stroke: branchOutline, strokeWidth: 1 }, i)) }),
               failed?.key === viewKey ? /* @__PURE__ */ jsx("div", { className: "dt-treemap-status error", style: STATUS_STYLE, children: renderLoadError ? renderLoadError(node, path, failed.error, retry) : /* @__PURE__ */ jsxs(Fragment, { children: [
                 /* @__PURE__ */ jsxs("div", { children: [

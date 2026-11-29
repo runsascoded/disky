@@ -285,6 +285,13 @@ interface TreemapProps<T> {
      */
     mapOverlay?: ReactNode;
     /**
+     * The top-level cell in the spotlight (e.g. a linked table's hovered row): its ring drawn above every cell, so a
+     * branch whose children cover it, or a cell at the map's edge, still shows it, and the rest of the map dimmed toward
+     * the backdrop. The first top-level cell it accepts is lit. Theme: `--dt-treemap-spotlight-ring` (default
+     * `currentColor`), `--dt-treemap-spotlight-dim` (default `rgba(0, 0, 0, 0.35)`). DOM and canvas renderers alike.
+     */
+    spotlight?: (n: T) => boolean;
+    /**
      * Right side of the cell size line — e.g. "$1.2/mo". Rendered inline with
      * the size when the cell is big enough to fit a subtitle; `dims` is the
      * cell's box (plus `hasKids`/`fade`) so the consumer can size its content
@@ -573,7 +580,7 @@ interface CellCtx extends CellDims {
      * `renderCellExtra` only. */
     chain?: number;
 }
-declare function Treemap<T>({ root, initialPath, path: pathProp, getSize, getChildren, hasChildren, loadChildren, onChildrenLoaded, renderLoading, renderLoadError, getLabel, getId, formatSize, formatCell, collapseChains, reclaimTitleSpace, branchOutline, colorForCell, lens, renderCellExtra, renderTooltip, tipMode, renderTipDefault, renderRollup, renderLegend, renderCrumbSuffix, renderFooter, mapOverlay, renderCellSubtitle, onCellClick, cellHref, onPathChange, onCellHover, minCellArea, minCellSide, mergeSmall, fullscreen, exportable, onExport, renderTip, chrome, showLabels, sizeAlign, inlineSizeMinWidth, className, mapStyle, depthFade, rootFade, fadeFloor, tiling, borderWidth, edgeEmphasis, borderStep, edgeContrast, dustTexture, nestedHues, foldControl, remainderTail, renderer, a11yLinks, a11yMaxCells, a11yMinSide, outlineGroups, }: TreemapProps<T>): react.JSX.Element;
+declare function Treemap<T>({ root, initialPath, path: pathProp, getSize, getChildren, hasChildren, loadChildren, onChildrenLoaded, renderLoading, renderLoadError, getLabel, getId, formatSize, formatCell, collapseChains, reclaimTitleSpace, branchOutline, colorForCell, lens, renderCellExtra, renderTooltip, tipMode, renderTipDefault, renderRollup, renderLegend, renderCrumbSuffix, renderFooter, mapOverlay, spotlight, renderCellSubtitle, onCellClick, cellHref, onPathChange, onCellHover, minCellArea, minCellSide, mergeSmall, fullscreen, exportable, onExport, renderTip, chrome, showLabels, sizeAlign, inlineSizeMinWidth, className, mapStyle, depthFade, rootFade, fadeFloor, tiling, borderWidth, edgeEmphasis, borderStep, edgeContrast, dustTexture, nestedHues, foldControl, remainderTail, renderer, a11yLinks, a11yMaxCells, a11yMinSide, outlineGroups, }: TreemapProps<T>): react.JSX.Element;
 
 /** Controlled layout switch; use the same value for `<Treemap reclaimTitleSpace>`. */
 declare function TitleSpaceToggle({ checked, onChange }: {
