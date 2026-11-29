@@ -200,14 +200,19 @@ printf 'set -a\n. %s/job.env\nset +a\n' "$ETC" | put_text /etc/profile.d/disky.s
 # 9. The scripts and units.
 for f in with-secrets pack-sync vmd-status; do put "$HERE/$f" "$LIB/$f" 0755 || true; done
 put "$HERE/ops-agent.yaml" /etc/google-cloud-ops-agent/config.yaml 0644 && systemctl restart google-cloud-ops-agent
-units_changed=0
-for u in vmd.service disky-tunnel.service disky-pack-sync.service disky-pack-sync.timer; do
+# The tunnel's TCP connections keep their congestion window across idle gaps (`disky-tunnel.service`'s note).
+printf 'net.ipv4.tcp_slow_start_after_idle = 0\n' | put_text /etc/sysctl.d/60-disky.conf 0644 \
+  && sysctl -q -p /etc/sysctl.d/60-disky.conf
+units_changed=0 tunnel_changed=0
+for u in vmd.service disky-pack-sync.service disky-pack-sync.timer; do
   put "$HERE/$u" "$UNITS/$u" 0644 && units_changed=1
 done
-[ "$units_changed" = 0 ] || systemctl daemon-reload
+put "$HERE/disky-tunnel.service" "$UNITS/disky-tunnel.service" 0644 && tunnel_changed=1
+[ "$units_changed$tunnel_changed" = 00 ] || systemctl daemon-reload
 systemctl enable -q vmd.service disky-tunnel.service disky-pack-sync.timer
 # The packs before vmd's first start (vmd maps what vmd.json lists; a failed sync is retried by the timer)
 systemctl start disky-pack-sync.service || log "pack sync failed (the timer retries): journalctl -u disky-pack-sync"
 if [ "$vmd_changed" = 1 ] || [ "$units_changed" = 1 ]; then systemctl restart vmd.service; else systemctl start vmd.service; fi
-systemctl start disky-tunnel.service disky-pack-sync.timer
+if [ "$tunnel_changed" = 1 ]; then systemctl restart disky-tunnel.service; else systemctl start disky-tunnel.service; fi
+systemctl start disky-pack-sync.timer
 log "done: $SHA; vmd $(systemctl is-active vmd), tunnel $(systemctl is-active disky-tunnel)"

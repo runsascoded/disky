@@ -11,6 +11,10 @@ Slice=serve.slice
 DynamicUser=yes
 RuntimeDirectory=disky-tunnel
 Environment=CLOUDSDK_CONFIG=%t/disky-tunnel/gcloud
+# TCP (http2), not cloudflared's default QUIC, so that `net.ipv4.tcp_slow_start_after_idle = 0` (bootstrap's
+# sysctl) keeps each connection's congestion window across idle gaps. A/B on dev.r2, 2026-11-29 (40 cold views each,
+# the Worker → vmd overhead): p50 273 → 177 ms; replies under 2 KB 215 → 83 ms, over 150 KB 477 → 327 ms.
+Environment=TUNNEL_TRANSPORT_PROTOCOL=http2
 ExecStart=/usr/local/lib/disky/with-secrets -f /etc/disky/tunnel.secrets -- /usr/bin/cloudflared --no-autoupdate tunnel run
 Restart=always
 RestartSec=5
