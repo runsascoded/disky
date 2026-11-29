@@ -248,3 +248,14 @@ def test_warm_refetches_after_a_server_error(monkeypatch, capsys):
     assert queue == {"/once": [], "/always": [], "/refused": []}
     again = [re.sub(r" +[\d.]+s", " <t>", line) for line in capsys.readouterr().err.splitlines() if " again " in line]
     assert again == ["warm: 503 <t> again /once: busy ", "warm: 503 <t> again /always: busy ", "warm: 503 <t> again /always: busy "]
+
+
+def test_for_backends_warms_vm_answers_under_their_own_param():
+    paths = ["/api/series?path=b", "/api/subtree?date=d&path=b&w=1280&h=768"]
+    assert W.for_backends(paths, ("idx",)) == paths
+    assert W.for_backends(paths, ("idx", "vm")) == [
+        "/api/series?path=b",
+        "/api/subtree?date=d&path=b&w=1280&h=768",
+        "/api/series?path=b&be=vm",
+        "/api/subtree?date=d&path=b&w=1280&h=768&be=vm",
+    ]

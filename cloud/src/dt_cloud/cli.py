@@ -1586,6 +1586,7 @@ def index_extras(attributions: tuple[str, ...], identities_path: str, out_dir: P
 
 
 @main.command("warm-cache")
+@option("-b", "--be", "backends", multiple=True, type=Choice(["idx", "vm"]), default=("idx",), show_default=True, help="Backend(s) to warm: `idx` (the index reader, a page's default) and/or `vm` (`?be=vm`: `vmd`'s answers, cached under their own keys; a site without VM mode serves the index reader's instead)")
 @option("-d", "--date", help="Scan to warm (default: latest under --root)")
 @option("-j", "--jobs", default=4, type=int, help="Concurrent requests (default 4)")
 @option("-n", "--dry-run", is_flag=True, help="Print the request paths; fetch nothing")
@@ -1594,7 +1595,7 @@ def index_extras(attributions: tuple[str, ...], identities_path: str, out_dir: P
 @option("-t", "--token", help="Site read token (default $SITE_TOKEN)")
 @option("-u", "--url", "site_url", default=None, help="Site base (default $SITE_URL)")
 @option("-W", "--widths", default="512,1280,1536,1792,1920", help="Canvas widths to warm (the client sends ceil(innerWidth/128)*128; default = phone + common laptops)")
-def warm_cache(date: str | None, jobs: int, dry_run: bool, root: str | None, series_only: bool, token: str | None, site_url: str | None, widths: str) -> None:
+def warm_cache(backends: tuple[str, ...], date: str | None, jobs: int, dry_run: bool, root: str | None, series_only: bool, token: str | None, site_url: str | None, widths: str) -> None:
     """Warm the site's subtree + diff caches for a scan: replay the home
     page's default requests (the subtree, the diff span chips 1d/3d/7d/14d/30d
     and the previous-scan pair: each one's first paint, `depth=1`, and its full
@@ -1632,6 +1633,7 @@ def warm_cache(date: str | None, jobs: int, dry_run: bool, root: str | None, ser
         headers = auth()
         targets = wm.top_paths(site_url, headers, date)
     paths = [wm.series_url(t) for t in targets] if series_only else wm.plan(date, dates, targets, tuple(int(w) for w in widths.split(",")))
+    paths = wm.for_backends(paths, backends)
     if dry_run:
         for p in paths:
             print(p)

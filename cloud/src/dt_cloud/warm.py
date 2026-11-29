@@ -128,6 +128,15 @@ def plan(date: str, dates: list[str], paths: tuple[str, ...], widths: tuple[int,
     return out
 
 
+def for_backends(paths: list[str], backends: tuple[str, ...]) -> list[str]:
+    """``paths`` once per backend, in order: `idx` as the page sends them (its default backend), `vm` with `be=vm`
+    (VM mode's answers, cached under their own keys)."""
+    out: list[str] = []
+    for b in backends:
+        out += paths if b == "idx" else [f"{p}{'&' if '?' in p else '?'}be={b}" for p in paths]
+    return out
+
+
 def warm(url: str, headers: dict[str, str], paths: list[str], jobs: int = 4, timeout: float = 120) -> list[tuple[str, int, float, str]]:
     """GET each path with ``headers`` (the Access service token pair), ``jobs``
     at a time; returns
