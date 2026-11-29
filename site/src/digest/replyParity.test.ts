@@ -20,7 +20,7 @@ const fixtures = async (): Promise<[string, Fixture][]> => {
 describe('digest reply goldens', () => {
   it('covers every fixture', async () => {
     expect((await fixtures()).map(([n]) => n)).toEqual([
-      'alert-circles-sender.json', 'circles-sender.json', 'classes-chip-sender.json', 'runway-closed-sender.json', 'runway-hue-sender.json', 'runway-sender.json', 'runway-total-sender.json',
+      'alert-both-sender.json', 'alert-circles-sender.json', 'alert-days-chip-sender.json', 'circles-sender.json', 'classes-chip-sender.json', 'runway-closed-sender.json', 'runway-hue-sender.json', 'runway-sender.json', 'runway-total-sender.json',
       'runway-total-weekly.json', 'solo-sender.json', 'solo-weekly.json', 'warning-body.json', 'warning-sender.json', 'warning-weekly.json',
     ])
   })
@@ -37,7 +37,7 @@ describe('digest reply goldens', () => {
   })
   it('renders each fixture\'s quota alert and its resolved note byte for byte', async () => {
     for (const [n, f] of await fixtures()) {
-      const resolved = f.reply.alert_pct !== null || f.rows.closed ? resolvedNote(f.rows, f.reply) : null
+      const resolved = f.reply.alert_pct !== null || f.reply.alert_days != null || f.rows.closed ? resolvedNote(f.rows, f.reply) : null
       expect([n, alertBody(f.rows, f.cfg, f.reply), resolved]).toEqual([n, f.alert, f.resolved])
     }
   })

@@ -1560,6 +1560,25 @@ def test_alert_pct_must_be_a_percent(pct):
     assert str(e.value) == f"digest config alert_pct: {pct} is not a percent (0–100]"
 
 
+@pytest.mark.parametrize("days", [0, -1])
+def test_alert_days_must_be_positive(days):
+    with pytest.raises(ValueError) as e:
+        E.config_from_dict({"template": "quota", "alert_days": days})
+    assert str(e.value) == f"digest config alert_days: {days} is not a positive number of days"
+
+
+def test_alert_days_and_pct_resolve_together():
+    """The resolved note names whichever thresholds are set; one day reads singular."""
+    month = D.Month(lead=[], rows=[], closed=False)
+    notes = [D.resolved_note(month, replace(CFG, alert_pct=p, alert_days=d)) for p, d in [(90, None), (None, 3), (None, 1), (85, 2.5)]]
+    assert notes == [
+        ":white_check_mark: Resolved: every quota is back under 90%.",
+        ":white_check_mark: Resolved: every quota is more than 3 days from full.",
+        ":white_check_mark: Resolved: every quota is more than 1 day from full.",
+        ":white_check_mark: Resolved: every quota is back under 85% and more than 2.5 days from full.",
+    ]
+
+
 def test_post_digest_body_variant(tmp_path: Path):
     root = tmp_path / "snapshots" / "cw"
     _publish(root, LEAD + SEPT[:1])

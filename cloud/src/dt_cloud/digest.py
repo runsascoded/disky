@@ -142,7 +142,11 @@ class DigestConfig:
     or over this percent gets a `:warning:` in the daily replies, and the
     month's thread one alert reply also sent to the channel (Slack
     `reply_broadcast`), edited as its numbers move and struck through once every
-    quota is back under (`resolved_alert`: it stays, so a quote or forward of it still opens); None: neither. ``quota_marks`` (quota replies): `warning` (the default) keeps the
+    quota is back under (`resolved_alert`: it stays, so a quote or forward of it still opens); None: neither.
+    ``alert_days`` (quota): a quota within this many days of full (its runway: the fastest net fill over the last 1, 3
+    and 7 days, as its mark and `≈Nd to full` read it; over quota is 0) also raises that alert; with ``alert_pct`` set
+    too, either does, and each pool appears once, with its fill and runway. None: no time-to-full trigger.
+    ``quota_marks`` (quota replies): `warning` (the default) keeps the
     clauses in config order, `:warning:` on those at or over ``alert_pct``; `circles` sorts them fullest first and
     marks each `:red_circle:` at or over ``mark_pct`` (``alert_pct``, else 90), `:large_orange_circle:` within 10
     points below, `:large_yellow_circle:` within 40, `:large_green_circle:` under that (specs/digest-quota-pressure.md);
@@ -181,6 +185,8 @@ class DigestConfig:
     prices: dict[str, float] = field(default_factory=dict)
     units: str = "TiB"
     alert_pct: float | None = None
+    # quota: a pool within this many days of full (`digest_quota.Runway.days`) raises the alert too (`alert_body`)
+    alert_days: float | None = None
     # quota: a pool filling within this many days gets its rate and `≈Nd to full` in the replies and the alert
     runway_text_days: float = 60
     quota_marks: str = "warning"
@@ -301,7 +307,7 @@ _SCALAR_TYPES: dict[str, tuple[type, ...]] = {
     "discord_state": (str,), "discord_webhook_env": (str, type(None)), "icons_base": (str,),
     "icons_dir": (str,), "op_icon": (str,), "plot_project": (str,), "plot_branch": (str,), "plot_base": (str,),
     "variant": (str,), "reply_hour": (int,), "provisional": (bool,), "primary": (str, type(None)),
-    "units": (str,), "alert_pct": (int, float, type(None)), "runway_text_days": (int, float), "quota_marks": (str,), "params": (str,),
+    "units": (str,), "alert_pct": (int, float, type(None)), "alert_days": (int, float, type(None)), "runway_text_days": (int, float), "quota_marks": (str,), "params": (str,),
     "preview": (str, type(None)), "pin": (bool,), "split_reply": (bool,),
 }
 
@@ -384,6 +390,8 @@ def config_from_dict(d: dict, base: DigestConfig | None = None) -> DigestConfig:
         raise ValueError(f"digest config units: {d['units']!r} is not one of {tuple(UNITS)}")
     if d.get("alert_pct") is not None and not 0 < d["alert_pct"] <= 100:
         raise ValueError(f"digest config alert_pct: {d['alert_pct']} is not a percent (0–100]")
+    if d.get("alert_days") is not None and not d["alert_days"] > 0:
+        raise ValueError(f"digest config alert_days: {d['alert_days']} is not a positive number of days")
     if "runway_text_days" in d and not d["runway_text_days"] > 0:
         raise ValueError(f"digest config runway_text_days: {d['runway_text_days']} is not a positive number of days")
     if "quota_marks" in d and d["quota_marks"] not in QUOTA_MARKS:
@@ -769,7 +777,8 @@ def converge_config(tpl: Template, root: str) -> dict:
     Worker refuses a config using it, by name."""
     cfg = tpl.cfg
     reply = {"quota_marks": cfg.quota_marks, "total_headline": cfg.total_headline, **({"reply_lines": True} if cfg.reply_lines else {}),
-             "reply_hour": cfg.reply_hour, "provisional": cfg.provisional, "alert_pct": cfg.alert_pct, "op_sender": cfg.op_sender()}
+             "reply_hour": cfg.reply_hour, "provisional": cfg.provisional, "alert_pct": cfg.alert_pct,
+             **({} if cfg.alert_days is None else {"alert_days": cfg.alert_days}), "op_sender": cfg.op_sender()}
     if cfg.template == "quota":
         from .digest_quota import AVATAR_REV
 
@@ -1444,10 +1453,10 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
     if not provs:
         state.pop("provisional")
 
-    # The quota alert: one reply, also in the channel, while any quota is at or over `alert_pct`. Slack can't take a
-    # reply back out of the channel, and a deleted one breaks every quote and forward of it ("This link opens a message
-    # … that's been deleted"), so a resolved alert stays, struck through, with when it resolved (`resolved_alert`); a
-    # later alert is a new reply.
+    # The quota alert: one reply, also in the channel, while any quota is at or over `alert_pct` or within `alert_days`
+    # of full. Slack can't take a reply back out of the channel, and a deleted one breaks every quote and forward of it
+    # ("This link opens a message … that's been deleted"), so a resolved alert stays, struck through, with when it
+    # resolved (`resolved_alert`); a later alert is a new reply.
     text, have = tpl.alert(data), state.get("alert")
     if text is None and have is not None:
         try:

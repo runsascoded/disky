@@ -405,17 +405,24 @@ def _clauses(day: DayRow, cfg: DigestConfig, runway: bool = False) -> list[tuple
     return out
 
 
+def _alerting(fill: float | None, r: Runway | None, cfg: DigestConfig) -> bool:
+    """Whether a quota group raises the quota alert: at or over ``cfg.alert_pct``, or within ``cfg.alert_days`` of full
+    (its runway, `_group_runway`: over quota is 0 days, not filling never)."""
+    return ((cfg.alert_pct is not None and fill is not None and fill >= cfg.alert_pct)
+            or (cfg.alert_days is not None and r is not None and r.days <= cfg.alert_days))
+
+
 def alert_body(month: Month, cfg: DigestConfig) -> str | None:
-    """The quota alert reply's body: every group at or over ``cfg.alert_pct`` as of the month's latest scan, each with
-    its runway as the replies show it (`_runway_text`: rate, look-back window, days to full; none when flat, far off or
-    already over, which its clause says), else None (no threshold, none over, or a closed month: the next month's
-    thread carries it)."""
-    if cfg.alert_pct is None or month.closed:
+    """The quota alert reply's body: every group at or over ``cfg.alert_pct`` or within ``cfg.alert_days`` of full
+    (`_alerting`) as of the month's latest scan, once each, with its runway as the replies show it (`_runway_text`: rate,
+    look-back window, days to full; none when flat, far off or already over, which its clause says), else None (no
+    threshold, none raising it, or a closed month: the next month's thread carries it)."""
+    if (cfg.alert_pct is None and cfg.alert_days is None) or month.closed:
         return None
     last = month.rows[-1]
     day = _row(last.date, last, None, seen=month.pre + month.lead + month.rows)
     over = [(c + (_runway_text(r, cfg, _pool_url([b for b, _ in g], day.scan, r.since, cfg, day.slug) if r.since else None) if r else ""), f)
-            for (c, f, o, r, _), g in zip(_clauses(day, cfg, runway=True), _groups(day, cfg)) if o]
+            for (c, f, _, r, _), g in zip(_clauses(day, cfg, runway=True), _groups(day, cfg)) if _alerting(f, r, cfg)]
     if cfg.quota_marks == "circles":
         over.sort(key=lambda c: -c[1])
     over = [c for c, _ in over]
@@ -424,12 +431,19 @@ def alert_body(month: Month, cfg: DigestConfig) -> str | None:
     return f"{ALERT_MARK} **Quota alert**: {' · '.join(over)} · _as of {_md(last.date)} {scan_ts(last.scan):%H:%M}Z_"
 
 
+def _days(n: float) -> str:
+    return f"{n:g} day{'' if n == 1 else 's'}"
+
+
 def resolved_note(month: Month, cfg: DigestConfig) -> str:
-    """The line a resolved quota alert gains (`digest.resolved_alert`): the scan it resolved at, and why (every quota under
-    ``cfg.alert_pct``, or the month closed: its next thread carries any alert)."""
+    """The line a resolved quota alert gains (`digest.resolved_alert`): the scan it resolved at, and why (every quota
+    back under ``cfg.alert_pct`` and more than ``cfg.alert_days`` from full, whichever are set; or the month closed: its
+    next thread carries any alert)."""
     last = month.rows[-1] if month.rows else None
     when = f" as of {_md(last.date)} {scan_ts(last.scan):%H:%M}Z" if last else ""
-    why = "the month closed; its next thread carries any alert" if month.closed else f"every quota is back under {cfg.alert_pct:g}%"
+    under = [*([f"back under {cfg.alert_pct:g}%"] if cfg.alert_pct is not None else []),
+             *([f"more than {_days(cfg.alert_days)} from full"] if cfg.alert_days is not None else [])]
+    why = "the month closed; its next thread carries any alert" if month.closed else f"every quota is {' and '.join(under)}"
     return f":white_check_mark: Resolved{when}: {why}."
 
 
@@ -771,7 +785,8 @@ class QuotaTemplate:
         c = self.cfg
         triggers = {r.scan: r.trigger for r in month.pre + month.lead + month.rows if r.trigger}
         return {"quota_marks": c.quota_marks, "total_headline": c.total_headline, **({"reply_lines": True} if c.reply_lines else {}), "reply_hour": c.reply_hour, "provisional": c.provisional,
-                "alert_pct": c.alert_pct, "op_sender": c.op_sender(), "avatar_rev": AVATAR_REV, "triggers": triggers}
+                "alert_pct": c.alert_pct, **({} if c.alert_days is None else {"alert_days": c.alert_days}), "op_sender": c.op_sender(),
+                "avatar_rev": AVATAR_REV, "triggers": triggers}
 
     def units(self, month: Month, variant: str, platform: str = "slack") -> list[Unit]:
         if variant == "weekly":

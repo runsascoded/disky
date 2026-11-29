@@ -73,6 +73,10 @@ CASES = {
     "solo-weekly": (SOLO, "weekly", False),
     # the quota alert over two pools (`circles`: fullest first), one of them filling within `runway_text_days`
     "alert-circles-sender": (replace(CFG, quota_marks="circles", alert_pct=80), "sender", False),
+    # time to full alone (cw's): only the pool within `alert_days` of full at its fastest 1/3/7-day fill
+    "alert-days-chip-sender": (replace(CFG, quota_marks="arrow-chip", alert_pct=None, alert_days=3), "sender", False),
+    # both: one pool at or over `alert_pct`, one within `alert_days` of full (and over it too), each once
+    "alert-both-sender": (replace(CFG, quota_marks="runway", alert_pct=85, alert_days=3), "sender", False),
 }
 
 
@@ -81,7 +85,7 @@ def golden(name: str) -> dict:
     data = _month(cfg.primary, solo=cfg is SOLO, closed=closed, classes=cfg is CLASSES)
     tpl = E.template(cfg)
     # the quota alert's body and its resolved note (`converge_slack`); no note without a threshold on an open month
-    resolved = tpl.alert_resolved(data) if cfg.alert_pct is not None or closed else None
+    resolved = tpl.alert_resolved(data) if cfg.alert_pct is not None or cfg.alert_days is not None or closed else None
     return json.loads(json.dumps({"cfg": E.cfg_json(cfg), "rows": tpl.rows_json(data), "reply": tpl.reply_json(data), "variant": variant,
                                   "replies": E.replies_json(tpl, data, variant), "alert": tpl.alert(data), "resolved": resolved}))
 

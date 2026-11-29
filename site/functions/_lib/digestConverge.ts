@@ -620,9 +620,10 @@ export class Converger {
   }
 
   /** The quota alert (`converge_slack`'s last step): one reply, also in the channel, while any quota is at or over
-   *  `alert_pct`. Slack can't take a reply back out of the channel, and a deleted one breaks every quote and forward of
-   *  it, so a resolved alert stays, struck through, with when it resolved (`resolvedAlert`); a later alert is a new
-   *  reply. A resolve that Slack refuses is retried by the next converge (its alert names its scan meanwhile). */
+   *  `alert_pct` or within `alert_days` of full (`alertBody`). Slack can't take a reply back out of the channel, and a
+   *  deleted one breaks every quote and forward of it, so a resolved alert stays, struck through, with when it resolved
+   *  (`resolvedAlert`); a later alert is a new reply. A resolve that Slack refuses is retried by the next converge (its
+   *  alert names its scan meanwhile). */
   private async convergeAlert(key: string, st: Versioned<ThreadState>, data: QuotaRows, opTs: string, rc: ReplyCfg): Promise<void> {
     const s = st.value
     const text = alertBody(data, this.c.cfg, rc)
