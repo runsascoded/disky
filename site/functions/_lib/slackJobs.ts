@@ -256,14 +256,14 @@ async function digestStep(env: DigestJobEnv, job: SlackJob, memo: JobMemo, budge
     }
     const conv = new Converger(c, { ...convDeps, memo })
 
-    // The month before (`close_previous`): a thread still holding a quota alert is converged first, closed now, which
-    // resolves it; one holding a provisional reply is the job's (a Worker doesn't converge those yet).
+    // The month before (`close_previous`): a thread still holding a provisional reply or a quota alert is converged
+    // first, closed now, which deletes the one and resolves the other.
     const prev = await threadStates(store, c, channel, priorMonth(month))
     const prevLive = liveOf(prev)
     const ps = prevLive ? prev.get(prevLive)!.value : null
-    if (ps && Object.keys(ps.provisional ?? {}).length) throw new Error(`${priorMonth(month)}'s thread holds a provisional reply, which a Worker doesn't close yet`)
-    if (ps?.alert && prevLive && !memo.prev_closed) {
-      log(`digest: ${priorMonth(month)} still has a quota alert — closing it first`)
+    const lingering = ps && Object.keys(ps.provisional ?? {}).length ? 'provisional reply' : ps?.alert ? 'quota alert' : null
+    if (lingering && prevLive && !memo.prev_closed) {
+      log(`digest: ${priorMonth(month)} still has a ${lingering} — closing it first`)
       await new Converger(c, { ...convDeps, memo: {} }).converge(priorMonth(month), prevLive, false)
       memo.prev_closed = true
     }

@@ -11,12 +11,12 @@
  * remembered in the job's ``memo``.
  *
  * Phase 1 converges what r2 uses: the `quota` template; the `sender`, `body` and `weekly` styles. A config using what
- * it doesn't port yet (the `cost` template, a provisional reply, the split reply, Discord) is refused
+ * it doesn't port yet (the `cost` template, the split reply, Discord) is refused
  * by name (`unsupported`), and that deployment keeps its Batch converge.
  */
 import { apply, findIds, plan, type SlackClient, SlackApiError } from '@open-athena/thrds'
 import { fallback, type Have } from '@disk-tree/pages-kit/emoji'
-import { alertBody, type DigestCfg, monthLinks, monthOf, opText, imageRequest, type RenderedReply, type ReplyCfg, replies, resolvedNote, type QuotaRows } from '../../src/digest/index.js'
+import { alertBody, type DigestCfg, monthLinks, monthOf, opText, imageRequest, provisionalReply, type RenderedReply, type ReplyCfg, replies, resolvedNote, type QuotaRows } from '../../src/digest/index.js'
 import { decodeParams } from '../../src/digest/codec.js'
 import { MONTHS } from '../../src/digest/pyfmt.js'
 import { loadMonth, parseRoot, type SnapshotStore } from './digestStore.js'
@@ -60,7 +60,6 @@ export function convergeConfig(raw: string | undefined): ConvergeConfig {
 export function unsupported(c: ConvergeConfig): string[] {
   return [
     ...(c.template !== 'quota' ? [`the ${c.template} template`] : []),
-    ...(c.reply.provisional ? ['provisional replies'] : []),
     ...(c.split_reply ? ['the split reply'] : []),
     ...(c.discord ? ['the Discord twin'] : []),
   ]
@@ -150,7 +149,7 @@ export interface JobMemo {
   pinned?: boolean
   relinked?: boolean
   preview?: boolean
-  /** The month before's thread was closed (`close_previous`: its quota alert resolved). */
+  /** The month before's thread was closed (`close_previous`: its provisional reply deleted, its quota alert resolved). */
   prev_closed?: boolean
 }
 
@@ -426,10 +425,12 @@ export class Converger {
       delete s.split_reply
       await this.save(key, st)
     }
-    const units = replies(data, c.cfg, rc, variant).reverse()
+    // the day replies, oldest first; the open day's provisional one apart (`provisional`, below), in the preview after them
+    const units = replies(data, c.cfg, { ...rc, provisional: false }, variant).reverse()
+    const open = rc.provisional ? provisionalReply(data, c.cfg, rc, variant) : null
     this.rendered.replies = Object.fromEntries(units.map(u => [u.key, u.body]))
     if (c.preview && !this.d.memo.preview) {
-      await this.writePreview(month, variant, { data, params, rc, body, plotUrl, prevUrl, opTs, nextUrl: s.next_url ?? null, units })
+      await this.writePreview(month, variant, { data, params, rc, body, plotUrl, prevUrl, opTs, nextUrl: s.next_url ?? null, units: open ? [...units, open] : units })
       this.d.memo.preview = true
     }
 
@@ -449,12 +450,7 @@ export class Converger {
         this.d.log(`digest: edited reply ${u.key} -> ${u.scan}`)
       }
     }
-    for (const [k, p] of Object.entries(s.provisional ?? {})) {
-      await this.delete(p.ts)
-      delete s.provisional![k]
-      await this.save(key, st)
-    }
-    if (s.provisional && !Object.keys(s.provisional).length) delete s.provisional
+    await this.convergeProvisional(key, st, open, opTs)
     await this.convergeAlert(key, st, data, opTs, rc)
     await this.save(key, st)
     return st
@@ -483,7 +479,7 @@ export class Converger {
       if (!s.op_ts) throw new Error(`digest: ${month} has no OP in ${this.d.channel} yet (converge posts it)`)
       out.push({ what: 'op', ts: s.op_ts, body: (await this.opBody(month, data, params, s)).body })
     }
-    const units = new Map(replies(data, c.cfg, { ...reply, triggers: triggersOf(data, this.d.triggers) }, variant).map(u => [u.key, u]))
+    const units = new Map(replies(data, c.cfg, { ...reply, provisional: false, triggers: triggersOf(data, this.d.triggers) }, variant).map(u => [u.key, u]))
     for (const day of [...new Set(days)].sort()) {
       const u = units.get(day)
       const have = s.posted?.[day]
@@ -491,6 +487,42 @@ export class Converger {
       out.push({ what: day, ts: tsOf(have), body: u.body })
     }
     return out
+  }
+
+  /** The provisional reply (`converge_slack`, ``cfg.provisional``): every one whose day is no longer open deleted (its
+   *  final reply just posted, or a delete that failed last run: Slack's refusal is retried by the next converge, the
+   *  lingering one reading `so far`), then the open day's posted, or edited when a later scan has landed. The state
+   *  keeps each under `provisional[<day>]` as `{ts, scan}`, so a re-run edits rather than duplicates. */
+  private async convergeProvisional(key: string, st: Versioned<ThreadState>, open: RenderedReply | null, opTs: string): Promise<void> {
+    const s = st.value
+    const provs = (s.provisional ??= {})
+    for (const k of Object.keys(provs).filter(k => !open || k !== open.key)) {
+      try {
+        await this.delete(provs[k].ts)
+      } catch (e) {
+        if (!(e instanceof SlackApiError) || e.code === 'ratelimited') throw e
+        this.d.log(`digest: WARN could not delete provisional reply ${k}: ${e.code}`)
+        continue
+      }
+      delete provs[k]
+      await this.save(key, st)
+      this.d.log(`digest: deleted provisional reply ${k}`)
+    }
+    if (open) {
+      const have = provs[open.key]
+      if (!have) {
+        const ts = await this.post(open.body, { threadTs: opTs, sender: { username: open.username, icon_url: open.icon_url, icon_emoji: open.icon_emoji } })
+        provs[open.key] = { ts, scan: open.scan }
+        await this.save(key, st)
+        this.d.log(`digest: provisional reply ${open.key} (${open.scan}) -> ${ts}`)
+      } else if (have.scan !== open.scan) {
+        await this.edit(have.ts, open.body)
+        have.scan = open.scan
+        await this.save(key, st)
+        this.d.log(`digest: edited provisional reply ${open.key} -> ${open.scan}`)
+      }
+    }
+    if (!Object.keys(provs).length) delete s.provisional
   }
 
   /** The quota alert (`converge_slack`'s last step): one reply, also in the channel, while any quota is at or over
@@ -613,8 +645,10 @@ export class Converger {
     const { reply } = withSettings(this.c, this.d.settings)
     const rc: ReplyCfg = { ...reply, triggers: triggersOf(data, this.d.triggers) }
     const reused = new Set(Object.values(done).map(tsOf))
-    const oldUnits = new Map(replies(data, this.c.cfg, rc, frm).map(u => [u.key, u]))
-    const units = replies(data, this.c.cfg, rc, to).reverse().filter(u => !(u.key in done))
+    // the day replies (`tpl.units`): never the open day's provisional one, which the converge keeps apart
+    const days: ReplyCfg = { ...rc, provisional: false }
+    const oldUnits = new Map(replies(data, this.c.cfg, days, frm).map(u => [u.key, u]))
+    const units = replies(data, this.c.cfg, days, to).reverse().filter(u => !(u.key in done))
     const posted = Object.entries(old.posted ?? {}).map(([k, e]) => [k, tsOf(e)] as [string, string]).filter(([, ts]) => !reused.has(ts))
     const sender = (u: { username: string; icon_url: string | null; icon_emoji: string | null }) => JSON.stringify([u.username, u.icon_url, u.icon_emoji])
     const edit: [string, string, RenderedReply][] = []
@@ -667,7 +701,7 @@ export class Converger {
     const target = states.get(to)?.value
     const rs = this.planReplies(data, old, frm, to, target?.switching_from === frm ? target.posted ?? {} : {})
     const { reply } = withSettings(c, this.d.settings)
-    const oldUnits = new Map(replies(data, c.cfg, { ...reply, triggers: triggersOf(data, this.d.triggers) }, frm).map(u => [u.key, u]))
+    const oldUnits = new Map(replies(data, c.cfg, { ...reply, provisional: false, triggers: triggersOf(data, this.d.triggers) }, frm).map(u => [u.key, u]))
     const msgs = old.op_ts ? await this.readThread(old.op_ts) : null
     const gone = new Set(rs.delete.map(([, ts]) => ts))
     const moved = msgs && rs.post.length ? movedAbove(msgs, gone) : []
