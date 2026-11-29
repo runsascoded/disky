@@ -1048,6 +1048,115 @@ class Slack:
             {'operation': 'rename', 'title_content': {'type': 'markdown', 'markdown': title}}]}, 'canvas_not_found', 'canvas_deleted'))
 
 
+class DryRun:
+    """A `Transport` that reads through `real` and records each write instead of making it (`run`'s `dry_run`): what a
+    report would do now, against the channel as it stands. A post's ts is `dry<n>`, a thread with none of its own."""
+
+    def __init__(self, real: Transport):
+        self.real = real
+        self.writes: list[tuple[str, str, str | None, str | None]] = []
+        self._n = 0
+
+    @property
+    def have(self) -> set[str] | None:
+        return self.real.have
+
+    def _record(self, kind: str, ts: str, parent: str | None = None, body: str | None = None) -> str:
+        self.writes.append((kind, ts, parent, body))
+        return ts
+
+    def _new(self) -> str:
+        self._n += 1
+        return f'dry{self._n}'
+
+    def messages(self, parent: str) -> list[dict]:
+        return [] if parent.startswith('dry') else self.real.messages(parent)
+
+    def owns(self, message: dict) -> bool:
+        return self.real.owns(message)
+
+    def find(self, operation: str, parent: str | None, since: float) -> str | None:
+        return self.real.find(operation, parent, since)
+
+    def post(self, body: str, parent: str | None, operation: str, sender: Mapping[str, str] | None = None) -> str:
+        return self._record('post', self._new(), parent, body)
+
+    def post_sections(self, body: str, parent: str | None, operation: str, sender: Mapping[str, str] | None = None,
+                      broadcast: bool = False) -> str:
+        return self._record('post', self._new(), parent, body)
+
+    def edit(self, ts: str, body: str) -> None:
+        self._record('edit', ts, None, body)
+
+    def edit_sections(self, ts: str, body: str) -> None:
+        self._record('edit', ts, None, body)
+
+    def delete(self, ts: str) -> None:
+        self._record('delete', ts)
+
+    def alert(self, link: str, since: float) -> str | None:
+        return self.real.alert(link, since)
+
+    def alert_messages(self, link: str, since: float) -> list[dict]:
+        return self.real.alert_messages(link, since)
+
+    def folded_pointers(self) -> list[dict]:
+        return self.real.folded_pointers()
+
+    def permalink(self, ts: str) -> str:
+        return f'https://dry/{ts}' if ts.startswith('dry') else self.real.permalink(ts)
+
+    def join(self) -> None:
+        self._record('join', '')
+
+    def pin(self, ts: str) -> None:
+        self._record('pin', ts)
+
+    def unpin(self, ts: str) -> None:
+        self._record('unpin', ts)
+
+    def canvas_create(self, body: str, title: str) -> str:
+        return self._record('canvas', self._new(), None, body)
+
+    def canvas_edit(self, canvas: str, body: str) -> bool:
+        self._record('canvas', canvas, None, body)
+        return True
+
+    def canvas_rename(self, canvas: str, title: str) -> bool:
+        self._record('canvas', canvas, None, title)
+        return True
+
+
+def dry_text(before: dict, writes: list[tuple[str, str, str | None, str | None]]) -> str:
+    """A dry run's writes (`DryRun.writes`), a line each: `delete TS`, `edit TS`, `post TS under PARENT`; an edit of a
+    message the state holds the text of (a week's reply, an OP less its card line, an issue) followed by its changed
+    lines (`- old`, `+ new`), any other post or edit by its text."""
+    known: dict[str, str] = {}
+    ops: set[str] = set()
+    for ms in (before.get('months') or {}).values():
+        known.update({ts: ms['week_bodies'][wk] for wk, ts in (ms.get('weeks') or {}).items() if wk in (ms.get('week_bodies') or {})})
+        if ms.get('op_ts') and ms.get('op_text') is not None:
+            known[ms['op_ts']] = ms['op_text']
+            ops.add(ms['op_ts'])
+    known.update({v['ts']: v['body'] for v in (before.get('issues') or {}).values() if v.get('body') is not None})
+    counts: dict[str, int] = {}
+    out: list[str] = []
+    for kind, ts, parent, body in writes:
+        counts[kind] = counts.get(kind, 0) + 1
+        out.append(f"{kind} {ts}" + (f" under {parent}" if parent else ''))
+        if body is None:
+            continue
+        # an OP's stored text is without its card line (`with_card`)
+        new = (_CARD_LINE.sub('', body) if ts in ops else body).split('\n')
+        if kind == 'edit' and ts in known:
+            old = known[ts].split('\n')
+            out += [f"  - {line}" for line in old if line not in new] + [f"  + {line}" for line in new if line not in old]
+        else:
+            out += [f"  {line}" for line in new]
+    head = f"nominal (dry run): {plural(len(writes), 'write')}" + (f" ({', '.join(f'{n} {k}' for k, n in counts.items())})" if counts else '')
+    return '\n'.join([head, *out])
+
+
 #: State that outlives a thread: the pinned head (unpinned once a new head is pinned), the channel canvas, and the run
 #: links still to write (`relink`)
 KEPT = ('pinned', 'canvas', 'canvas_body', 'canvas_title', 'relink')
@@ -1485,7 +1594,8 @@ SEED_GRACE = 3600
 #: The status threads' state a cutover keeps: `KEPT` (the pin, the canvas), and each run's last written link
 #: (`link_threads`), so only runs whose reply moved are written again
 MONTH_KEPT = (*KEPT, 'linked')
-#: The run outcomes (`grade`) whose run reply says how they went wrong (`record`'s `describe`)
+#: The run outcomes (`grade`) whose run reply says how they went wrong (`record`'s `describe`): before `clean_since`,
+#: the only runs whose alerts `converge_monthly` read
 OWN_REPLY = ('failed', 'issues')
 #: A month link in an OP's text, as the site's `linkLine` (and `digest.month_links`) writes it
 _MONTH_LINK = r"\[(?:← [A-Z][a-z]+|[A-Z][a-z]+ →)\]\([^()\s]+\)"
@@ -1660,7 +1770,8 @@ def converge_monthly(
     State: `months` = `{YYYY-MM: {op_ts, op_url, op_text, op_card, weeks: {iso_week: ts}, week_bodies: {iso_week: text},
     week_urls: {iso_week: permalink}, details: {run_id: [line]}, prev_url, next_url, closed}}`, `since`, `posted`,
     `issues` = `{phase: {ts, url, body}}` (the open issues' channel messages), `unfolded` = `{run_id: [{ts, replies,
-    title, lines}]}` (a run's alerts read but not yet adopted or deleted)."""
+    title, lines}]}` (a run's alerts read but not yet adopted or deleted), `clean_since` (when its reports began reading
+    clean runs' alerts)."""
     if state.get('namespace') != cfg.namespace:
         raise ValueError('nominal: state belongs to another site/store/channel')
 
@@ -1739,7 +1850,11 @@ def converge_monthly(
         persist()
     # Each finished run's alerts, once: their lines its details, the alerts kept to adopt or delete (below). A clean run's
     # too: a step can warn without a phase issue (cw's static-names `runs lag`, 2026-11-26), and its alert left the channel
-    # holding something no issue tracks.
+    # holding something no issue tracks. Clean runs that finished before the deployment's reports read them (`clean_since`)
+    # are the migration's (`Config.cleanup`): without it, their alerts stay, unread.
+    if 'clean_since' not in state:
+        state['clean_since'] = now()
+        persist()
     unfolded: dict[str, list[dict]] = state.setdefault('unfolded', {})
     for m in todo:
         details = months[m].setdefault('details', {})
@@ -1747,7 +1862,9 @@ def converge_monthly(
             rid = r['run']['run_id']
             if live(r) or rid in details:
                 continue
-            alerts = fold(cfg, slack, r)[0] if r['run']['finished_ts'] >= since else []
+            fin = r['run']['finished_ts']
+            ours = grade(r) in OWN_REPLY or cfg.cleanup or fin >= state['clean_since']
+            alerts = fold(cfg, slack, r)[0] if fin >= since and ours else []
             details[rid] = [line for a in alerts for line in alert_lines(a)[1]]
             if alerts:
                 unfolded[rid] = [{'ts': a['ts'], 'replies': a['replies'], 'title': alert_lines(a)[0], 'lines': alert_lines(a)[1]} for a in alerts]
@@ -1942,9 +2059,12 @@ def run(
     adopt_check: bool = False,
     final: list[dict] | None = None,
     sink: Sink | None = None,
+    dry_run: bool = False,
 ) -> str:
     """Render the thread (`execute` off), or converge it in Slack; with `sink`, also record each run's reply link there
-    (`link_threads`; best effort: a database without the column, migration `scan-run-thread-url`, only logs)."""
+    (`link_threads`; best effort: a database without the column, migration `scan-run-thread-url`, only logs). `dry_run`:
+    converge against the stored state and the channel as they are, reads real, each write recorded and listed
+    (`DryRun`, `dry_text`), none made and no state written; the pin, canvas and run links aren't touched."""
     from .append_runner import GcsLeaseFile, LocalLeaseFile, coordinator_lease
     from .blobstore import Store
     from .probe import http_fetch
@@ -1989,6 +2109,21 @@ def run(
             series[name] = json.loads(response.body) if response.status == 200 else response.status
         return series
 
+    if dry_run:
+        if execute or adopt_check:
+            raise ValueError('nominal: a dry run neither executes nor checks an adoption')
+        bot = (env.get('SLACK_BOT_TOKEN') or '').strip()
+        if not bot:
+            raise ValueError('nominal: a dry run reads Slack: need SLACK_BOT_TOKEN')
+        dry = DryRun(Slack(bot, cfg.channel))
+        rows = faces(read_rows(), dry.have)
+        state = store.read_json(key) if store.exists(key) else {'namespace': cfg.namespace}
+        before = json.loads(json.dumps(state))
+        if cfg.monthly:
+            converge_monthly(cfg, rows, state, dry, lambda _: None, lambda: None, site_month_op(cfg, token))
+        else:
+            converge(cfg, rows, state, dry, lambda _: None, lambda: None, stores=stores_text(cfg, read_series()), card=read_card())
+        return dry_text(before, dry.writes)
     if not execute and cfg.monthly:
         return month_preview(cfg, read_rows(), site_month_op(cfg, token))
     if not execute:
