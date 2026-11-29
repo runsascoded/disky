@@ -11,7 +11,7 @@ from dt_cloud import cli
 from dt_cloud import digest as E
 from dt_cloud import site
 
-from digest_examples import CW_EXAMPLE
+from digest_examples import CW_EXAMPLE, GCS_EXAMPLE
 
 
 def test_converge_config():
@@ -26,6 +26,14 @@ def test_converge_config():
         "pin": True, "split_reply": False, "discord": False, "title": "S3 usage", "op_sender": {"icon_url": "https://icons.example.org/mark.png"},
     }
     assert c["cfg"] == E.cfg_json(cfg)
+
+
+def test_converge_config_names_the_discord_twins_state():
+    c = E.converge_config(E.template(GCS_EXAMPLE), "gs://d/snapshots")
+    assert {k: c[k] for k in ("template", "discord", "discord_state", "variants", "edited_variants", "track_scan")} == {
+        "template": "cost", "discord": True, "discord_state": "digest/discord/{webhook}", "variants": ["sender", "weekly"],
+        "edited_variants": ["weekly"], "track_scan": False,
+    }
 
 
 def _job(state: str, steps: int, **kw) -> dict:

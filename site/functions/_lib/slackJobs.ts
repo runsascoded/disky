@@ -17,6 +17,7 @@ import {
   type LinkMatch, type LinkSearch, type ShadowWrite, stateKey, SwitchRefused, threadStates, type ThreadState, unsupported,
 } from './digestConverge.js'
 import { dryRunText, formatSwitchPlan, rewritePlan } from './digestPlan.js'
+import { DiscordBot, DiscordRateLimited, DiscordWebhook } from './discord.js'
 import { type SnapshotStore, storeFor, type StoreEnv } from './digestStore.js'
 import { postPayload } from './digestWire.js'
 import { scanTriggers } from '../../src/digest/load.js'
@@ -101,6 +102,10 @@ export interface DigestJobEnv extends StoreEnv {
   /** A user token with `search:read` (a bot token can't search): a switch's dry run looks up the links to each reply
    *  it would delete with it. Unset: its plan says the links weren't checked. */
   SLACK_SEARCH_TOKEN?: string
+  /** The Discord twin's webhook URL (a secret: it embeds the webhook's token) and the bot that opens its threads and
+   *  owns the app emoji; both needed where `DIGEST_CONFIG` asks for the twin (`discord`). */
+  DIGEST_DISCORD_WEBHOOK?: string
+  DISCORD_BOT_TOKEN?: string
   DIGEST_CONFIG?: string
   /** `"1"`: converges write; `"shadow"`: a converge records the writes it would make, and audits the thread against
    *  what it would render (the dev stack's mode: it never writes the prod thread). Unset: no Worker converge. */
@@ -152,6 +157,7 @@ export async function step(env: DigestJobEnv, id: string, deps: DigestStepDeps):
       const wait = (e.retryAfterS ?? 30) * 1000
       return release(db, id, { state: 'running', memo, calls: budget.calls, retryAt: deps.now() + wait, error: `Slack rate limit: back in ${wait / 1000} s` }, deps.now())
     }
+    if (e instanceof DiscordRateLimited) return release(db, id, { state: 'running', memo, calls: budget.calls, retryAt: deps.now() + e.retryAfterS * 1000, error: e.message }, deps.now())
     if (e instanceof Busy) return release(db, id, { state: 'running', memo, calls: budget.calls, retryAt: deps.now() + 60_000, error: e.message }, deps.now())
     return release(db, id, { state: 'failed', memo, calls: budget.calls, error: e instanceof Error ? e.message : String(e) }, deps.now())
   }
@@ -273,6 +279,12 @@ async function digestStep(env: DigestJobEnv, job: SlackJob, memo: JobMemo, budge
     const list = (v: string | null | undefined): string[] => (v ? (JSON.parse(v) as string[]) : [])
     const switchRow = row ? { variant: row.variant, deletes: list(row.deletes), edits: list(row.edits), reorder: list(row.reorder) } : null
     const st = await conv.convergeThread(month, desired, switchRow, current)
+    // the Discord twin (`platforms: [slack, discord]`), after the Slack thread
+    if (c.discord) {
+      if (!env.DIGEST_DISCORD_WEBHOOK || !env.DISCORD_BOT_TOKEN) throw new Error('DIGEST_CONFIG asks for the Discord twin: needs DIGEST_DISCORD_WEBHOOK and DISCORD_BOT_TOKEN')
+      const o = { beforeCall: (label: string) => { if (shadow && !/^GET /.test(label)) throw new Error(`shadow: refused Discord ${label}`); budget.check() }, maxRetryWaitMs: MAX_WAIT_MS }
+      await conv.convergeDiscord(month, { hook: new DiscordWebhook(env.DIGEST_DISCORD_WEBHOOK, o), bot: new DiscordBot(env.DISCORD_BOT_TOKEN, o) })
+    }
     if (!shadow) return { month, variant: desired, op_ts: st?.value.op_ts ?? null }
     return { month, variant: desired, create_only_refused: createOnly, writes: shadow.writes.map(summarize), audit: await audit(conv, c, slack, channel, month, desired, store) }
   } finally {

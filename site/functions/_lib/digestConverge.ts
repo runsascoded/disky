@@ -10,14 +10,16 @@
  * a step must not repeat within one job (the OP's edit, the pin, the previous month's relink, the preview bundle) is
  * remembered in the job's ``memo``.
  *
- * It converges both templates (`quota`, `cost`), every style (`sender`, `body`, `weekly`), the quota alert and the
- * provisional reply. A config using what it doesn't port yet (the split reply, Discord) is refused by name
- * (`unsupported`), and that deployment keeps its Batch converge.
+ * It converges both templates (`quota`, `cost`), every style (`sender`, `body`, `weekly`), the quota alert, the
+ * provisional reply and the Discord twin (`convergeDiscord`). A config using what it doesn't port (the split reply) is
+ * refused by name (`unsupported`), and that deployment keeps its Batch converge.
  */
 import { apply, findIds, plan, type SlackClient, SlackApiError } from '@open-athena/thrds'
 import { fallback, type Have } from '@disk-tree/pages-kit/emoji'
 import { alertBody, type DigestCfg, type DigestRows, monthLinks, monthOf, opText, imageRequest, provisionalReply, type RenderedReply, type ReplyCfg, replies, resolvedNote, type QuotaRows } from '../../src/digest/index.js'
 import { costReplies } from '../../src/digest/cost.js'
+import { discordify } from '@disk-tree/pages-kit/emoji'
+import type { DiscordBot, DiscordWebhook } from './discord.js'
 import { decodeParams } from '../../src/digest/codec.js'
 import { MONTHS } from '../../src/digest/pyfmt.js'
 import { loadCostMonth, loadMonth, parseRoot, type SnapshotStore } from './digestStore.js'
@@ -45,6 +47,8 @@ export interface ConvergeConfig {
   pin: boolean
   split_reply: boolean
   discord: boolean
+  /** The Discord twin's state dir (`{webhook}`: the webhook's id), where `discord`. */
+  discord_state?: string
   title: string
   op_sender: { icon_url?: string; icon_emoji?: string }
 }
@@ -61,7 +65,6 @@ export function convergeConfig(raw: string | undefined): ConvergeConfig {
 export function unsupported(c: ConvergeConfig): string[] {
   return [
     ...(c.split_reply ? ['the split reply'] : []),
-    ...(c.discord ? ['the Discord twin'] : []),
   ]
 }
 
@@ -151,7 +154,12 @@ export interface JobMemo {
   preview?: boolean
   /** The month before's thread was closed (`close_previous`: its provisional reply deleted, its quota alert resolved). */
   prev_closed?: boolean
+  /** The Discord OP's body as last edited within this job. */
+  discord_op?: string
 }
+
+/** The Discord twin's state (`converge_discord`'s): its OP, the thread the bot opened off it, each reply posted. */
+export interface DiscordState { op_id?: string; thread_id?: string; posted?: Record<string, Posted> }
 
 /** A Slack write a shadow run would have made: its method and body. */
 export interface ShadowWrite { method: string; body: Record<string, unknown> }
@@ -173,6 +181,15 @@ export interface ConvergeDeps {
   /** A shadow run: Slack and state writes are recorded here, not made (reads still are). */
   shadow?: { writes: ShadowWrite[]; states: Map<string, ThreadState> }
   log(msg: string): void
+  /** A URL's bytes (the Discord OP's plot attachment, read back from where `plot` stored it); default `fetch`. */
+  fetchBytes?(url: string): Promise<Uint8Array>
+}
+
+/** ``url``'s body, or an error naming its status. */
+async function fetchBytes(url: string): Promise<Uint8Array> {
+  const r = await fetch(url)
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`)
+  return new Uint8Array(await r.arrayBuffer())
 }
 
 /** A state's replies: deleted by a switch (the OP, its split reply and the quota alert carry over). */
@@ -473,10 +490,64 @@ export class Converger {
 
   /** The day replies, newest first (`Template.units`): never the open day's provisional one, which the converge keeps
    *  apart. */
-  dayReplies(data: DigestRows, rc: ReplyCfg, variant: string): RenderedReply[] {
+  dayReplies(data: DigestRows, rc: ReplyCfg, variant: string, platform: 'slack' | 'discord' = 'slack'): RenderedReply[] {
     return data.template === 'quota'
       ? replies(data, this.c.cfg, { ...rc, provisional: false }, variant)
-      : costReplies(data, this.c.cfg, variant, { avatarRev: rc.avatar_rev, opSender: this.c.op_sender })
+      : costReplies(data, this.c.cfg, variant, { avatarRev: rc.avatar_rev, opSender: this.c.op_sender, platform })
+  }
+
+  /** `digest.converge_discord`: the month's thread on Discord's split transports. The OP is a webhook message (the
+   *  month's title as its sender, the plot attached, edited in place each run) that the bot opens a thread off (a
+   *  webhook can't); each day reply of the first style not yet posted goes into that thread as a webhook message
+   *  under its own sender. Its text is the Slack thread's, with the vocabulary's emoji as the app's (`discordify`; a
+   *  reply's body is sent as it is, as the job sends it). State (`discord_state`, keyed by the webhook's id) is saved
+   *  after each post, so an interrupted converge resumes without duplicates. A shadow records the writes it would make. */
+  async convergeDiscord(month: string, discord: { hook: DiscordWebhook; bot: DiscordBot }, rows?: DigestRows | null): Promise<void> {
+    const c = this.c
+    const data = rows === undefined ? await this.monthRows(month) : rows
+    if (!data) return
+    const info = await discord.hook.info()
+    const key = [dataBase(c.root), (c.discord_state ?? 'digest/discord/{webhook}').replaceAll('{webhook}', info.id), `${month}.json`].filter(Boolean).join('/')
+    const st = (await this.load(key)) as unknown as Versioned<DiscordState>
+    const s = st.value
+    const { params } = withSettings(c, this.d.settings)
+    const emoji = await discord.bot.appEmojis()
+    const title = `${c.title} — ${monthName(month)}`
+    const body = discordify(opText(data, month, c.cfg, { plotUrl: null, prevUrl: null }, decode(params)), emoji)
+    const plotUrl = await this.d.plot(imageRequest(data, month, c.cfg, decode(params)))
+    const file = plotUrl ? { name: `digest-${month}.png`, bytes: await (this.d.fetchBytes ?? fetchBytes)(plotUrl) } : undefined
+    const record = (id: string, scan: string): Posted => (c.track_scan || c.edited_variants.includes(c.variants[0]) ? { ts: id, scan } : id)
+    const save = () => this.save(key, st as unknown as Versioned<ThreadState>)
+    if (this.d.shadow) {
+      this.d.shadow.writes.push({ method: s.op_id ? 'discord edit' : 'discord post', body: { ts: s.op_id ?? null, text: body } })
+    } else if (s.op_id) {
+      if (this.d.memo.discord_op !== body) {
+        await discord.hook.edit(s.op_id, body, { file })
+        this.d.memo.discord_op = body
+        this.d.log(`digest: edited the Discord OP ${s.op_id}`)
+      }
+    } else {
+      s.op_id = await discord.hook.post(body, { username: title, avatarUrl: c.op_sender.icon_url ?? `${c.cfg.icons_base}/calendar.png?v=2`, file })
+      await save()
+      s.thread_id = await discord.bot.createThread(info.channel_id, s.op_id, title)
+      this.d.memo.discord_op = body
+      await save()
+      this.d.log(`digest: posted the Discord OP ${s.op_id}, thread ${s.thread_id}`)
+    }
+    if (!s.thread_id) {
+      if (!this.d.shadow && s.op_id) {
+        s.thread_id = await discord.bot.createThread(info.channel_id, s.op_id, title)
+        await save()
+      } else return
+    }
+    const posted = (s.posted ??= {})
+    for (const u of this.dayReplies(data, this.replyCfg(data), c.variants[0], 'discord').reverse()) {
+      if (posted[u.key] !== undefined) continue
+      if (this.d.shadow) { this.d.shadow.writes.push({ method: 'discord post', body: { thread_ts: s.thread_id, text: u.body } }); continue }
+      posted[u.key] = record(await discord.hook.post(u.body, { threadId: s.thread_id, username: u.username, avatarUrl: u.icon_url ?? undefined }), u.scan)
+      await save()
+      this.d.log(`digest: Discord reply ${u.key} -> ${tsOf(posted[u.key])}`)
+    }
   }
 
   /** The OP's body for ``month`` as a converge renders it: its plot drawn and stored, the previous month's OP linked. */
