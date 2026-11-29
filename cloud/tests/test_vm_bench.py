@@ -38,5 +38,5 @@ def _diff(rows: list[tuple[str, int, int]]) -> dict:
 
 
 def test_compare_diffs_counts_changed_rows_and_sets_unchanged_aside():
-    assert compare("/api/diff", _diff([("x", 5, 6), ("y", 5, 6)]), _diff([("x", 5, 7), ("y", 5, 6), ("w", 2, 3), ("z", 1, 1)])) == Compare(
-        True, 0, 1, 2, 1, (0, 1), ["primary:x: idx (5, 6) vm (5, 7)"])
+    assert compare("/api/diff", _diff([("x", 5, 6), ("y", 5, 6)]) | {"tier": "descent"}, _diff([("x", 5, 7), ("y", 5, 6), ("w", 2, 3), ("z", 1, 1)])) == Compare(
+        True, 0, 1, 2, 1, (0, 1), ["primary:x: idx (5, 6) vm (5, 7)"], "descent")

@@ -123,6 +123,9 @@ class Compare:
     #: What each side's set leaves out (`drawn`): (idx, vm).
     aside: tuple[int, int] = (0, 0)
     examples: list[str] = field(default_factory=list)
+    #: The index reader's tier (`tier`): a Δ diff the descent declined (anything but `descent`) is the as-of walk's, which
+    #: opens every drawn directory by its larger side, so its extra rows (`idx only`) are expected there.
+    idx_tier: str | None = None
 
 
 def compare(route: str, idx: dict, vm: dict) -> Compare:
@@ -131,7 +134,7 @@ def compare(route: str, idx: dict, vm: dict) -> Compare:
     both = si.keys() & sv.keys()
     differ = sorted(k for k in both if si[k] != sv[k])
     ex = [f"{k}: idx {si[k]} vm {sv[k]}" for k in differ[:3]] + [f"idx only {k}" for k in sorted(si.keys() - sv.keys())[:3]]
-    return Compare(ti == tv, len(si.keys() - sv.keys()), len(sv.keys() - si.keys()), len(both), len(differ), (ai, av), ex)
+    return Compare(ti == tv, len(si.keys() - sv.keys()), len(sv.keys() - si.keys()), len(both), len(differ), (ai, av), ex, idx.get("tier"))
 
 
 @dataclass(frozen=True)
@@ -249,14 +252,14 @@ def report(samples: list[Sample], cmps: list[tuple[Req, Compare]]) -> list[str]:
                    + " ".join(f"{k}×{n}" for k, n in sorted(bes.items())))
     out.append("")
     out.append(f"per request, its widest canvas's counts (totals: every canvas's)")
-    out.append(f"{'request':13} {'totals':>6} {'both':>6} {'idx only':>8} {'vm only':>7} {'differ':>6} {'aside idx':>9} {'vm':>5}  name")
+    out.append(f"{'request':13} {'totals':>6} {'both':>6} {'idx only':>8} {'vm only':>7} {'differ':>6} {'aside idx':>9} {'vm':>5} {'idx tier':>8}  name")
     by_req: dict[tuple[str, str], list[tuple[int, Compare]]] = {}
     for r, c in cmps:
         by_req.setdefault((r.kind, r.name), []).append((int(r.q["w"]), c))
     for (kind, name), cs in by_req.items():
         c = max(cs, key=lambda x: x[0])[1]
         same = all(x.totals_equal for _, x in cs)
-        out.append(f"{kind:13} {'same' if same else 'DIFFER':>6} {c.both:6} {c.only_idx:8} {c.only_vm:7} {c.differ:6} {c.aside[0]:9} {c.aside[1]:5}  {name}")
+        out.append(f"{kind:13} {'same' if same else 'DIFFER':>6} {c.both:6} {c.only_idx:8} {c.only_vm:7} {c.differ:6} {c.aside[0]:9} {c.aside[1]:5} {c.idx_tier or '-':>8}  {name}")
         out += [f"    {e}" for e in c.examples]
     return out
 
