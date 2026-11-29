@@ -105,6 +105,27 @@ describe('the Workers digest converge', () => {
     expect((store.objects.get(KEY)!.value as ThreadState).posted).toEqual({ 'wk-2026-11-30': { ts: '100.000002', scan: '2026-12-03T0702' } })
   })
 
+  it('re-applies exactly the selected, posted messages, under candidate settings, writing nothing', async () => {
+    const store = memStore()
+    await new Converger(CFG, deps(store, fakeSlack())).converge('2026-12', 'weekly', false, rows(2))
+    const slack = fakeSlack()
+    const logged: string[] = []
+    const settings = { params: '', quota_marks: 'runway', variant: null }
+    const conv = new Converger(CFG, deps(store, slack, { settings, log: m => logged.push(m) }))
+    const changes = await conv.selected('2026-12', 'weekly', true, ['wk-2026-11-30', 'wk-2026-12-07', 'wk-2026-11-30'], rows(2))
+    expect(changes.map(c => [c.what, c.ts])).toEqual([['op', '100.000001'], ['wk-2026-11-30', '100.000002']])
+    // the bodies a converge under the same settings renders
+    const fresh = new Converger(CFG, deps(memStore(), fakeSlack(), { settings }))
+    await fresh.converge('2026-12', 'weekly', false, rows(2))
+    expect(changes.map(c => c.body)).toEqual([fresh.rendered.op, fresh.rendered.replies['wk-2026-11-30']])
+    expect(logged).toEqual(["digest: wk-2026-12-07: no posted reply in 2026-12's thread; skipped"])
+    expect(writes(slack.calls)).toEqual([])
+    expect(store.objects.get(KEY)!.value).toEqual({
+      variant: 'weekly', op_ts: '100.000001', posted: { 'wk-2026-11-30': { ts: '100.000002', scan: '2026-12-02T0702' } },
+    })
+    await expect(conv.selected('2026-11', 'weekly', true, [], rows(2))).rejects.toThrow('digest: 2026-11 has no OP in C1 yet (converge posts it)')
+  })
+
   it('a step out of budget resumes where it stopped, posting nothing twice', async () => {
     const store = memStore()
     const memo = {}

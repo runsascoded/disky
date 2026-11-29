@@ -14,8 +14,9 @@ import { SlackApiError, SlackClient } from '@open-athena/thrds'
 import { fallback, workspaceCustom } from '@disk-tree/pages-kit/emoji'
 import {
   Converger, convergeConfig, type ConvergeConfig, desiredVariant, type JobMemo, leaseKey, liveOf, priorMonth,
-  type ShadowWrite, stateKey, threadStates, type ThreadState, unsupported,
+  type ShadowWrite, stateKey, SwitchRefused, threadStates, type ThreadState, unsupported,
 } from './digestConverge.js'
+import { dryRunText, rewritePlan } from './digestPlan.js'
 import { type SnapshotStore, storeFor, type StoreEnv } from './digestStore.js'
 import { postPayload } from './digestWire.js'
 import { scanTriggers } from '../../src/digest/load.js'
@@ -28,7 +29,7 @@ export const MAX_WAIT_MS = 10_000
 export const LEASE_MS = 60_000
 
 export type JobState = 'pending' | 'running' | 'done' | 'failed'
-export type JobKind = 'digest-converge'
+export type JobKind = 'digest-converge' | 'digest-plan'
 
 export interface SlackJob {
   id: string; kind: JobKind; key: string; args: string; state: JobState; shadow: number; memo: string; report: string | null
@@ -140,7 +141,7 @@ export async function step(env: DigestJobEnv, id: string, deps: DigestStepDeps):
   const memo = JSON.parse(job.memo || '{}') as JobMemo
   const budget = new Budget(Number(env.SLACK_STEP_CALLS) || DEFAULT_STEP_CALLS, t0 + STEP_WALL_MS, deps.now)
   try {
-    const report = await digestStep(env, job, memo, budget, deps)
+    const report = job.kind === 'digest-plan' ? await planStep(env, job, budget, deps) : await digestStep(env, job, memo, budget, deps)
     return release(db, id, { state: 'done', memo, report, calls: budget.calls }, deps.now())
   } catch (e) {
     if (e instanceof OutOfBudget) return release(db, id, { state: 'running', memo, calls: budget.calls, error: e.message }, deps.now())
@@ -151,6 +152,26 @@ export async function step(env: DigestJobEnv, id: string, deps: DigestStepDeps):
     if (e instanceof Busy) return release(db, id, { state: 'running', memo, calls: budget.calls, retryAt: deps.now() + 60_000, error: e.message }, deps.now())
     return release(db, id, { state: 'failed', memo, calls: budget.calls, error: e instanceof Error ? e.message : String(e) }, deps.now())
   }
+}
+
+// ---- a re-apply's dry run (`/api/digest-reapply`, `dt-cloud digest -n [-o | -y A..B] [-j]`) ------------------------
+
+/** A dry run's request (`digest-reapply.ts` `ReapplyReq` less `dry_run`): its month and channel, `target` (`thread`,
+ *  `op`, a day or `A..B`), candidate settings (`params`, `quota_marks`; null: the live ones) and style (`variant`). */
+export interface PlanArgs { month: string; channel: string; target: string; params: string | null; quota_marks: string | null; variant: string | null }
+
+/** A re-apply's dry run as a Slack job: its own each time (a dry run reads, so it never waits on a thread's converge). */
+export async function planJob(env: DigestJobEnv, by: string, args: PlanArgs, now = Date.now()): Promise<SlackJob> {
+  if (cfnMode(env) !== 'live') throw new Error('a dry run runs in the site only where it converges the digest (DIGEST_CFN = "1")')
+  return createOrJoin(env.DB!, { kind: 'digest-plan', key: `plan:${args.channel}/${args.month}/${crypto.randomUUID().slice(0, 8)}`, args, shadow: false, by }, now)
+}
+
+/** Every UTC date of `A..B` (inclusive), or the one of `A` (`digest.day_range`). */
+export function dayRange(spec: string): string[] {
+  const [a, b = a] = spec.split('..')
+  const out: string[] = []
+  for (let t = Date.parse(`${a}T00:00:00Z`); t <= Date.parse(`${b}T00:00:00Z`); t += 86_400_000) out.push(new Date(t).toISOString().slice(0, 10))
+  return out
 }
 
 // ---- the thread lease, as the job's (`digest_switch.thread_lease` → `append_runner.CoordinatorLease`) --------------
@@ -241,6 +262,62 @@ async function digestStep(env: DigestJobEnv, job: SlackJob, memo: JobMemo, budge
   } finally {
     await release()
   }
+}
+
+/** One step of a dry run: everything it does is reads (its client refuses any other call), so a step cut short is
+ *  simply run again. The OP or days (`target`): the messages' new bodies under the request's settings and style, and
+ *  their thrds rewrite plan (`report.plan`, which `/api/digest-reapply/<job>/{plan,check,apply}` reviews and applies).
+ *  The whole thread: the converge run as a shadow, the writes it would make. `report.output`: the CLI's dry-run text. */
+async function planStep(env: DigestJobEnv, job: SlackJob, budget: Budget, deps: DigestStepDeps): Promise<unknown> {
+  const c = convergeConfig(env.DIGEST_CONFIG)
+  const missing = unsupported(c)
+  if (missing.length) throw new Error(`a Worker doesn't render this digest yet: it uses ${missing.join(', ')}`)
+  const token = env.SLACK_DIGEST_TOKEN ?? env.SLACK_BOT_TOKEN
+  if (!token || !env.DB) throw new Error('needs SLACK_DIGEST_TOKEN (or SLACK_BOT_TOKEN) and DB')
+  const db = env.DB
+  const a = JSON.parse(job.args) as PlanArgs
+  const store = storeFor(env, c.root)
+  const beforeCall = (method: string) => { if (!SHADOW_READS.has(method)) throw new Error(`dry run: refused Slack ${method}`); budget.check() }
+  const slack = new SlackClient({ token, channel: a.channel, maxRetryWaitMs: MAX_WAIT_MS, beforeCall })
+  const log = deps.log ?? ((m: string) => console.log(m))
+  const live = await db.prepare('SELECT params, quota_marks, variant FROM digest_settings WHERE template = ?').bind(c.template)
+    .first<{ params: string; quota_marks: string; variant: string | null }>().catch(() => null)
+  const settings = { params: a.params ?? live?.params ?? c.params, quota_marks: a.quota_marks ?? live?.quota_marks ?? c.reply.quota_marks, variant: live?.variant ?? null }
+  const row = await db.prepare('SELECT variant, deletes, edits, reorder FROM digest_threads WHERE channel = ? AND month = ?').bind(a.channel, a.month)
+    .first<ThreadRow>().catch(() => null)
+  const runs = (await db.prepare("SELECT scan, trigger, started_ts FROM scan_runs WHERE store = 'primary' AND kind = 'scan'").all<{ scan: string; trigger: string | null; started_ts: number | null }>()).results
+  const have = await workspaceCustom(slack, 'digest')
+  const threadLive = liveOf(await threadStates(store, c, a.channel, a.month))
+  const desired = desiredVariant(row, threadLive, settings.variant, c.variant)
+  const shadow = a.target === 'thread' ? { writes: [] as ShadowWrite[], states: new Map<string, ThreadState>() } : undefined
+  const conv = new Converger(c, {
+    store, slack, channel: a.channel, have, settings, triggers: scanTriggers(runs), memo: {}, shadow, log, now: () => new Date(deps.now()), plot: deps.plot,
+  })
+  if (shadow) {
+    const variant = a.variant ?? desired
+    const list = (v: string | null | undefined): string[] => (v ? (JSON.parse(v) as string[]) : [])
+    const switchRow = row ? { variant: row.variant, deletes: list(row.deletes), edits: list(row.edits), reorder: list(row.reorder) } : null
+    let held: string | null = null
+    try {
+      await conv.convergeThread(a.month, variant, switchRow, a.month === thisMonth(deps.now()))
+    } catch (e) {
+      if (!(e instanceof SwitchRefused)) throw e
+      held = e.message
+    }
+    const writes = shadow.writes.map(summarize)
+    const output = [
+      `digest ${a.month} in ${a.channel} (${variant}): ${writes.length} write(s) a converge would make; dry-run, nothing written`,
+      ...writes.flatMap(w => [`  ${w['method']}${w['ts'] ? ` ts=${w['ts']}` : ''}`, ...String(w['text'] ?? '').split('\n').filter(Boolean).map(l => `    ${l}`)]),
+      ...(held ? [`switch held: ${held}`] : []),
+    ].join('\n')
+    return { month: a.month, channel: a.channel, variant, target: a.target, output, writes }
+  }
+  // re-applying edits the thread's messages as they are: the live style's, unless the request names another
+  const variant = a.variant ?? threadLive ?? desired
+  const op = a.target === 'op'
+  const changes = await conv.selected(a.month, variant, op, op ? [] : dayRange(a.target))
+  const plan = await rewritePlan(slack, a.channel, changes, have)
+  return { month: a.month, channel: a.channel, variant, target: a.target, output: dryRunText(a.month, a.channel, variant, changes, plan), plan }
 }
 
 /** Slack's stored text unescaped (it keeps `&`, `<` and `>` as entities outside its own link syntax). */

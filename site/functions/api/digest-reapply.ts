@@ -6,7 +6,7 @@
  * or of days also writes its edits as a thrds bulk-rewrite plan (`-j`) beside it, `<job>.plan.json`, which `/admin/slack`
  * reviews and applies a selection of (`digest-reapply/[job]/[op].ts`; specs/done/digest-rewrite-review.md).
  *
- *   POST /api/digest-reapply {month, channel?, target, dry_run, params?, quota_marks?, variant?} → {run}   admin
+ *   POST /api/digest-reapply {month, channel?, target, dry_run, params?, quota_marks?, variant?} → {run[, job]}   admin
  *   GET  /api/digest-reapply → {runs: [run…]} (newest first, 20)                                              admin
  *   GET  /api/digest-reapply?job=<id> → {run, status, output: string | null, switch: plan | null}            admin
  *
@@ -17,6 +17,11 @@
  * with the admin's switch (specs/digest-thread-variant.md). The job runs as `DT_JOB_NAME` / `DT_JOB_REGION`, so the
  * thread lease it holds names a job the next taker can see has ended. Before the `digest-thread-variant` recipe, runs
  * read `variant` as null and a POST naming one is a 503.
+ *
+ * Where the site converges the digest (`DIGEST_CFN = "1"`, specs/slack-in-workers.md) a dry run but a switch's preview
+ * is the site's own: a `digest-plan` Slack job (`_lib/slackJobs.ts` `planStep`, reads only), returned as `job` for the
+ * page to drive, its run's `out` naming it (`slack-job:<id>`); its output and rewrite plan are the job's report, read
+ * here and by the review routes. No Batch, GCP or `DIGEST_REAPPLY` config is needed for it.
  *
  * `DIGEST_REAPPLY` (JSON, `ReapplyConfig`) names what's the deployment's: unset, a POST answers 503. The job is its own
  * (`reapplySpec`): its image, the batch config's `REAPPLY_NEEDS` and exactly its secrets, so a deployment can run it
@@ -33,6 +38,8 @@ import { canonicalTemplate, TEMPLATES, VARIANTS } from '../../src/digest/templat
 import { QUOTA_MARKS } from './digest-settings.js'
 import { parseSwitchPlan } from './digest-threads.js'
 import { hasThreadVariant, recipeMissing } from '../_lib/digestRecipe.js'
+import { convergeConfig } from '../_lib/digestConverge.js'
+import { cfnMode, type DigestJobEnv, getJob, jobView, planJob } from '../_lib/slackJobs.js'
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 const DAY_RE = /^(\d{4}-\d{2})-(\d{2})$/
@@ -162,7 +169,17 @@ export function reapplySpec(cfg: BatchConfig, jobSa: string, image: string, scri
   }, Object.fromEntries(Object.entries(c.secrets).map(([k, v]) => [k, secretRef(cfg, v)])), 'digest')
 }
 
-type Env = BatchEnv & { DB?: D1Database; JOB_SA?: string; DIGEST_CHANNEL?: string; DIGEST_REAPPLY?: string }
+type Env = BatchEnv & DigestJobEnv & { DB?: D1Database; JOB_SA?: string; DIGEST_CHANNEL?: string; DIGEST_REAPPLY?: string }
+
+/** A run the site does itself records its Slack job here (`out`), not a Batch job's output object. */
+const SITE_OUT = 'slack-job:'
+/** The Slack job of a run the site does (its `out`), else null: a Batch job's. */
+export const siteJobOf = (out: string): string | null => (out.startsWith(SITE_OUT) ? out.slice(SITE_OUT.length) : null)
+/** Whether the site does a run itself: a dry run where it converges the digest (`DIGEST_CFN = "1"`), but a switch's
+ *  preview (its switch plan is still the job's). */
+export const siteRuns = (env: DigestJobEnv, r: Pick<ReapplyReq, 'target' | 'dry_run' | 'variant'>): boolean => cfnMode(env) === 'live' && r.dry_run && !switches(r)
+/** A site job's state as the Batch job states the page waits on. */
+const batchState = (state: string): string => (state === 'done' ? 'SUCCEEDED' : state === 'failed' ? 'FAILED' : 'RUNNING')
 
 /** The run columns, `variant` NULL before the recipe (`hasVariant`). */
 const cols = (hasVariant: boolean): string => `job_id, month, channel, target, dry_run, params, quota_marks, ${hasVariant ? 'variant' : 'NULL AS variant'}, actor, ts, out`
@@ -174,6 +191,21 @@ export const onRequestPost = async (ctx: Ctx): Promise<Response> => {
   if (sweepsOff(ctx.env)) return json({ error: SWEEPS_OFF }, 403)
   const env = ctx.env as unknown as Env
   if (!env.DB) return json({ error: 'not configured (no D1 binding)' }, 503)
+  const body = await ctx.request.json().catch(() => null)
+  const actor = id.email ?? id.name ?? 'admin'
+  if (cfnMode(env) === 'live') {
+    // a dry run the site does itself, a Slack job the page drives (specs/slack-in-workers.md, phase 1 item 10)
+    const req = parseReapply(body, env.DIGEST_CHANNEL ?? env.SLACK_DIGEST_CHANNEL)
+    if (typeof req === 'string') return json({ error: req }, 400)
+    if (siteRuns(env, req)) {
+      const v = await hasThreadVariant(env.DB)
+      if (req.variant !== null && !v) return recipeMissing()
+      const job = await planJob(env, actor, { month: req.month, channel: req.channel, target: req.target, params: req.params, quota_marks: req.quota_marks, variant: req.variant })
+      const run: ReapplyRun = { ...req, job_id: `${convergeConfig(env.DIGEST_CONFIG).template}-digest-${jobStamp()}z`, actor, ts: Math.floor(Date.now() / 1000), out: `${SITE_OUT}${job.id}` }
+      await insertRun(env.DB, run, v)
+      return json({ run, job: jobView(job) }, 200, { 'cache-control': 'no-store' })
+    }
+  }
   if (!env.GCP_SA_KEY || !env.JOB_SA) return json({ error: 'not configured (GCP_SA_KEY / JOB_SA)' }, 503)
   const cfg = batchConfig(env, REAPPLY_NEEDS)
   if ('missing' in cfg) return json({ error: notConfigured('digest re-apply', cfg.missing) }, 503)
@@ -181,7 +213,7 @@ export const onRequestPost = async (ctx: Ctx): Promise<Response> => {
   if (typeof c === 'string') return json({ error: notConfigured('digest re-apply', c) }, 503)
   const image = c.image ?? env.SWEEP_IMAGE
   if (!image) return json({ error: notConfigured('digest re-apply', 'DIGEST_REAPPLY.image') }, 503)
-  const req = parseReapply(await ctx.request.json().catch(() => null), env.DIGEST_CHANNEL)
+  const req = parseReapply(body, env.DIGEST_CHANNEL)
   if (typeof req === 'string') return json({ error: req }, 400)
   const v = await hasThreadVariant(env.DB)
   if (req.variant !== null && !v) return recipeMissing()
@@ -194,10 +226,14 @@ export const onRequestPost = async (ctx: Ctx): Promise<Response> => {
   const token = await gcpToken(env.GCP_SA_KEY)
   const sub = await submitBatch(cfg, token, jobId, spec)
   if (!sub.ok) return json({ error: `batch submit failed (${sub.status})`, detail: sub.text.slice(0, 1000) }, 500)
-  const run: ReapplyRun = { ...req, job_id: jobId, actor: id.email ?? id.name ?? 'admin', ts: Math.floor(Date.now() / 1000), out }
-  const vals = [run.job_id, run.month, run.channel, run.target, run.dry_run ? 1 : 0, run.params, run.quota_marks, ...(v ? [run.variant] : []), run.actor, run.ts, run.out]
-  await env.DB.prepare(`INSERT INTO digest_reapply (${cols(v).replace(', NULL AS variant', '')}) VALUES (${vals.map(() => '?').join(', ')})`).bind(...vals).run()
+  const run: ReapplyRun = { ...req, job_id: jobId, actor, ts: Math.floor(Date.now() / 1000), out }
+  await insertRun(env.DB, run, v)
   return json({ run }, 200, { 'cache-control': 'no-store' })
+}
+
+async function insertRun(db: D1Database, run: ReapplyRun, hasVariant: boolean): Promise<void> {
+  const vals = [run.job_id, run.month, run.channel, run.target, run.dry_run ? 1 : 0, run.params, run.quota_marks, ...(hasVariant ? [run.variant] : []), run.actor, run.ts, run.out]
+  await db.prepare(`INSERT INTO digest_reapply (${cols(hasVariant).replace(', NULL AS variant', '')}) VALUES (${vals.map(() => '?').join(', ')})`).bind(...vals).run()
 }
 
 export const onRequestGet = async (ctx: Ctx): Promise<Response> => {
@@ -214,8 +250,15 @@ export const onRequestGet = async (ctx: Ctx): Promise<Response> => {
   if (!JOB_RE.test(job)) return json({ error: 'job: <template>-digest-<stamp>z' }, 400)
   const r = await env.DB.prepare(`SELECT ${COLS} FROM digest_reapply WHERE job_id = ?`).bind(job).first()
   if (!r) return json({ error: `no run ${job}` }, 404)
-  const cfg = batchConfig(env, ['GCP_PROJECT', 'DATA_BUCKET'])
   const run = row(r)
+  const site = siteJobOf(run.out)
+  if (site) {
+    const j = await getJob(env.DB, site)
+    const report = j?.report ? (JSON.parse(j.report) as { output?: string }) : null
+    const output = report?.output ?? (j?.error ? `${j.state === 'failed' ? 'failed' : 'waiting'}: ${j.error}` : null)
+    return json({ run, status: j ? batchState(j.state) : null, output, switch: null, job: j ? jobView(j) : null }, 200, { 'cache-control': 'no-store' })
+  }
+  const cfg = batchConfig(env, ['GCP_PROJECT', 'DATA_BUCKET'])
   if ('missing' in cfg || !env.GCP_SA_KEY) return json({ run, status: null, output: null, switch: null }, 200, { 'cache-control': 'no-store' })
   const token = await gcpToken(env.GCP_SA_KEY)
   const auth = { authorization: `Bearer ${token}` }

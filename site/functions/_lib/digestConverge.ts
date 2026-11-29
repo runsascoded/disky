@@ -197,6 +197,9 @@ export interface SwitchRow { variant: string; deletes: string[]; edits: string[]
 /** What a switch does with the thread's replies (`digest_switch.Replies`). */
 export interface SwitchReplies { edit: [string, string, RenderedReply][]; post: RenderedReply[]; delete: [string, string][] }
 
+/** A message a re-apply would edit (`digest.Change`): `op` or a reply's key, its ts, its new body (markdown). */
+export interface Change { what: string; ts: string; body: string }
+
 /** A switch held back: the live style was converged, and this says why the switch waits. */
 export class SwitchRefused extends Error {}
 
@@ -353,10 +356,7 @@ export class Converger {
     const st = await this.load(key)
     const s = st.value
 
-    const plotUrl = await this.d.plot(imageRequest(data, month, c.cfg, decode(params)))
-    const prevOp = await this.prevOp(month)
-    const prevUrl = prevOp ? await this.permalink(prevOp) : null
-    const body = opText(data, month, c.cfg, { plotUrl, prevUrl, nextUrl: s.next_url ?? null }, decode(params))
+    const { body, plotUrl, prevOp, prevUrl } = await this.opBody(month, data, params, s)
     this.rendered.op = body
     if (c.variants.length > 1) s.variant = variant
     if (s.op_ts) {
@@ -418,6 +418,39 @@ export class Converger {
     if (s.alert) throw new Error(`digest: ${month}'s state holds a quota alert, which a Worker doesn't converge yet; converge it with the job`)
     await this.save(key, st)
     return st
+  }
+
+  /** The OP's body for ``month`` as a converge renders it: its plot drawn and stored, the previous month's OP linked. */
+  private async opBody(month: string, data: QuotaRows, params: string, s: ThreadState): Promise<{ body: string; plotUrl: string | null; prevOp: string | null; prevUrl: string | null }> {
+    const plotUrl = await this.d.plot(imageRequest(data, month, this.c.cfg, decode(params)))
+    const prevOp = await this.prevOp(month)
+    const prevUrl = prevOp ? await this.permalink(prevOp) : null
+    return { body: opText(data, month, this.c.cfg, { plotUrl, prevUrl, nextUrl: s.next_url ?? null }, decode(params)), plotUrl, prevOp, prevUrl }
+  }
+
+  /** `digest.apply_slack`'s dry run: exactly the selected, already-posted messages of ``month``'s ``variant`` thread as
+   *  they'd render now (under the deps' settings): the OP (``op``: its plot drawn and stored, so a plan's edit names an
+   *  image that's served) and the replies keyed by ``days`` (a `weekly` thread's are its weeks, `wk-<Monday>`). A
+   *  selected key without a posted reply is skipped and logged. Writes nothing. */
+  async selected(month: string, variant: string, op: boolean, days: readonly string[], rows?: QuotaRows | null): Promise<Change[]> {
+    const c = this.c
+    const data = rows === undefined ? await loadMonth(this.d.store, c.root, month, c.cfg.primary!, c.cfg.unit.bytes) : rows
+    if (!data) throw new Error(`digest: no scans for ${month}`)
+    const { params, reply } = withSettings(c, this.d.settings)
+    const s = (await this.load(stateKey(c, this.d.channel, variant, month))).value
+    const out: Change[] = []
+    if (op) {
+      if (!s.op_ts) throw new Error(`digest: ${month} has no OP in ${this.d.channel} yet (converge posts it)`)
+      out.push({ what: 'op', ts: s.op_ts, body: (await this.opBody(month, data, params, s)).body })
+    }
+    const units = new Map(replies(data, c.cfg, { ...reply, triggers: triggersOf(data, this.d.triggers) }, variant).map(u => [u.key, u]))
+    for (const day of [...new Set(days)].sort()) {
+      const u = units.get(day)
+      const have = s.posted?.[day]
+      if (!u || have === undefined) { this.d.log(`digest: ${day}: no posted reply in ${month}'s thread; skipped`); continue }
+      out.push({ what: day, ts: tsOf(have), body: u.body })
+    }
+    return out
   }
 
   // ---- the switch between styles (`digest_switch.converge_thread`) -----------------------------------------------
