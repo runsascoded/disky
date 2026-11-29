@@ -22,7 +22,7 @@ import type { QueryAst } from './queryAst.js'
 import { IsoMap } from './shared.js'
 import { hexNote } from './staticFilter.js'
 import { capDiffRows, type DiffRow } from './view.js'
-import { checkResponse, deltaRows, diffBody, signRequest, type VmAnswer, vmDiffMatches, type VmNode, type VmPins, type VmSeries, vmSeriesRequest, type VmViewOpts, vmRequest, vmThreshold } from './vmAdapter.js'
+import { checkResponse, deltaRows, diffBody, nameTotals, signRequest, type VmAnswer, vmDiffMatches, type VmNode, type VmPins, type VmSeries, vmSeriesRequest, type VmViewOpts, vmRequest, vmThreshold } from './vmAdapter.js'
 
 export type VmEnv = Pick<Env, 'VMD_URL' | 'VM_TENANT' | 'VM_KEY' | 'VM_SHARE'>
 export type Backend = 'idx' | 'vm'
@@ -37,8 +37,9 @@ const PIN_MAX_AGE = 30 * 86400
  *  series (`/api/series` from `vmd`). 6: the Δ map (`dm=delta`) drawn by `vmd`'s delta rule, as the descent's rows. 7: the
  *  index reader's exact share and node bound (`exactShare`, `VMD.maxNodes`). 8: a name filter's (`q=`) match lists
  *  (`matches`, `matched`, `matchCount`, `excluded`) and marked roots. 9: a view's nodes carry `mtime` and `last_read`
- *  (`vmd`'s ages, pack format 2). */
-export const VM_RESPONSE_V = 9
+ *  (`vmd`'s ages, pack format 2). 10: a series under a name filter (`q=`) or for its match roots (`paths=`), and a
+ *  view's nodes' `provenance` (hydrated from the scan's attribution). */
+export const VM_RESPONSE_V = 10
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {
@@ -196,27 +197,27 @@ export function vmWhyNot(o: { primary: boolean; store?: string; query?: { ast?: 
   return null
 }
 
-/** Why a series isn't sent to `vmd` (null: it is): `vmWhyNot`'s reasons, and the scopes `vmd`'s series doesn't take
- *  (specs/vm-mode.md §4.5): a name filter (`q=`; `vmd`'s series sums one path, every object under it), a filter's match
- *  roots (`paths=`), and a class scope (`cl=`), whose objects the index reader apportions by bytes. */
-export function vmSeriesWhyNot(o: Parameters<typeof vmWhyNot>[0] & { paths?: boolean; classes?: unknown }): { why: string; outside?: true } | null {
+/** Why a series isn't sent to `vmd` (null: it is): `vmWhyNot`'s reasons (a name filter outside `vmd`'s language, or one
+ *  the hex-run rule changes: `hexNote`), and the scope `vmd`'s series doesn't take (specs/vm-mode.md §4.5): a class scope
+ *  (`cl=`), whose objects the index reader apportions by bytes. A name filter (`q=`) in the language and a filter's
+ *  match roots (`paths=`) it sums. */
+export function vmSeriesWhyNot(o: Parameters<typeof vmWhyNot>[0] & { classes?: unknown }): { why: string; outside?: true } | null {
   const not = vmWhyNot(o)
   if (not) return not
-  if (o.query) return { why: 'name filter (q=): vmd\'s series sums one path, unfiltered (specs/vm-mode.md 4.5)' }
-  if (o.paths) return { why: 'match roots (paths=): vmd\'s series sums one path' }
   if (o.classes) return { why: 'class scope (cl=): vmd has no class-scoped series yet (specs/vm-mode.md 4.5)' }
   return null
 }
 
-/** What a `vm` subtree's nodes leave out (specs/vm-mode.md §7.2): the badge's note on a `vm` answer. */
-export const VM_NODE_NOTE = 'nodes carry no owners, class breakdown or provenance yet (specs/vm-mode.md 7.2)'
+/** What a `vm` subtree's nodes leave out (specs/vm-mode.md §7.2): the badge's note on a `vm` answer. A node's
+ *  `provenance` is hydrated from its owners (`hydrateProvenance`), so it comes with them. */
+export const VM_NODE_NOTE = 'nodes carry no owners or class breakdown yet, so no provenance (specs/vm-mode.md 7.2)'
 
-/** The notes the middleware gives answers no route stamped (a request kind `vmd` doesn't serve at all). */
+/** The notes the middleware gives answers no route stamped (a request kind `vmd` doesn't serve at all, or an answer
+ *  that left its route before the backend choice). `/api/name-summary` stamps every answer itself. */
 export const KIND_NOTES: Record<string, string> = {
   '/api/subtree': 'answered by the index reader before the backend choice',
   '/api/diff': 'answered by the index reader before the backend choice',
   '/api/series': 'answered by the index reader before the backend choice',
-  '/api/name-summary': 'search summary: vmd has no name summary yet',
 }
 
 /** The middleware's stamp on a map answer no route stamped (`KIND_NOTES`' paths): `idx`, or a `vm` session's fallback
@@ -353,12 +354,23 @@ export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPi
 /** Why a view goes to the index reader when `vmd` answered without the exact share it was sent (a box not yet rebuilt). */
 export const VMD_NO_SHARE = 'vmd predates the exact cell share (its answer names none): the box needs the current vmd'
 
-/** A path's series from `vmd` at `pins` (`roots`: each top-level child's too), at `scans`; an answer naming other scans
- *  is a reason, never points at the wrong scans. */
-export async function vmSeries(env: VmEnv, o: { path: string; scans: readonly string[]; roots?: boolean }, pins: VmPins): Promise<{ answer: VmSeries; bytes?: number } | { why: string }> {
+/** A path's series from `vmd` at `pins` (`roots`: each top-level child's too; `query`: only what a name filter holds on;
+ *  `paths`: a filter's match roots, summed), at `scans`; an answer naming other scans is a reason, never points at the
+ *  wrong scans. */
+export async function vmSeries(env: VmEnv, o: { path: string; scans: readonly string[]; roots?: boolean; query?: QueryAst; paths?: readonly string[] }, pins: VmPins): Promise<{ answer: VmSeries; bytes?: number } | { why: string }> {
   const r = await vmPost<VmSeries>(env, '/v1/series', vmSeriesRequest({ ...o, pins, deadlineMs: VMD.deadlineMs }))
   if ('answer' in r && r.answer.scans.join() !== o.scans.join()) return { why: 'vmd\'s series names other scans than asked' }
   return r
+}
+
+/** A name summary's bucket totals at `days` from `vmd` (its literal's series at the root by bucket, specs/vm-mode.md
+ *  §4.5), and the pack that answered; `{ why }` when `vmd` can't answer now. */
+export async function vmNameTotals(env: VmEnv, key: string, days: readonly string[], origin?: string): Promise<{ totals: Record<string, Record<string, [bigint, bigint]>>; pins: VmPins; tenant: string; ms: number } | { why: string }> {
+  const ready = await vmReady(env, days, origin)
+  if ('why' in ready) return ready
+  const r = await vmSeries(env, { path: '', scans: days, roots: true, query: { alts: [[{ kind: 'sub', text: key }]], neg: [] } }, ready.pins)
+  if ('why' in r) return r
+  return { totals: nameTotals(r.answer), pins: r.answer.pins, tenant: r.answer.tenant, ms: r.answer.timing.total_ms }
 }
 
 /** One signed `POST` of a request at its pins; a `409 pins` (another pack swapped in since the status was read) is

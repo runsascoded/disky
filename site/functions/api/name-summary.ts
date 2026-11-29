@@ -5,8 +5,18 @@ import { privateHeaders, staticSummary } from '../_lib/nameSummaryStatic.js'
 import { nameLiteral } from '../../src/nameModel.js'
 import { withReq } from '../_lib/shared.js'
 import { withStaticGen } from '../_lib/index.js'
+import { BeTrack, stampBe } from '../_lib/vmServe.js'
 
+/** Every answer says which backend gave it (`vmServe.ts`): a `vm` session's totals are `vmd`'s where it can give the
+ *  static index's (`staticSummary`'s `vm`), else the index's, saying why; a refusal before either is asked is the
+ *  index reader's (`idx-fallback` for a `vm` session, as `/api/series`' are). */
 export async function onRequest(ctx: Ctx & { env: NameSummaryEnv }): Promise<Response> {
+  const be = new BeTrack(ctx.request, ctx.env)
+  return stampBe(await summary(ctx, be), be)
+}
+export const onRequestGet = onRequest
+
+async function summary(ctx: Ctx & { env: NameSummaryEnv }, be: BeTrack): Promise<Response> {
   const identity = await requireViewer({ request: ctx.request, env: { ...ctx.env, PUBLIC_READ: undefined } })
   if (identity instanceof Response) { const headers = new Headers(identity.headers); headers.set('cache-control', privateHeaders['cache-control']); return new Response(identity.body, { status: identity.status, headers }) }
   if (ctx.env.PUBLIC_READ || identity.via === 'public') return json({ error: 'Name summaries require a private viewer-protected deployment.' }, 403, privateHeaders)
@@ -38,6 +48,5 @@ export async function onRequest(ctx: Ctx & { env: NameSummaryEnv }): Promise<Res
     throw error
   }
   // The env carries the request (`withReq`): its shared reads are owned by it, and its cancel evicts them.
-  return staticSummary(withReq(await withStaticGen(ctx.env), ctx.request.signal), params)
+  return staticSummary(withReq(await withStaticGen(ctx.env), ctx.request.signal), params, undefined, { be, origin: url.origin })
 }
-export const onRequestGet = onRequest

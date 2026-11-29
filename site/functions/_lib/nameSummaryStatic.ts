@@ -13,7 +13,7 @@
  *    is its ordinal position in `bucket_paths` (`ordinal` geometry). */
 import { decodeScan, isScanId, resolveScan } from '../../src/scanSlug.js'
 import { indexedScan, noScan } from './scanArg.js'
-import { datedNameRequest, parseName, parseNameRegistry, STATIC_CATALOG_SOURCE, STATIC_SOURCE } from '../../src/nameModel.js'
+import { datedNameRequest, parseName, parseNameRegistry, STATIC_CATALOG_SOURCE, STATIC_SOURCE, VM_SOURCE } from '../../src/nameModel.js'
 import { HOT_SCOPE } from '../../src/hotModel.js'
 import { type Env, json } from './auth.js'
 import { REJECT_MESSAGES } from './indexedOnly.js'
@@ -22,6 +22,8 @@ import { type Answer, type Blobs, cacheIndexes, type Io, r2Blobs, staticGen, sta
 import { tiers } from './staticRuns.js'
 import { type HexRule, hexAffected } from './hexRuns.js'
 import { Memo, type Req, reqOf } from './shared.js'
+import type { VmPins } from './vmAdapter.js'
+import { type BeTrack, type VmEnv, vmNameTotals } from './vmServe.js'
 
 export type StaticNameEnv = { NAME_SUMMARY_STATIC?: string; INDEX_R2?: R2Bucket; STATIC_GEN?: string; STATIC_MAX_ROWS?: string; STORE_BUCKETS?: string; STORE?: string; DB?: D1Database }
 export const staticEnabled = (env: StaticNameEnv): boolean => env.NAME_SUMMARY_STATIC === '1' && !!env.INDEX_R2
@@ -135,8 +137,21 @@ const notIndexed = () => json({ error: 'This scan is not in the static name inde
 const dirsSplit = () => json({ error: `${REJECT_MESSAGES['scan-dirs-only']} This is not a zero-match result.`, code: 'scan-dirs-only' }, 400, privateHeaders)
 const unavailable = () => json({ error: 'Name summary is unavailable, busy or exceeded its work budget. This is not a zero-match result. Try again.' }, 503, { ...privateHeaders, 'retry-after': '1' })
 
-/** `/api/name-summary` from R2: a 400 for a scan outside the generation, a 503 on any failure. */
-export async function staticSummary(env: StaticNameEnv, params: URLSearchParams, s?: Store): Promise<Response> {
+/** `vmd`'s answer's plan, source and validation (a `vm` session's name summary: `staticSummary`'s `vm`). */
+export const VM_PLAN = 'vm-pass'
+const vmValidation = (pins: VmPins) => ({
+  description: `exact first-hit totals from vmd's pack (generation ${pins.gen}, manifest ${pins.manifest}): every live object version under a segment holding the literal, by bucket, the static index's totals by construction (held to them on the interval-store fixtures); no per-request source oracle`,
+  source_prefix_proofs_checked: false, independent_full_catalog_source_oracle: false,
+})
+/** Why a `vm` session's name summary is the static index's, when `vmd` could answer but not as the index does. */
+export const VM_NAMES_HEX = 'name summary: the hex-run rule changes this literal\'s matches, and vmd doesn\'t apply it (specs/vm-mode.md 4.4)'
+export const VM_NAMES_DIRS = 'name summary: a dir-only (v1) scan\'s totals are its folder-name matches, which vmd\'s pack doesn\'t hold'
+
+/** `/api/name-summary` from R2: a 400 for a scan outside the generation, a 503 on any failure. `vm`: a session pinned
+ *  `vm` (`vmServe.ts`): the request resolved, refused and shaped exactly as here, its totals `vmd`'s (the literal's
+ *  series at the root by bucket), unless the hex-run rule changes the literal or a scan is dir-only, or `vmd` can't
+ *  answer now (then the index's, `vm.be` saying why). */
+export async function staticSummary(env: StaticNameEnv & VmEnv, params: URLSearchParams, s?: Store, vm?: { be: BeTrack; origin?: string }): Promise<Response> {
   const t0 = Date.now()
   try {
     const gen = staticGen(env)
@@ -174,19 +189,30 @@ export async function staticSummary(env: StaticNameEnv, params: URLSearchParams,
     const dirs = s.dirOnly ? await s.dirOnly(req) : []
     const dirsOnly = days.filter(d => dirs.includes(d))
     if (dirsOnly.length && dirsOnly.length < days.length) return dirsSplit()
-    const { plan, answers, io, scans } = await answerKey(s, key, days, Number(env.STATIC_MAX_ROWS ?? MAX_ROWS), req)
+    // A `vm` session: `vmd`'s totals, where they are the index's (no hex-run rule changing the literal, no dir-only scan).
+    const v = !vm || vm.be.pin !== 'vm' ? null
+      : hex.hexRuns ? { why: VM_NAMES_HEX }
+      : dirsOnly.length ? { why: VM_NAMES_DIRS }
+      : await vmNameTotals(env, key, days, vm.origin)
+    if (v && 'why' in v) vm!.be.fallback(v.why)
+    const fromVm = v && !('why' in v) ? v : null
+    const { plan, answers, io, scans } = fromVm
+      ? { plan: VM_PLAN, answers: fromVm.totals, io: { ms: { vmd: Math.round(fromVm.ms) } as Record<string, number> }, scans: undefined }
+      : await answerKey(s, key, days, Number(env.STATIC_MAX_ROWS ?? MAX_ROWS), req)
     // A tier broke during the read: the index answers the scans before it only.
     if (scans && days.some(d => !scans.includes(d))) return notIndexed()
     const paths = bucketPaths(env), store_ = logicalStore(env)
+    // Who answered: the static index (its generation, plan and source), or `vmd`'s pack.
+    const execution = fromVm
+      ? { target: 'vm_pack', plan, source: VM_SOURCE, source_identity: { kind: 'vm-pack-v1', gen: fromVm.pins.gen, manifest: fromVm.pins.manifest }, validation: vmValidation(fromVm.pins) }
+      : { target: 'static_names', plan, source: plan === 'catalog' ? STATIC_CATALOG_SOURCE : STATIC_SOURCE, source_identity: { kind: 'static-names-v1', generation: gen, max_rows: meta.membership.max_rows }, validation: validation(gen) }
     const sides = days.map(date => {
-      const totals = answers[date]
-      if (Object.keys(totals).some(b => !paths.includes(b))) throw new Error('static names: a bucket outside STORE_BUCKETS')
+      const totals = answers[date] ?? {}
+      if (Object.keys(totals).some(b => !paths.includes(b))) throw new Error(`${fromVm ? 'vmd' : 'static names'}: a bucket outside STORE_BUCKETS`)
       const buckets = paths.map((path, i) => { const [b, o] = totals[path] ?? [0n, 0n]; return { path, pre: i + 1, post: i + 1, b: safe(b), o: safe(o) } })
       return {
-        schema: 'dated-name-summary-v1', logical_store: store_, target: 'static_names', date, pattern: key, path: '', exact: true, incremental: false, levels: 1,
-        scope: HOT_SCOPE, plan, source: plan === 'catalog' ? STATIC_CATALOG_SOURCE : STATIC_SOURCE,
-        source_identity: { kind: 'static-names-v1', generation: gen, max_rows: meta.membership.max_rows },
-        validation: validation(gen), capabilities: { ...CAPABILITIES },
+        schema: 'dated-name-summary-v1', logical_store: store_, target: execution.target, date, pattern: key, path: '', exact: true, incremental: false, levels: 1,
+        scope: HOT_SCOPE, plan, source: execution.source, source_identity: execution.source_identity, validation: execution.validation, capabilities: { ...CAPABILITIES },
         root: { b: buckets.reduce((a, x) => a + x.b, 0), o: buckets.reduce((a, x) => a + x.o, 0) }, buckets,
         ...(dirsOnly.includes(date) ? { dirs_only: true } : {}),
       }
@@ -204,9 +230,11 @@ export async function staticSummary(env: StaticNameEnv, params: URLSearchParams,
     }
     parseName(body, request) // the page's own contract check, before it leaves the Worker
     const total = Date.now() - t0
+    if (fromVm) vm!.be.vm()
     return json(body, 200, {
-      ...privateHeaders, 'x-query-engine': 'name-summary-static', 'x-static-io': JSON.stringify({ gen, plan, ...io }),
-      'server-timing': [...Object.entries(io.ms).map(([k, v]) => `${k};dur=${v}`), `static;dur=${total}`].join(', '),
+      ...privateHeaders, 'x-query-engine': fromVm ? 'name-summary-vm' : 'name-summary-static',
+      ...(fromVm ? {} : { 'x-static-io': JSON.stringify({ gen, plan, ...io }) }),
+      'server-timing': [...Object.entries(io.ms).map(([k, v]) => `${k};dur=${v}`), `${fromVm ? 'vm' : 'static'};dur=${total}`].join(', '),
     })
   } catch (error) {
     console.error('static name summary failed', error)

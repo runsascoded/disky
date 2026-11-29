@@ -270,6 +270,28 @@ describe('/api/series', () => {
     await at('path=bk/tiny', 'vmd unreachable: connect refused')
   })
 
+  it('a name filter (`q=`) and a filter\'s match roots (`paths=`): vmd\'s, each scan\'s own matches', async () => {
+    const KEEP = { alts: [[{ kind: 'sub', text: 'keep' }]], neg: [] }
+    // Match roots alone, and a query with them (this deployment has no static name index: the index reader sums the
+    // match roots the page sent, each scan; `vmd` sums the query's own matches, each scan): the same bodies.
+    for (const qs of ['path=&paths=bk%2Fdel%2Cbk%2Fkeep', 'path=&q=keep&paths=bk%2Fkeep', 'path=bk&q=keep&paths=bk%2Fkeep']) {
+      const idx = await text(await get(series, qs, { vm: false }))
+      expect([qs, idx.status, await text(await get(series, qs, { cookie: 'disky_be=vm' }))]).toEqual([qs, 200, { status: 200, be: 'vm', text: idx.text }])
+    }
+    expect(vmd.series.map(s => [s.path, s.q ?? null, s.paths ?? null])).toEqual([['', null, ['bk/del', 'bk/keep']], ['', KEEP, null], ['bk', KEEP, null]])
+    // Where they differ, `vmd` is the static index's answer: `bk/del` is gone at B, so the match roots the page sent sum
+    // to no point there (a gap), where the query's own matches are none (a 0).
+    const body = async (qs: string, vm: boolean) => JSON.parse((await text(await get(series, qs, vm ? { cookie: 'disky_be=vm' } : { vm: false }))).text) as { points: unknown[] }
+    const del = 'path=&q=del&paths=bk%2Fdel'
+    expect([(await body(del, false)).points, (await body(del, true)).points]).toEqual([
+      [{ date: A, bytes: 896 * MiB, objects: 4 }],
+      [{ date: A, bytes: 896 * MiB, objects: 4 }, { date: B, bytes: 0, objects: 0 }],
+    ])
+    // A query its folder's path holds, with no negative: the folder's plain series (no query sent).
+    await get(series, 'path=bk%2Fkeep&q=keep', { cookie: 'disky_be=vm' })
+    expect(vmd.series.at(-1)).toEqual(asked('bk/keep'))
+  })
+
   it('a union root: the primary\'s series from vmd, the store without a tenant\'s from the index reader', async () => {
     const env = { ...(await unionDeployment())(), CACHE_KV: envOf(true).CACHE_KV, ...VM_ENV }
     vmd = fakeVmd({ status: () => ({ ...HOT, current: { ...HOT.current!, newest: UC } }), series: seriesOver({ [UZ]: [], [UA]: [], [UC]: [] }, PINS) })

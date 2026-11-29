@@ -145,20 +145,24 @@ describe('what answered', () => {
     ])
   })
 
-  it('which series `vmd` takes: a path\'s plain series; not a filter\'s match roots or a class scope', () => {
+  it('which series `vmd` takes: a path\'s, under a name filter in its language, or a filter\'s match roots; not a class scope', () => {
+    const hex = { min: 16, tail: 8 }
+    const q = (text: string) => ({ alts: [[{ kind: 'sub' as const, text }]], neg: [] })
     expect([
       vmSeriesWhyNot({ primary: true }),
       vmSeriesWhyNot({ primary: false, store: 'meta', classes: new Set(['1']) }),
-      vmSeriesWhyNot({ primary: true, owner: 'owned', paths: true }),
-      vmSeriesWhyNot({ primary: true, query: { ast: { alts: [[{ kind: 'sub', text: 'ckpt' }]], neg: [] } } }),
-      vmSeriesWhyNot({ primary: true, paths: true }),
+      vmSeriesWhyNot({ primary: true, owner: 'owned' }),
+      vmSeriesWhyNot({ primary: true, query: { ast: q('ckpt') } }),
+      vmSeriesWhyNot({ primary: true, query: { ast: q('cafe1234'), hexRuns: hex } }),
+      vmSeriesWhyNot({ primary: true, query: { ast: { alts: [[{ kind: 'regex', source: 'x' }]], neg: [] } } }),
       vmSeriesWhyNot({ primary: true, classes: new Set(['1']) }),
     ]).toEqual([
       null,
       { why: 'store \'meta\' has no vmd tenant', outside: true },
       { why: 'owner scope (lens, o, by): vmd doesn\'t fold the live ledger yet (specs/vm-mode.md 2.1)' },
-      { why: 'name filter (q=): vmd\'s series sums one path, unfiltered (specs/vm-mode.md 4.5)' },
-      { why: 'match roots (paths=): vmd\'s series sums one path' },
+      null,
+      { why: 'name filter (q=): the hex-run rule changes this term\'s matches, and vmd doesn\'t apply it (specs/vm-mode.md 4.4)' },
+      { why: 'name filter (q=): a glob or regex isn\'t in vmd\'s search language (specs/vm-mode.md 4.4)' },
       { why: 'class scope (cl=): vmd has no class-scoped series yet (specs/vm-mode.md 4.5)' },
     ])
   })
@@ -175,7 +179,8 @@ describe('what answered', () => {
       s(stampKind(new Response('{}'), at('/api/series', 'disky_be=vm'), {})),
     ]).toEqual([
       ['be;desc="idx-fallback"', 'answered by the index reader before the backend choice'],
-      ['be;desc="idx-fallback"', 'search summary: vmd has no name summary yet'],
+      // The name summary stamps its own answers (`api/name-summary.ts`): none left for the middleware.
+      [null, null],
       ['be;desc="idx"', null],
       ['be;desc="vm"', null],
       [null, null],

@@ -5,6 +5,7 @@
 import type { Env } from './auth.js'
 import { parentOf } from './descend.js'
 import { openIndex, readRows } from './index.js'
+import type { QueryAst } from './queryAst.js'
 import { signRequest, signResponse, type VmAnswer, type VmNode, type VmPins, type VmViewRequest } from './vmAdapter.js'
 import { VMD, type VmdStatus } from './vmServe.js'
 
@@ -74,23 +75,43 @@ export function fakeVmd(o: {
   return { calls, views, series, restore: () => { VMD.fetch = real } }
 }
 
+/** Whether a `sub` matcher holds on a path (`vmd`'s search, specs/vm-mode.md §4.4): its lowercase text anywhere in the
+ *  lowercase path (a `/` in it spanning segments), or anchored to a segment's start / end; a `^` or `$` in its text is
+ *  the character. The root (`''`) has no segment. */
+export const matcherHolds = (m: QueryAst['alts'][number][number], path: string): boolean => {
+  if (m.kind !== 'sub' || !path) return false
+  return `/${path.toLowerCase()}/`.includes(`${m.start ? '/' : ''}${m.text.toLowerCase()}${m.end ? '/' : ''}`)
+}
+
+/** A `QueryAst` on a path: its positive part (`(OR of AND-groups)`) and the whole query (`… AND NOT (any negative)`). */
+export const queryOn = (q: QueryAst, path: string): { pos: boolean; all: boolean } => {
+  const pos = q.alts.some(g => g.every(m => matcherHolds(m, path)))
+  return { pos, all: pos && !q.neg.some(m => matcherHolds(m, path)) }
+}
+
 /** `/v1/series` as `vmd` answers it (specs/vm-mode.md §4.5), over a store given as each scan's objects (path, bytes):
- *  per asked scan, the bytes and objects at or under the path, and with `roots` each top-level name holding an object
- *  at any asked scan; a scan it doesn't hold is a `400`, as `vmd`'s. */
+ *  per asked scan, the bytes and objects at or under the path (under `q`, those it holds on; for `paths`, under each,
+ *  summed), and with `roots` each top-level name holding one at any asked scan; where `q` holds on the path itself, the
+ *  folder's objects (`folder_objects`). A scan it doesn't hold is a `400`, as `vmd`'s. */
 export function seriesOver(objects: Record<string, readonly (readonly [string, number])[]>, pins: VmPins) {
   return (b: Record<string, unknown>): { status: number; body: unknown } => {
     const scans = b.scans as string[]
     const path = b.path as string
+    const q = b.q as QueryAst | undefined
+    const paths = b.paths as string[] | undefined
     const missing = scans.find(s => !(s in objects))
     if (missing) return { status: 400, body: { error: 'bad-request', message: `no scan ${missing}` } }
-    const sums = (keep: (k: string) => boolean) => {
-      const live = scans.map(s => objects[s].filter(([k]) => keep(k)))
+    const under = (k: string, p: string) => p === '' || k === p || k.startsWith(`${p}/`)
+    const sums = (keep: (k: string) => boolean, folders: readonly string[] = [path]) => {
+      const live = scans.map(s => folders.flatMap(f => objects[s].filter(([k]) => under(k, f) && keep(k))))
       return { bytes: live.map(l => l.reduce((n, [, z]) => n + z, 0)), objects: live.map(l => l.length) }
     }
-    const total = sums(k => path === '' || k === path || k.startsWith(`${path}/`))
+    const holds = (k: string) => !q || queryOn(q, k).all
+    const total = paths ? sums(() => true, paths) : sums(holds)
     const top = [...new Set(scans.flatMap(s => objects[s].map(([k]) => k.split('/')[0])))].sort()
-    const roots = b.roots ? { roots: top.map(name => ({ name, ...sums(k => k.split('/')[0] === name) })) } : {}
-    return { status: 200, body: { v: 1, tenant: VM_ENV.VM_TENANT, pins, path, scans, ...total, ...roots, timing: { pass_ms: 1, total_ms: 1.5, rows: 0, shards: 1 } } }
+    const roots = b.roots ? { roots: top.map(name => ({ name, ...sums(holds, [name]) })).filter(r => r.objects.some(n => n > 0)) } : {}
+    const folder = q && Object.values(queryOn(q, path)).every(Boolean) ? { folder_objects: sums(() => true).objects } : {}
+    return { status: 200, body: { v: 1, tenant: VM_ENV.VM_TENANT, pins, path, scans, ...total, ...roots, ...folder, timing: { pass_ms: 1, total_ms: 1.5, rows: 0, shards: 1 } } }
   }
 }
 

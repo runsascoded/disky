@@ -387,20 +387,23 @@ async function seriesAt(ctx: SeriesCtx, gate: (ctx: SeriesCtx) => Promise<Identi
     return { path, ...(chunked && chunkRaw == null ? { chunks: nChunks } : {}), ...(qp.query ? hexNote(hx.hexRuns, qp.query.ast) : {}), ...(unindexed.length ? { unindexed: unindexed.sort() } : {}), ...(paths.length ? { paths } : {}), ...(lens ? { lens: lensTag } : {}), ...(owner ? { owner } : {}), points: points.map(wirePoint), ...(split ? { roots: wireTraces(rootPoints(rootsByDate)) } : {}), ...(failed.length ? { failed: failed.sort() } : {}) }
   }
 
-  // A `vm` session: `vmd` sums a path's plain series (and the store root's per bucket, `split=roots`) over its pack,
-  // kept under this key plus the backend and the pack's pins; a scope it doesn't take, or `vmd` unable to answer (down,
-  // loading, a scan its pack lacks), falls through to the index reader, and the response says why.
+  // A `vm` session: `vmd` sums a path's series over its pack (the store root's per bucket, `split=roots`), under the name
+  // filter the response is keyed by (`keyed`: each scan's own matches, as the static name index answers it) or for a
+  // filter's match roots (`paths=`), kept under this key plus the backend and the pack's pins; a scope it doesn't take,
+  // or `vmd` unable to answer (down, loading, a scan its pack lacks), falls through to the index reader, and the
+  // response says why.
   if (be.pin === 'vm') {
-    const not = vmSeriesWhyNot({ primary: isPrimary(env), store: storeKey(env), restricted: !!restriction, query: qp.query, lens, owner, paths: paths.length > 0, classes })
+    const not = vmSeriesWhyNot({ primary: isPrimary(env), store: storeKey(env), restricted: !!restriction, query: qp.query, lens, owner, classes })
     if (not?.outside) be.outside(not.why)
     else if (not) be.fallback(not.why)
     else {
+      const ask = { path, scans: dates, roots: !!split, ...(keyed ? { query: keyed.ast } : paths.length ? { paths } : {}) }
       const r = await vmServeWith(ctx, st, {
         scans: dates,
         idxKey: cacheKey,
-        ask: pins => vmSeries(env, { path, scans: dates, roots: !!split }, pins),
+        ask: pins => vmSeries(env, ask, pins),
         body: a => {
-          const got = seriesPoints(a, !!split)
+          const got = seriesPoints(a, !!split, !!keyed)
           return bodyOf(got.points, got.roots, [], [])
         },
       })

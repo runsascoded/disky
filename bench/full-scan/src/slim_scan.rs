@@ -60,8 +60,8 @@ impl Acc {
 
 /// Decided: the expression's value is fixed for every superset of the matched atoms.
 const UNDECIDED: u8 = 0;
-const YES: u8 = 1;
-const NO: u8 = 2;
+pub(crate) const YES: u8 = 1;
+pub(crate) const NO: u8 = 2;
 
 /// An object path's node key (its first row); a directory's is its id.
 const OBJ: u64 = 1 << 63;
@@ -99,7 +99,7 @@ impl SCompiled {
 }
 
 /// Per mask, whether the expression is decided for every superset (`YES` / `NO`) or not.
-fn decided(lut: &[bool], k: usize) -> Vec<u8> {
+pub(crate) fn decided(lut: &[bool], k: usize) -> Vec<u8> {
     let n = lut.len();
     let (mut all_t, mut all_f) = (lut.to_vec(), lut.iter().map(|&x| !x).collect::<Vec<_>>());
     for m in (0..n).rev() {

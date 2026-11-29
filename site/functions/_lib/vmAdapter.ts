@@ -3,6 +3,7 @@
  * the signatures both ways (§4.3). Pure (WebCrypto only); `vmServe.ts`
  * is the routes' side (the session's pin, the `vmd` client, the fallback; specs/vm-pilot.md step 4). */
 import { descend, type Side } from './descend.js'
+import type { ExtrasView } from './extras.js'
 import type { QueryAst } from './queryAst.js'
 import type { OwnerScope } from './scope.js'
 import type { Pt, RootRow } from './series.js'
@@ -218,6 +219,31 @@ const viewNode = (n: VmNode, parent?: VmNode): ViewNode => ({
   ...(n.matched ? { matched: true as const } : {}),
 })
 
+/** Each drawn node's `provenance` as the index reader gives it (`view.ts` `buildView`): its top owner's (the first of
+ *  its `owners`, largest first, holding a byte: the index reader's first strictly largest, its owners sorted stably)
+ *  deepest attributing prefix at or above it, from the scan's attribution (`extras.ts` `extrasFor`, which the route
+ *  reads as the index reader does); an `(other)` none. `vmd` carries no provenance: the Worker hydrates it from the
+ *  owners a node carries. In place; how many nodes got one. */
+export function hydrateProvenance(tree: ViewNode, path: string, ex: ExtrasView): number {
+  let n = 0
+  const walk = (node: ViewNode, p: string) => {
+    const top = node.owners?.[0]
+    const pv = top && top[1] > 0 ? ex.provenance(p, top[0]) : null
+    if (pv) {
+      node.provenance = pv
+      n++
+    }
+    for (const c of node.children ?? []) if (!isOtherNode(c)) walk(c, p ? `${p}/${c.name}` : c.name)
+  }
+  walk(tree, path)
+  return n
+}
+
+const isOtherNode = (n: ViewNode) => n.name === '(other)' && n.folded !== undefined
+
+/** Whether any node of a tree carries owners (what `hydrateProvenance` needs before the route reads the attribution). */
+export const carriesOwners = (n: ViewNode): boolean => !!n.owners?.length || (n.children ?? []).some(carriesOwners)
+
 /** The byte threshold a drawn child of the folder clears (what `/api/subtree`'s `threshold` reports), under the rule
  *  the answer was drawn by (`a.cell`: a capped answer's tightened one). A Δ map's (`/api/diff`'s, as the descent's
  *  floor): its share of the map's total `G`, below the folder's children. */
@@ -343,17 +369,22 @@ export function diffBody(a: VmAnswer): { rows: DiffRow[]; bytes_before: number; 
 }
 
 /** `/v1/series`'s request (specs/vm-mode.md §4.5): a path's bytes and objects at each of `scans`, in that order; with
- *  `roots`, each top-level child's too (the store root's only). */
+ *  `roots`, each top-level child's too (the store root's only). `q`: only the objects a name filter holds on; `paths`:
+ *  a filter's match roots, each summed whole (not with `q` or `roots`). */
 export interface VmSeriesRequest {
   pins: VmPins
   path: string
   scans: string[]
   roots?: true
+  q?: QueryAst
+  paths?: string[]
   deadline_ms?: number
 }
 
 /** `/v1/series`'s answer: per asked scan (each array aligned with `scans`), the path's bytes and objects (every
- *  object version under it live at the scan), and each top-level child's holding an object at any of them. */
+ *  object version under it live at the scan, or each one a name filter holds on), and each top-level child's holding
+ *  one at any of them. `folder_objects`: a filter's that holds on the path itself (the folder is its one match root),
+ *  the folder's objects whatever it holds on. */
 export interface VmSeries {
   v: 1
   tenant: string
@@ -363,28 +394,44 @@ export interface VmSeries {
   bytes: number[]
   objects: number[]
   roots?: { name: string; bytes: number[]; objects: number[] }[]
+  folder_objects?: number[]
   timing: { pass_ms: number; total_ms: number; rows: number; shards: number }
 }
 
-export const vmSeriesRequest = (o: { pins: VmPins; path: string; scans: readonly string[]; roots?: boolean; deadlineMs?: number }): VmSeriesRequest => ({
+export const vmSeriesRequest = (o: { pins: VmPins; path: string; scans: readonly string[]; roots?: boolean; query?: QueryAst; paths?: readonly string[]; deadlineMs?: number }): VmSeriesRequest => ({
   pins: o.pins,
   path: o.path.replace(/\/+$/, ''),
   scans: [...o.scans],
   ...(o.roots ? { roots: true as const } : {}),
+  ...(o.query ? { q: o.query } : {}),
+  ...(o.paths?.length ? { paths: [...o.paths] } : {}),
   ...(o.deadlineMs ? { deadline_ms: o.deadlineMs } : {}),
 })
 
 /** `/api/series`' points from a series' answer, as the index reader reads them (`readRootAgg`, `readRootRows`): a scan
- *  where the path holds no object has no point (the path isn't in that scan). With `split` (`split=roots`, the store
- *  root's), every scan has one, the sum of its roots, and its roots are those holding an object then. */
-export function seriesPoints(a: VmSeries, split: boolean): { points: Pt[]; roots: Map<string, RootRow[]> } {
+ *  where the path (or every one of `paths=`) holds no object has no point (none is in that scan). With `split`
+ *  (`split=roots`, the store root's), every scan has one, the sum of its roots, and its roots are those holding an
+ *  object then. A name filter's (`filtered`: the request's `q`), as the static name index answers it: a point at every
+ *  scan, its match roots' totals less what its negatives exclude (0 where none is live); but where the query holds on
+ *  the folder itself (`folder_objects`), the folder's own point less those, so a scan without the folder has none. */
+export function seriesPoints(a: VmSeries, split: boolean, filtered = false): { points: Pt[]; roots: Map<string, RootRow[]> } {
   const points: Pt[] = []
   const roots = new Map<string, RootRow[]>()
   a.scans.forEach((date, i) => {
     if (split) roots.set(date, (a.roots ?? []).filter(r => r.objects[i] > 0).map(r => ({ path: r.name, b: r.bytes[i], o: r.objects[i] })))
-    if (split || a.objects[i] > 0) points.push({ date, b: a.bytes[i], o: a.objects[i] })
+    const held = !filtered ? a.objects[i] > 0 : a.folder_objects ? a.folder_objects[i] > 0 : true
+    if (split || held) points.push({ date, b: a.bytes[i], o: a.objects[i] })
   })
   return { points, roots }
+}
+
+/** A name summary's bucket totals per scan (`staticNames.ts` `Totals`, keyed by scan id) from a series' answer at the
+ *  root by bucket (`roots`) under its literal: each bucket's bytes and objects where it holds a match. */
+export function nameTotals(a: VmSeries): Record<string, Record<string, [bigint, bigint]>> {
+  return Object.fromEntries(a.scans.map((date, i) => [
+    date,
+    Object.fromEntries((a.roots ?? []).filter(r => r.objects[i] > 0).map(r => [r.name, [BigInt(r.bytes[i]), BigInt(r.objects[i])] as [bigint, bigint]])),
+  ]))
 }
 
 /** A Δ map's rows (`cell.measure: delta`, specs/vm-mode.md §2.3), as the index reader's descent draws them: its

@@ -16,10 +16,10 @@
  */
 import { filterJson, hiddenNotFound, isHidden, restrictedGroupRefused, restrictedScopeRefused, restrictedSearchRefused, restrictionFor, restrictSubtree, scopeReachesHidden } from '../_lib/restrict.js'
 import { type Env, type Identity, presentsCredentials, requireViewer } from '../_lib/auth.js'
-import { ivRefusal, ivRetry, pathGens, withPathStore, storeReady, type Lens } from '../_lib/index.js'
+import { asOfScans, ivRefusal, ivRetry, pathGens, withPathStore, storeReady, type Lens } from '../_lib/index.js'
 import { hasLedger, ledgerHead } from '../_lib/ledger.js'
 import { parseOwner, queryParam, QueryError, classKey, parseClasses } from '../_lib/scope.js'
-import { hasExtras } from '../_lib/extras.js'
+import { extrasFor, hasExtras } from '../_lib/extras.js'
 import { ATTEN_DEFAULT, buildView, FILTER_VIEW_V, LensUnavailable, MIN_AREA_DEFAULT, NotFound, QUANT, readRootAgg, readRootRows, scopedTag, type ViewNode } from '../_lib/view.js'
 import { hexNote, hexQuery, indexedGate, staticTag } from '../_lib/staticFilter.js'
 import { FilterRejected, indexedOnly, pathTerms, rejectBody, rejectQuery, rejectScope } from '../_lib/indexedOnly.js'
@@ -35,7 +35,7 @@ import { atRoot, groupBlock, groupOf, groupReachesHidden, groupRoot, memberReque
 import { filterThreshold } from '../_lib/filter.js'
 import { isPrimary, type UnionView } from '../_lib/stores.js'
 import { BeTrack, beOf, stampBe, VM_NODE_NOTE, vmMeta, vmServe, vmWhyNot } from '../_lib/vmServe.js'
-import { subtreeBody } from '../_lib/vmAdapter.js'
+import { carriesOwners, hydrateProvenance, subtreeBody } from '../_lib/vmAdapter.js'
 
 
 type SubtreeCtx = { request: Request; env: Env; waitUntil?: (p: Promise<unknown>) => void }
@@ -243,7 +243,16 @@ async function subtreeGated(
           scans: [date],
           view: { date, path, w, h, minArea, atten, maxDepth: depth, classes, ...(ast ? { query: ast } : {}), ...(member?.threshold !== undefined ? { floorBytes: member.threshold } : {}) },
           idxKey: cacheKey,
-          body: a => ({ ...subtreeBody(a, { date, w, h, minArea, atten, rootLabel: ctx.env.ROOT_LABEL ?? 'all buckets', ...(ast ? { query: { q: qRaw, ast } } : {}) }), vm: vmMeta(a) }),
+          body: async a => {
+            const b = { ...subtreeBody(a, { date, w, h, minArea, atten, rootLabel: ctx.env.ROOT_LABEL ?? 'all buckets', ...(ast ? { query: { q: qRaw, ast } } : {}) }), vm: vmMeta(a) }
+            // The top owner's provenance on each node that carries owners, from the scan's attribution as the index
+            // reader reads it (`buildView`: `extrasFor` over the scan, the view's subtree and its ancestors).
+            if (xtra && carriesOwners(b.tree)) {
+              const ex = await st.time('extras', extrasFor(asOfScans(ctx.env, [date]), date, path))
+              if (ex) hydrateProvenance(b.tree, path, ex)
+            }
+            return b
+          },
         })
         if (r instanceof Response) {
           be.vm(VM_NODE_NOTE)

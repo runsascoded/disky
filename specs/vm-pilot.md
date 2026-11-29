@@ -131,11 +131,11 @@ Per request, after the gate, the scan checks and the restriction checks, so a `v
 | `q=` with a glob or regex, or a hex-affected literal under the hex-run rule | `idx` (specs/vm-mode.md §4.4) |
 | `lens=`, `o=`, `by=` | `idx`: `vmd` doesn't fold the live ledger yet (§2.1) |
 | a path-restricted link | `idx`: never sent to `vmd` (§4.3) |
-| `/api/series`: a path's series, the store root's `split=roots`, a group root's members, a union root's primary | `vmd` (`/v1/series`, specs/vm-mode.md §4.5; the body the index reader's, byte for byte) |
-| `/api/series` with `lens=`, `o=`, `cl=`, `q=` or `paths=` | `idx`: the live ledger (§2.1), a class scope's apportioned object counts, a filter's match roots |
-| `/api/name-summary` | `idx`: `vmd` has no name summary yet |
+| `/api/series`: a path's series, the store root's `split=roots`, a group root's members, a union root's primary; under `q=` (in `vmd`'s language, as the map's) or for `paths=` | `vmd` (`/v1/series`, specs/vm-mode.md §4.5; the body the index reader's, byte for byte: `vmSeries.test.ts`) |
+| `/api/series` with `lens=`, `o=` or `cl=` | `idx`: the live ledger (§2.1), a class scope's apportioned object counts |
+| `/api/name-summary` | `vmd` (the literal's `/v1/series` at the root by bucket; the static index's totals, `plan: "vm-pass"`), except a hex-affected literal under the hex-run rule or a dir-only scan: `idx` |
 
-A `vm` subtree's nodes carry `mtime` and `last_read` as the index reader's do (pack format 2, specs/vm-mode.md §7.2), but no `owners`, `class_bytes` or `provenance`, and its answer's note says so: the tree, written and read colors draw as on `idx`, the owner color has nothing to draw. A `vm` map or diff body is `vmAdapter`'s (`tier: "vm"`, `index: "vm:<gen>/<manifest>"`) plus `vm: {tenant, pins, ms}`; a `vm` series body is exactly the index reader's (its points from `vmd`'s sums, the tier-less scans' `meta.json` points filled in by the Worker as before).
+A `vm` subtree's nodes carry `mtime` and `last_read` as the index reader's do (pack format 2, specs/vm-mode.md §7.2), but no `owners` or `class_bytes`, and so no `provenance` (the Worker hydrates it from a node's owners: §7.2), and its answer's note says so: the tree, written and read colors draw as on `idx`, the owner color has nothing to draw. A `vm` map or diff body is `vmAdapter`'s (`tier: "vm"`, `index: "vm:<gen>/<manifest>"`) plus `vm: {tenant, pins, ms}`; a `vm` series body is exactly the index reader's (its points from `vmd`'s sums, the tier-less scans' `meta.json` points filled in by the Worker as before).
 
 **A series** (`/api/series`) asks `vmd` for every scan the index reader would answer (`pathScans`), and falls back unless the pack holds them all: one newer than the pack is caught by the status (as a map's), one the pack never held (a scan in D1's `index_schema` older than the interval store's generation) by `vmd`'s `400` (`no scan <id>`), named in the note.
 
@@ -186,7 +186,7 @@ The `vmd` key is the tenant's: `oa-r2`'s is Secret Manager's `vm-pilot-vmd-key-o
 
 hf likewise (tenant `hf`, secret `vm-pilot-vmd-key-hf`, project `oa-hf-usage`, dev.hf.oa.dev): its pack holds classes 1, 5 and 6, and a `cl=` scope reaches `vmd` with hf's own ids. Prod, for either, later: the same two vars in `[vars]` and `wrangler pages secret put VM_KEY --project-name <project>` without `--env`; `VM_SHARE` only after a bake.
 
-Not built (open): `VM_SHARE` as an `/admin` setting (a D1 row the middleware reads) rather than a var; the status object copied to the store (step 4's first form; the Worker reads `/v1/status` itself, cached per isolate); owner scopes with the live ledger's regions (§2.1), class-scoped series and the name summary; per-node owners in the pack (§7.2).
+Not built (open): `VM_SHARE` as an `/admin` setting (a D1 row the middleware reads) rather than a var; the status object copied to the store (step 4's first form; the Worker reads `/v1/status` itself, cached per isolate); owner scopes with the live ledger's regions (§2.1) and class-scoped series; per-node owners in the pack (§7.2).
 
 **Pack format 2 (the ages) on the box:** a format-2 pack needs a format-2 `vmd`, and each refuses the other, so the order is: the box rebuilt from a checkout with format 2 (`bootstrap.sh`: `vmd` + `fsb` from its `bench/full-scan` tree; restarted, it refuses the held format-1 packs, each tenant `error` and the site falling back to `idx`), then each tenant's pack rebuilt (`dt-cloud vm-pack build -o STORE -F`, or its next scan's `vm-pack` step from an image with the new `fsb`), which the next pack sync pulls (it asks `fsb pack-format` and pulls only a pack of that format; until then it says `pack format 1, this host's vmd reads 2`). Rebuilding the packs first is also safe: the old `vmd`'s pack sync then refuses them (`pack format 2, this host's vmd reads 1`) and it keeps serving its format-1 packs, without ages, until the box is rebuilt.
 ## A scan on the box (Order step 1)
