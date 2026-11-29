@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Env } from '../_lib/auth'
 import { sqliteD1 } from '../_lib/testD1'
-import { type D1Variant, readJson, seedGeneration } from '../_lib/testStore'
+import { type D1Variant, fixtureR2, readJson, seedGeneration } from '../_lib/testStore'
 import { A as UA, C as UC, unionDeployment, Z as UZ } from '../_lib/testUnion'
-import { fakeVmd, type FakeVmd, seriesOver, VM_ENV } from '../_lib/testVmd'
+import { deltaAnswer, fakeVmd, type FakeVmd, seriesOver, type Sides, sidesAt, VM_ENV } from '../_lib/testVmd'
 import { subtreeBody, type VmAnswer, type VmPins } from '../_lib/vmAdapter'
 import { beOfResponse, resetVmd, VM_NODE_NOTE, VM_OFF_NOTE, vmDiffBody, VMD, type VmdStatus, vmMeta } from '../_lib/vmServe'
 import { onRequestGet as diff } from './diff'
@@ -115,8 +115,8 @@ describe('/api/diff', () => {
   const D = `from=${A}&to=${B}&path=bk&w=1280&h=768&dm=max`
 
   it('a `vm` session\'s diff and its summary come from vmd', async () => {
-    expect(await read(await get(diff, D, { cookie: 'disky_be=vm' }))).toEqual({ status: 200, be: 'vm', body: vmDiffBody(DIFF, { from: A, to: B, path: 'bk', top: 500, summary: false }) })
-    expect(await read(await get(diff, `${D}&summary=1`, { cookie: 'disky_be=vm' }))).toEqual({ status: 200, be: 'vm', body: vmDiffBody(DIFF, { from: A, to: B, path: 'bk', top: 500, summary: true }) })
+    expect(await read(await get(diff, D, { cookie: 'disky_be=vm' }))).toEqual({ status: 200, be: 'vm', body: await vmDiffBody(DIFF, { from: A, to: B, path: 'bk', top: 500, summary: false }) })
+    expect(await read(await get(diff, `${D}&summary=1`, { cookie: 'disky_be=vm' }))).toEqual({ status: 200, be: 'vm', body: await vmDiffBody(DIFF, { from: A, to: B, path: 'bk', top: 500, summary: true }) })
     expect(vmd.views).toEqual([
       { pins: PINS, from: A, to: B, path: 'bk', cell: { share_log2: 17, atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs },
       { pins: PINS, from: A, to: B, path: 'bk', cell: { share_log2: 17, atten_log2: 1, depth: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs },
@@ -128,6 +128,44 @@ describe('/api/diff', () => {
     expect([plain.status, (plain.body.rows as unknown[]).length > 0]).toEqual([200, true])
     await get(diff, D, { cookie: 'disky_be=vm' })
     expect(await read(await get(diff, D))).toEqual({ ...plain, be: 'idx' })
+  })
+})
+
+describe('/api/diff, the Δ map (`dm=delta`) where the index reader answers it by descent', () => {
+  // The interval store's `g2` (the descent's fixture), `DIFF_DESCENT` on: a `vm` session's Δ map is `vmd`'s (the fake
+  // draws it by the rule's reference, `deltaAnswer`), never the index reader's.
+  const [F, T] = ['2026-09-30T0008', '2026-09-30T0009']
+  const IV_PINS: VmPins = { gen: 'g2', manifest: 'm.json' }
+  let iv: Env
+  let sides: [Sides, Sides]
+  beforeAll(async () => {
+    iv = { ...base, PATH_STORE: 'intervals', INTERVAL_STORE_GEN: 'g2', INDEX_R2: fixtureR2('iv'), DIFF_DESCENT: '1' } as Env
+    sides = [await sidesAt(iv, F), await sidesAt(iv, T)]
+  })
+  const at = (qs: string, cookie?: string, env?: Env) =>
+    diff({ request: new Request(`http://localhost/api/diff?${qs}`, cookie ? { headers: { cookie } } : {}), env: { ...(env ?? iv), CACHE_KV: envOf(true).CACHE_KV, ...VM_ENV } })
+  const Q = `from=${F}&to=${T}&path=bk&w=128&h=128&minArea=16`
+  // 128 · 128 / 16 = 2^10: the share is the descent's floor exactly.
+  const CELL = { share_log2: 10, atten_log2: 1, max_nodes: VMD.maxNodes, measure: 'delta' as const }
+
+  it('a `vm` session\'s Δ map and its first paint are vmd\'s delta rule, drawn as the descent\'s rows', async () => {
+    vmd = fakeVmd({ status: () => ({ ...HOT, current: { ...HOT.current!, pins: IV_PINS, newest: T } }), view: b => ({ status: 200, body: deltaAnswer(...sides, b as Parameters<typeof deltaAnswer>[2]) }) })
+    const want = async (depth?: number) =>
+      vmDiffBody(deltaAnswer(...sides, { pins: IV_PINS, from: F, to: T, path: 'bk', cell: { ...CELL, ...(depth ? { depth } : {}) } }), { from: F, to: T, path: 'bk', top: 500, summary: false, ...(depth ? { depth } : {}) })
+    expect(await read(await at(`${Q}&dm=delta`, 'disky_be=vm'))).toEqual({ status: 200, be: 'vm', body: await want() })
+    expect(await read(await at(`${Q}&dm=delta&depth=1`, 'disky_be=vm'))).toEqual({ status: 200, be: 'vm', body: await want(1) })
+    expect(vmd.views).toEqual([
+      { pins: IV_PINS, from: F, to: T, path: 'bk', cell: CELL, deadline_ms: VMD.deadlineMs },
+      { pins: IV_PINS, from: F, to: T, path: 'bk', cell: { ...CELL, depth: 1 }, deadline_ms: VMD.deadlineMs },
+    ])
+  })
+
+  it('a plain diff (`dm=max`), or a Δ map the index reader draws by its walk (`DIFF_DESCENT` off), asks vmd\'s plain rule', async () => {
+    vmd = fakeVmd({ status: () => ({ ...HOT, current: { ...HOT.current!, pins: IV_PINS, newest: T } }), view: () => ({ status: 503, body: { error: 'loading', message: 'test' } }) })
+    await at(`${Q}&dm=max`, 'disky_be=vm')
+    await at(`${Q}&dm=delta`, 'disky_be=vm', { ...iv, DIFF_DESCENT: undefined } as unknown as Env)
+    const plain = { pins: IV_PINS, from: F, to: T, path: 'bk', cell: { share_log2: 10, atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }
+    expect(vmd.views).toEqual([plain, plain])
   })
 })
 

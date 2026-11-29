@@ -94,6 +94,35 @@ export async function fixtureSize(rel: string): Promise<number> {
   return fs.statSync(fixture(rel)).size
 }
 
+/** `INDEX_R2` over a fixture dir (`dir`/`<key>`; `iv` holds the interval store's generations): `get` (whole or a range),
+ *  `head`, and `list` of a prefix (one page). */
+export function fixtureR2(dir: string): R2Bucket {
+  type Fs = { readFileSync(p: string): Uint8Array; existsSync(p: string): boolean; readdirSync(p: string, o: { recursive: true }): string[]; statSync(p: string): { isFile(): boolean } }
+  const fs = () => load<Fs>('node:fs')
+  const get = async (key: string, o?: { range?: { offset: number; length: number } }) => {
+    const f = await fs()
+    const file = fixture(`${dir}/${key}`)
+    if (!f.existsSync(file)) return null
+    const buf = f.readFileSync(file)
+    const { offset = 0, length = buf.byteLength - offset } = o?.range ?? {}
+    const part = buf.slice(offset, offset + length)
+    return {
+      size: buf.byteLength,
+      arrayBuffer: async () => part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength),
+      json: async () => JSON.parse(new TextDecoder().decode(part)),
+    }
+  }
+  const head = async (key: string) => ((await fs()).existsSync(fixture(`${dir}/${key}`)) ? { key } : null)
+  const list = async ({ prefix, cursor }: { prefix: string; cursor?: string }) => {
+    const f = await fs()
+    const at = prefix.slice(0, prefix.lastIndexOf('/') + 1)
+    const root = fixture(`${dir}/${at}`)
+    const keys = f.existsSync(root) ? f.readdirSync(root, { recursive: true }).map(k => `${at}${k}`).filter(k => k.startsWith(prefix) && f.statSync(fixture(`${dir}/${k}`)).isFile()).sort() : []
+    return { objects: keys.map(key => ({ key })), truncated: false, cursor }
+  }
+  return { get, head, list } as unknown as R2Bucket
+}
+
 /** Parse a JSON fixture. */
 export async function readJson<T>(rel: string): Promise<T> {
   const fs = await load<NodeFs>('node:fs')

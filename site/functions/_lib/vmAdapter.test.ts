@@ -31,6 +31,19 @@ describe('vmRequest', () => {
       { pins, scan: 'a', path: '', cell: { atten_log2: 1, floor_bytes: 1000, depth: 18, max_nodes: 4096 } },
     ])
   })
+
+  it('a Δ map names its measure; its window is vmd\'s to find unless the request caps it', () => {
+    const d = { pins, from: 'a', to: 'b', path: 'bk', w: 1280, h: 768, minArea: 12, maxNodes: 4096, delta: true }
+    expect([
+      vmRequest(d),
+      vmRequest({ ...d, floorBytes: 999.5 }),
+      vmRequest({ ...d, maxDepth: 1 }),
+    ]).toEqual([
+      { pins, from: 'a', to: 'b', path: 'bk', cell: { share_log2: 17, atten_log2: 1, max_nodes: 4096, measure: 'delta' } },
+      { pins, from: 'a', to: 'b', path: 'bk', cell: { atten_log2: 1, floor_bytes: 1000, max_nodes: 4096, measure: 'delta' } },
+      { pins, from: 'a', to: 'b', path: 'bk', cell: { share_log2: 17, atten_log2: 1, depth: 1, max_nodes: 4096, measure: 'delta' } },
+    ])
+  })
 })
 
 const answer = (diff: boolean): VmAnswer => ({
@@ -70,6 +83,13 @@ describe('answers as the API bodies', () => {
     const floor: VmAnswer = { ...answer(false), cell: { atten_log2: 1, floor_bytes: 64, depth: 3, max_nodes: 2 }, capped: true }
     expect([vmThreshold(answer(false)), vmThreshold(share), vmThreshold(floor)]).toEqual([10, 20, 64])
     expect(subtreeBody(share, o)).toEqual({ ...subtreeBody(answer(false), o), threshold: 20 })
+  })
+
+  it('a Δ map\'s threshold is its share of the map\'s total `G`, not of the view\'s; a floor is itself', () => {
+    const delta: VmAnswer = { ...answer(true), cell: { share_log2: 4, atten_log2: 1, measure: 'delta' }, delta_total: 72 }
+    const capped: VmAnswer = { ...delta, cell: { ...delta.cell, share_log2: 2, depth: 9 }, capped: true }
+    const floor: VmAnswer = { ...answer(true), cell: { atten_log2: 1, floor_bytes: 64, measure: 'delta' } }
+    expect([vmThreshold(answer(true)), vmThreshold(delta), vmThreshold(capped), vmThreshold(floor)]).toEqual([10, 4.5, 18, 64])
   })
 
   it('diff: rows in pre-order with both sides and a status', () => {

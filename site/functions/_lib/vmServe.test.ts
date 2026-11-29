@@ -124,7 +124,6 @@ describe('what answered', () => {
       vmWhyNot({ primary: true, query: {} }),
       vmWhyNot({ primary: true, owner: 'owned' }),
       vmWhyNot({ primary: true, by: 'u1' }),
-      vmWhyNot({ primary: true, descent: true }),
     ]).toEqual([
       null,
       { why: 'store \'meta\' has no vmd tenant', outside: true },
@@ -132,7 +131,6 @@ describe('what answered', () => {
       { why: 'name filter (q=): vmd\'s answer has no match lists yet (specs/vm-mode.md 7.2)' },
       { why: 'owner scope (lens, o, by): vmd doesn\'t fold the live ledger yet (specs/vm-mode.md 2.1)' },
       { why: 'owner scope (lens, o, by): vmd doesn\'t fold the live ledger yet (specs/vm-mode.md 2.1)' },
-      { why: 'delta map (dm=delta): vmd draws by max(before, after), the index reader\'s descent by change' },
     ])
   })
 
@@ -301,10 +299,10 @@ describe('the vmd client', () => {
 
 describe('caching and bodies', () => {
   it('a `vm` key is the index reader\'s plus the backend and the pins', () => {
-    expect(vmKey(new Request('https://subtree.cache/v14/d/?w=1&head=0'), PINS).url).toEqual('https://subtree.cache/v14/d/?w=1&head=0&be=vm&vv=5&vp=g1%2Fm1.json')
+    expect(vmKey(new Request('https://subtree.cache/v14/d/?w=1&head=0'), PINS).url).toEqual('https://subtree.cache/v14/d/?w=1&head=0&be=vm&vv=6&vp=g1%2Fm1.json')
   })
 
-  it('a diff body: rows cut as the index reader\'s, none for a summary', () => {
+  it('a diff body: rows cut as the index reader\'s, none for a summary', async () => {
     const a: VmAnswer = {
       v: 1, tenant: 't1', pins: PINS, from: 'a', to: 'b', path: 'bk', cell: { share_log2: 4, atten_log2: 1 },
       total: { bytes: 300, objects: 3, bytes_to: 200, objects_to: 3 }, nodes: 3,
@@ -321,18 +319,82 @@ describe('caching and bodies', () => {
       ({ path, depth, kind, status, bytes_before: bb, bytes_after: ba, objects_before: ob, objects_after: oa, ...(expanded ? { expanded: true } : {}) })
     const totals = { bytes_before: 300, bytes_after: 200, objects_before: 3, objects_after: 3 }
     const meta = { tier: 'vm', lookups: 0, lookups_capped: false, vm: { tenant: 't1', pins: PINS, ms: 3 } }
-    expect(vmDiffBody(a, { from: 'a', to: 'b', path: 'bk', top: 500, summary: false })).toEqual({
+    expect(await vmDiffBody(a, { from: 'a', to: 'b', path: 'bk', top: 500, summary: false })).toEqual({
       prev: 'a', curr: 'b', path: 'bk',
       rows: [row('d', 1, 'dir', 'changed', 200, 100, 2, 2, true), row('d/x', 2, 'file', 'removed', 200, 0, 1, 0), row('d/(other)', 2, 'dir', 'added', 0, 100, 1, 2)],
       ...totals, expansions: 1, truncated: false, threshold: 19, ...meta,
     })
-    expect(vmDiffBody(a, { from: 'a', to: 'b', path: 'bk', top: 500, summary: true })).toEqual({
+    expect(await vmDiffBody(a, { from: 'a', to: 'b', path: 'bk', top: 500, summary: true })).toEqual({
       prev: 'a', curr: 'b', path: 'bk', rows: [], ...totals, expansions: 0, truncated: false, threshold: 19, ...meta,
     })
     // Capped (`VMD.maxNodes`): the threshold is the tighter rule's (300 B / 2^3), and the body says so.
     const capped: VmAnswer = { ...a, cell: { share_log2: 3, atten_log2: 1, depth: 5, max_nodes: VMD.maxNodes }, capped: true }
-    expect(vmDiffBody(capped, { from: 'a', to: 'b', path: 'bk', top: 500, summary: true })).toEqual({
+    expect(await vmDiffBody(capped, { from: 'a', to: 'b', path: 'bk', top: 500, summary: true })).toEqual({
       prev: 'a', curr: 'b', path: 'bk', rows: [], ...totals, expansions: 0, truncated: false, threshold: 38, ...meta, vm: { ...meta.vm, capped: true },
     })
   })
+
+  it('a Δ map\'s body: the descent\'s rows, its stop at `top`, and its floor', async () => {
+    const a = DELTA
+    const totals = { bytes_before: 1000, bytes_after: 1300, objects_before: 10, objects_after: 12 }
+    const meta = { tier: 'vm', lookups: 0, lookups_capped: false, vm: { tenant: 't1', pins: PINS, ms: 3 } }
+    const o = { from: 'a', to: 'b', path: 'bk', summary: false }
+    // `g` and `g/a` open; `s` (|Δ| 100 under 2 · 500 / 2^3) doesn't; `u`, `g/b` and `g/a`'s `(other)` are unchanged
+    // filler. The floor is `G` = |Δ g| + |Δ s| = 500 over 2^3.
+    expect(await vmDiffBody(a, { ...o, top: 500 })).toEqual({
+      prev: 'a', curr: 'b', path: 'bk',
+      rows: [
+        drow('g', 1, 'dir', 'changed', 400, 800, 4, 7, true), drow('g/a', 2, 'dir', 'changed', 100, 400, 2, 4, true),
+        drow('g/a/x', 3, 'dir', 'added', 0, 300, 0, 2), drow('s', 1, 'dir', 'changed', 500, 400, 5, 4), drow('g/(other)', 2, 'dir', 'added', 0, 100, 0, 1),
+      ],
+      ...totals, expansions: 3, truncated: false, threshold: 63, ...meta,
+    })
+    // One changed leaf (`s`) fills `top` = 1 after the first round: `g` is left on the frontier, drawn as a leaf, and
+    // counted as skipped.
+    expect(await vmDiffBody(a, { ...o, top: 1 })).toEqual({
+      prev: 'a', curr: 'b', path: 'bk',
+      rows: [drow('g', 1, 'dir', 'changed', 400, 800, 4, 7), drow('(other)', 1, 'dir', 'changed', 500, 400, 5, 4)],
+      ...totals, expansions: 1, truncated: true, expansions_skipped: 1, threshold: 63, ...meta,
+    })
+    // A depth cap: `g` stays a leaf, not skipped.
+    expect(await vmDiffBody(a, { ...o, top: 500, depth: 1 })).toEqual({
+      prev: 'a', curr: 'b', path: 'bk',
+      rows: [drow('g', 1, 'dir', 'changed', 400, 800, 4, 7), drow('s', 1, 'dir', 'changed', 500, 400, 5, 4)],
+      ...totals, expansions: 1, truncated: false, threshold: 63, ...meta,
+    })
+  })
 })
+
+const drow = (path: string, depth: number, kind: 'file' | 'dir', status: string, bb: number, ba: number, ob: number, oa: number, expanded = false) =>
+  ({ path, depth, kind, status, bytes_before: bb, bytes_after: ba, objects_before: ob, objects_after: oa, ...(expanded ? { expanded: true } : {}) })
+
+/** A Δ map of `bk` as `vmd` draws it (share 2^-3, halving): |Δ bk| = 300 draws its children of at least 300 / 8 B (`g`,
+ *  `s`, `u`); `G` = 500 the levels below (125 B at depth 2, 250 at 3), under a child that opens (changed, |Δ| at least
+ *  its children's level: `g` 400 ≥ 125, `g/a` 300 ≥ 250; not `s`, 100). `vmd`'s own answer for this view of the
+ *  generation in `bench/full-scan/tests/delta.rs` (`hand_made`). */
+const DELTA: VmAnswer = {
+  v: 1, tenant: 't1', pins: PINS, from: 'a', to: 'b', path: 'bk', cell: { share_log2: 3, atten_log2: 1, max_nodes: 4096, measure: 'delta' },
+  total: { bytes: 1000, objects: 10, bytes_to: 1300, objects_to: 12 }, delta_total: 500, nodes: 6,
+  tree: {
+    name: 'bk', kind: 'dir', bytes: 1000, objects: 10, bytes_to: 1300, objects_to: 12, open: true,
+    children: [
+      {
+        name: 'g', kind: 'dir', bytes: 400, objects: 4, bytes_to: 800, objects_to: 7, open: true,
+        children: [
+          {
+            name: 'a', kind: 'dir', bytes: 100, objects: 2, bytes_to: 400, objects_to: 4, open: true,
+            children: [
+              { name: 'x', kind: 'dir', bytes: 0, objects: 0, bytes_to: 300, objects_to: 2 },
+              { name: '(other)', kind: 'dir', bytes: 100, objects: 2, bytes_to: 100, objects_to: 2, folded: 1 },
+            ],
+          },
+          { name: 'b', kind: 'dir', bytes: 300, objects: 2, bytes_to: 300, objects_to: 2 },
+          { name: '(other)', kind: 'dir', bytes: 0, objects: 0, bytes_to: 100, objects_to: 1, folded: 1 },
+        ],
+      },
+      { name: 's', kind: 'dir', bytes: 500, objects: 5, bytes_to: 400, objects_to: 4 },
+      { name: 'u', kind: 'dir', bytes: 100, objects: 1, bytes_to: 100, objects_to: 1 },
+    ],
+  },
+  timing: { pass_ms: 2, merge_ms: 0, total_ms: 2.6, rows: 9, dirs: 5, shards: 1 },
+}

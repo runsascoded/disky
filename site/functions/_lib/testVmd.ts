@@ -1,7 +1,11 @@
 /** A fake `vmd` for tests (specs/vm-mode.md §4): swapped in as `VMD.fetch`, it checks each request's tenant and
  * signature as `vmd` does, answers `GET /v1/status`, `POST /v1/view` and `POST /v1/series` from the test's callbacks,
- * and signs its replies (unless `unsigned`). Nothing outside `*.test.ts` imports this file. */
-import { signRequest, signResponse, type VmPins } from './vmAdapter.js'
+ * and signs its replies (unless `unsigned`); and `vmd`'s Δ map over a store's rows (`deltaAnswer`), the reference its
+ * parity tests use. Nothing outside `*.test.ts` imports this file. */
+import type { Env } from './auth.js'
+import { parentOf } from './descend.js'
+import { openIndex, readRows } from './index.js'
+import { signRequest, signResponse, type VmAnswer, type VmNode, type VmPins, type VmViewRequest } from './vmAdapter.js'
 import { VMD, type VmdStatus } from './vmServe.js'
 
 export const VM_ENV = { VMD_URL: 'https://vmd.test', VM_TENANT: 't1', VM_KEY: 'k' }
@@ -84,5 +88,105 @@ export function seriesOver(objects: Record<string, readonly (readonly [string, n
     const top = [...new Set(scans.flatMap(s => objects[s].map(([k]) => k.split('/')[0])))].sort()
     const roots = b.roots ? { roots: top.map(name => ({ name, ...sums(k => k.split('/')[0] === name) })) } : {}
     return { status: 200, body: { v: 1, tenant: VM_ENV.VM_TENANT, pins, path, scans, ...total, ...roots, timing: { pass_ms: 1, total_ms: 1.5, rows: 0, shards: 1 } } }
+  }
+}
+
+/** A path's bytes, objects and kind at one scan. */
+export type Sides = Map<string, { b: number; o: number; kind: 'file' | 'dir' }>
+
+const ancestors = (p: string): string[] => p.split('/').slice(0, -1).map((_, i, s) => s.slice(0, i + 1).join('/'))
+
+/** Every path's sides at `date` in `env`'s `path` sort as `vmd`'s pass sums them: from object rows alone, each counted
+ *  at its path and every directory above it (a directory is one when an object is under it). */
+export async function sidesAt(env: Env, date: string): Promise<Sides> {
+  const h = await openIndex(env, date, 'path')
+  const out: Sides = new Map()
+  const add = (p: string, b: number, kind: 'file' | 'dir') => {
+    const s = out.get(p)
+    out.set(p, { b: (s?.b ?? 0) + b, o: (s?.o ?? 0) + 1, kind: s?.kind === 'dir' ? 'dir' : kind })
+  }
+  for (const r of await readRows(h, 1, 64, '', '￿')) {
+    if (r.kind !== 'file') continue
+    add(r.path, r.size, 'file')
+    for (const q of ancestors(r.path)) add(q, r.size, 'dir')
+  }
+  return out
+}
+
+/** The directories at `date` whose rows hold bytes or objects their object rows don't (and every directory above
+ *  them): an object at a directory's own path (`fixtures/gen.py`'s `m/twin`), which the store keeps in that directory's
+ *  row alone, so `vmd`, summing object versions, doesn't see it. */
+export async function rollupOnly(env: Env, date: string): Promise<Set<string>> {
+  const h = await openIndex(env, date, 'path')
+  const sums = await sidesAt(env, date)
+  const out = new Set<string>()
+  for (const r of await readRows(h, 1, 64, '', '￿')) {
+    const s = sums.get(r.path)
+    if (r.kind === 'dir' && (r.size !== (s?.b ?? 0) || r.n_files !== (s?.o ?? 0))) for (const q of ['', ...ancestors(r.path), r.path]) out.add(q)
+  }
+  return out
+}
+
+/** `vmd`'s answer to a `measure: delta` view (specs/vm-mode.md §2.3, `merge.rs`) over two scans' sides (`A`: `from`'s,
+ *  `B`: `to`'s), for tests: the folder's children drawn against its |Δ bytes|, deeper nodes against the map's total
+ *  `G`, only under a node that opens (changed, its |Δ| clearing its children's level; the folder when it changed), in
+ *  exact integer arithmetic; `(other)` under each node that opens, above the window's deepest level. No cap: past
+ *  `max_nodes` it throws (the fixtures it runs on stay under it). */
+export function deltaAnswer(A: Sides, B: Sides, req: Pick<VmViewRequest, 'path' | 'cell'> & { from: string; to: string; pins?: VmPins }): VmAnswer {
+  const { path, cell } = req
+  const dp = path === '' ? 0 : path.split('/').length
+  const kids = new Map<string, string[]>()
+  for (const p of new Set([...A.keys(), ...B.keys()])) {
+    if (p === path || !(path === '' || p.startsWith(`${path}/`))) continue
+    const q = parentOf(p)
+    const l = kids.get(q)
+    if (l) l.push(p)
+    else kids.set(q, [p])
+  }
+  const side = (m: Sides, p: string): [number, number] => {
+    if (p === path && path === '') return (kids.get('') ?? []).reduce<[number, number]>((t, c) => [t[0] + (m.get(c)?.b ?? 0), t[1] + (m.get(c)?.o ?? 0)], [0, 0])
+    const s = m.get(p)
+    return [s?.b ?? 0, s?.o ?? 0]
+  }
+  const passes = (x: number, d: number, total: number): boolean => {
+    const shift = BigInt(cell.atten_log2 * (d - dp - 1))
+    if (cell.share_log2 !== undefined && BigInt(x) << BigInt(cell.share_log2) < BigInt(total) << shift) return false
+    if (cell.floor_bytes && BigInt(x) < BigInt(cell.floor_bytes) << shift) return false
+    return true
+  }
+  const maxd = dp + (cell.depth ?? 64)
+  const [ta, tb] = [side(A, path), side(B, path)]
+  const dpDelta = Math.abs(tb[0] - ta[0])
+  const rootOpen = ta[0] !== tb[0] || ta[1] !== tb[1]
+  const nonzero = (p: string) => side(A, p).some(x => x) || side(B, p).some(x => x)
+  const drawnFirst = (kids.get(path) ?? []).filter(c => nonzero(c) && passes(Math.max(side(A, c)[0], side(B, c)[0]), dp + 1, dpDelta))
+  const g = rootOpen ? Math.max(dpDelta, drawnFirst.reduce((s, c) => s + Math.abs(side(B, c)[0] - side(A, c)[0]), 0)) : dpDelta
+  let nodes = 0
+  const node = (p: string, d: number): VmNode => {
+    const [a, b] = [side(A, p), side(B, p)]
+    const n: VmNode = { name: p === '' ? '' : p.slice(p.lastIndexOf('/') + 1), kind: d === dp ? 'dir' : (B.get(p) ?? A.get(p))!.kind, bytes: a[0], objects: a[1], bytes_to: b[0], objects_to: b[1] }
+    const open = d === dp ? rootOpen : n.kind === 'dir' && (a[0] !== b[0] || a[1] !== b[1]) && passes(Math.abs(b[0] - a[0]), d + 1, g)
+    if (!open) return n
+    n.open = true
+    if (d >= maxd) return n
+    const all = (kids.get(p) ?? []).filter(nonzero)
+    const drawn = all.filter(c => passes(Math.max(side(A, c)[0], side(B, c)[0]), d + 1, d + 1 === dp + 1 ? dpDelta : g))
+    nodes += drawn.length
+    const ch = drawn.map(c => node(c, d + 1))
+    const big = (x: VmNode) => Math.max(x.bytes, x.bytes_to ?? 0)
+    ch.sort((x, y) => big(y) - big(x) || (x.name < y.name ? -1 : x.name > y.name ? 1 : 0))
+    const rest = ch.reduce((r, c) => [r[0] - c.bytes, r[1] - c.objects, r[2] - (c.bytes_to ?? 0), r[3] - (c.objects_to ?? 0)], [a[0], a[1], b[0], b[1]])
+    if (rest.some(x => x)) ch.push({ name: '(other)', kind: 'dir', bytes: rest[0], objects: rest[1], bytes_to: rest[2], objects_to: rest[3], folded: all.length - drawn.length })
+    n.children = ch
+    return n
+  }
+  const tree = node(path, dp)
+  if (cell.max_nodes !== undefined && nodes > cell.max_nodes) throw new Error(`deltaAnswer: ${nodes} nodes past max_nodes ${cell.max_nodes}: no cap here`)
+  return {
+    v: 1, tenant: VM_ENV.VM_TENANT, pins: req.pins ?? { gen: '', manifest: '' }, from: req.from, to: req.to, path, cell,
+    total: { bytes: ta[0], objects: ta[1], bytes_to: tb[0], objects_to: tb[1] },
+    ...(cell.share_log2 !== undefined ? { delta_total: g } : {}),
+    nodes, tree,
+    timing: { pass_ms: 0, merge_ms: 0, total_ms: 0, rows: 0, dirs: 0, shards: 1 },
   }
 }

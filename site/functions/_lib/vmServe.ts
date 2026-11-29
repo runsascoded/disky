@@ -19,7 +19,7 @@ import type { Env } from './auth.js'
 import { cacheMatch, cacheStore, type serverTiming } from './edgeCache.js'
 import { IsoMap } from './shared.js'
 import { capDiffRows, type DiffRow } from './view.js'
-import { checkResponse, diffBody, signRequest, type VmAnswer, type VmPins, type VmSeries, vmSeriesRequest, type VmViewOpts, vmRequest, vmThreshold } from './vmAdapter.js'
+import { checkResponse, deltaRows, diffBody, signRequest, type VmAnswer, type VmPins, type VmSeries, vmSeriesRequest, type VmViewOpts, vmRequest, vmThreshold } from './vmAdapter.js'
 
 export type VmEnv = Pick<Env, 'VMD_URL' | 'VM_TENANT' | 'VM_KEY' | 'VM_SHARE'>
 export type Backend = 'idx' | 'vm'
@@ -30,8 +30,9 @@ export const BE_COOKIE = 'disky_be'
 export const BE_NOTE = 'x-disky-be-note'
 /** How long a pin lasts without a visit that re-pins it. */
 const PIN_MAX_AGE = 30 * 86400
-/** A `vm` answer's own body version (its key's `&vv=`): bumped when its shape changes, leaving idx keys alone. */
-export const VM_RESPONSE_V = 5
+/** A `vm` answer's own body version (its key's `&vv=`): bumped when its shape changes, leaving idx keys alone. 5: the
+ *  series (`/api/series` from `vmd`). 6: the Δ map (`dm=delta`) drawn by `vmd`'s delta rule, as the descent's rows. */
+export const VM_RESPONSE_V = 6
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {
@@ -175,12 +176,11 @@ export function beOf(request: Request, env: VmEnv, reads: readonly Response[]): 
 
 /** Why a request kind isn't sent to `vmd` yet (null: it is), and whether that is a fallback or outside VM mode (a store
  *  with no tenant). Each names the spec section that says what `vmd`'s answer lacks. */
-export function vmWhyNot(o: { primary: boolean; store?: string; query?: unknown; owner?: unknown; lens?: unknown; by?: string; restricted?: boolean; descent?: boolean }): { why: string; outside?: true } | null {
+export function vmWhyNot(o: { primary: boolean; store?: string; query?: unknown; owner?: unknown; lens?: unknown; by?: string; restricted?: boolean }): { why: string; outside?: true } | null {
   if (!o.primary) return { why: `store '${o.store}' has no vmd tenant`, outside: true }
   if (o.restricted) return { why: 'path-restricted link: never sent to vmd' }
   if (o.query) return { why: 'name filter (q=): vmd\'s answer has no match lists yet (specs/vm-mode.md 7.2)' }
   if (o.lens || o.owner || o.by) return { why: 'owner scope (lens, o, by): vmd doesn\'t fold the live ledger yet (specs/vm-mode.md 2.1)' }
-  if (o.descent) return { why: 'delta map (dm=delta): vmd draws by max(before, after), the index reader\'s descent by change' }
   return null
 }
 
@@ -378,11 +378,14 @@ export const vmKey = (idxKey: Request, pins: VmPins): Request =>
 export const vmMeta = (a: VmAnswer) => ({ tenant: a.tenant, pins: a.pins, ms: Math.round(a.timing.total_ms), ...(a.capped ? { capped: true as const } : {}) })
 
 /** `/api/diff`'s body from a diff's answer: `diffBody`'s rows cut to `top` as the index reader's are (`capDiffRows`:
- *  the expanded skeleton, the largest changes, each expanded row's `(other)`), none for `summary=1`. A `vm` answer reads
- *  no point lookups (`lookups: 0`): `vmd`'s tree is exact on both sides. */
-export function vmDiffBody(a: VmAnswer, o: { from: string; to: string; path: string; top: number; summary: boolean }) {
+ *  the expanded skeleton, the largest changes, each expanded row's `(other)`), none for `summary=1`. A Δ map's
+ *  (`cell.measure: delta`) rows are the descent's (`deltaRows`: its rounds, its stop at `top` changed leaves, the
+ *  expansions it skipped; `depth` the request's cap), cut the same way. A `vm` answer reads no point lookups
+ *  (`lookups: 0`): `vmd`'s tree is exact on both sides. */
+export async function vmDiffBody(a: VmAnswer, o: { from: string; to: string; path: string; top: number; summary: boolean; depth?: number }) {
   const d = diffBody(a)
-  const { rows, cut }: { rows: DiffRow[]; cut: boolean } = o.summary ? { rows: [], cut: false } : capDiffRows(d.rows, o.top, d)
+  const delta = a.cell.measure === 'delta' && !o.summary ? await deltaRows(a, o) : null
+  const { rows, cut }: { rows: DiffRow[]; cut: boolean } = o.summary ? { rows: [], cut: false } : capDiffRows(delta?.rows ?? d.rows, o.top, d)
   return {
     prev: o.from,
     curr: o.to,
@@ -392,8 +395,9 @@ export function vmDiffBody(a: VmAnswer, o: { from: string; to: string; path: str
     bytes_after: d.bytes_after,
     objects_before: d.objects_before,
     objects_after: d.objects_after,
-    expansions: rows.filter(r => r.expanded).length,
-    truncated: cut,
+    expansions: delta?.expansions ?? rows.filter(r => r.expanded).length,
+    truncated: cut || !!delta?.skipped,
+    ...(delta?.skipped ? { expansions_skipped: delta.skipped } : {}),
     threshold: Math.round(vmThreshold(a)),
     tier: 'vm',
     lookups: 0,
@@ -407,7 +411,7 @@ export function vmDiffBody(a: VmAnswer, o: { from: string; to: string; path: str
 export const vmServe = (
   ctx: { env: Env; waitUntil?: (p: Promise<unknown>) => void },
   st: ReturnType<typeof serverTiming>,
-  o: { scans: string[]; view: Omit<VmViewOpts, 'pins'>; idxKey: Request; body: (a: VmAnswer) => unknown },
+  o: { scans: string[]; view: Omit<VmViewOpts, 'pins'>; idxKey: Request; body: (a: VmAnswer) => unknown | Promise<unknown> },
 ): Promise<Response | { why: string }> =>
   vmServeWith(ctx, st, { scans: o.scans, idxKey: o.idxKey, ask: pins => vmView(ctx.env, o.view, pins), body: o.body })
 

@@ -12,12 +12,12 @@
  *  can't hold a drawn cell (its area is under one), and moves inside an unchanged directory aren't opened (the
  *  as-of walk's contract). `(other)` rows come from the shared tail (`capDiffRows`: each expanded row less its drawn
  *  children). The floor is the Δ map's, `G · minArea / (w·h)`: read P's children at `|Δ P| · k` (a lower
- *  bound: `G ≥ |Δ P|`), then use `Σ |Δ child| · k` below (`G ≥` that too). */
+ *  bound: `G ≥ |Δ P|`), then use `Σ |Δ child| · k` below (`G ≥` that too). The rounds' order and stop are `descend`'s
+ *  (`descend.ts`), which VM mode's adapter shares. */
 import type { Env } from './auth.js'
+import { descend, dlt, parentOf, same, type Side } from './descend.js'
 import { asOfScans, DiffUnavailable, type IndexHandle, openIndex, readRects, type Rect, type Row, type Trace } from './index.js'
-import { capDiffRows, type Diff, type DiffRow, NotFound, readRootAgg } from './view.js'
-
-type Side = { b: number; o: number; kind: 'file' | 'dir'; vf?: number; vt?: number } | null
+import { capDiffRows, type Diff, NotFound, readRootAgg } from './view.js'
 
 /** The descent's answer version, in its edge-cache key (`&dm=d<v>`, `api/diff.ts`): bumped with every change to what
  *  it answers, or to which reader answers (a handoff's walk body differs from a descent's), so a deploy never serves an
@@ -67,12 +67,8 @@ export class HandOff extends Error {
 
 const BUDGET = Symbol('budget')
 
-/** Directories one round expands at most (largest |Δ| first). */
-const ROUND_PARENTS = 64
-
 const childRect = (p: string, depth: number): Rect =>
   ({ dLo: depth, dHi: depth, pLo: p ? `${p}/` : '', pHi: p ? `${p}0` : '￿' })
-const parentOf = (p: string): string => { const i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i) }
 
 /** Each path's row (one per path in the folded `path` sort; slices summed if a sort has several). */
 function bySide(rows: Row[]): Map<string, Side> {
@@ -129,10 +125,8 @@ export async function buildDiffDescent(env0: Env, o: DescentOpts): Promise<Diff>
   const [D1, D2] = [hA.asOf, hB.asOf]
   if (D1 == null || D2 == null) throw new DiffUnavailable('a per-scan store', 'a descent diff reads the interval store; one scan is per-scan')
   const k = o.minArea / (o.w * o.h)
-  const dlt = (a: Side, b: Side) => Math.abs((b?.b ?? 0) - (a?.b ?? 0))
   let floor = o.threshold ?? dlt(ra, rb) * k
   const thrAt = (depth: number) => floor * o.atten ** Math.max(0, depth - dP - 1)
-  const same = (a: Side, b: Side) => !!(a && b && Math.round(a.b) === Math.round(b.b) && Math.round(a.o) === Math.round(b.o))
 
   /** One round: the children of `parents` (each at its own depth) at both scans, each depth at its floor, then
    *  unfloored where a side is unknown. */
@@ -170,97 +164,52 @@ export async function buildDiffDescent(env0: Env, o: DescentOpts): Promise<Diff>
     return { out, reads: 2 + (redoA.size ? 1 : 0) + (redoB.size ? 1 : 0) }
   }
 
-  const rows: DiffRow[] = []
-  let expansions = 0
-  let levels = 0
-  const rel = (p: string) => (path === '' ? p : p.slice(path.length + 1))
-  const status = (a: Side, b: Side): DiffRow['status'] =>
-    !a ? 'added' : !b ? 'removed' : Math.round(a.b) !== Math.round(b.b) || Math.round(a.o) !== Math.round(b.o) ? 'changed' : 'unchanged'
-  const emit = (p: string, d: number, k1: 'file' | 'dir', a: Side, b: Side, x: boolean) => rows.push({
-    path: p, depth: d, kind: k1, status: status(a, b), bytes_before: Math.round(a?.b ?? 0), bytes_after: Math.round(b?.b ?? 0), objects_before: Math.round(a?.o ?? 0), objects_after: Math.round(b?.o ?? 0),
-    ...(x ? { expanded: true as const } : {}),
-  })
-  type Item = { p: string; d: number; k: 'file' | 'dir'; a: Side; b: Side }
-  // Best first: each round expands the frontier's largest |Δ| first (at most `ROUND_PARENTS`), until the changed rows
-  // drawn would fill `top` (the client draws no more) or nothing over its children's floor is left. What is left on
-  // the frontier is drawn as a leaf (its bytes counted; the tail's `(other)` keeps every parent exact).
-  let frontier: Item[] = (ra || rb) && !same(ra, rb) ? [{ p: path, d: dP, k: 'dir', a: ra, b: rb }] : []
-  let drawnChanged = 0
-  const expandable = (it: Item) => o.depth == null || it.d - dP < o.depth
-  while (frontier.length && drawnChanged < o.top) {
-    frontier.sort((x, y) => dlt(y.a, y.b) - dlt(x.a, x.b) || (x.p < y.p ? -1 : 1))
-    const take = frontier.filter(expandable).slice(0, ROUND_PARENTS)
-    if (!take.length) break
-    const t0 = performance.now()
-    const budget = o.budgetMs ?? DESCENT_BUDGET_MS
-    if (!o.noHandOff && t0 - tStart >= budget) {
-      o.trace?.('handoff', t0 - tStart, `budget: before L${levels + 1}, ${budget} ms`)
-      throw new HandOff('budget', t0 - tStart)
-    }
-    const round = level(take)
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const res = o.noHandOff || budget === Infinity ? await round : await Promise.race([
-      round,
-      new Promise<typeof BUDGET>(r => { timer = setTimeout(() => r(BUDGET), Math.max(0, budget - (t0 - tStart))) }),
-    ]).finally(() => { if (timer !== undefined) clearTimeout(timer) })
-    if (res === BUDGET) {
-      // The round goes on unawaited; its reads are dropped (a rejection too).
-      round.catch(() => {})
-      const spent = performance.now() - tStart
-      o.trace?.('handoff', spent, `budget: L${levels + 1} over ${budget} ms`)
-      throw new HandOff('budget', spent)
-    }
-    const { out, reads } = res
-    levels++
-    o.trace?.(`L${levels}`, performance.now() - t0, `${take.length} parents, ${out.size} children, ${reads} reads`)
-    if (levels === 1) {
-      // The floor from P's children: `G ≥ Σ |Δ child|`.
-      if (o.threshold === undefined) floor = Math.max(floor, [...out.values()].reduce((s, c) => s + dlt(c.a, c.b), 0) * k)
-      // The planner: how many of P's children would expand (as below), against `DESCENT_MAX_EXPANDABLE`.
-      const expandable = [...out.values()].filter(c => {
-        const kind = c.b?.kind ?? c.a?.kind ?? 'dir'
-        return kind === 'dir' && !same(c.a, c.b) && dlt(c.a, c.b) >= thrAt(dP + 2)
-      }).length
-      // Server-Timing `plan`: the descent's time up to the decision (what a handoff spent), the count in its desc.
-      o.trace?.('plan', performance.now() - tStart, `${expandable} to expand (max ${DESCENT_MAX_EXPANDABLE})`)
-      if (expandable > DESCENT_MAX_EXPANDABLE && !o.noHandOff) {
-        o.trace?.('handoff', performance.now() - tStart, `breadth: ${expandable} to expand`)
-        throw new HandOff('breadth', expandable)
+  // The rounds (`descend`): each one read here, after the time budget's check (raced against it), the first one's
+  // children also setting the floor below them and asking the planner.
+  const budget = o.budgetMs ?? DESCENT_BUDGET_MS
+  const { rows, expansions, skipped } = await descend({
+    path, dP, ra, rb, top: o.top, ...(o.depth != null ? { depth: o.depth } : {}),
+    // A directory expands when it changed and its net |Δ| is at least the floor of its children's depth.
+    expands: c => !same(c.a, c.b) && dlt(c.a, c.b) >= thrAt(c.d + 1),
+    level: async (take, n) => {
+      const t0 = performance.now()
+      if (!o.noHandOff && t0 - tStart >= budget) {
+        o.trace?.('handoff', t0 - tStart, `budget: before L${n}, ${budget} ms`)
+        throw new HandOff('budget', t0 - tStart)
       }
-    }
-    const kids = new Map<string, string[]>()
-    for (const p of [...out.keys()].sort()) {
-      const q = parentOf(p)
-      const l = kids.get(q)
-      if (l) l.push(p)
-      else kids.set(q, [p])
-    }
-    const taken = new Set(take.map(it => it.p))
-    const next: Item[] = frontier.filter(it => !taken.has(it.p))
-    for (const it of take) {
-      const names = kids.get(it.p) ?? []
-      if (it.p !== path) emit(rel(it.p), it.d - dP, it.k, it.a, it.b, !!names.length)
-      if (!names.length) continue
-      expansions++
-      for (const cp of names) {
-        const c = out.get(cp)!
-        // A side the parent is absent on holds none of its children.
-        const a = it.a ? c.a : null, b = it.b ? c.b : null
-        const kind = b?.kind ?? a?.kind ?? 'dir'
-        const depth = it.d + 1
-        if (kind === 'dir' && !same(a, b) && dlt(a, b) >= thrAt(depth + 1)) next.push({ p: cp, d: depth, k: kind, a, b })
-        else {
-          emit(rel(cp), depth - dP, kind, a, b, false)
-          if (!same(a, b)) drawnChanged++
+      const round = level(take)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const res = o.noHandOff || budget === Infinity ? await round : await Promise.race([
+        round,
+        new Promise<typeof BUDGET>(r => { timer = setTimeout(() => r(BUDGET), Math.max(0, budget - (t0 - tStart))) }),
+      ]).finally(() => { if (timer !== undefined) clearTimeout(timer) })
+      if (res === BUDGET) {
+        // The round goes on unawaited; its reads are dropped (a rejection too).
+        round.catch(() => {})
+        const spent = performance.now() - tStart
+        o.trace?.('handoff', spent, `budget: L${n} over ${budget} ms`)
+        throw new HandOff('budget', spent)
+      }
+      const { out, reads } = res
+      o.trace?.(`L${n}`, performance.now() - t0, `${take.length} parents, ${out.size} children, ${reads} reads`)
+      if (n === 1) {
+        // The floor from P's children: `G ≥ Σ |Δ child|`.
+        if (o.threshold === undefined) floor = Math.max(floor, [...out.values()].reduce((s, c) => s + dlt(c.a, c.b), 0) * k)
+        // The planner: how many of P's children would expand (as `expands`), against `DESCENT_MAX_EXPANDABLE`.
+        const expandable = [...out.values()].filter(c => {
+          const kind = c.b?.kind ?? c.a?.kind ?? 'dir'
+          return kind === 'dir' && !same(c.a, c.b) && dlt(c.a, c.b) >= thrAt(dP + 2)
+        }).length
+        // Server-Timing `plan`: the descent's time up to the decision (what a handoff spent), the count in its desc.
+        o.trace?.('plan', performance.now() - tStart, `${expandable} to expand (max ${DESCENT_MAX_EXPANDABLE})`)
+        if (expandable > DESCENT_MAX_EXPANDABLE && !o.noHandOff) {
+          o.trace?.('handoff', performance.now() - tStart, `breadth: ${expandable} to expand`)
+          throw new HandOff('breadth', expandable)
         }
       }
-    }
-    frontier = next
-  }
-  // The frontier left (the budget, the depth cap): drawn as leaves. Those the budget stopped (not the cap) are counted:
-  // the answer is cut, not complete.
-  const skipped = frontier.filter(expandable).length
-  for (const it of frontier) if (it.p !== path) emit(rel(it.p), it.d - dP, it.k, it.a, it.b, false)
+      return out
+    },
+  })
   o.trace?.('descent-rows', rowsRead, `${rowsRead} rows read`)
   const totals = { bytes_before: Math.round(ra?.b ?? 0), bytes_after: Math.round(rb?.b ?? 0), objects_before: Math.round(ra?.o ?? 0), objects_after: Math.round(rb?.o ?? 0) }
   const cut = capDiffRows(rows, o.top, totals)

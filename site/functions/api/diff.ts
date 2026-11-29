@@ -202,17 +202,18 @@ async function diffGated(
     const deltaOk = descentOf(!!lens)
     const descent = deltaOk && ctx.env.DIFF_DESCENT === '1'
     const cacheKey = keyOf(head, g, lensTag, deltaOk)
-    // A `vm` session: `vmd` answers what it can (as `/api/subtree`'s), else the index reader, saying why.
+    // A `vm` session: `vmd` answers what it can (as `/api/subtree`'s), else the index reader, saying why. Where the
+    // index reader's answer is the descent's, `vmd`'s is its Δ map (`delta`, specs/vm-mode.md §2.3).
     if (be.pin === 'vm') {
-      const not = vmWhyNot({ primary: isPrimary(ctx.env), store: storeKey(ctx.env), query, lens, owner, restricted: !!restriction, descent })
+      const not = vmWhyNot({ primary: isPrimary(ctx.env), store: storeKey(ctx.env), query, lens, owner, restricted: !!restriction })
       if (not?.outside) be.outside(not.why)
       else if (not) be.fallback(not.why)
       else {
         const r = await vmServe(ctx, st, {
           scans: [from, to],
-          view: { from, to, path, w, h, minArea, atten, maxDepth: summary ? 1 : depth, classes, ...(member?.threshold !== undefined ? { floorBytes: member.threshold } : {}) },
+          view: { from, to, path, w, h, minArea, atten, maxDepth: summary ? 1 : depth, classes, ...(member?.threshold !== undefined ? { floorBytes: member.threshold } : {}), ...(descent ? { delta: true } : {}) },
           idxKey: cacheKey,
-          body: a => vmDiffBody(a, { from, to, path, top, summary }),
+          body: a => vmDiffBody(a, { from, to, path, top, summary, ...(depth !== undefined ? { depth } : {}) }),
         })
         if (r instanceof Response) {
           be.vm()

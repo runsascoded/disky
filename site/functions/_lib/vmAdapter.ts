@@ -2,6 +2,7 @@
  * `/api/subtree`'s or `/api/diff`'s body, a series' `/v1/series` request and its answer as `/api/series`' points, and
  * the signatures both ways (§4.3). Pure (WebCrypto only); `vmServe.ts`
  * is the routes' side (the session's pin, the `vmd` client, the fallback; specs/vm-pilot.md step 4). */
+import { descend, type Side } from './descend.js'
 import type { QueryAst } from './queryAst.js'
 import type { OwnerScope } from './scope.js'
 import type { Pt, RootRow } from './series.js'
@@ -23,6 +24,8 @@ export interface VmCell {
   floor_bytes?: number
   /** The most nodes the view draws: past it, `vmd` tightens the share (else raises the floor) a power of 2 at a time. */
   max_nodes?: number
+  /** A diff's Δ map (specs/vm-mode.md §2.3): its cells by change, as the index reader's descent draws them. */
+  measure?: 'delta'
 }
 
 export type VmOwners = { in: string[] } | { not_in: string[] }
@@ -52,6 +55,8 @@ export interface VmNode {
   matched?: true
   children?: VmNode[]
   folded?: number
+  /** A Δ map's node that expands (it changed enough to hold a cell below): only these list children. */
+  open?: true
 }
 
 export interface VmAnswer {
@@ -67,6 +72,8 @@ export interface VmAnswer {
   cell: VmCell
   capped?: true
   total: { bytes: number; objects: number; bytes_to?: number; objects_to?: number }
+  /** A Δ map's total `G` under a share: what the share is of (the index reader's floor is `G · minArea / (w · h)`). */
+  delta_total?: number
   nodes: number
   tree: VmNode
   timing: { pass_ms: number; merge_ms: number; total_ms: number; rows: number; dirs: number; shards: number }
@@ -117,14 +124,17 @@ export interface VmViewOpts {
   floorBytes?: number
   /** The cap on drawn nodes (`cell.max_nodes`). */
   maxNodes?: number
+  /** A diff's Δ map (`cell.measure: delta`, specs/vm-mode.md §2.3): what the index reader's descent answers. Its window
+   *  is `vmd`'s to find (its thresholds are shares of the change, not of the view), unless `maxDepth`. */
+  delta?: boolean
   deadlineMs?: number
 }
 
 export function vmRequest(o: VmViewOpts): VmViewRequest {
   const a = attenLog2(o.atten ?? ATTEN_DEFAULT)
   const s = shareLog2(o.w, o.h, o.minArea)
-  const depth = o.maxDepth ? min(64, o.maxDepth) : o.floorBytes !== undefined && a > 0 ? min(64, 1 + ceil(s / a)) : undefined
-  const rest = { ...(depth ? { depth } : {}), ...(o.maxNodes ? { max_nodes: o.maxNodes } : {}) }
+  const depth = o.maxDepth ? min(64, o.maxDepth) : o.floorBytes !== undefined && a > 0 && !o.delta ? min(64, 1 + ceil(s / a)) : undefined
+  const rest = { ...(depth ? { depth } : {}), ...(o.maxNodes ? { max_nodes: o.maxNodes } : {}), ...(o.delta ? { measure: 'delta' as const } : {}) }
   const cell: VmCell = o.floorBytes !== undefined
     ? { atten_log2: a, floor_bytes: ceil(o.floorBytes), ...rest }
     : { share_log2: s, atten_log2: a, ...rest }
@@ -153,9 +163,10 @@ const viewNode = (n: VmNode): ViewNode => ({
 })
 
 /** The byte threshold a drawn child of the folder clears (what `/api/subtree`'s `threshold` reports), under the rule
- *  the answer was drawn by (`a.cell`: a capped answer's tightened one). */
+ *  the answer was drawn by (`a.cell`: a capped answer's tightened one). A Δ map's (`/api/diff`'s, as the descent's
+ *  floor): its share of the map's total `G`, below the folder's children. */
 export const vmThreshold = (a: VmAnswer): number => {
-  const t = max(a.total.bytes, a.total.bytes_to ?? 0)
+  const t = a.cell.measure === 'delta' ? a.delta_total ?? 0 : max(a.total.bytes, a.total.bytes_to ?? 0)
   return max(a.cell.floor_bytes ?? 0, a.cell.share_log2 === undefined ? 0 : t / 2 ** a.cell.share_log2)
 }
 
@@ -259,6 +270,43 @@ export function seriesPoints(a: VmSeries, split: boolean): { points: Pt[]; roots
     if (split || a.objects[i] > 0) points.push({ date, b: a.bytes[i], o: a.objects[i] })
   })
   return { points, roots }
+}
+
+/** A Δ map's rows (`cell.measure: delta`, specs/vm-mode.md §2.3), as the index reader's descent draws them: its
+ *  best-first rounds (`descend`) over `vmd`'s tree, each round's children a taken node's drawn ones, a child expanding
+ *  where `vmd` marked it `open`; so the stop at `top` changed leaves, and what it leaves unexpanded (`skipped`), are the
+ *  descent's. `depth`: the request's cap on levels below the folder. */
+export async function deltaRows(a: VmAnswer, o: { top: number; depth?: number }): Promise<{ rows: DiffRow[]; expansions: number; skipped: number }> {
+  const join = (p: string, name: string) => (p ? `${p}/${name}` : name)
+  const isOther = (n: VmNode) => n.name === '(other)' && n.folded !== undefined
+  const byPath = new Map<string, VmNode>()
+  const index = (n: VmNode, p: string) => {
+    byPath.set(p, n)
+    for (const c of n.children ?? []) if (!isOther(c)) index(c, join(p, c.name))
+  }
+  index(a.tree, a.path)
+  // A side with nothing on it is absent; the folder's, as the descent reads it, with no bytes.
+  const sideOf = (bytes: number, objects: number, kind: 'file' | 'dir'): Side => (bytes || objects ? { b: bytes, o: objects, kind } : null)
+  const ra = a.total.bytes ? sideOf(a.total.bytes, a.total.objects, 'dir') : null
+  const rb = a.total.bytes_to ? sideOf(a.total.bytes_to, a.total.objects_to ?? 0, 'dir') : null
+  return descend({
+    path: a.path,
+    dP: a.path === '' ? 0 : a.path.split('/').length,
+    ra,
+    rb,
+    top: o.top,
+    ...(o.depth != null ? { depth: o.depth } : {}),
+    level: async take => {
+      const out = new Map<string, { a: Side; b: Side }>()
+      for (const it of take) {
+        for (const c of byPath.get(it.p)?.children ?? []) {
+          if (!isOther(c)) out.set(join(it.p, c.name), { a: sideOf(c.bytes, c.objects, c.kind), b: sideOf(c.bytes_to ?? 0, c.objects_to ?? 0, c.kind) })
+        }
+      }
+      return out
+    },
+    expands: c => byPath.get(c.p)?.open === true,
+  })
 }
 
 const enc = new TextEncoder()
