@@ -363,6 +363,12 @@ export async function vmSeries(env: VmEnv, o: { path: string; scans: readonly st
 
 /** One signed `POST` of a request at its pins; a `409 pins` (another pack swapped in since the status was read) is
  *  asked once more at the pins `vmd` holds, which then replace the cached status's. */
+/** Whether a fetch failed at its own deadline (`AbortSignal.timeout`): `TimeoutError`, or an abort that says so. */
+const isTimeout = (e: unknown): boolean => {
+  const err = e as { name?: string; message?: string }
+  return err?.name === 'TimeoutError' || (err?.name === 'AbortError' && /timeout|timed out/i.test(err.message ?? ''))
+}
+
 async function vmPost<A>(env: VmEnv, path: '/v1/view' | '/v1/series', req0: { pins: VmPins }): Promise<{ answer: A; bytes?: number } | { why: string }> {
   let req = req0
   for (let attempt = 0; ; attempt++) {
@@ -370,6 +376,9 @@ async function vmPost<A>(env: VmEnv, path: '/v1/view' | '/v1/series', req0: { pi
     try {
       r = await call(env, 'POST', path, JSON.stringify(req), VMD.viewTimeoutMs)
     } catch (e) {
+      // A view past its timeout is this request's, not the box's: it alone falls back (a search matching millions of
+      // roots took every VM request of the isolate down with it for `downTtlMs`, 2026-11-29). Anything else is the box.
+      if (isTimeout(e)) return { why: `vmd took more than ${VMD.viewTimeoutMs / 1000} s: answered by the index reader` }
       known.set(knownKey(env), { at: Date.now(), ttl: VMD.downTtlMs, down: `vmd unreachable: ${(e as Error).message ?? e}` })
       return { why: `vmd unreachable: ${(e as Error).message ?? e}` }
     }

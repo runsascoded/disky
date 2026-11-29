@@ -262,6 +262,19 @@ describe('the vmd client', () => {
     expect(calls).toEqual(['GET /v1/status', 'POST /v1/view', 'POST /v1/view'])
   })
 
+  it('a view past its timeout falls back alone; a box that refuses connections is down for the window', async () => {
+    let fail: Error = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    const { calls } = fakeVmd({ status: () => hot(), view: () => { throw fail } })
+    expect(await vmReady(ON, [VIEW.date])).toEqual({ pins: PINS })
+    expect(await vmView(ON, VIEW, PINS)).toEqual({ why: `vmd took more than ${VMD.viewTimeoutMs / 1000} s: answered by the index reader` })
+    // Still up: the next request asks vmd again, no status re-read.
+    expect(await vmReady(ON, [VIEW.date])).toEqual({ pins: PINS })
+    fail = new Error('connect refused')
+    expect(await vmView(ON, VIEW, PINS)).toEqual({ why: 'vmd unreachable: connect refused' })
+    expect(await vmReady(ON, [VIEW.date])).toEqual({ why: 'vmd unreachable: connect refused' })
+    expect(calls).toEqual(['GET /v1/status', 'POST /v1/view', 'POST /v1/view'])
+  })
+
   it('an answer that drops the exact share (a vmd built before it) is a reason, never drawn', async () => {
     const { views: bodies } = fakeVmd({ view: () => ({ status: 200, body: { ...answer(PINS), cell: { share_log2: 4, atten_log2: 1 } } }) })
     expect(await vmView(ON, VIEW, PINS)).toEqual({ why: VMD_NO_SHARE })
