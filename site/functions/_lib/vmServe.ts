@@ -240,8 +240,16 @@ async function call(env: VmEnv, method: 'GET' | 'POST', path: string, body: stri
   return { status: res.status, text, signed: await checkResponse(key, tenant, h['x-disky-ts'], text, res.headers.get('x-disky-sig')) }
 }
 
-/** The tenant's status, cached per isolate. */
-export async function vmdStatus(env: VmEnv, now: number = Date.now()): Promise<{ status: VmdStatus } | { why: string }> {
+/** The colo's copy of a hot status (the Cache API, shared by the colo's isolates), under the site's own origin: a cold
+ *  isolate reads it in a few ms instead of a round trip to `vmd` (370–400 ms through the tunnel on dev.hf.oa.dev,
+ *  2026-11-28, before every view, cached or not, since the view's cache key is the status's pins). Only a hot, signed
+ *  status is kept, for `statusTtlMs`; a `409 pins` still corrects pins that went stale meanwhile. */
+const coloKey = (env: VmEnv, origin: string): string =>
+  `${origin.replace(/\/+$/, '')}/__vmd-status?u=${encodeURIComponent(knownKey(env))}`
+const colo = (): Cache | undefined => (typeof caches === 'undefined' ? undefined : (caches as unknown as { default?: Cache }).default)
+
+/** The tenant's status, cached per isolate and, with `origin` (the site's), per colo. */
+export async function vmdStatus(env: VmEnv, now: number = Date.now(), origin?: string): Promise<{ status: VmdStatus } | { why: string }> {
   const k = knownKey(env)
   const c = known.get(k)
   if (c && now - c.at < c.ttl) return c.status ? { status: c.status } : { why: c.down! }
@@ -249,12 +257,25 @@ export async function vmdStatus(env: VmEnv, now: number = Date.now()): Promise<{
     known.set(k, { at: now, ttl: VMD.downTtlMs, down: why })
     return { why }
   }
+  const cache = origin ? colo() : undefined
+  if (cache) {
+    const hit = await cache.match(coloKey(env, origin!)).catch(() => undefined)
+    if (hit) {
+      const status = (await hit.json()) as VmdStatus
+      known.set(k, { at: now, ttl: VMD.statusTtlMs, status })
+      return { status }
+    }
+  }
   try {
     const r = await call(env, 'GET', '/v1/status', '', VMD.statusTimeoutMs)
     if (r.status !== 200) return down(`vmd status ${r.status}: ${errText(r.text)}`)
     if (!r.signed) return down('vmd status: the reply\'s signature isn\'t the tenant key\'s')
     const status = JSON.parse(r.text) as VmdStatus
     known.set(k, { at: now, ttl: status.state === 'hot' ? VMD.statusTtlMs : VMD.downTtlMs, status })
+    if (cache && status.state === 'hot') {
+      const headers = { 'content-type': 'application/json', 'cache-control': `public, max-age=${Math.round(VMD.statusTtlMs / 1000)}` }
+      await cache.put(coloKey(env, origin!), new Response(r.text, { headers })).catch(() => undefined)
+    }
     return { status }
   } catch (e) {
     return down(`vmd unreachable: ${(e as Error).message ?? e}`)
@@ -262,8 +283,8 @@ export async function vmdStatus(env: VmEnv, now: number = Date.now()): Promise<{
 }
 
 /** The pins to ask `vmd` at, when it can answer `scans` now: hot, with a pack holding them. */
-export async function vmReady(env: VmEnv, scans: readonly string[]): Promise<{ pins: VmPins } | { why: string }> {
-  const s = await vmdStatus(env)
+export async function vmReady(env: VmEnv, scans: readonly string[], origin?: string): Promise<{ pins: VmPins } | { why: string }> {
+  const s = await vmdStatus(env, Date.now(), origin)
   if ('why' in s) return s
   const { state, current, error } = s.status
   if (state === 'loading' && !current) return { why: 'vmd is loading the tenant\'s pack' }
@@ -348,7 +369,7 @@ export async function vmServe(
   st: ReturnType<typeof serverTiming>,
   o: { scans: string[]; view: Omit<VmViewOpts, 'pins'>; idxKey: Request; body: (a: VmAnswer) => unknown },
 ): Promise<Response | { why: string }> {
-  const ready = await st.time('vm-status', vmReady(ctx.env, o.scans))
+  const ready = await st.time('vm-status', vmReady(ctx.env, o.scans, new URL(o.idxKey.url).origin))
   if ('why' in ready) return ready
   const key = vmKey(o.idxKey, ready.pins)
   const hit = await st.time('match', cacheMatch(ctx.env, key))

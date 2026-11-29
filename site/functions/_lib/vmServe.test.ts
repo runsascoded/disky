@@ -196,6 +196,29 @@ describe('the vmd client', () => {
     expect(await vmReady(ON, [])).toEqual({ why: 'vmd status: the reply\'s signature isn\'t the tenant key\'s' })
   })
 
+  it('a cold isolate reads a hot status from the colo, not vmd; a down or loading one is never kept there', async () => {
+    const store = new Map<string, string>()
+    const g = globalThis as unknown as { caches?: unknown }
+    const before = g.caches
+    g.caches = { default: {
+      match: async (k: string) => (store.has(k) ? new Response(store.get(k)) : undefined),
+      put: async (k: string, r: Response) => { store.set(k, await r.text()) },
+    } }
+    try {
+      const { calls } = fakeVmd({ status: () => hot() })
+      expect(await vmReady(ON, [], 'https://dev.example.org')).toEqual({ pins: PINS })
+      resetVmd() // another isolate in the colo
+      expect(await vmReady(ON, [], 'https://dev.example.org')).toEqual({ pins: PINS })
+      expect([calls, store.size]).toEqual([['GET /v1/status'], 1])
+      store.clear()
+      resetVmd()
+      fakeVmd({ status: () => ({ tenant: 't1', state: 'loading', current: null }) })
+      expect([await vmReady(ON, [], 'https://dev.example.org'), store.size]).toEqual([{ why: 'vmd is loading the tenant\'s pack' }, 0])
+    } finally {
+      g.caches = before
+    }
+  })
+
   it('asks a view at the status\'s pins; a `409 pins` once more at the pins vmd holds', async () => {
     const { calls, views } = fakeVmd({
       status: () => hot(),
