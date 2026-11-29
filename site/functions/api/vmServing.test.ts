@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Env } from '../_lib/auth'
+import { classKey } from '../_lib/scope'
 import { sqliteD1 } from '../_lib/testD1'
 import { type D1Variant, fixtureR2, readJson, seedGeneration } from '../_lib/testStore'
 import { A as UA, C as UC, unionDeployment, Z as UZ } from '../_lib/testUnion'
@@ -228,7 +229,8 @@ describe('/api/series', () => {
       const idx = await text(await get(series, qs, { vm: false }))
       expect([qs, await text(await get(series, qs, { cookie: 'disky_be=vm' }))]).toEqual([qs, { ...idx, be: 'idx-fallback', note }])
     }
-    await at('path=bk&cl=s', 'class scope (cl=): vmd has no class-scoped series yet (specs/vm-mode.md 4.5)')
+    // class 1 is every deployment's (its letter is the branch's: `s` on cloud, `p` on hf)
+    await at(`path=bk&cl=${classKey(new Set(['1'] as const))}`, 'class scope (cl=): vmd has no class-scoped series yet (specs/vm-mode.md 4.5)')
     expect(vmd.calls).toEqual([])
     vmd = fakeVmd({ status: () => HOT, series: seriesOver({ [B]: OBJECTS[B] }, PINS) })
     await at('path=bk/keep', `vmd 400: bad-request: no scan ${A}`)
