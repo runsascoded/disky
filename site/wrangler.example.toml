@@ -120,6 +120,7 @@ ROOT_LABEL = "my buckets"                   # the store root's crumb label
 # STORE_BUCKETS = "my-bucket,my-other-bucket"  # comma-separated scanned buckets, first = primary
 # STORE_ROOT = "my-bucket"                    # the store's mount (`Store.root`), `/`-separated: its page URLs leave it out (`/dir`, not `/my-bucket/dir`); the server's cards read it
 # STAGING = "1"                               # any value: viewers stage deletions into a shared open plan
+# STAGE_REFUSE = '[{"re": "^models/[^/]+/$", "why": "a whole repo"}]'  # paths never staged (`_lib/stageRefuse.ts`): `{re, why}` over bucket-relative keys (a folder ends in `/`); the page reads it too, at build time
 # DUPS = "1"                                  # the duplicate-candidate report: `/api/dups` + the `/dups` page, over the `dups` scan step's `dups.{json,parquet}` beside each scan's index
 # EXECUTOR = "plan-sweep"                     # `plan-sweep` (default) | `sweep`
 # JOB_SA = "<job>@<project>.iam.gserviceaccount.com"  # the service account dispatched Batch jobs run as (with GCP_SA_KEY)
