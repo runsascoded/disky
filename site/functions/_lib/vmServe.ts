@@ -31,7 +31,7 @@ export const BE_NOTE = 'x-disky-be-note'
 /** How long a pin lasts without a visit that re-pins it. */
 const PIN_MAX_AGE = 30 * 86400
 /** A `vm` answer's own body version (its key's `&vv=`): bumped when its shape changes, leaving idx keys alone. */
-export const VM_RESPONSE_V = 3
+export const VM_RESPONSE_V = 4
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {
@@ -43,6 +43,12 @@ export const VMD = {
   /** A view's fetch is given up after this; `vmd` itself is told `deadlineMs` (it answers `504`, never partial). */
   viewTimeoutMs: 8_000,
   deadlineMs: 6_000,
+  /** The most nodes a view draws (`cell.max_nodes`): past it, `vmd` draws under the largest share, a power of 2, that
+   *  fits. On a 2048×3200 canvas (6.6M px², a big desktop's), 4096 cells average 1,600 px² (40×40), about the smallest
+   *  that holds a name and a size; more is dust the map can't label. The share alone can land just below a cliff: there
+   *  `marin-na/marin/datakit` drew 686 nodes from the index reader and 18,346 from `vmd`, whose cutoff (the cell's share
+   *  rounded down to a power of 2) was 1.92× lower and fell under ~17,600 entries of 1–2 GB (r2, 2026-11-28). */
+  maxNodes: 4096,
 }
 
 export const vmOn = (env: VmEnv): boolean => !!(env.VMD_URL?.trim() && env.VM_TENANT?.trim() && env.VM_KEY)
@@ -299,7 +305,7 @@ export async function vmReady(env: VmEnv, scans: readonly string[], origin?: str
 export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPins): Promise<{ answer: VmAnswer } | { why: string }> {
   let req
   try {
-    req = vmRequest({ ...o, pins, deadlineMs: VMD.deadlineMs })
+    req = vmRequest({ ...o, pins, maxNodes: VMD.maxNodes, deadlineMs: VMD.deadlineMs })
   } catch (e) {
     return { why: (e as Error).message }
   }
@@ -334,8 +340,9 @@ export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPi
 export const vmKey = (idxKey: Request, pins: VmPins): Request =>
   new Request(`${idxKey.url}&be=vm&vv=${VM_RESPONSE_V}&vp=${encodeURIComponent(`${pins.gen}/${pins.manifest}`)}`)
 
-/** What a `vm` body says of the answer behind it (beside the route's own fields). */
-export const vmMeta = (a: VmAnswer) => ({ tenant: a.tenant, pins: a.pins, ms: Math.round(a.timing.total_ms) })
+/** What a `vm` body says of the answer behind it (beside the route's own fields): `capped` when it was drawn under a
+ *  tighter rule than the view's, to stay within `VMD.maxNodes` (its `threshold` is that rule's). */
+export const vmMeta = (a: VmAnswer) => ({ tenant: a.tenant, pins: a.pins, ms: Math.round(a.timing.total_ms), ...(a.capped ? { capped: true as const } : {}) })
 
 /** `/api/diff`'s body from a diff's answer: `diffBody`'s rows cut to `top` as the index reader's are (`capDiffRows`:
  *  the expanded skeleton, the largest changes, each expanded row's `(other)`), none for `summary=1`. A `vm` answer reads

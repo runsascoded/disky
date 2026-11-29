@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::cell::Cell;
-use crate::merge::merge;
+use crate::merge::{merge, Tree};
 use crate::pack::Pack;
 use crate::query::{Expr, OwnerSel, Query};
 use crate::shard::{Floor, ShardAnswer};
@@ -634,11 +634,21 @@ impl Server {
             "timing": {"pass_ms": pass_ms, "merge_ms": merge_ms, "total_ms": t0.elapsed().as_secs_f64() * 1e3, "rows": touched.rows, "dirs": touched.dirs, "shards": l.shards},
         });
         merge_obj(&mut b, &echo);
+        say_capped(&mut b, &rq.cell, &tree);
         if rq.flat {
             b["answer"] = serde_json::to_value(tree.answer("")).unwrap();
         }
         b["tree"] = serde_json::to_value(&tree.root).unwrap();
         reply(200, b)
+    }
+}
+
+/// A capped answer (`cell.max_nodes`, specs/vm-mode.md §2.2) says so: `capped: true`, and its `cell` the rule it was
+/// drawn under (`Cell::at`).
+fn say_capped(b: &mut Value, cell: &Cell, tree: &Tree) {
+    if let Some(c) = &tree.capped {
+        b["cell"] = serde_json::to_value(cell.at(c)).unwrap();
+        b["capped"] = json!(true);
     }
 }
 
@@ -670,6 +680,7 @@ fn merge_req(tenant: &str, body: &[u8]) -> Reply {
     };
     let tree = merge(rq.answers, &cut, &path, rq.diff);
     let mut b = json!({"v": 1, "tenant": tenant, "path": path, "nodes": tree.nodes, "total": tree.total});
+    say_capped(&mut b, &rq.cell, &tree);
     if rq.flat {
         b["answer"] = serde_json::to_value(tree.answer("")).unwrap();
     }

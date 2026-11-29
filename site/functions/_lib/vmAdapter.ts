@@ -19,6 +19,8 @@ export interface VmCell {
   atten_log2: number
   depth?: number
   floor_bytes?: number
+  /** The most nodes the view draws: past it, `vmd` tightens the share (else raises the floor) a power of 2 at a time. */
+  max_nodes?: number
 }
 
 export type VmOwners = { in: string[] } | { not_in: string[] }
@@ -58,7 +60,10 @@ export interface VmAnswer {
   from?: string
   to?: string
   path: string
+  /** The rule the tree was drawn under: the request's, or, when it drew more than `max_nodes` (`capped`), its
+   *  tightened share or raised floor (and the window it kept). */
   cell: VmCell
+  capped?: true
   total: { bytes: number; objects: number; bytes_to?: number; objects_to?: number }
   nodes: number
   tree: VmNode
@@ -108,6 +113,8 @@ export interface VmViewOpts {
    *  composite's one threshold (`/api/subtree`'s `threshold`, as the index reader takes it). The window is then
    *  `1 + ⌈share_log2 / atten_log2⌉` (no deeper node clears a floor that is the composite's share), unless `maxDepth`. */
   floorBytes?: number
+  /** The cap on drawn nodes (`cell.max_nodes`). */
+  maxNodes?: number
   deadlineMs?: number
 }
 
@@ -115,9 +122,10 @@ export function vmRequest(o: VmViewOpts): VmViewRequest {
   const a = attenLog2(o.atten ?? ATTEN_DEFAULT)
   const s = shareLog2(o.w, o.h, o.minArea)
   const depth = o.maxDepth ? min(64, o.maxDepth) : o.floorBytes !== undefined && a > 0 ? min(64, 1 + ceil(s / a)) : undefined
+  const rest = { ...(depth ? { depth } : {}), ...(o.maxNodes ? { max_nodes: o.maxNodes } : {}) }
   const cell: VmCell = o.floorBytes !== undefined
-    ? { atten_log2: a, floor_bytes: ceil(o.floorBytes), ...(depth ? { depth } : {}) }
-    : { share_log2: s, atten_log2: a, ...(depth ? { depth } : {}) }
+    ? { atten_log2: a, floor_bytes: ceil(o.floorBytes), ...rest }
+    : { share_log2: s, atten_log2: a, ...rest }
   const owners = vmOwners(o)
   return {
     pins: o.pins,
@@ -142,7 +150,8 @@ const viewNode = (n: VmNode): ViewNode => ({
   ...(n.matched ? { matched: true as const } : {}),
 })
 
-/** The byte threshold a drawn child of the folder clears (what `/api/subtree`'s `threshold` reports). */
+/** The byte threshold a drawn child of the folder clears (what `/api/subtree`'s `threshold` reports), under the rule
+ *  the answer was drawn by (`a.cell`: a capped answer's tightened one). */
 export const vmThreshold = (a: VmAnswer): number => {
   const t = max(a.total.bytes, a.total.bytes_to ?? 0)
   return max(a.cell.floor_bytes ?? 0, a.cell.share_log2 === undefined ? 0 : t / 2 ** a.cell.share_log2)

@@ -74,7 +74,7 @@ describe('/api/subtree', () => {
     expect(vmd.calls).toEqual([])
 
     expect(await read(await get(subtree, MAP, { cookie: 'disky_be=vm' }))).toEqual({ status: 200, be: 'vm', note: VM_NODE_NOTE, body: MAP_VM })
-    expect(vmd.views).toEqual([{ pins: PINS, scan: A, path: '', cell: { share_log2: 17, atten_log2: 1 }, deadline_ms: VMD.deadlineMs }])
+    expect(vmd.views).toEqual([{ pins: PINS, scan: A, path: '', cell: { share_log2: 17, atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }])
 
     // Each session again, both answers now in the cache: the `idx` session still gets the index reader's, and the `vm`
     // one `vmd`'s from its own entry (no second view).
@@ -106,8 +106,8 @@ describe('/api/diff', () => {
     expect(await read(await get(diff, D, { cookie: 'disky_be=vm' }))).toEqual({ status: 200, be: 'vm', body: vmDiffBody(DIFF, { from: A, to: B, path: 'bk', top: 500, summary: false }) })
     expect(await read(await get(diff, `${D}&summary=1`, { cookie: 'disky_be=vm' }))).toEqual({ status: 200, be: 'vm', body: vmDiffBody(DIFF, { from: A, to: B, path: 'bk', top: 500, summary: true }) })
     expect(vmd.views).toEqual([
-      { pins: PINS, from: A, to: B, path: 'bk', cell: { share_log2: 17, atten_log2: 1 }, deadline_ms: VMD.deadlineMs },
-      { pins: PINS, from: A, to: B, path: 'bk', cell: { share_log2: 17, atten_log2: 1, depth: 1 }, deadline_ms: VMD.deadlineMs },
+      { pins: PINS, from: A, to: B, path: 'bk', cell: { share_log2: 17, atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs },
+      { pins: PINS, from: A, to: B, path: 'bk', cell: { share_log2: 17, atten_log2: 1, depth: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs },
     ])
   })
 
@@ -129,6 +129,6 @@ describe('a union root', () => {
     const total = (plain.body.tree as { bytes: number }).bytes
     const r = await read(await at('disky_be=vm'))
     expect([r.status, r.be, r.note]).toEqual([200, 'vm', `${VM_NODE_NOTE}; store 'meta' has no vmd tenant`])
-    expect(vmd.views).toEqual([{ pins: PINS, scan: UA, path: '', cell: { atten_log2: 1, floor_bytes: Math.ceil(total * 12 / (1280 * 768)), depth: 18 }, deadline_ms: VMD.deadlineMs }])
+    expect(vmd.views).toEqual([{ pins: PINS, scan: UA, path: '', cell: { atten_log2: 1, floor_bytes: Math.ceil(total * 12 / (1280 * 768)), depth: 18, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }])
   })
 })

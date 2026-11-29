@@ -295,4 +295,41 @@ fn vmd_maps_classes_through_the_pack() {
             })
         )
     );
+
+    // The node cap (`cell.max_nodes`): 2^-3 of the 200 B draws `a`, `a/x`, `a/y` and `b`. At most 4, that answer; at
+    // most 3, 2^-2's (`a/y` into `a`'s `(other)`), saying so.
+    let capped = |max_nodes: u32| {
+        let (s, b) = call("none", "POST", "/v1/view", json!({"pins": {}, "scan": "s2", "cell": {"share_log2": 3, "depth": 2, "max_nodes": max_nodes}}));
+        (s, json!({"cell": b["cell"], "capped": b["capped"], "nodes": b["nodes"], "tree": b["tree"]}))
+    };
+    let other = |bytes: u64, objects: u64, folded: u64| json!({"name": "(other)", "kind": "dir", "bytes": bytes, "objects": objects, "folded": folded});
+    assert_eq!(
+        [capped(4), capped(3)],
+        [
+            (
+                200,
+                json!({
+                    "cell": {"share_log2": 3, "atten_log2": 1, "depth": 2, "max_nodes": 4},
+                    "capped": null,
+                    "nodes": 4,
+                    "tree": leaf("", "dir", 200, 4, vec![
+                        leaf("a", "dir", 150, 2, vec![leaf("x", "file", 100, 1, vec![]), leaf("y", "file", 50, 1, vec![])]),
+                        leaf("b", "dir", 50, 2, vec![other(50, 2, 2)]),
+                    ]),
+                })
+            ),
+            (
+                200,
+                json!({
+                    "cell": {"share_log2": 2, "atten_log2": 1, "depth": 2, "max_nodes": 3},
+                    "capped": true,
+                    "nodes": 3,
+                    "tree": leaf("", "dir", 200, 4, vec![
+                        leaf("a", "dir", 150, 2, vec![leaf("x", "file", 100, 1, vec![]), other(50, 1, 1)]),
+                        leaf("b", "dir", 50, 2, vec![other(50, 2, 2)]),
+                    ]),
+                })
+            ),
+        ]
+    );
 }

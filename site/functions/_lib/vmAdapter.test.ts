@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { attenLog2, checkResponse, diffBody, pinsMatch, shareLog2, signRequest, subtreeBody, type VmAnswer, vmOwners, vmRequest } from './vmAdapter.js'
+import { attenLog2, checkResponse, diffBody, pinsMatch, shareLog2, signRequest, subtreeBody, type VmAnswer, vmOwners, vmRequest, vmThreshold } from './vmAdapter.js'
 
 const pins = { gen: '2026-10-09b.g3.c001', manifest: '2026-11-13T1734.m001.json' }
 
@@ -22,6 +22,14 @@ describe('vmRequest', () => {
     expect(vmRequest({ pins, date: 'a', path: '', w: 390, h: 844, minArea: 8 })).toEqual({
       pins, scan: 'a', path: '', cell: { share_log2: 16, atten_log2: 1 },
     })
+    // The node cap rides in the cell, under a share or a floor.
+    expect([
+      vmRequest({ pins, date: 'a', path: '', w: 390, h: 844, minArea: 8, maxNodes: 4096 }),
+      vmRequest({ pins, date: 'a', path: '', w: 1280, h: 768, minArea: 12, floorBytes: 999.5, maxNodes: 4096 }),
+    ]).toEqual([
+      { pins, scan: 'a', path: '', cell: { share_log2: 16, atten_log2: 1, max_nodes: 4096 } },
+      { pins, scan: 'a', path: '', cell: { atten_log2: 1, floor_bytes: 1000, depth: 18, max_nodes: 4096 } },
+    ])
   })
 })
 
@@ -54,6 +62,14 @@ describe('answers as the API bodies', () => {
         ],
       },
     })
+  })
+
+  it('a capped answer\'s threshold is the rule it was drawn under, not the request\'s', () => {
+    const o = { date: 'a', w: 1280, h: 800, minArea: 12, atten: 2, rootLabel: 'all buckets' }
+    const share: VmAnswer = { ...answer(false), cell: { share_log2: 3, atten_log2: 1, depth: 5, max_nodes: 2 }, capped: true }
+    const floor: VmAnswer = { ...answer(false), cell: { atten_log2: 1, floor_bytes: 64, depth: 3, max_nodes: 2 }, capped: true }
+    expect([vmThreshold(answer(false)), vmThreshold(share), vmThreshold(floor)]).toEqual([10, 20, 64])
+    expect(subtreeBody(share, o)).toEqual({ ...subtreeBody(answer(false), o), threshold: 20 })
   })
 
   it('diff: rows in pre-order with both sides and a status', () => {

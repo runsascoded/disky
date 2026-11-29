@@ -3,9 +3,11 @@
 //! 1. A k-way merge of the shards' node lists by path (each sorted by `cmp_path`), summing each path's sides and
 //!    children counts.
 //! 2. A node some shard saw only part of, nonempty once summed, counts once toward its parent's children.
-//! 3. The cell rule (`cell.rs`) against the summed total, top down: a node is drawn only under a drawn parent.
+//! 3. The cell rule (`cell.rs`) against the summed total, top down: a node is drawn only under a drawn parent. Past
+//!    `max_nodes`, under the cut tightened by the fewest powers of 2 that draw at most that many (`Tree::capped`).
 //! 4. The tree: drawn children by bytes (then name), and under each drawn node above the window's deepest level (and
-//!    the folder) an `(other)` holding the exact rest, with `folded` = its nonempty children not drawn.
+//!    the folder) an `(other)` holding the exact rest, with `folded` = its nonempty children not drawn. A node the cap
+//!    drops is one more undrawn child: `kids` counts every nonempty child, drawn or not.
 //!
 //! The cut is final only here: it needs the view's total, which no shard has alone.
 
@@ -50,6 +52,9 @@ pub struct Tree {
     /// Drawn nodes (the folder and `(other)`s not counted).
     pub nodes: usize,
     pub root: TreeNode,
+    /// The tighter cut it was drawn under, when the requested one drew more than `max_nodes`.
+    #[serde(skip)]
+    pub capped: Option<Cut>,
 }
 
 struct Key(String, usize, usize);
@@ -106,6 +111,27 @@ fn parent_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(p, _)| p)
 }
 
+/// How many powers of 2 tighter than `cut` the view is drawn (`Cut::tighter`): 0 within `max_nodes` (or without
+/// one), else the fewest that draw at most `max_nodes` (`count`: the nodes a cut draws), else `slack()` (the tightest).
+/// The count only falls as the cut tightens, so a binary search finds it in at most 7 counts.
+fn tighten_by(cut: &Cut, count: impl Fn(&Cut) -> usize) -> u8 {
+    let Some(max) = cut.max_nodes.map(|m| m as usize) else { return 0 };
+    if count(cut) <= max {
+        return 0;
+    }
+    // `lo` draws too many; `hi` fits, or is the tightest.
+    let (mut lo, mut hi) = (0, cut.slack());
+    while hi - lo > 1 {
+        let m = lo + (hi - lo) / 2;
+        if count(&cut.tighter(m)) <= max {
+            hi = m;
+        } else {
+            lo = m;
+        }
+    }
+    hi
+}
+
 /// The view's tree from its shards' partial answers (`path`: the folder; `diff`: answer both sides).
 pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tree {
     let mut total = [0u64; 4];
@@ -132,22 +158,23 @@ pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tr
     }
     // Step 3: nodes are in path order, so a parent's verdict precedes its children's.
     let g = total[0].max(total[2]);
-    let mut drawn = vec![false; nodes.len()];
+    let up: Vec<Option<usize>> = nodes.iter().map(|n| if n.depth == cut.dp + 1 { None } else { at.get(parent_of(&n.path)).copied() }).collect();
+    let draw = |cut: &Cut| -> Vec<bool> {
+        let mut drawn = vec![false; nodes.len()];
+        for (i, n) in nodes.iter().enumerate() {
+            drawn[i] = nonzero(n) && cut.keep(n.a[0].max(n.b[0]), n.depth, g) && (n.depth == cut.dp + 1 || up[i].is_some_and(|p| drawn[p]));
+        }
+        drawn
+    };
+    let tight = tighten_by(cut, |c| draw(c).iter().filter(|&&d| d).count());
+    let cut = &cut.tighter(tight);
+    let drawn = draw(cut);
     let mut kids: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
     let mut top: Vec<usize> = Vec::new();
-    for i in 0..nodes.len() {
-        let n = &nodes[i];
-        if !nonzero(n) || !cut.keep(n.a[0].max(n.b[0]), n.depth, g) {
-            continue;
-        }
-        if n.depth == cut.dp + 1 {
-            drawn[i] = true;
-            top.push(i);
-        } else if let Some(&p) = at.get(parent_of(&n.path)) {
-            if drawn[p] {
-                drawn[i] = true;
-                kids[p].push(i);
-            }
+    for i in (0..nodes.len()).filter(|&i| drawn[i]) {
+        match up[i] {
+            Some(p) => kids[p].push(i),
+            None => top.push(i),
         }
     }
     let count = drawn.iter().filter(|&&d| d).count();
@@ -212,7 +239,7 @@ pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tr
     let name = path.rsplit('/').next().unwrap_or("").to_string();
     let root = side([total[0], total[1]], [total[2], total[3]], name, "dir", false);
     let root = build(None, &nodes, &kids, &top, root, root_kids, cut.dp, maxd, &side);
-    Tree { path: path.to_string(), diff, total, nodes: count, root }
+    Tree { path: path.to_string(), diff, total, nodes: count, root, capped: (tight > 0).then_some(*cut) }
 }
 
 impl Tree {
@@ -240,7 +267,10 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::cell::Cell;
 
     fn n(path: &str, a: [u64; 2], kids: u64, partial: bool) -> SNode {
         SNode { path: path.into(), depth: path.split('/').count() as u8, file: false, matched: false, partial, a, b: [0, 0], kids }
@@ -261,5 +291,86 @@ mod tests {
         let folds = |t: &TreeNode| t.children.iter().map(|c| (c.name.clone(), c.folded)).collect::<Vec<_>>();
         assert_eq!(folds(&t.root), vec![("a".to_string(), None), (OTHER.to_string(), Some(1))]);
         assert_eq!(folds(&t.root.children[0]), vec![("x".to_string(), None), ("y".to_string(), None), (OTHER.to_string(), Some(0))]);
+    }
+
+    /// A view of 1000 B over two shards, `a` split between them: `a` 600 (`x` 300, `y` 200, `z` 100), `b` 300 (`p` 200,
+    /// `q` 100), `c` 100 (`r` 100).
+    fn shards() -> Vec<ShardAnswer> {
+        vec![
+            ShardAnswer { total: [500, 5, 0, 0], root_kids: 0, nodes: vec![n("a", [500, 5], 2, true), n("a/x", [300, 3], 0, false), n("a/y", [200, 2], 0, false)] },
+            ShardAnswer {
+                total: [500, 5, 0, 0],
+                root_kids: 2,
+                nodes: vec![
+                    n("a", [100, 1], 1, true),
+                    n("a/z", [100, 1], 0, false),
+                    n("b", [300, 3], 2, false),
+                    n("b/p", [200, 2], 0, false),
+                    n("b/q", [100, 1], 0, false),
+                    n("c", [100, 1], 1, false),
+                    n("c/r", [100, 1], 0, false),
+                ],
+            },
+        ]
+    }
+
+    fn dir(name: &str, x: [u64; 2], children: Vec<TreeNode>) -> TreeNode {
+        TreeNode { name: name.into(), kind: "dir", bytes: x[0], objects: x[1], bytes_to: None, objects_to: None, matched: false, children, folded: None }
+    }
+
+    fn other(x: [u64; 2], folded: u64) -> TreeNode {
+        TreeNode { folded: Some(folded), ..dir(OTHER, x, vec![]) }
+    }
+
+    #[test]
+    fn max_nodes_tightens_the_share() {
+        // Halving per level over two levels: 2^-5 draws all 9 nodes, 2^-4 6 (not `a/z`, `b/q`, `c/r`), 2^-3 3 (`a`,
+        // `a/x`, `b`), 2^-2 2 (`a`, `b`), 2^-1 1 (`a`).
+        let cell = |max_nodes| Cell { share_log2: Some(5), depth: Some(2), max_nodes, ..Cell::default() };
+        let tree = |max_nodes| merge(shards(), &cell(max_nodes).cut(0).unwrap(), "", false);
+        let all = tree(None);
+        assert_eq!((all.capped, all.nodes), (None, 9));
+        assert_eq!(
+            all.root,
+            dir("", [1000, 10], vec![
+                dir("a", [600, 6], vec![dir("x", [300, 3], vec![]), dir("y", [200, 2], vec![]), dir("z", [100, 1], vec![])]),
+                dir("b", [300, 3], vec![dir("p", [200, 2], vec![]), dir("q", [100, 1], vec![])]),
+                dir("c", [100, 1], vec![dir("r", [100, 1], vec![])]),
+            ])
+        );
+        // At most 4: 2^-3, the largest share that fits. What it drops goes into its parent's `(other)`, and counts there.
+        let t = tree(Some(4));
+        assert_eq!((t.capped, t.nodes), (Some(Cut { share_log2: Some(3), ..cell(Some(4)).cut(0).unwrap() }), 3));
+        assert_eq!(
+            t.root,
+            dir("", [1000, 10], vec![
+                dir("a", [600, 6], vec![dir("x", [300, 3], vec![]), other([300, 3], 2)]),
+                dir("b", [300, 3], vec![other([300, 3], 2)]),
+                other([100, 1], 1),
+            ])
+        );
+        // What `vmd` echoes as the answer's `cell`: the cut it drew under.
+        assert_eq!(serde_json::to_value(cell(Some(4)).at(&t.capped.unwrap())).unwrap(), json!({"share_log2": 3, "atten_log2": 1, "depth": 2, "max_nodes": 4}));
+        // Each cap's share and drawn count; at 9 or more, the requested cut's answer, unchanged.
+        let caps = [1, 2, 3, 5, 6, 8, 9, 100].map(|m| {
+            let t = tree(Some(m));
+            (t.capped.map(|c| c.share_log2), t.nodes)
+        });
+        assert_eq!(caps, [(Some(Some(1)), 1), (Some(Some(2)), 2), (Some(Some(3)), 3), (Some(Some(3)), 3), (Some(Some(4)), 6), (Some(Some(4)), 6), (None, 9), (None, 9)]);
+        assert_eq!(tree(Some(9)).root, all.root);
+    }
+
+    #[test]
+    fn max_nodes_raises_a_floor() {
+        // A floor of 50 B, doubling per level, draws all 9 nodes; 100 B 6; 200 B 2 (`a`, `b`).
+        let cell = Cell { floor_bytes: Some(50), depth: Some(2), max_nodes: Some(4), ..Cell::default() };
+        let cut = cell.cut(0).unwrap();
+        let t = merge(shards(), &cut, "", false);
+        assert_eq!((t.capped, t.nodes), (Some(Cut { floor_bytes: 200, ..cut }), 2));
+        assert_eq!(
+            t.root,
+            dir("", [1000, 10], vec![dir("a", [600, 6], vec![other([600, 6], 3)]), dir("b", [300, 3], vec![other([300, 3], 2)]), other([100, 1], 1)])
+        );
+        assert_eq!(serde_json::to_value(cell.at(&t.capped.unwrap())).unwrap(), json!({"atten_log2": 1, "depth": 2, "floor_bytes": 200, "max_nodes": 4}));
     }
 }

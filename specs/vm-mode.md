@@ -36,7 +36,7 @@ A view is the bench's query ([full-scan-serving-bench.md] "Query"; `src/query.rs
 - **Search** `q`: the Worker's parsed `QueryAst` (`site/functions/_lib/queryAst.ts`), never the raw text (§ 4.4).
 - **Owners** `{"in": [...]}` / `{"not_in": [...]}` (`""` = no owner); **classes** by the deployment's class ids, those its pack holds (§ 6.1: gcs 1–4, hf 1, 5, 6); **staged** prefixes (the overlay's regions inside D, resolved by the Worker at the overlay head, [serverless-tiers.md] §5.1).
 - **Owners are the store's attribution** (each object version's folded `us` slices, [interval-store.md] §2.2), as the bench's oracle defines them. The live ledger (D1 `owner_prefixes` / `actions`, which the Worker folds into owner pools and lenses at query time) isn't applied in phase 1: an owner-scoped answer is exact for the store's attribution, and differs from the Worker's wherever a live claim repaints a path. The wiring phase sends the claims inside D as regions (`owner_regions: [{prefix, owner}]`, newest action winning, as `ledger.ts` folds them), which the pass applies per row like staged prefixes.
-- **Cell rule** `cell`: `share_log2`, `atten_log2`, `depth` (below).
+- **Cell rule** `cell`: `share_log2`, `atten_log2`, `depth`, `max_nodes` (below).
 
 ### 2.2 The cell rule
 
@@ -50,6 +50,7 @@ in exact integer arithmetic (u128). Every drawn node's parent is drawn (bytes on
 - `share_log2 = ⌈log2(viewport area / cell area)⌉`: `min_share` is cell area / viewport area rounded down to a power of 2 ([serverless-tiers.md] §7 item 1). A 390×844 phone at 8 px² cells: 16 (2^-15.3 rounded down); a 2560×1440 screen: 19; today's default canvas, 1280×768 at `minArea` 12: 17.
 - `atten_log2`: the share halves per level below the folder's children, as today's Worker's does (`ATTEN_DEFAULT = 2`, i.e. `atten_log2 = 1`): the default everywhere (Ryan, 2026-11-14: § 10 item 1). `vmd` and the oracle take an absent `atten_log2` as 1 (`cell.rs` `ATTEN_LOG2`); the adapter always sends it, from the view's `atten` (default `ATTEN_DEFAULT`). `0` (the pure share) is still accepted, asked for by name.
 - `depth`: the window, at most 64 levels below the folder. Default: `1 + ⌊share_log2 / atten_log2⌋` when `atten_log2 > 0` (no deeper node can pass: 17 levels for a phone's 2^-16), else 8.
+- `max_nodes` (optional): the most nodes the view draws (the folder and `(other)`s not counted). When the rule draws more, the merge draws under the **largest** `share_log2' ≤ share_log2` whose drawn set has at most `max_nodes` (with only `floor_bytes`, the smallest `floor_bytes · 2^k`), found by binary search over the merge's candidates (`merge.rs` `tighten_by`, at most 7 counts). The cut stays a power of 2 and the window stays the request's; tightening only drops nodes, and the set stays a tree (each test is monotone). A dropped node is one more undrawn child: its bytes go to its parent's `(other)` and it counts in `folded` (`kids` counts every nonempty child, drawn or not). Shards ignore it (they keep a superset of any tighter cut's nodes). If even `share_log2' = 0` draws more (a view of 0 B, where every nonempty node passes), the answer is that tightest cut's. The site sends 4096 (`VMD.maxNodes`): a fixed share can land just under a cliff (r2's `marin-na/marin/datakit` at 2048×3200, 2026-11-28: 686 nodes from the index reader, 18,346 from `vmd`, whose power-of-2 cutoff was 1.92× lower and fell under ~17,600 entries of 1–2 GB).
 - **`(other)`**: under every drawn node above the window's deepest level (and the folder), one `(other)` child holds the exact rest (its bytes and objects less its drawn children's, per side) exactly when it is nonzero (on either side of a diff), with `folded` = its nonempty children not drawn. It is returned whatever its size, never cut by the share; the renderer may decline to *label* a tiny one, never drop or resize it (Ryan, 2026-11-14: § 10 item 2). Signed per side: directory totals don't enter, so on object sums a rest is never negative.
 - Legacy forms, for the bench and the oracle only: `min_ppm` (`x · 10^6 ≥ min_ppm · T`) and `floor_bytes` (`x ≥ floor_bytes · 2^(atten_log2 · (r − 1))`, an absolute threshold, used to compare with today's Worker, whose threshold is `T · minArea / (w · h)`, § 8.3).
 
@@ -76,7 +77,7 @@ A shard is either **logical** (a row range of a mapped pack; `vmd` splits one pa
 `merge(answers, cell) → Tree` (`src/merge.rs`):
 1. A k-way merge of the shards' node lists by path (each sorted), summing each path's sides and `kids`.
 2. Each node that was partial in some shard and is nonempty after the sum counts once toward its parent's `kids` (or `root_kids`).
-3. The global total is the sum of the shards' totals; the cell rule (§ 2.2) runs against it, top down (a node is drawn only under a drawn parent).
+3. The global total is the sum of the shards' totals; the cell rule (§ 2.2) runs against it, top down (a node is drawn only under a drawn parent), tightened when it draws more than `max_nodes`.
 4. The tree: drawn nodes as children, sorted by bytes then name; each drawn node above the window's deepest level gets its `(other)`.
 
 The merge is the only place the cut is final, which is why it is two-phase across machines: the cut needs the global total. In one process the shards' passes run on one thread pool and share a running total (only ever a lower bound on the final one), so in-process "phase 1" costs nothing extra.
@@ -115,7 +116,7 @@ Request body (JSON):
   "owners": {"in": ["alice"]},
   "classes": [2],
   "staged": ["marin-us-central2/old"],
-  "cell": {"share_log2": 15, "atten_log2": 1, "depth": 8},
+  "cell": {"share_log2": 15, "atten_log2": 1, "depth": 8, "max_nodes": 4096},
   "deadline_ms": 5000
 }
 ```
@@ -138,7 +139,7 @@ Response `200`:
 }
 ```
 
-A diff's nodes and total carry `bytes_to` / `objects_to` beside `bytes` / `objects` (the `from` side). `tree.name` is the folder's last segment, `""` at the root (the Worker substitutes its `ROOT_LABEL`).
+A diff's nodes and total carry `bytes_to` / `objects_to` beside `bytes` / `objects` (the `from` side). `tree.name` is the folder's last segment, `""` at the root (the Worker substitutes its `ROOT_LABEL`). The answer echoes the request's `cell`; one the `max_nodes` cap tightened carries `"capped": true` and, as `cell`, the rule it was drawn under (the tighter `share_log2` or `floor_bytes`, and the window as `depth`), which the Worker's `threshold` reads (`/v1/merge` adds both only when capped).
 
 Errors (JSON `{"error": code, "message": …}`):
 - `400 bad-request`: malformed, an unknown scan, a class the pack doesn't hold (`class 2: this store's classes are 1, 5, 6`; § 6.1), more than 16 search atoms.
