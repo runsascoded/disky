@@ -42,9 +42,11 @@ pub struct TenantConf {
     pub shards: usize,
     /// The env var holding the tenant's key (shared with its Worker's `VM_KEY`).
     pub key_env: String,
-    /// The deployment's search applies the hex-run rule (`static-hex-runs`), which `vmd` doesn't: refuse searches.
+    /// The deployment's search applies the hex-run rule (specs/done/static-hex-runs.md), which `vmd`'s matching doesn't:
+    /// `{min, tail}` refuses exactly the queries the rule changes (`HexRule::changes`, the Worker's `hexNote`), so a
+    /// Worker that sent one anyway gets a 422, never other sums; `true` (the rule not named) refuses every search.
     #[serde(default)]
-    pub hex_runs: bool,
+    pub hex_runs: HexRuns,
     /// Fault the pack in before serving it (default true).
     #[serde(default = "yes")]
     pub prefault: bool,
@@ -218,6 +220,59 @@ pub struct QueryAst {
     pub alts: Vec<Vec<Matcher>>,
     #[serde(default)]
     pub neg: Vec<Matcher>,
+}
+
+/// A tenant's hex-run rule (`TenantConf::hex_runs`): absent / `false`, the full index; `true`, some rule (every search
+/// refused); `{min, tail}`, the rule.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum HexRuns {
+    Flag(bool),
+    Rule(HexRule),
+}
+
+impl Default for HexRuns {
+    fn default() -> Self {
+        HexRuns::Flag(false)
+    }
+}
+
+/// The static name index's hex-run rule (`site/functions/_lib/hexRuns.ts`, `cloud/src/dt_cloud/hex_runs.py`).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HexRule {
+    pub min: usize,
+    pub tail: usize,
+}
+
+impl HexRule {
+    /// Whether some occurrence of literal `q` can be dropped by the rule (`hexAffected`): hex throughout, or a leading
+    /// hex prefix longer than the tail. Any other literal matches exactly as in the full index.
+    pub fn affected(&self, q: &str) -> bool {
+        if q.is_empty() {
+            return false;
+        }
+        let l = q.to_lowercase();
+        let lead = l.bytes().take_while(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c)).count();
+        lead == l.len() || lead > self.tail
+    }
+
+    /// Whether the rule changes `q`'s matches (`hexNote`): a substring matcher, not start-anchored, not a path term,
+    /// whose literal is `affected`, in any group or among the negatives.
+    pub fn changes(&self, q: &QueryAst) -> bool {
+        q.alts.iter().flatten().chain(&q.neg).any(|m| m.kind == "sub" && !m.start && !m.text.contains('/') && self.affected(&m.text))
+    }
+}
+
+impl HexRuns {
+    /// Why `q` is refused under this rule, or None.
+    pub fn refuses(&self, q: &QueryAst) -> Option<&'static str> {
+        match self {
+            HexRuns::Flag(true) => Some("this deployment's search applies the hex-run rule, which vmd doesn't"),
+            HexRuns::Rule(r) if r.changes(q) => Some("a literal this deployment's hex-run rule changes (inside long hex ids), which vmd doesn't apply"),
+            _ => None,
+        }
+    }
 }
 
 /// The `/v1/view` and `/v1/shard` body (specs/vm-mode.md §4.2).
@@ -559,8 +614,8 @@ impl Server {
             r.body["have"] = json!(have);
             return r;
         };
-        if l.conf.hex_runs && rq.q.is_some() {
-            return error(422, "unsupported", "this deployment's search applies the hex-run rule, which vmd doesn't");
+        if let Some(why) = rq.q.as_ref().and_then(|q| l.conf.hex_runs.refuses(q)) {
+            return error(422, "unsupported", why);
         }
         let q = match rq.q.as_ref().map(expr_of).transpose() {
             Ok(q) => q.flatten(),
@@ -829,6 +884,46 @@ fn merge_obj(b: &mut Value, from: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shared table (`cloud/tests/test_hex_runs.py` writes it from the Python rule; `hexRuns.test.ts` reads it too):
+    /// which literals each rule affects.
+    #[test]
+    fn hex_rule_affects_the_shared_tables_literals() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/functions/_lib/fixtures/hex-runs/cases.json");
+        let cases: HashMap<String, Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let rules = [("16,8", HexRule { min: 16, tail: 8 }), ("16,0", HexRule { min: 16, tail: 0 })];
+        let mut checked = 0;
+        for (name, rule) in rules {
+            for (q, want) in cases[name]["affected"].as_object().unwrap() {
+                assert_eq!((name, q.as_str(), rule.affected(q)), (name, q.as_str(), want.as_bool().unwrap()));
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn hex_runs_refuses_what_the_rule_changes() {
+        let sub = |t: &str, start: bool| Matcher { kind: "sub".into(), text: t.into(), start, end: false };
+        let ast = |alts: Vec<Vec<Matcher>>, neg: Vec<Matcher>| QueryAst { alts, neg };
+        let rule = HexRuns::Rule(HexRule { min: 16, tail: 8 });
+        let qs = [
+            ast(vec![vec![sub("data", false)]], vec![]),
+            ast(vec![vec![sub("cafe", false)]], vec![]),
+            ast(vec![vec![sub("cafe", true)]], vec![]),
+            ast(vec![vec![sub("ab/cafe", false)]], vec![]),
+            ast(vec![vec![sub("data", false)]], vec![sub("deadbeef0x", false)]),
+            ast(vec![vec![sub("data", false), sub("1234", false)]], vec![]),
+        ];
+        // Hex throughout (`cafe`, `1234`) or a hex lead past the tail (`deadbeef0x`, in a negative too) is refused; a
+        // start-anchored literal or a path term isn't (the rule never drops those).
+        assert_eq!(qs.iter().map(|q| rule.refuses(q).is_some()).collect::<Vec<_>>(), [false, true, false, false, true, true]);
+        assert_eq!(qs.iter().map(|q| HexRuns::Flag(true).refuses(q).is_some()).collect::<Vec<_>>(), [true; 6]);
+        assert_eq!(qs.iter().map(|q| HexRuns::Flag(false).refuses(q).is_some()).collect::<Vec<_>>(), [false; 6]);
+        // The config's forms.
+        let conf = |j: &str| serde_json::from_str::<HexRuns>(j).unwrap();
+        assert_eq!([conf("true"), conf("false"), conf(r#"{"min": 16, "tail": 8}"#)], [HexRuns::Flag(true), HexRuns::Flag(false), rule]);
+    }
 
     fn m(t: &str) -> Matcher {
         Matcher { kind: "sub".into(), text: t.into(), start: false, end: false }
