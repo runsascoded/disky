@@ -231,8 +231,15 @@ const errText = (text: string): string => {
   }
 }
 
-/** One signed call: its status, body, and whether the reply's signature is the tenant key's. */
-async function call(env: VmEnv, method: 'GET' | 'POST', path: string, body: string, timeoutMs: number): Promise<{ status: number; text: string; signed: boolean }> {
+/** The bytes a reply took on the wire: its `content-length` (the Worker's fetch decodes a gzipped body but keeps the
+ *  encoded length), when it has one. */
+const wireBytes = (res: Response): number | undefined => {
+  const n = res.headers.get('content-length')
+  return n !== null && /^\d+$/.test(n) ? Number(n) : undefined
+}
+
+/** One signed call: its status, body, whether the reply's signature is the tenant key's, and its bytes on the wire. */
+async function call(env: VmEnv, method: 'GET' | 'POST', path: string, body: string, timeoutMs: number): Promise<{ status: number; text: string; signed: boolean; bytes?: number }> {
   const key = env.VM_KEY!
   const tenant = env.VM_TENANT!.trim()
   const h = await signRequest(key, tenant, method, path, body)
@@ -243,7 +250,8 @@ async function call(env: VmEnv, method: 'GET' | 'POST', path: string, body: stri
     signal: AbortSignal.timeout(timeoutMs),
   }))
   const text = await res.text()
-  return { status: res.status, text, signed: await checkResponse(key, tenant, h['x-disky-ts'], text, res.headers.get('x-disky-sig')) }
+  const bytes = wireBytes(res)
+  return { status: res.status, text, signed: await checkResponse(key, tenant, h['x-disky-ts'], text, res.headers.get('x-disky-sig')), ...(bytes !== undefined ? { bytes } : {}) }
 }
 
 /** The colo's copy of a hot status (the Cache API, shared by the colo's isolates), under the site's own origin: a cold
@@ -300,9 +308,9 @@ export async function vmReady(env: VmEnv, scans: readonly string[], origin?: str
   return { pins: current.pins }
 }
 
-/** One view from `vmd` at `pins`; a `409 pins` (another pack swapped in since the status was read) is asked once more at
- *  the pins `vmd` holds, which then replace the cached status's. */
-export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPins): Promise<{ answer: VmAnswer } | { why: string }> {
+/** One view from `vmd` at `pins` (and its reply's bytes on the wire, when it says); a `409 pins` (another pack swapped
+ *  in since the status was read) is asked once more at the pins `vmd` holds, which then replace the cached status's. */
+export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPins): Promise<{ answer: VmAnswer; bytes?: number } | { why: string }> {
   let req
   try {
     req = vmRequest({ ...o, pins, maxNodes: VMD.maxNodes, deadlineMs: VMD.deadlineMs })
@@ -331,7 +339,7 @@ export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPi
       return { why: `vmd ${r.status}: ${errText(r.text)}` }
     }
     if (!r.signed) return { why: 'vmd: the reply\'s signature isn\'t the tenant key\'s' }
-    return { answer: JSON.parse(r.text) as VmAnswer }
+    return { answer: JSON.parse(r.text) as VmAnswer, ...(r.bytes !== undefined ? { bytes: r.bytes } : {}) }
   }
 }
 
@@ -386,5 +394,7 @@ export async function vmServe(
   if ('why' in v) return v
   st.trace('vmd-pass', v.answer.timing.pass_ms)
   st.trace('vmd-total', v.answer.timing.total_ms)
+  // Bytes, not ms: `trace` writes any number as the entry's `dur`.
+  if (v.bytes !== undefined) st.trace('vmd-bytes', v.bytes)
   return cacheStore(ctx.env, vmKey(o.idxKey, v.answer.pins), JSON.stringify(o.body(v.answer)), { 'server-timing': st.header() }, ctx.waitUntil?.bind(ctx), true)
 }

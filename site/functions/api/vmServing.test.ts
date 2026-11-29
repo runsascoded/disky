@@ -83,6 +83,16 @@ describe('/api/subtree', () => {
     expect(vmd.calls).toEqual(['GET /v1/status', 'POST /v1/view'])
   })
 
+  it('`Server-Timing` carries the bytes vmd\'s reply took on the wire, when it says', async () => {
+    const bytes = (r: Response) => (r.headers.get('server-timing') ?? '').split(/,\s*/).filter(e => e.startsWith('vmd-bytes;'))
+    vmd = fakeVmd({ status: () => HOT, view: () => ({ status: 200, body: VIEW }), wireBytes: 5120 })
+    expect(bytes(await get(subtree, MAP, { cookie: 'disky_be=vm' }))).toEqual(['vmd-bytes;dur=5120'])
+    resetVmd()
+    kv.clear()
+    vmd = fakeVmd({ status: () => HOT, view: () => ({ status: 200, body: VIEW }) })
+    expect(bytes(await get(subtree, MAP, { cookie: 'disky_be=vm' }))).toEqual([])
+  })
+
   it('a `vm` session vmd can\'t answer falls back, saying why', async () => {
     const plain = await read(await get(subtree, MAP, { vm: false }))
     VMD.fetch = async () => { throw new Error('connect refused') }

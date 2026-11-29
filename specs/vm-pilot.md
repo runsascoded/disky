@@ -140,7 +140,7 @@ A `vm` subtree's nodes carry no `mtime`, `last_read`, `owners`, `class_bytes` or
 
 - `Server-Timing: be;desc="vm"` / `"idx"` / `"idx-fallback"` (a `vm` session answered by the indexes), on every `/api/subtree`, `/api/diff`, `/api/series` and `/api/name-summary` response while VM mode is on. A union or group root says its members' composite: any fallback makes it `idx-fallback`, else any `vm` part makes it `vm`; a store with no tenant is `idx` and named in the note, not a fallback.
 - `x-disky-be-note`: why it fell back, or what a `vm` answer leaves out (ASCII, at most 300 characters).
-- Timing entries on a `vm` answer: `vm-status` (the status read: ~0 when cached), `vmd` (the round trip), `vmd-pass` / `vmd-total` (`vmd`'s own timing), beside the usual `auth`, `pre`, `match`, `total`.
+- Timing entries on a `vm` answer: `vm-status` (the status read: ~0 when cached), `vmd` (the round trip), `vmd-pass` / `vmd-total` (`vmd`'s own timing), `vmd-bytes` (its reply's bytes on the wire, gzipped or not, as `dur`: the reply's `content-length`; absent when it has none), beside the usual `auth`, `pre`, `match`, `total`.
 - **The badge** (`BackendBadge`, in the top bar beside the avatar): `vm` (blue), `idx` (grey) or `idx*` (red: a fallback), for the newest map or diff answer; its tooltip names the session's pin, each request kind's latest backend with its note, and a link re-pinning the session to the other backend. No badge until an answer names a backend, so none with VM mode off.
 
 ### Caching

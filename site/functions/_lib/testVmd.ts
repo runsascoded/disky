@@ -19,6 +19,8 @@ export function fakeVmd(o: {
   status?: () => VmdStatus | Response
   view?: (body: Record<string, unknown>) => { status: number; body: unknown }
   unsigned?: boolean
+  /** Each reply's `content-length`, as a gzipped reply's encoded length (unset: none). */
+  wireBytes?: number
 }): FakeVmd {
   const real = VMD.fetch
   const calls: string[] = []
@@ -46,7 +48,13 @@ export function fakeVmd(o: {
       return new Response(JSON.stringify({ error: 'not-found', message: path }), { status: 404 })
     }
     const text = JSON.stringify(out)
-    return new Response(text, { status, headers: o.unsigned ? {} : { 'x-disky-sig': await signResponse(VM_ENV.VM_KEY, VM_ENV.VM_TENANT, ts, text) } })
+    return new Response(text, {
+      status,
+      headers: {
+        ...(o.unsigned ? {} : { 'x-disky-sig': await signResponse(VM_ENV.VM_KEY, VM_ENV.VM_TENANT, ts, text) }),
+        ...(o.wireBytes !== undefined ? { 'content-length': String(o.wireBytes) } : {}),
+      },
+    })
   }
   return { calls, views, restore: () => { VMD.fetch = real } }
 }

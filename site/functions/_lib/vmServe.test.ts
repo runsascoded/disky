@@ -247,6 +247,13 @@ describe('the vmd client', () => {
     expect(await vmView(ON, VIEW, PINS)).toEqual({ why: 'vmd: the reply\'s signature isn\'t the tenant key\'s' })
   })
 
+  it('a view\'s bytes on the wire are its reply\'s `content-length`, when it has one', async () => {
+    fakeVmd({ view: () => ({ status: 200, body: answer(PINS) }), wireBytes: 1234 })
+    expect(await vmView(ON, VIEW, PINS)).toEqual({ answer: answer(PINS), bytes: 1234 })
+    fakeVmd({ view: () => ({ status: 200, body: answer(PINS) }) })
+    expect(await vmView(ON, VIEW, PINS)).toEqual({ answer: answer(PINS) })
+  })
+
   it('a member read asks under the composite\'s floor', async () => {
     const { views: bodies } = fakeVmd({ view: () => ({ status: 200, body: answer(PINS) }) })
     await vmView(ON, { ...VIEW, floorBytes: 1000.5 }, PINS)
