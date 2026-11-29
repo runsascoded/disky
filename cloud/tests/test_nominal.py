@@ -1753,7 +1753,7 @@ def test_a_month_thread_opens_on_its_first_run_and_keeps_a_reply_a_week_and_a_fa
                             '2026-W45': '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · failed in index: boom'},
             'week_urls': {'2026-W45': 'https://slack.test/p3.0'}, 'details': {'r1': []},
         }},
-        'issues': {'index': {'ts': '4.0', 'body': issue, 'url': 'https://slack.test/p4.0'}}, 'unfolded': {}, 'folded_swept': True,
+        'issues': {'index': {'ts': '4.0', 'body': issue, 'url': 'https://slack.test/p4.0'}}, 'unfolded': {},
     }
     # every run's link is its week's reply: none moved
     N.link_threads(m.saved, m.slack, writes.append, m.save)
@@ -1859,10 +1859,9 @@ def test_a_runs_alerts_past_its_issues_are_deleted_or_left_a_pointer_when_they_h
     assert m.saved['issues']['index']['ts'] == '4.0'
 
 
-def test_the_old_failure_replies_are_read_into_their_weeks_then_deleted_and_the_old_pointers_swept_once():
-    """A month thread from before specs/admin-channel-issues.md: each failure reply's lines go under its run's line in
-    its week's reply, then the reply (and with it its channel copy) is deleted; the channel's old `↪` pointers are
-    deleted once, but one with replies; the old state's `failures`, `failure_urls` and `loud` go."""
+def old_thread():
+    """A month thread from before specs/admin-channel-issues.md, as its state and Slack hold it: r1's failure reply
+    (4.0), broadcast, linked from its week's line; two `↪` pointers in the channel, one with replies."""
     old = {
         'namespace': MONTHLY.namespace, 'since': T0 + 10, 'posted': {'r0': '2.0', 'r1': '4.0'}, 'linked': {'r0': '2.0', 'r1': '4.0'},
         'months': {'2026-11': {
@@ -1885,7 +1884,15 @@ def test_the_old_failure_replies_are_read_into_their_weeks_then_deleted_and_the_
     # the failure reply as Slack stores it: wire mrkdwn, its lines in its section, its `text` run together
     wire = ':alarm_clock: <https://site.test/scans/r1|record> · failed in index: boom\nindex failed (exit 1): boom · <https://logs.test/u1|task logs>'
     slack.messages_by_id['4.0'].update(text=wire.replace('\n', ' '), blocks=[{'type': 'section', 'text': {'type': 'mrkdwn', 'text': wire}}])
-    m = Monthly(slack=slack, saved=old)
+    return old, slack
+
+
+def test_the_old_failure_replies_are_read_into_their_weeks_then_deleted_and_the_old_pointers_swept_once():
+    """`cleanup`: each old failure reply's lines go under its run's line in its week's reply, then the reply (and with it
+    its channel copy) is deleted; the channel's old `↪` pointers are deleted once, but one with replies; the old state's
+    `failures`, `failure_urls` and `loud` go."""
+    old, slack = old_thread()
+    m = Monthly(cfg=replace(MONTHLY, cleanup=True), slack=slack, saved=old)
     m.run([F1, row(0)], T0 + 86400 + 120)
     line = 'index failed (exit 1): boom · [task logs](https://logs.test/u1)'
     assert thread(m.slack) == [
@@ -1904,6 +1911,21 @@ def test_the_old_failure_replies_are_read_into_their_weeks_then_deleted_and_the_
         {'r1': [line]}, {'r0': '2.0', 'r1': '3.0'})
     m.run([F1, row(0)], T0 + 86400 + 120)
     assert thread(m.slack) == []
+
+
+def test_without_cleanup_the_old_thread_stays_each_old_reply_still_linked():
+    """Without `cleanup` (the default: deleting is irreversible, a deployment opts in), the old failure replies and `↪`
+    pointers stay, each old reply still linked from its run's line and its run's link; new issues post as ever."""
+    old, slack = old_thread()
+    m = Monthly(slack=slack, saved=old)
+    m.run([F1, row(0)], T0 + 86400 + 120)
+    # the week's reply already reads as rendered (its line linking the old reply): not edited
+    assert [c[:2] for c in thread(m.slack)] == [('post', '7.0'), ('edit', '1.0')]
+    assert m.saved['months']['2026-11']['week_bodies']['2026-W45'] == (
+        '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · failed in index: boom · [reply](https://slack.test/p4.0)')
+    assert (m.saved['months']['2026-11']['failures'], m.saved['posted'], 'folded_swept' in m.saved) == ({'r1': '4.0'}, {'r0': '2.0', 'r1': '4.0'}, False)
+    with pytest.raises(ValueError, match='nominal.cleanup: true or false'):
+        replace(MONTHLY, cleanup='yes')
 
 
 def test_open_issues_close_on_a_clean_run_or_one_that_succeeds_without_them_never_on_an_outright_failure():
@@ -2078,7 +2100,7 @@ def test_the_cutover_from_a_quiet_thread_links_it_seeds_the_month_and_repoints_i
         ('post', '5.0', '3.0', week('11/02'), f'{TRAIL}\n{R3_RUNNING}', False),
     ]
     assert (sorted(m.saved), m.saved['status_thread'], m.saved['posted'], m.saved['issues']) == (
-        ['folded_swept', 'issues', 'linked', 'months', 'namespace', 'pinned', 'posted', 'since', 'status_thread', 'unfolded'], '1.0',
+        ['issues', 'linked', 'months', 'namespace', 'pinned', 'posted', 'since', 'status_thread', 'unfolded'], '1.0',
         {'r0': '4.0', 'r1': '5.0', 'r2': '5.0', 'r3': '5.0'}, {})
     N.pin_month(m.saved, m.slack, m.save)
     assert (thread(m.slack), m.slack.pinned) == ([('join',), ('pin', '3.0'), ('unpin', '1.0')], ['3.0'])
@@ -2112,7 +2134,7 @@ def test_the_cutover_from_a_failure_thread_finishes_it_and_a_new_failure_opens_i
         ('post', '8.0', '6.0', week('11/02'), f'{TRAIL}\n{f3}\n{r4}', False),
     ]
     assert (sorted(m.saved), m.saved['status_thread'], m.saved['posted']) == (
-        ['folded_swept', 'issues', 'months', 'namespace', 'posted', 'since', 'status_thread', 'unfolded'], '3.0',
+        ['issues', 'months', 'namespace', 'posted', 'since', 'status_thread', 'unfolded'], '3.0',
         {'r0': '7.0', 'r1': '8.0', 'r2': '8.0', 'r3': '8.0', 'r4': '8.0'})
     link = 'https://site.test/scans/r4'
     alert = m.slack.top_alert(link, f'*⚠️ Test scans 2026-11-05T0800*\nprobe failed (exit 1): 4 failed\n<https://logs.test/u2|task logs> · <{link}|scan>')

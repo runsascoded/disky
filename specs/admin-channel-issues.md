@@ -21,8 +21,8 @@ Through 2026-11-29 every failing run reached `#<deploy>-admin` twice: its steps'
 - Each week's reply: a line per run (`week_text`), a non-clean run's detail lines (its folded alerts: each step's message and task-logs link) under it.
 - No per-failure replies.
 
-**Migration** (each month the state still lists `failures`): each failure reply's detail lines are read back into the week's reply (`reply_lines`), then the reply is deleted (and with it its channel copy). Once per channel, the old `↪` pointers are deleted (`sweep_folded`).
+**Migration** (`cleanup`, below; each month the state still lists `failures`): each failure reply's detail lines are read back into the week's reply (`reply_lines`), then the reply is deleted (and with it its channel copy). Once per channel, the old `↪` pointers without replies are deleted (`Slack.folded_pointers`, `folded_swept`).
 
 ## Toggle
 
-The monthly mode only (`Config.monthly`); the status threads (`converge`) are unchanged. Nothing to configure: every monthly deployment gets it on its next report.
+The monthly mode only (`Config.monthly`); the status threads (`converge`) are unchanged. The new contract (issue messages, no failure replies, no broadcasts) reaches every monthly deployment on its next report. The migration's deletes are irreversible, so they're opt-in per deployment: `cleanup: true` in its nominal config (cw's `job/scan-runs.json`, Ryan's go for cw, 2026-11-29). Without it the old failure replies and `↪` pointers stay, each old reply still linked from its run's line.

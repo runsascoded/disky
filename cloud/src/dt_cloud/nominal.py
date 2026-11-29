@@ -122,6 +122,10 @@ class Config:
     #: of its own for each failed run or run with issues, also sent to the channel. A deployment's first monthly report
     #: is its cutover (`cutover`). Off: the status threads, as before.
     monthly: bool = False
+    #: Clear what the month thread used to leave (specs/admin-channel-issues.md, irreversible): each open month's old
+    #: failure replies, their lines read into their weeks' replies first, then deleted (with their channel copies), and
+    #: once, the channel's old `↪` pointers. Off: they stay, each old reply still linked from its run's line.
+    cleanup: bool = False
 
     def __post_init__(self) -> None:
         if not self.site.startswith("https://") or urlparse(self.site).query or urlparse(self.site).fragment:
@@ -162,6 +166,8 @@ class Config:
             raise ValueError("nominal.color: #rrggbb")
         if type(self.monthly) is not bool:
             raise ValueError("nominal.monthly: true or false")
+        if type(self.cleanup) is not bool:
+            raise ValueError("nominal.cleanup: true or false")
 
     def mark(self, outcome: str) -> str:
         """An outcome's emoji (`EMOJI`, overridden by `emoji`)."""
@@ -1544,13 +1550,17 @@ def week_sender(cfg: Config, week: str) -> dict[str, str] | None:
 DETAIL = '↳ '
 
 
-def week_text(cfg: Config, week: str, runs: list[dict], details: Mapping[str, list[str]]) -> str:
+def week_text(cfg: Config, week: str, runs: list[dict], details: Mapping[str, list[str]],
+              replies: Mapping[str, str] | None = None) -> str:
     """A week's rolling runs reply: each run's line in `trail`'s format (`reply`; a live run's `running`), oldest first,
-    a non-clean run's detail lines (`details`: its folded alerts' lines, each step's message and task logs) under it.
-    With senders off, headed by the week, which the sender says. Past a `section`'s 3,000 characters the message splits
-    between lines (`Slack.post_sections`)."""
+    a non-clean run's detail lines (`details`: its folded alerts' lines, each step's message and task logs) under it, a
+    run with an old failure reply still standing (`replies`, without `Config.cleanup`) linking it. With senders off,
+    headed by the week, which the sender says. Past a `section`'s 3,000 characters the message splits between lines
+    (`Slack.post_sections`)."""
     head = [] if cfg.senders else [f"**{week_label(week)} · runs**"]
+    replies = replies or {}
     return '\n'.join(head + [(running(cfg, r) if live(r) else reply(cfg, r))
+                             + (f" · [reply]({replies[r['run']['run_id']]})" if r['run']['run_id'] in replies else '')
                              + ''.join(f"\n{DETAIL}{line}" for line in details.get(r['run']['run_id'], []))
                              for r in runs])
 
@@ -1643,8 +1653,9 @@ def converge_monthly(
     `posted` maps each of those months' runs to its week's reply, for `link_threads`. Every post is a persisted send
     intent (`recover`) and every edit is made only when its text changed, so a report with nothing new writes nothing.
     The deployment's first monthly report is its cutover (`cutover_start`, `finish_legacy`). A month the state still
-    lists failure replies for (the thread before specs/admin-channel-issues.md) has their detail lines read into its
-    weeks' replies, then each deleted; and once, the channel's old `↪` pointers are deleted (`folded_swept`).
+    lists failure replies for (the thread before specs/admin-channel-issues.md) keeps them, each linked from its run's
+    line; with `Config.cleanup`, their detail lines are read into its weeks' replies, then each deleted, and once, the
+    channel's old `↪` pointers are deleted (`folded_swept`).
 
     State: `months` = `{YYYY-MM: {op_ts, op_url, op_text, op_card, weeks: {iso_week: ts}, week_bodies: {iso_week: text},
     week_urls: {iso_week: permalink}, details: {run_id: [line]}, prev_url, next_url, closed}}`, `since`, `posted`,
@@ -1713,7 +1724,7 @@ def converge_monthly(
         finish_legacy(cfg, state, slack, check, persist, newest, months[newest]['op_url'])
     # The thread before specs/admin-channel-issues.md: each failure reply's lines into its run's details, the reply
     # deleted once its week's reply carries them (below); its channel copy goes with it
-    for m in todo:
+    for m in todo if cfg.cleanup else ():
         ms = months[m]
         if ms.get('failures'):
             got = {x['ts']: x for x in slack.messages(ms['op_ts'])}
@@ -1746,7 +1757,7 @@ def converge_monthly(
         for r in runs:
             weeks.setdefault(week_of(r), []).append(r)
         for wk, wruns in weeks.items():
-            text = week_text(cfg, wk, wruns, ms['details'])
+            text = week_text(cfg, wk, wruns, ms['details'], ms.get('failure_urls'))
             if wk not in ms['weeks']:
                 send(f'week:{m}:{wk}', text, ms['op_ts'], lambda op: slack.post_sections(text, ms['op_ts'], op, week_sender(cfg, wk)))
             elif ms['week_bodies'].get(wk) != text:
@@ -1754,7 +1765,7 @@ def converge_monthly(
                 slack.edit_sections(ms['weeks'][wk], text)
                 ms['week_bodies'][wk] = text
                 persist()
-            posted.update({r['run']['run_id']: ms['weeks'][wk] for r in wruns})
+            posted.update({r['run']['run_id']: (ms.get('failures') or {}).get(r['run']['run_id']) or ms['weeks'][wk] for r in wruns})
         for ts in list(ms.get('retire', [])):
             check()
             slack.delete(ts)
@@ -1846,7 +1857,7 @@ def converge_monthly(
             slack.edit(ms['op_ts'], text)
             ms.update(op_text=text, next_url=nxt)
             persist()
-    if not state.get('folded_swept'):
+    if cfg.cleanup and not state.get('folded_swept'):
         for p in slack.folded_pointers():
             if not p['replies']:
                 check()
