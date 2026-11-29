@@ -154,6 +154,17 @@ function useHoverRun() {
 }
 type HoverRun = ReturnType<typeof useHoverRun>
 
+/** A table row's brushing handlers: a mouse or pen brushes it on entering and lets go on leaving; a touch brushes it
+ *  only on a tap (`pointerup`; a drag to scroll ends in `pointercancel` instead, so scrolling past rows brushes none,
+ *  where entering would light each row a finger lands on) and keeps it until another row's tap. */
+function rowBrush(on: () => void, off: () => void) {
+  return {
+    onPointerEnter: (e: ReactPointerEvent) => { if (e.pointerType !== 'touch') on() },
+    onPointerLeave: (e: ReactPointerEvent) => { if (e.pointerType !== 'touch') off() },
+    onPointerUp: (e: ReactPointerEvent) => { if (e.pointerType === 'touch') on() },
+  }
+}
+
 /** The legend item isolating its phases on the chart and the table's bars: the hovered one, else the pinned one
  *  (clicked; a second click unpins). `key`: a phase, or a family (`phaseFamily`) for all its members. */
 interface Isolation { key: string | null; pinned: string | null; hover: (key: string | null) => void; pin: (key: string) => void }
@@ -568,7 +579,7 @@ export function ScansPage() {
                 const processing = processingSecs(s.secs, s.spans)
                 return (
                   <tr key={r.run_id} data-scan={r.scan} className={[kindClass(r.kind), r.status === 'failed' && 'failed', brushed && 'brushed', retentionOn && selected && 'retention-selected', retentionOn && decision?.proposal === 'remove' && 'retention-remove', retentionOn && decision?.proposal === 'retain' && 'retention-retain'].filter(Boolean).join(' ') || undefined}
-                    onPointerEnter={() => { hover.enter(r.run_id); if (retentionOn && decision) setHoverScan(r.scan) }} onPointerLeave={() => { hover.leave(); if (retentionOn) setHoverScan(null) }}>
+                    {...rowBrush(() => { hover.enter(r.run_id); if (retentionOn && decision) setHoverScan(r.scan) }, () => { hover.leave(); if (retentionOn) setHoverScan(null) })}>
                     {retentionOn && <td className="sr-retention-cell"><Tooltip content={<>{historyLabel}{decision?.score != null && <><br />Removal score: {decision.score.toLocaleString()} changed objects (before {decision.left?.toLocaleString() ?? '—'}, after {decision.right?.toLocaleString() ?? '—'}).</>}{!selectionMode && <><br />Choose Manual selection above to edit.</>}</>}>
                       <label><input type="checkbox" aria-label={`Select scan ${r.scan} for removal`} checked={selected} disabled={!selectionMode || !retentionReady || !retentionRunSelectable(r, retention)} onChange={() => toggleScan(r.scan)} onFocus={() => setHoverScan(r.scan)} onBlur={() => setHoverScan(null)} />
                         <span className={`sr-retention-label${decision?.proposal === 'remove' ? ' remove' : ''}`}>{maint ? 'Maintenance' : !decision?.available ? 'Not in source history' : historyLabel}</span>
