@@ -224,8 +224,9 @@ struct Rows<'a> {
 }
 
 impl Rows<'_> {
-    /// Rows `[a, b)`, all in owner region `who` or in none, into `into`: each live file's slices. Runs of one owner
-    /// are summed in registers.
+    /// Rows `[a, b)`, all in owner region `who` or in none, into `into`: each live file's slices. Branchless but for a
+    /// complex row (rare) and an owner change (rows of one owner come in runs): a run's sums and each class slot's are
+    /// kept in registers, a row that isn't live or that the selection drops adding zeros.
     fn sum(&self, a: usize, b: usize, who: Option<u32>, into: &mut Sums<u32>) {
         if let (Some(x), Some(sel)) = (who, self.sel) {
             if !sel[x as usize] {
@@ -235,29 +236,28 @@ impl Rows<'_> {
         let ix = self.ix;
         let (vf, vt, size, owner, cls): (&[u16], &[u16], &[u64], &[u16], &[u8]) = (&ix.vf, &ix.vt, &ix.size, &ix.owner, &ix.cls);
         let (s, cm) = (self.s, self.cm);
+        // Outside a region the selection gates each row by its owner; inside one, it was checked above.
+        let gate: Option<&[bool]> = if who.is_some() { None } else { self.sel };
         let mut slot = [0u64; 4];
+        let (mut s0, mut s1, mut s2, mut s3) = (0u64, 0u64, 0u64, 0u64);
         let (mut cur, mut run) = (u32::MAX, Slice::default());
         for r in a..b {
-            if !(vf[r] <= s && s < vt[r]) {
-                continue;
-            }
             let f = cls[r];
             if f & COMPLEX != 0 {
-                complex_slices(ix.complex_of(r), size[r], who, self.sel, cm, |u, x| into.own.entry(u).or_default().add(x), &mut slot);
+                if vf[r] <= s && s < vt[r] {
+                    complex_slices(ix.complex_of(r), size[r], who, self.sel, cm, |u, x| into.own.entry(u).or_default().add(x), &mut slot);
+                }
                 continue;
             }
             let o = match who {
                 Some(x) => x,
-                None => {
-                    let o = owner[r] as u32;
-                    if self.sel.is_some_and(|sel| !sel[o as usize]) {
-                        continue;
-                    }
-                    o
-                }
+                None => owner[r] as u32,
             };
-            let k = ((f >> CLS_SHIFT) & 3) as usize;
-            let z = size[r];
+            let ok = match gate {
+                None => 1u64,
+                Some(g) => g[o as usize] as u64,
+            };
+            let l = ((vf[r] <= s) & (s < vt[r])) as u64 & ok;
             if o != cur {
                 if run.n > 0 {
                     into.own.entry(cur).or_default().add(run);
@@ -265,16 +265,21 @@ impl Rows<'_> {
                 cur = o;
                 run = Slice::default();
             }
+            let k = ((f >> CLS_SHIFT) & 3) as u64;
+            let z = size[r] & l.wrapping_neg();
             run.b += z;
-            run.n += 1;
-            run.cb += z & ((cm >> k & 1) as u64).wrapping_neg();
-            slot[k] += z;
+            run.n += l;
+            run.cb += z & ((cm as u64 >> k) & 1).wrapping_neg();
+            s0 += z & ((k == 0) as u64).wrapping_neg();
+            s1 += z & ((k == 1) as u64).wrapping_neg();
+            s2 += z & ((k == 2) as u64).wrapping_neg();
+            s3 += z & ((k == 3) as u64).wrapping_neg();
         }
         if run.n > 0 {
             into.own.entry(cur).or_default().add(run);
         }
-        for k in 0..4 {
-            into.slot[k] += slot[k];
+        for (k, x) in [s0, s1, s2, s3].into_iter().enumerate() {
+            into.slot[k] += slot[k] + x;
         }
     }
 }
@@ -412,9 +417,10 @@ fn minus(xs: &[(u32, u32)], ys: &[(u32, u32)]) -> Vec<(u32, u32)> {
     out
 }
 
-/// A drawn node (pre-order; 0 is the folder): its name and its drawn children.
+/// A drawn node (pre-order; 0 is the folder): its name, whether it is an object, its drawn children.
 struct Flat {
     name: String,
+    file: bool,
     kids: Vec<usize>,
 }
 
@@ -424,42 +430,17 @@ fn is_other(t: &TreeNode) -> bool {
 
 fn flatten(t: &TreeNode, out: &mut Vec<Flat>) -> usize {
     let i = out.len();
-    out.push(Flat { name: t.name.clone(), kids: Vec::new() });
+    out.push(Flat { name: t.name.clone(), file: t.kind == "file", kids: Vec::new() });
     let kids: Vec<usize> = t.children.iter().filter(|c| !is_other(c)).map(|c| flatten(c, out)).collect();
     out[i].kids = kids;
     i
 }
 
-/// Directory `j`'s (`None`: the pack's root's) direct children among rows `[lo, hi)` in row order: `(name, a, b, its
-/// directory)`, each child directory's rows (its own versions with its subtree's) and each object path's versions (a
-/// physical shard's first rows may continue the previous shard's last object: they are that path's here).
-fn direct(ix: &SlimIndex, j: Option<usize>, lo: usize, hi: usize) -> Vec<(u32, usize, usize, Option<usize>)> {
-    let (mut k, end_d) = match j {
-        None => (0, ix.n_d()),
-        Some(j) => (j + 1, ix.dend[j] as usize + 1),
-    };
-    let mut out = Vec::new();
-    let mut r = lo;
-    while r < hi {
-        if k < end_d && ix.dlo[k] as usize == r {
-            out.push((ix.dname[k], r, ix.dhi[k] as usize, Some(k)));
-            r = ix.dhi[k] as usize;
-            k = ix.dend[k] as usize + 1;
-            continue;
-        }
-        let mut e = r + 1;
-        while e < hi && ix.is_cont(e) {
-            e += 1;
-        }
-        out.push((ix.name[r], r, e, None));
-        r = e;
-    }
-    out
-}
-
 /// Each drawn node's rows in `ix` (`(a, b, depth below the folder, node)`, the folder's `c.lo..c.hi` first), found from
-/// the folder down: a drawn node's direct children read once and matched to its drawn ones by name. With `aux`, the
-/// folder's children no drawn node is: `(name, a, b)`.
+/// the folder down, matched to a drawn node's children by name: its child directories by stepping over their subtrees
+/// (`dend`), and only while a drawn child object is still unfound, the object rows between them (a physical shard's
+/// first rows may continue the previous shard's last object: they are that path's here). With `aux`, the folder's
+/// children no drawn node is, every one: `(name, a, b)`.
 #[allow(clippy::type_complexity)]
 fn drawn_spans(ix: &SlimIndex, c: &SCompiled, nodes: &[Flat], aux: bool) -> (Vec<(u32, u32, usize, Option<usize>)>, Vec<(String, u32, u32)>) {
     if c.lo >= c.hi {
@@ -468,26 +449,78 @@ fn drawn_spans(ix: &SlimIndex, c: &SCompiled, nodes: &[Flat], aux: bool) -> (Vec
     let mut spans = vec![(c.lo as u32, c.hi as u32, 0, Some(0))];
     let mut extra = Vec::new();
     let mut todo = vec![(0usize, c.folder, c.lo, c.hi, 0usize)];
+    // Names repeat across a tree (`0`, `c`, `zarr.json`): each looked up in the dictionary once.
+    let mut ids: HashMap<&str, Option<u32>> = HashMap::new();
     while let Some((n, j, lo, hi, d)) = todo.pop() {
-        let want: HashMap<u32, usize> = nodes[n].kids.iter().filter_map(|&k| ix.dict.find(&nodes[k].name).map(|id| (id, k))).collect();
+        let want: HashMap<u32, usize> = nodes[n].kids.iter().filter_map(|&k| (*ids.entry(&nodes[k].name).or_insert_with(|| ix.dict.find(&nodes[k].name))).map(|id| (id, k))).collect();
         let all = aux && n == 0;
         if want.is_empty() && !all {
             continue;
         }
-        for (id, a, b, dir) in direct(ix, j, lo, hi) {
+        let mut objs = want.values().filter(|&&k| nodes[k].file).count();
+        let mut hit = |id: u32, a: usize, b: usize, dir: Option<usize>, spans: &mut Vec<_>, todo: &mut Vec<_>| -> bool {
             match want.get(&id) {
                 Some(&k) => {
                     spans.push((a as u32, b as u32, d + 1, Some(k)));
                     if let Some(dj) = dir.filter(|_| !nodes[k].kids.is_empty()) {
                         todo.push((k, Some(dj), ix.own_end(dj), ix.dhi[dj] as usize, d + 1));
                     }
+                    true
                 }
-                None if all => extra.push((ix.dict.orig(id).to_string(), a as u32, b as u32)),
-                None => {}
+                None => {
+                    if all {
+                        extra.push((ix.dict.orig(id).to_string(), a as u32, b as u32));
+                    }
+                    false
+                }
             }
+        };
+        let (mut k, end_d) = match j {
+            None => (0, ix.n_d()),
+            Some(j) => (j + 1, ix.dend[j] as usize + 1),
+        };
+        let mut r = lo;
+        while r < hi {
+            let next = if k < end_d { (ix.dlo[k] as usize).min(hi) } else { hi };
+            // The object paths before the next child directory, while one is wanted.
+            if objs > 0 || all {
+                while r < next {
+                    let mut e = r + 1;
+                    while e < next && ix.is_cont(e) {
+                        e += 1;
+                    }
+                    if hit(ix.name[r], r, e, None, &mut spans, &mut todo) {
+                        objs -= 1;
+                    }
+                    r = e;
+                }
+            }
+            if k >= end_d {
+                break;
+            }
+            hit(ix.dname[k], ix.dlo[k] as usize, ix.dhi[k] as usize, Some(k), &mut spans, &mut todo);
+            r = ix.dhi[k] as usize;
+            k = ix.dend[k] as usize + 1;
         }
     }
     (spans, extra)
+}
+
+/// Whether a pack's breakdowns are trivial: no owner named (its owner table is the unnamed one alone), no complex row,
+/// every row in class 1 (read once, at load: `serve::Loaded::plain`). A view's nodes then list no owner and no class
+/// after 1, and a class scope's objects are its counted ones (`trivial`).
+pub fn plain(ix: &SlimIndex) -> bool {
+    ix.owners.len() <= 1 && ix.complex.is_empty() && (ix.classes.len() <= 1 || ix.cls.par_chunks(1 << 20).all(|c| c.iter().all(|&f| (f >> CLS_SHIFT) & 3 == 0)))
+}
+
+/// `apply` on a plain pack (`plain`) with no owner region naming an owner: no pass, every node's `owners` and
+/// `class_bytes` empty, and under a class scope `cl_objects` its objects (one class, one unnamed slice: `classRow`
+/// scales nothing).
+fn trivial(t: &mut TreeNode, scope: Option<u8>) {
+    t.cl_objects = scope.map(|_| t.objects);
+    for c in t.children.iter_mut() {
+        trivial(c, scope);
+    }
 }
 
 /// One pack's part of a view, for its breakdowns: the pack, the query compiled on it, and a search's counted rows in it
@@ -498,9 +531,13 @@ pub struct Part<'a> {
     pub hits: Option<Hits>,
 }
 
-/// A node's fields from its sums (`slots`: each class slot's class).
-fn fields(t: &mut TreeNode, own: &HashMap<String, Slice>, slot: &[u64; 4], slots: &[u8], scope: Option<u8>, other: bool) {
-    let mut owners: Vec<(String, u64)> = own.iter().filter(|(k, s)| !k.is_empty() && if other { s.cb > 0 } else { s.n > 0 }).map(|(k, s)| (k.clone(), s.cb)).collect();
+/// A node's fields from its sums (owner keys: `names`' ids; `slots`: each class slot's class).
+fn fields(t: &mut TreeNode, own: &HashMap<u32, Slice>, names: &[String], slot: &[u64; 4], slots: &[u8], scope: Option<u8>, other: bool) {
+    let mut owners: Vec<(String, u64)> = own
+        .iter()
+        .filter(|(&k, s)| !names[k as usize].is_empty() && if other { s.cb > 0 } else { s.n > 0 })
+        .map(|(&k, s)| (names[k as usize].clone(), s.cb))
+        .collect();
     owners.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
     t.owners = owners;
     t.class_bytes = (1..slots.len().min(4))
@@ -509,10 +546,15 @@ fn fields(t: &mut TreeNode, own: &HashMap<String, Slice>, slot: &[u64; 4], slots
         .collect::<BTreeMap<_, _>>();
 }
 
-/// The view's breakdowns (the module doc) set on `tree`'s nodes, from its parts' rows. The rows read.
-pub fn apply(parts: &[Part], tree: &mut Tree, pool: &rayon::ThreadPool) -> Result<u64> {
+/// The view's breakdowns (the module doc) set on `tree`'s nodes, from its parts' rows (`plain`: the packs' breakdowns
+/// are trivial, `plain`, and no owner region names an owner: none read). The rows read.
+pub fn apply(parts: &[Part], tree: &mut Tree, pool: &rayon::ThreadPool, plain: bool) -> Result<u64> {
     let Some(p0) = parts.first() else { return Ok(0) };
     let scope = p0.c.classes;
+    if plain && parts.iter().all(|p| p.c.assigned.is_empty()) {
+        trivial(&mut tree.root, scope);
+        return Ok(0);
+    }
     let slots = p0.ix.classes.clone();
     let mut nodes = Vec::new();
     flatten(&tree.root, &mut nodes);
@@ -520,7 +562,10 @@ pub fn apply(parts: &[Part], tree: &mut Tree, pool: &rayon::ThreadPool) -> Resul
     // The store root under a class scope: each top-level child's objects counted on its own (`cl_objects`).
     let aux = scope.is_some() && tree.path.is_empty();
     let mut aux_id: HashMap<String, usize> = HashMap::new();
-    let mut res: Vec<Sums<String>> = vec![Sums::default(); m];
+    // Owner keys across the parts (each pack's owner table its own): interned, so sums merge and roll up by id.
+    let mut names: Vec<String> = Vec::new();
+    let mut name_id: HashMap<String, u32> = HashMap::new();
+    let mut res: Vec<Sums<u32>> = vec![Sums::default(); m];
     let mut rows_read = 0u64;
     for p in parts {
         let (ix, c) = (p.ix, p.c);
@@ -552,13 +597,21 @@ pub fn apply(parts: &[Part], tree: &mut Tree, pool: &rayon::ThreadPool) -> Resul
         let pieces = split(&segs, &c.assigned);
         rows_read += pieces.iter().map(|p| (p.1 - p.0) as u64).sum::<u64>();
         let rows = Rows { ix, s: c.sa, sel: c.owners.as_deref(), cm: c.classes.unwrap_or(0b1111) };
+        let mut global: Vec<Option<u32>> = vec![None; c.owner_names.len()];
         for (n, s) in sum_pieces(&rows, &pieces, pool) {
             if n >= res.len() {
                 res.resize(n + 1, Sums::default());
             }
             let r = &mut res[n];
             for (u, x) in s.own {
-                r.own.entry(c.owner_names[u as usize].clone()).or_default().add(x);
+                let g = *global[u as usize].get_or_insert_with(|| {
+                    let name = &c.owner_names[u as usize];
+                    *name_id.entry(name.clone()).or_insert_with(|| {
+                        names.push(name.clone());
+                        (names.len() - 1) as u32
+                    })
+                });
+                r.own.entry(g).or_default().add(x);
             }
             for k in 0..4 {
                 r.slot[k] += s.slot[k];
@@ -566,19 +619,20 @@ pub fn apply(parts: &[Part], tree: &mut Tree, pool: &rayon::ThreadPool) -> Resul
         }
     }
     res.resize(m + aux_id.len(), Sums::default());
-    // Each node's sums: its segment's, its drawn children's, the folder's aux children's (pre-order: children after
-    // their parent).
+    // Each node's sums: its segment's, its drawn children's, the folder's aux children's (pre-order: a child's index is
+    // past its parent's, so the deepest are done first).
     let mut tot = res.clone();
     for n in (0..m).rev() {
-        let kids: Vec<usize> = nodes[n].kids.clone();
-        for k in kids {
-            let x = tot[k].clone();
-            tot[n].add(&x);
+        for &k in &nodes[n].kids {
+            let (lo, hi) = tot.split_at_mut(k);
+            lo[n].add(&hi[0]);
         }
     }
-    for k in m..tot.len() {
-        let x = tot[k].clone();
-        tot[0].add(&x);
+    {
+        let (lo, hi) = tot.split_at_mut(m);
+        for x in hi.iter() {
+            lo[0].add(x);
+        }
     }
     let cl: Vec<u64> = (0..m)
         .map(|n| {
@@ -591,15 +645,16 @@ pub fn apply(parts: &[Part], tree: &mut Tree, pool: &rayon::ThreadPool) -> Resul
         })
         .collect();
     // Set them, in the same pre-order.
-    fn set(t: &mut TreeNode, i: &mut usize, nodes: &[Flat], tot: &[Sums<String>], res: &[Sums<String>], cl: &[u64], m: usize, slots: &[u8], scope: Option<u8>) {
+    #[allow(clippy::too_many_arguments)]
+    fn set(t: &mut TreeNode, i: &mut usize, names: &[String], tot: &[Sums<u32>], res: &[Sums<u32>], cl: &[u64], m: usize, slots: &[u8], scope: Option<u8>) {
         let n = *i;
         *i += 1;
-        fields(t, &tot[n].own, &tot[n].slot, slots, scope, false);
+        fields(t, &tot[n].own, names, &tot[n].slot, slots, scope, false);
         t.cl_objects = scope.map(|_| cl[n]);
         let mut kids_cl = 0u64;
         for c in t.children.iter_mut().filter(|c| !is_other(c)) {
             kids_cl += cl[*i];
-            set(c, i, nodes, tot, res, cl, m, slots, scope);
+            set(c, i, names, tot, res, cl, m, slots, scope);
         }
         if let Some(o) = t.children.iter_mut().find(|c| is_other(c)) {
             // Its rest: the node's own segment, and at the folder its aux children.
@@ -609,13 +664,35 @@ pub fn apply(parts: &[Part], tree: &mut Tree, pool: &rayon::ThreadPool) -> Resul
                     rest.add(x);
                 }
             }
-            fields(o, &rest.own, &rest.slot, slots, scope, true);
+            fields(o, &rest.own, names, &rest.slot, slots, scope, true);
             o.cl_objects = scope.map(|_| cl[n].saturating_sub(kids_cl));
         }
     }
     let mut i = 0;
-    set(&mut tree.root, &mut i, &nodes, &tot, &res, &cl, m, &slots, scope);
+    set(&mut tree.root, &mut i, &names, &tot, &res, &cl, m, &slots, scope);
     Ok(rows_read)
+}
+
+/// The pack's top-level children, by name, each one's rows: a directory's subtree, an object path's versions (a physical
+/// shard's first rows may continue the previous shard's last object).
+fn top_level(ix: &SlimIndex) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    let (mut r, mut k) = (0usize, 0usize);
+    while r < ix.n_o() {
+        if k < ix.n_d() && ix.dlo[k] as usize == r {
+            out.push((ix.dict.orig(ix.dname[k]).to_string(), r, ix.dhi[k] as usize));
+            r = ix.dhi[k] as usize;
+            k = ix.dend[k] as usize + 1;
+            continue;
+        }
+        let mut e = r + 1;
+        while e < ix.n_o() && ix.is_cont(e) {
+            e += 1;
+        }
+        out.push((ix.dict.orig(ix.name[r]).to_string(), r, e));
+        r = e;
+    }
+    out
 }
 
 /// A class-scoped series (`/v1/series` with `classes`; the module doc): each array aligned with `scans`.
@@ -745,7 +822,7 @@ pub fn class_series(parts: &[SlimIndex], paths: &[&str], scans: Option<&[String]
         let mut groups: Vec<((usize, String), usize, usize)> = Vec::new();
         for (i, path) in paths.iter().enumerate() {
             if path.is_empty() {
-                groups.extend(direct(ix, None, 0, ix.n_o()).into_iter().map(|(id, a, b, _)| ((i, ix.dict.orig(id).to_string()), a, b)));
+                groups.extend(top_level(ix).into_iter().map(|(name, a, b)| ((i, name), a, b)));
             } else {
                 groups.extend(span_of(ix, path).map(|(a, b)| ((i, String::new()), a, b)));
             }

@@ -21,10 +21,15 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use full_scan::brk;
 use full_scan::classes::{self, ClassCols};
 use full_scan::load::load;
+use full_scan::merge::merge;
+use full_scan::query::Query;
 use full_scan::serve::{now, request_string, sign, Conf, Loaded, Server, TenantState};
+use full_scan::shard::Floor;
 use full_scan::slim::SlimIndex;
+use full_scan::slim_scan::{compile, shard_pass};
 use full_scan::store;
 use full_scan::util::{ints, Strs};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -374,6 +379,43 @@ fn regions_by_hand() {
     assert_eq!((total(json!({"in": ["dave"]}), &obj), total(json!({"in": ["bob"]}), &obj)), ((300 * kb, 1), (500 * kb, 2)));
     // A region on a path the pack doesn't hold changes nothing.
     assert_eq!(total(json!({"in": ["alice"]}), &json!([{"prefix": "bk/nonesuch", "owner": "bob"}])), (800 * kb, 3));
+}
+
+#[test]
+fn plain_packs_need_no_pass() {
+    // `g10` and `g7` name no owner and hold class 1 alone (`brk::plain`): their breakdowns are trivial (no owners, no
+    // classes after 1, a class scope's objects its counted ones), exactly what the pass over their rows gives; `g2`
+    // (owners) and `g11` (owners, classes) aren't plain.
+    let d = scratch("plain");
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let mut packs = Vec::new();
+    for gen in ["g2", "g7", "g10", "g11"] {
+        let ix = pack(&fixtures().join(gen), &d.join(format!("{gen}.fsb")));
+        packs.push((gen, brk::plain(&ix), ix));
+    }
+    assert_eq!(packs.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(), [("g2", false), ("g7", true), ("g10", true), ("g11", false)]);
+    let mut views = 0;
+    for (gen, _, ix) in packs.iter().filter(|p| p.1) {
+        let paths: &[&str] = if *gen == "g7" { &["", "bk", "bk/m"] } else { &["", "ga", "ob"] };
+        for scan in ix.scans.iter().map(|s| s.id.clone()) {
+            for path in paths {
+                for cls in [None, Some(vec![1u8]), Some(vec![2u8, 3])] {
+                    let q: Query = serde_json::from_value(json!({"id": "", "scan": scan, "path": path, "cell": {"share_log2": 8, "atten_log2": 1}, "breakdown": true, "classes": cls})).unwrap();
+                    let c = compile(ix, &q, 2).unwrap();
+                    let (ga, gb) = (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0));
+                    let (a, _, _) = shard_pass(ix, &c, (0, ix.n_o()), Floor::Local, &pool, &ga, &gb).unwrap();
+                    let mut read = merge(vec![a], &c.cut, &c.path, false);
+                    let mut skipped = read.clone();
+                    let part = |c| brk::Part { ix, c, hits: None };
+                    assert!(brk::apply(&[part(&c)], &mut read, &pool, false).unwrap() > 0 || read.total[1] == 0);
+                    assert_eq!(brk::apply(&[part(&c)], &mut skipped, &pool, true).unwrap(), 0);
+                    assert_eq!(serde_json::to_value(&skipped.root).unwrap(), serde_json::to_value(&read.root).unwrap(), "{gen} {q:?}");
+                    views += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(views, 54);
 }
 
 /// The cases' scopes per fixture: name, owner selection (`in` / `not_in`), classes; a lens or a pool is asked with the

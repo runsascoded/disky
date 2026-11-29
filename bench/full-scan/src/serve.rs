@@ -120,6 +120,8 @@ pub struct Loaded {
     /// Each pack file's (path, length, mtime): what the watcher compares.
     pub stamp: Vec<(PathBuf, u64, i64)>,
     pub conf: TenantConf,
+    /// Every pack's breakdowns are trivial (`brk::plain`: no owner named, every row in class 1): a view's need no pass.
+    pub plain: bool,
 }
 
 impl Loaded {
@@ -149,7 +151,9 @@ impl Loaded {
             }
             parts.push(ix);
         }
+        let plain = parts.iter().all(crate::brk::plain);
         Ok(Loaded {
+            plain,
             pins: pins.unwrap_or_default(),
             shards: if files.len() > 1 { files.len() } else { t.shards.max(1) },
             parts,
@@ -728,7 +732,7 @@ impl Server {
         let t_b = Instant::now();
         if compiled.first().is_some_and(|c| c.breakdown) {
             let ps: Vec<crate::brk::Part> = compiled.iter().zip(hits).enumerate().map(|(i, (c, h))| crate::brk::Part { ix: &l.parts[i], c, hits: h }).collect();
-            match crate::brk::apply(&ps, &mut tree, &self.pool) {
+            match crate::brk::apply(&ps, &mut tree, &self.pool, l.plain) {
                 Ok(r) => touched.rows += r,
                 Err(e) => return error(400, "bad-request", e.to_string()),
             }
