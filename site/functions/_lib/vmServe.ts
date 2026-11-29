@@ -358,10 +358,16 @@ export const VMD_NO_SHARE = 'vmd predates the exact cell share (its answer names
  *  `paths`: a filter's match roots, summed), at `scans`; an answer naming other scans is a reason, never points at the
  *  wrong scans. */
 export async function vmSeries(env: VmEnv, o: { path: string; scans: readonly string[]; roots?: boolean; query?: QueryAst; paths?: readonly string[] }, pins: VmPins): Promise<{ answer: VmSeries; bytes?: number } | { why: string }> {
-  const r = await vmPost<VmSeries>(env, '/v1/series', vmSeriesRequest({ ...o, pins, deadlineMs: VMD.deadlineMs }))
+  const req = vmSeriesRequest({ ...o, pins, deadlineMs: VMD.deadlineMs })
+  const r = await vmPost<VmSeries>(env, '/v1/series', req)
   if ('answer' in r && r.answer.scans.join() !== o.scans.join()) return { why: 'vmd\'s series names other scans than asked' }
+  // A `vmd` built before filtered series ignores `q` / `paths` and sums the path whole: its answer echoes neither.
+  if ('answer' in r && ((req.q !== undefined) !== (r.answer.q !== undefined) || (req.paths !== undefined) !== (r.answer.paths !== undefined))) return { why: VMD_NO_FILTER }
   return r
 }
+
+/** Why a filtered series goes to the index reader when `vmd` answered without echoing its scope (a box not yet rebuilt). */
+export const VMD_NO_FILTER = 'vmd predates filtered series (its answer echoes no q or paths): the box needs the current vmd'
 
 /** A name summary's bucket totals at `days` from `vmd` (its literal's series at the root by bucket, specs/vm-mode.md
  *  §4.5), and the pack that answered; `{ why }` when `vmd` can't answer now. */

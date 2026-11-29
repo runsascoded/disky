@@ -477,8 +477,14 @@ fn filtered_series() {
     let ask = server(&d, tenants(&gen, &d, "t", &cuts));
     let objs: Vec<(String, i64, i64, u64)> = objects.iter().map(|&(p, vf, vt, s)| (p.to_string(), vf, vt, s as u64)).collect();
     let stamps: Vec<i64> = SCANS.iter().map(|s| s.1).collect();
-    let want = |path: &str, b: Value| {
-        let mut v = json!({"v": 1, "pins": {"gen": "", "manifest": ""}, "path": path, "scans": ["s1", "s2", "s3"]});
+    // The answer to request `rq` (its path, and its `q` or `paths` echoed) with the sums `b`.
+    let want = |rq: &Value, b: Value| {
+        let mut v = json!({"v": 1, "pins": {"gen": "", "manifest": ""}, "path": rq["path"], "scans": ["s1", "s2", "s3"]});
+        for k in ["q", "paths"] {
+            if !rq[k].is_null() {
+                v[k] = rq[k].clone();
+            }
+        }
         for (k, x) in b.as_object().unwrap() {
             v[k.as_str()] = x.clone();
         }
@@ -504,12 +510,12 @@ fn filtered_series() {
         for path in paths {
             let b = brute(&objs, &stamps, path, Some(q), None);
             folder_roots += b.get("folder_objects").is_some() as usize;
-            assert_eq!(ask("t", json!({"pins": {}, "path": path, "q": q})), want(path, b), "{text} at {path:?}");
+            assert_eq!(ask("t", json!({"pins": {}, "path": path, "q": q})), want(&json!({"path": path, "q": q}), b), "{text} at {path:?}");
         }
         // Each bucket's, beside the root's.
         let mut b = brute(&objs, &stamps, "", Some(q), None);
         b["roots"] = brute_roots(&objs, &stamps, q);
-        assert_eq!(ask("t", json!({"pins": {}, "path": "", "q": q, "roots": true})), want("", b), "{text} by bucket");
+        assert_eq!(ask("t", json!({"pins": {}, "path": "", "q": q, "roots": true})), want(&json!({"path": "", "q": q}), b), "{text} by bucket");
     }
     // Queries holding on their folder: `ckpt`, `^ckpt$`, `.pt$`, `data|r1`, `ckpt -tmp`, `e` (`bk/e`, `nope`) at the
     // folders they name, and `-tmp` at every folder but `bk/tmp`.
@@ -517,18 +523,18 @@ fn filtered_series() {
     // Spelled out: `$` is the character (`bk2/x$y` at `s1`, `bk/cost$` from `s2`), never "every name"; `"a$"` the name
     // `a$`; `ckpt -tmp` drops `bk/ckpt/tmp`'s objects and all of `bk/only`'s and `bk/tmp`'s.
     let s = |b: &[u64], o: &[u64]| json!({"bytes": b, "objects": o});
-    assert_eq!(ask("t", json!({"pins": {}, "path": "", "q": queries[9].1})), want("", s(&[4, 9, 9], &[1, 1, 1])));
-    assert_eq!(ask("t", json!({"pins": {}, "path": "bk", "q": queries[10].1})), want("bk", s(&[0, 9, 9], &[0, 1, 1])));
-    assert_eq!(ask("t", json!({"pins": {}, "path": "bk", "q": queries[7].1})), want("bk", s(&[760, 1000, 800], &[4, 4, 3])));
+    assert_eq!(ask("t", json!({"pins": {}, "path": "", "q": queries[9].1})), want(&json!({"path": "", "q": queries[9].1}), s(&[4, 9, 9], &[1, 1, 1])));
+    assert_eq!(ask("t", json!({"pins": {}, "path": "bk", "q": queries[10].1})), want(&json!({"path": "bk", "q": queries[10].1}), s(&[0, 9, 9], &[0, 1, 1])));
+    assert_eq!(ask("t", json!({"pins": {}, "path": "bk", "q": queries[7].1})), want(&json!({"path": "bk", "q": queries[7].1}), s(&[760, 1000, 800], &[4, 4, 3])));
     // A query its folder's path holds: the folder's own objects beside the sums, its negatives' left out of these.
     let mut w = s(&[1777, 2022, 1822], &[7, 8, 7]);
     w["folder_objects"] = json!([12, 12, 11]);
-    assert_eq!(ask("t", json!({"pins": {}, "path": "bk", "q": queries[8].1})), want("bk", w));
+    assert_eq!(ask("t", json!({"pins": {}, "path": "bk", "q": queries[8].1})), want(&json!({"path": "bk", "q": queries[8].1}), w));
 
     // A filter's match roots: each whole, summed per path (a path absent counts nothing).
     for ps in [vec!["bk/ckpt", "bk/runs/r2/ckpt", "bk/tmp/ckpt"], vec!["bk/runs/r1/ckpt-1.pt", "bk/e", "nope"], vec!["bk2"], vec![]] {
         let b = brute(&objs, &stamps, "", None, Some(&ps));
-        assert_eq!(ask("t", json!({"pins": {}, "path": "bk", "paths": ps})), want("bk", b), "{ps:?}");
+        assert_eq!(ask("t", json!({"pins": {}, "path": "bk", "paths": ps})), want(&json!({"path": "bk", "paths": ps}), b), "{ps:?}");
     }
 
     // Refusals: `q` and `paths` together, `roots` with `paths` or below the root, a regex.
@@ -639,6 +645,11 @@ fn fixtures_through_vmd() {
             }
             let (st, got) = ask(g, rq.clone());
             let mut want = json!({"v": 1, "pins": {"gen": "", "manifest": ""}, "path": case["path"], "scans": ids});
+            for (k, x) in [("q", &rq["q"]), ("paths", &rq["paths"])] {
+                if !x.is_null() {
+                    want[k] = x.clone();
+                }
+            }
             for (k, x) in b.as_object().unwrap() {
                 want[k.as_str()] = x.clone();
             }

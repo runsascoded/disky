@@ -6,7 +6,7 @@ import { type D1Variant, fixtureR2, readJson, seedGeneration } from '../_lib/tes
 import { A as UA, C as UC, unionDeployment, Z as UZ } from '../_lib/testUnion'
 import { deltaAnswer, fakeVmd, type FakeVmd, seriesOver, type Sides, sidesAt, VM_ENV } from '../_lib/testVmd'
 import { subtreeBody, type VmAnswer, type VmPins } from '../_lib/vmAdapter'
-import { beOfResponse, resetVmd, VM_NODE_NOTE, VM_OFF_NOTE, vmDiffBody, VMD, type VmdStatus, vmMeta } from '../_lib/vmServe'
+import { beOfResponse, resetVmd, VM_NODE_NOTE, VM_OFF_NOTE, vmDiffBody, VMD, VMD_NO_FILTER, type VmdStatus, vmMeta } from '../_lib/vmServe'
 import { onRequestGet as diff } from './diff'
 import { onRequestGet as series } from './series'
 import { onRequestGet as subtree } from './subtree'
@@ -290,6 +290,12 @@ describe('/api/series', () => {
     // A query its folder's path holds, with no negative: the folder's plain series (no query sent).
     await get(series, 'path=bk%2Fkeep&q=keep', { cookie: 'disky_be=vm' })
     expect(vmd.series.at(-1)).toEqual(asked('bk/keep'))
+    // A `vmd` that predates filtered series sums the path whole and echoes no scope: the index reader's, saying why.
+    const whole = seriesOver(OBJECTS, PINS)
+    vmd = fakeVmd({ status: () => HOT, series: b => whole({ ...b, q: undefined, paths: undefined }) })
+    const qs = 'path=bk&q=del&paths=bk%2Fdel'
+    const idx = await text(await get(series, qs, { vm: false }))
+    expect(await text(await get(series, qs, { cookie: 'disky_be=vm' }))).toEqual({ ...idx, be: 'idx-fallback', note: VMD_NO_FILTER })
   })
 
   it('a union root: the primary\'s series from vmd, the store without a tenant\'s from the index reader', async () => {

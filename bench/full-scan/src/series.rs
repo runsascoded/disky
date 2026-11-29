@@ -621,6 +621,16 @@ pub fn serve(srv: &Server, tenant: &str, body: &[u8]) -> Reply {
         }
     }
     let mut b = json!({"v": 1, "tenant": tenant, "pins": l.pins, "path": path});
+    // The scope echoed as sent: a Worker that sent one can tell this answer from a `vmd` that predates it (which ignores
+    // the field and sums the path unfiltered).
+    if rq.q.is_some() || rq.paths.is_some() {
+        let sent: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        for k in ["q", "paths"] {
+            if !sent[k].is_null() {
+                b[k] = sent[k].clone();
+            }
+        }
+    }
     for (k, v) in serde_json::to_value(&s).unwrap().as_object().unwrap() {
         b[k] = v.clone();
     }

@@ -117,7 +117,7 @@ function pinned(cases: Case[]) {
     return {
       status: 200,
       body: {
-        v: 1, tenant: 't1', pins: PINS, path: b.path, scans, bytes: pick(c.answer.bytes), objects: pick(c.answer.objects),
+        v: 1, tenant: 't1', pins: PINS, path: b.path, ...(b.q ? { q: b.q } : {}), ...(b.paths ? { paths: b.paths } : {}), scans, bytes: pick(c.answer.bytes), objects: pick(c.answer.objects),
         ...(roots ? { roots } : {}), ...(c.answer.folder_objects ? { folder_objects: pick(c.answer.folder_objects) } : {}),
         timing: { pass_ms: 1, total_ms: 1, rows: 0, shards: 1 },
       },

@@ -384,7 +384,7 @@ export interface VmSeriesRequest {
 /** `/v1/series`'s answer: per asked scan (each array aligned with `scans`), the path's bytes and objects (every
  *  object version under it live at the scan, or each one a name filter holds on), and each top-level child's holding
  *  one at any of them. `folder_objects`: a filter's that holds on the path itself (the folder is its one match root),
- *  the folder's objects whatever it holds on. */
+ *  the folder's objects whatever it holds on. `q` / `paths`: the request's, echoed. */
 export interface VmSeries {
   v: 1
   tenant: string
@@ -395,6 +395,9 @@ export interface VmSeries {
   objects: number[]
   roots?: { name: string; bytes: number[]; objects: number[] }[]
   folder_objects?: number[]
+  /** The request's scope, echoed (a `vmd` that predates it echoes neither). */
+  q?: QueryAst
+  paths?: string[]
   timing: { pass_ms: number; total_ms: number; rows: number; shards: number }
 }
 

@@ -111,7 +111,8 @@ export function seriesOver(objects: Record<string, readonly (readonly [string, n
     const top = [...new Set(scans.flatMap(s => objects[s].map(([k]) => k.split('/')[0])))].sort()
     const roots = b.roots ? { roots: top.map(name => ({ name, ...sums(holds, [name]) })).filter(r => r.objects.some(n => n > 0)) } : {}
     const folder = q && Object.values(queryOn(q, path)).every(Boolean) ? { folder_objects: sums(() => true).objects } : {}
-    return { status: 200, body: { v: 1, tenant: VM_ENV.VM_TENANT, pins, path, scans, ...total, ...roots, ...folder, timing: { pass_ms: 1, total_ms: 1.5, rows: 0, shards: 1 } } }
+    const scope = { ...(q ? { q } : {}), ...(paths ? { paths } : {}) }
+    return { status: 200, body: { v: 1, tenant: VM_ENV.VM_TENANT, pins, path, ...scope, scans, ...total, ...roots, ...folder, timing: { pass_ms: 1, total_ms: 1.5, rows: 0, shards: 1 } } }
   }
 }
 
