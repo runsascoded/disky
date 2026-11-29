@@ -4272,18 +4272,29 @@ def _secrets() -> None:
 
 
 @_secrets.command("exec")
+@option("-f", "--files", is_flag=True, help="Read each secret from this job's Iris secret bundle (`$RIGGING_SECRETS_DIR`, else `/run/rigging/secrets`), not Secret Manager")
 @option("-p", "--project", help="GCP project the bare secret names are in (default: `$GCP_PROJECT`, else ADC's)")
 @option("-s", "--secret", "bindings", multiple=True, help="ENV=SECRET[@VERSION] (repeatable): set ENV from the secret when it is unset")
 @argument("cmd", nargs=-1, required=True)
-def _secrets_exec(project: str | None, bindings: tuple[str, ...], cmd: tuple[str, ...]) -> None:
+def _secrets_exec(files: bool, project: str | None, bindings: tuple[str, ...], cmd: tuple[str, ...]) -> None:
     """Run CMD with each `-s` secret in its environment, fetched as the caller's credentials (a Batch VM's service
     account). Values never reach argv, logs or a task's work dir (unlike Nextflow's `secret` store, which writes
-    them into `.command.run`); already-set variables are kept, so a job spec's `secretVariables` still win."""
-    from .gcp import gcp_project, session
-    from .secrets import resolve
+    them into `.command.run`); already-set variables are kept, so a job spec's `secretVariables` still win.
 
+    `-f` (a scan task on Iris, specs/cw2.md §2.3): each SECRET is a file the head delivered with the task's job, and
+    sets ENV whether or not it is set (a child job inherits its parent's env; the binding is the task's own)."""
     env = dict(os.environ)
-    if bindings:
+    if files:
+        from .secrets import resolve_bundle
+
+        try:
+            env.update(resolve_bundle(list(bindings), env))
+        except (LookupError, ValueError) as e:
+            raise SystemExit(f"secrets exec: {e}")
+    elif bindings:
+        from .gcp import gcp_project, session
+        from .secrets import resolve
+
         env.update(resolve(list(bindings), project or gcp_project(), session(), env))
     os.execvpe(cmd[0], list(cmd), env)
 

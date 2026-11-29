@@ -15,7 +15,13 @@ data (`scan_dag`), and each task is one fray job.
   carries the env, since `LocalClient` runs the command as is.
 - **Resources**: `scan_dag.resources` → fray's `ResourceConfig` (`cpu`, `ram`, `disk`; a GCE machine type is read as
   its vCPUs and memory, `machine_shape`).
-- **The run's DAG**: `run_dag`'s own JSON (engine `fray`), with the tasks a resume found done as `cached_tasks`."""
+- **The run's DAG**: `run_dag`'s own JSON (engine `fray`), with the tasks a resume found done as `cached_tasks`.
+- **On Iris** (`secret_files`, `executor.kind: iris`, specs/cw2.md §2.3): no Secret Manager. The head reads every
+  secret its tasks' calls bind from its own Iris secret bundle (`secrets.bundle_secret`) before it submits anything (a
+  missing one fails the run then, naming each), and each task's job carries exactly its own (`EnvironmentConfig.secrets`
+  with `ISOLATE`: none of the head's inherited), which its calls read as files (`secrets exec -f`). Each job runs the
+  image as is (`setup_scripts=[]`: no Iris uv sync). A resubmitted name adopts a job still running under it (fray's
+  `adopt_existing`; Iris replaces a finished one), so a head restarted for the scan re-attaches to its running tasks."""
 from __future__ import annotations
 
 import re
@@ -24,6 +30,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
@@ -79,33 +86,53 @@ def job_name(run: Run, node: Node, task: Task) -> str:
                                        *([task.tag] if task.tag else [])])
 
 
-def task_script(run: Run, node: Node, task: Task, params: Mapping, machine: str = "") -> str:
+def call_bindings(params: Mapping, call) -> list[str]:
+    """One call's `ENV=SECRET` bindings (`params`: `scan_head.params`): a list call's source's own when it has them,
+    else its step's (`step_secrets`), else the profile's."""
+    src = {s["uri"]: s.get("secrets") for s in params["sources"]}.get(call.arg) if call.step == "list" else None
+    return src if src is not None else params["step_secrets"].get(call.step, params["secrets"])
+
+
+def task_secrets(params: Mapping, task: Task) -> list[str]:
+    """Every secret name the task's calls bind, once each, in order."""
+    from .secrets import binding_name
+
+    return list(dict.fromkeys(binding_name(b)[1] for c in task.calls for b in call_bindings(params, c)))
+
+
+def task_script(run: Run, node: Node, task: Task, params: Mapping, machine: str = "", files: bool = False) -> str:
     """The task's `bash -c` script: its env, then each call through `dt-cloud secrets exec` with its bindings
-    (`params`: `scan_head.params`'s `sources`, `step_secrets`, `secrets`, `secrets_project`, `env`)."""
-    from .scan_head import _bindings
+    (`params`: `scan_head.params`'s `sources`, `step_secrets`, `secrets`, `secrets_project`, `env`); `files`: read
+    from the job's Iris secret bundle (`-f`), not Secret Manager."""
     from .scan_steps import PROFILE_JSON_ENV, profile_env_value
 
     env = {"SNAP_ID": run.scan, "SCAN_ID": run.scan, "GEN": run.gen, "DT_JOB_START": run.job_start,
            "NF_PROCESS": node.name, "NF_TAG": task.tag, "NF_MACHINE": machine, **params["env"],
            "DT_RUN_ID": run.run_id, PROFILE_JSON_ENV: profile_env_value(run.profile_json)}
     lines = [f"export {k}={shlex.quote(str(v))}" for k, v in env.items()]
-    proj = ["-p", params["secrets_project"]] if params["secrets_project"] else []
-    by_source = {s["uri"]: s.get("secrets") for s in params["sources"]}
+    where = ["-f"] if files else ["-p", params["secrets_project"]] if params["secrets_project"] else []
     for c in task.calls:
-        src = by_source.get(c.arg) if c.step == "list" else None
-        sec = src if src is not None else params["step_secrets"].get(c.step, params["secrets"])
-        argv = ["dt-cloud", "secrets", "exec", *proj, *(a for b in sec for a in ("-s", b)), "--",
+        argv = ["dt-cloud", "secrets", "exec", *where, *(a for b in call_bindings(params, c) for a in ("-s", b)), "--",
                 "dt-cloud", "scan", "step", c.step, *([c.arg] if c.arg is not None else [])]
         lines.append(shlex.join(argv))
     return "set -e\n" + "\n".join(lines) + "\n"
 
 
-def fray_request(name: str, script: str, cpu: float, ram: str, disk: str, image: str | None, retries: int):
-    """A task as a fray `JobRequest` (fray imported here: only this backend needs it)."""
-    from fray.types import Entrypoint, JobRequest, ResourceConfig
+def fray_request(name: str, script: str, cpu: float, ram: str, disk: str, image: str | None, retries: int,
+                 secrets: Mapping[str, str] | None = None):
+    """A task as a fray `JobRequest` (fray imported here: only this backend needs it). `secrets` (on Iris): the job's
+    whole secret bundle, and the image run as is."""
+    from fray.types import EnvironmentConfig, Entrypoint, JobRequest, ResourceConfig
 
+    env = None
+    if secrets is not None:
+        from rigging.secrets import SecretBehavior
+
+        env = EnvironmentConfig(docker_image=image or "", secrets=dict(secrets), secret_behavior=SecretBehavior.ISOLATE,
+                                setup_scripts=[])
     return JobRequest(name=name, entrypoint=Entrypoint.from_binary("bash", ["-c", script]),
-                      resources=ResourceConfig(cpu=cpu, ram=ram, disk=disk, image=image), max_retries_failure=retries)
+                      resources=ResourceConfig(cpu=cpu, ram=ram, disk=disk, image=image), environment=env,
+                      max_retries_failure=retries)
 
 
 @dataclass
@@ -116,16 +143,22 @@ class _Task:
     state: str = "waiting"   # waiting | cached | running | succeeded | failed | stopped
     handle: object = None
     error: str | None = None
+    #: Its job's secrets (`secret_files`), read from the head's bundle before anything is submitted.
+    bundle: dict[str, str] | None = None
 
 
 @dataclass
 class FrayBackend(Backend):
-    """`client`: a fray `Client` (`submit(JobRequest) → JobHandle` with `status()`, `terminate()`, `logs()`). `request`
-    builds a task's job request (`fray_request`'s signature). `poll`: seconds between status checks."""
-    client: object
+    """`client`: a fray `Client` (`submit(JobRequest) → JobHandle` with `status()`, `terminate()`, `logs()`), or None
+    and `connect`, which makes one when the run starts (never for a dry run) and returns what to close once it's over
+    (an off-cluster client's tunnel). `request` builds a task's job request (`fray_request`'s signature). `poll`:
+    seconds between status checks. `secret_files`: Iris's secrets (module docstring)."""
+    client: object = None
     request: Callable = fray_request
     limit: int = 20
     poll: float = 5.0
+    secret_files: bool = False
+    connect: Callable[[], tuple[object, AbstractContextManager]] | None = None
     engine = ENGINE
     tasks: list[_Task] = field(default_factory=list)
 
@@ -147,6 +180,8 @@ class FrayBackend(Backend):
         self.tasks = [_Task(n, t, task_label(n, t)) for n in run.dag.nodes for t in n.tasks]
         self.stop = threading.Event()
         self.rc: int | None = None
+        self.failure: str | None = None
+        self.closing: AbstractContextManager | None = None
         self.reported: tuple[str, ...] | None = None
         self._write_dag(run)
         return ["fray", "run", run.session, f"({len(self.tasks)} tasks in {len(run.dag.nodes)} nodes)"]
@@ -183,9 +218,10 @@ class FrayBackend(Backend):
         m = resources(run.profile, t.node, t.task if t.node.fanout == "sources" else None)
         cpu, ram = machine_shape(m)
         disk = f"{m.disk.request}g" if m.disk else "64g"
-        script = task_script(run, t.node, t.task, self.params, m.type or "")
+        script = task_script(run, t.node, t.task, self.params, m.type or "", files=self.secret_files)
         req = self.request(job_name(run, t.node, t.task), script, cpu, ram, disk,
-                           run.image or run.profile.executor.image, t.node.retries)
+                           run.image or run.profile.executor.image, t.node.retries,
+                           **({"secrets": t.bundle} if self.secret_files else {}))
         t.handle = self.client.submit(req)
         t.state = "running"
         err(f"scan head: submitted {t.label} ({cpu:g} cpu, {ram}, {disk})")
@@ -202,12 +238,35 @@ class FrayBackend(Backend):
             t.error = status
         err(f"scan head: {t.label} {t.state}")
 
+    def _read_bundles(self, run: Run) -> None:
+        """Each task's secrets from the head's own bundle (`secret_files`), all read before any task is submitted."""
+        from .secrets import BUNDLE_DIR, BUNDLE_DIR_ENV, bundle_secret
+
+        values: dict[str, str | None] = {}
+        for t in self.tasks:
+            if t.state == "cached":
+                continue
+            names = task_secrets(self.params, t.task)
+            for n in names:
+                if n not in values:
+                    values[n] = bundle_secret(n, run.env)
+            t.bundle = {n: v for n in names if (v := values[n]) is not None}
+        if missing := [n for n, v in values.items() if v is None]:
+            where = run.env.get(BUNDLE_DIR_ENV) or BUNDLE_DIR
+            raise LookupError(f"not in the head's secret bundle ({where}): {', '.join(missing)}")
+
     def _schedule(self, run: Run) -> None:
         by_node: dict[str, list[_Task]] = {}
         for t in self.tasks:
             by_node.setdefault(t.node.name, []).append(t)
         done = ("succeeded", "cached")
         try:
+            if self.secret_files:
+                self._read_bundles(run)
+            if self.client is None:
+                if self.connect is None:
+                    raise ValueError("neither a client nor a way to connect one")
+                self.client, self.closing = self.connect()
             while True:
                 for t in self.tasks:
                     if t.state == "running":
@@ -226,7 +285,8 @@ class FrayBackend(Backend):
                 time.sleep(self.poll)
             self.rc = 0 if all(t.state in done for t in self.tasks) else 1
         except Exception as e:  # noqa: BLE001 — the head must still finish the record
-            err(f"scan head: fray scheduler failed: {type(e).__name__}: {e}")
+            self.failure = f"{type(e).__name__}: {e}"
+            err(f"scan head: fray scheduler failed: {self.failure}")
             self.rc = 1
 
     def wait(self, timeout: float) -> int | None:
@@ -253,7 +313,8 @@ class FrayBackend(Backend):
 
     def error(self, run: Run, rc: int) -> str:
         first = next((t for t in self.tasks if t.state in ("failed", "stopped")), None)
-        return f"fray exit {rc}" + (f": {first.label} {first.state}" if first else "") + f" (session {run.session})"
+        why = f": {first.label} {first.state}" if first else f": {self.failure}" if self.failure else ""
+        return f"fray exit {rc}{why} (session {run.session})"
 
     def finish(self, run: Run, rc: int, signal: int | None) -> None:
         self._write_dag(run)
@@ -265,6 +326,11 @@ class FrayBackend(Backend):
                         err(line)
                 except Exception as e:  # noqa: BLE001 — logs are a view of the run
                     err(f"--- task {t.label}: no logs ({type(e).__name__}: {e})")
+        if self.closing is not None:
+            try:
+                self.closing.__exit__(None, None, None)
+            except Exception as e:  # noqa: BLE001 — the run is over; a tunnel that won't close isn't its failure
+                err(f"scan head: closing the fray client failed: {type(e).__name__}: {e}")
 
     def cost(self, run: Run) -> list[str]:
         return []

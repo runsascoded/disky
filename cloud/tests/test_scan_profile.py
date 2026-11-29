@@ -225,6 +225,28 @@ def test_store():
     assert (own.store, own.opts("interval-store")) == ("meta", {"store": "r2://idx/history/meta"})
 
 
+def test_iris_executor():
+    """`iris`: a cluster and an image; work and data in an object store; every binding a name in the Iris bundle."""
+    p = parse(minimal(executor={"kind": "iris", "cluster": "cw-x", "image": "img@sha256:1", "user": "disky"},
+                      work="s3://w/work", data="s3://w/data", secrets={"SLACK_BOT_TOKEN": "slack.bot-token_2"}))
+    assert (p.executor.kind, p.executor.cluster, p.executor.controller, p.executor.user, p.executor.image) == (
+        "iris", "cw-x", None, "disky", "img@sha256:1")
+    d = minimal(executor={"kind": "iris", "controller": "http://localhost:10000", "region": "r"}, work="/w", data="s3://d",
+                secrets={"A": "projects/p/secrets/a", "B": "b@2"}, sources=[{"uri": "s3://a", "secrets": {"C": "c/d"}}],
+                options={"list": {"import": True}, "static-names": {"profile": "s.json", "secrets": {"D": "ok"}},
+                         "digest": {"template": "t", "config": "c"}})
+    bundle = "a name in the Iris secret bundle (letters, digits, `_.-`; no version or project)"
+    assert problems(d) == [
+        "executor.region: unknown key",
+        "executor.cluster: required for iris",
+        "executor.image: required for iris",
+        "work: an object-store URL for iris (each task is a pod of its own; no shared disk)",
+        f"secrets.A: 'projects/p/secrets/a': {bundle}",
+        f"secrets.B: 'b@2': {bundle}",
+        f"sources[0].secrets.C: 'c/d': {bundle}",
+    ]
+
+
 def test_secrets_overlay():
     """Each call's bindings: the profile's, then `options.<step>.secrets`, then (a list call) its source's; the most
     specific binding of an ENV wins."""

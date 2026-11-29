@@ -10,11 +10,16 @@ Every problem is reported at once (`ProfileError`, one line each).
                                   # `index-gc` / `over-time-groups -s`, the scan-run record's store, and the session
                                   # namespace (`disky/<deployment>/<store>/scan/<scan>` when not the primary)
     executor:                     # required
-      kind: google-batch | awsbatch | local
+      kind: google-batch | awsbatch | local | iris
       project, region, service_account, image, boot_disk, spot     # google-batch (project, region, image required)
       queue, region, image, cli_path                               # awsbatch (queue, region, image required; unproven)
+      cluster, controller, user, image                             # iris (cluster, image required): the DAG over fray's
+                                  # Iris client (`scan_backend_fray`, specs/cw2.md §2.1), no Nextflow. `cluster`: the Iris
+                                  # cluster (`cw-us-east-02a`); `controller`: its URL, for a head off the cluster (else
+                                  # Iris's own config for `cluster`); `user`: an off-cluster head's Iris job user
+                                  # (`IRIS_USER`); `image`: every task's (the image as is: no Iris setup)
     work: gs://<bucket>/nf        # required: Nextflow's work dir (`<work>/work`) + resume cache (`<work>/cache`);
-                                  # a local dir for `local`
+                                  # a local dir for `local`; an object-store URL for `iris` (each task's done marker)
     data: gs://<bucket>           # required: the store steps hand off through (FUSE-mounted at `$DT_DATA_MOUNT/<bucket>`
                                   # in a task); on google-batch it must be the work dir's bucket (the one Batch mounts)
     layout:                       # required
@@ -43,7 +48,9 @@ Every problem is reported at once (`ProfileError`, one line each).
     fold: [bucket-check, index-sync]   # tiny steps run inside a neighbour's task (default: both; [] = own tasks)
     secrets: {ENV: <secret>}      # Secret Manager names, fetched in-task (`dt-cloud secrets exec`), for every step;
                                   # `options.<step>.secrets` / `sources[].secrets` overlay it for that step's call (a
-                                  # binding of the same ENV there wins)
+                                  # binding of the same ENV there wins). On `iris`, names in the head's Iris secret
+                                  # bundle (`/run/rigging/secrets/<secret>`; no `@VERSION`, no `projects/…`): the head
+                                  # hands each task exactly the ones its calls bind (`secrets exec -f` reads them)
     env: {KEY: value}             # every step's environment
     pass: [ENV, …]                # the head's own env vars passed through to every step when set (DT_RECORD, …)
     labels: {key: value}          # Batch labels on every task (+ `$DISKY_LABELS`, `component: scan`, `nf-session`)
@@ -60,7 +67,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-EXECUTORS = ("google-batch", "awsbatch", "local")
+from .secrets import BUNDLE_NAME
+
+EXECUTORS = ("google-batch", "awsbatch", "local", "iris")
 #: A source URI's scheme → its kind (`disk-tree import -s`).
 SOURCE_KINDS = {"gs": "gcs", "gcs": "gcs", "s3": "s3", "r2": "r2", "hf": "hf"}
 #: Steps a task can absorb (spec §2 "Folding"): each runs in the named neighbour's task.
@@ -99,6 +108,7 @@ _EXECUTOR_KEYS = {
     "google-batch": ({"kind", "project", "region", "service_account", "image", "boot_disk", "spot"}, ("project", "region", "image")),
     "awsbatch": ({"kind", "queue", "region", "image", "cli_path"}, ("queue", "region", "image")),
     "local": ({"kind"}, ()),
+    "iris": ({"kind", "cluster", "controller", "user", "image"}, ("cluster", "image")),
 }
 _TOP = {"deployment", "store", "executor", "work", "data", "layout", "sources", "machines", "steps", "skip", "fold", "secrets",
         "env", "pass", "labels", "queue_size", "options"}
@@ -202,6 +212,10 @@ class Executor:
     spot: bool | None = None
     queue: str | None = None
     cli_path: str | None = None
+    #: iris: the cluster (`cw-us-east-02a`), its controller's URL (an off-cluster head), the Iris job user off the cluster.
+    cluster: str | None = None
+    controller: str | None = None
+    user: str | None = None
 
 
 @dataclass(frozen=True)
@@ -406,6 +420,10 @@ def parse(d: object, where: str = "profile") -> ScanProfile:
             problems.append(f"data: must be in work's bucket ({_bucket(work)}): google-batch tasks mount only the work dir's bucket")
     if executor.kind == "local" and work and urlparse(work).scheme:
         problems.append("work: a local dir for the local executor (it refuses a cloud work dir without Fusion)")
+    if executor.kind == "iris":
+        for k, v in (("work", work), ("data", data)):
+            if v and not urlparse(v).scheme:
+                problems.append(f"{k}: an object-store URL for iris (each task is a pod of its own; no shared disk)")
 
     lay = d.get("layout") or {}
     layout = Layout("", "")
@@ -538,6 +556,11 @@ def parse(d: object, where: str = "profile") -> ScanProfile:
         passthrough=_str_list(d.get("pass"), "pass", problems), labels=_str_map(d.get("labels"), "labels", problems),
         queue_size=qs if _int(qs) else 20, options=options, store=store,
     )
+    if executor.kind == "iris":
+        bound = [("secrets", profile.secrets), *((f"options.{n}.secrets", o.get("secrets") or {}) for n, o in options.items()),
+                 *((f"sources[{i}].secrets", s.secrets) for i, s in enumerate(sources))]
+        problems += [f"{where_}.{env}: {name!r}: a name in the Iris secret bundle (letters, digits, `_.-`; no version or project)"
+                     for where_, m in bound for env, name in m.items() if not BUNDLE_NAME.fullmatch(name)]
     if not missing:  # the steps' own checks, once the profile has its shape
         for name in profile.enabled():
             problems += STEPS[name].requires(profile)

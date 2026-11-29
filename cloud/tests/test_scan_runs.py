@@ -956,6 +956,32 @@ def test_reconcile_marks_runs_whose_batch_job_ended_failed():
     assert calls == [("j-live", "r1"), ("j-broken", "r1")]
 
 
+def test_reconcile_looks_an_iris_heads_job_up_on_its_cluster():
+    """A run whose head was an Iris job (`region` `iris:<cluster>`) goes to the Iris lookup, never Batch's; without one
+    it's left running."""
+    s = sink()
+    t0 = ts("2026-10-18T07:01:00")
+    now, old = t0 + 86400, t0 + 86400 - 7200
+    for rid, job, region in (("killed", "/disky/k", "iris:cw-x"), ("live", "/disky/l", "iris:cw-x"), ("batch", "j-live", "r1")):
+        s.execute([scan_runs.run_sql(Run(rid, "2026-10-18T0701", "scan", "running", started_ts=t0, job_name=job, region=region), old)])
+    batch: list[tuple[str, str]] = []
+    iris: list[tuple[str, str]] = []
+
+    def iris_lookup(cluster: str, job: str):
+        iris.append((cluster, job))
+        return {"/disky/k": ("cancelled", t0 + 600), "/disky/l": None}[job]
+
+    said: list[str] = []
+    lost = scan_runs.reconcile(s, PROFILE, now, fake_batch(batch), log=said.append, iris=iris_lookup)
+    assert (batch, iris) == ([("j-live", "r1")], [("cw-x", "/disky/k"), ("cw-x", "/disky/l")])
+    assert lost == [scan_runs.Lost("killed", "2026-10-18T0701", "cancelled", t0 + 600, None, "cancelled")]
+    assert rows(s, "SELECT run_id, status, error, finished_ts FROM scan_runs ORDER BY run_id") == [
+        ("batch", "running", None, None), ("killed", "cancelled", "cancelled", t0 + 600), ("live", "running", None, None)]
+    said.clear()
+    assert scan_runs.reconcile(s, PROFILE, now, fake_batch(batch), log=said.append) == []
+    assert said == ["scan-run reconcile: live (2026-10-18T0701): an Iris job (cw-x) and no Iris lookup; left running"]
+
+
 def test_reconcile_threshold_skip_and_dry_run(capsys):
     s, now = reconcile_fixture()
     before = rows(s, "SELECT * FROM scan_runs ORDER BY run_id")
@@ -1084,9 +1110,15 @@ def test_reconcile_cli_store_and_threshold(tmp_path, monkeypatch):
         ("m1", "failed", 1000, 2800),
         ("p1", "running", None, 1000),
     ]
+    # no project: a Batch run can't be looked up (logged, left running); an Iris run's head still could be
     profile.write_text(json.dumps({"store": "primary"}))
-    r = CliRunner().invoke(cli, base)
-    assert (r.exit_code, str(r.exception)) == (1, "scan-run reconcile: the profile names no project (its runs' Batch jobs can't be looked up)")
+    said: list[str] = []
+    monkeypatch.setattr(scan_runs, "err", said.append)
+    r = CliRunner().invoke(cli, [*base, "-a", "20m"])
+    assert (r.exit_code, r.exception, said) == (0, None, [
+        "scan-run reconcile: p1 (2026-10-18T0701): Batch lookup failed: LookupError: the profile names no project (its runs' Batch jobs can't be looked up)",
+        "scan-run reconcile: 0 lost runs",
+    ])
 def test_one_verified_repair_can_link_multiple_scans_without_rewriting_failures():
     s, job = recovery_fixture()
     record(s, PROFILE, '2026-10-09', 'second', 100, start=True)

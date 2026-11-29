@@ -50,8 +50,9 @@ class Client:
         return h
 
 
-def request(name, script, cpu, ram, disk, image, retries):
-    return SimpleNamespace(name=name, script=script, cpu=cpu, ram=ram, disk=disk, image=image, retries=retries)
+def request(name, script, cpu, ram, disk, image, retries, secrets=None):
+    return SimpleNamespace(name=name, script=script, cpu=cpu, ram=ram, disk=disk, image=image, retries=retries,
+                           secrets=secrets)
 
 
 def profile(tmp_path: Path, **kw):
@@ -202,3 +203,173 @@ def test_local_client(tmp_path, monkeypatch):
     assert go(b, mkrun(tmp_path)) == 0
     assert sorted(marks.read_text().splitlines()) == sorted(
         ["bucket-check", "list s3://a", "list s3://b", "index", "index-rows", "publish-r2", "index-sync", "over-time", "index-gc"])
+
+
+# ── on Iris (`executor.kind: iris`, specs/cw2.md §2.3): each task's job carries exactly its own secrets ──
+
+def iris_profile(tmp_path: Path, **kw):
+    """Every call binds the profile's Slack token; s3://a's list also its own key, publish-r2 also its R2 key. Work and
+    data in an in-memory store (an `iris` profile's are URLs)."""
+    return profile(tmp_path, **{
+        "executor": {"kind": "iris", "cluster": "cw-x", "image": "img@sha256:1"},
+        "work": f"memory://{tmp_path.name}/work", "data": f"memory://{tmp_path.name}/data",
+        "sources": [{"uri": "s3://a", "secrets": {"AWS_ACCESS_KEY_ID": "a-key"}}, "s3://b"],
+        "secrets": {"SLACK_BOT_TOKEN": "slack"},
+        "options": {"list": {"import": True}, "publish-r2": {"secrets": {"R2_KEY": "r2-key"}}}, **kw})
+
+
+def bundle(tmp_path: Path, **secrets: str) -> dict[str, str]:
+    """The head's own Iris secret bundle, as files (`$RIGGING_SECRETS_DIR`); its env for the run."""
+    d = tmp_path / "head-secrets"
+    d.mkdir()
+    for k, v in secrets.items():
+        (d / k.replace("_", "-")).write_text(f"{v}\n")
+    return {"DISKY_LABELS": "app=disky,deployment=fix", "RIGGING_SECRETS_DIR": str(d)}
+
+
+def iris_run(tmp_path: Path, env: dict[str, str]) -> Run:
+    run = mkrun(tmp_path, iris_profile(tmp_path))
+    run.env.clear()
+    run.env.update(env)
+    return run
+
+
+def test_iris_hands_each_task_exactly_its_secrets(tmp_path):
+    client = Client()
+    b = FrayBackend(client, request, poll=0, secret_files=True)
+    run = iris_run(tmp_path, bundle(tmp_path, slack="S", a_key="A", r2_key="R", unused="U"))
+    assert go(b, run) == 0
+    assert [(n, r.secrets) for n, r in zip(submitted(client), client.submitted)] == [
+        ("list_source-s3-a", {"slack": "S", "a-key": "A"}),
+        ("list_source-s3-b", {"slack": "S"}),
+        ("index", {"slack": "S"}),
+        ("index_rows", {"slack": "S"}),
+        ("publish_r2", {"slack": "S", "r2-key": "R"}),
+        ("post", {"slack": "S"}),
+        ("over_time", {"slack": "S"}),
+    ]
+    script = client.submitted[0].script.splitlines()
+    assert [shlex.split(line) for line in script if line.startswith("dt-cloud")] == [
+        ["dt-cloud", "secrets", "exec", "-f", "-s", "SLACK_BOT_TOKEN=slack", "--", "dt-cloud", "scan", "step", "bucket-check"],
+        ["dt-cloud", "secrets", "exec", "-f", "-s", "SLACK_BOT_TOKEN=slack", "-s", "AWS_ACCESS_KEY_ID=a-key", "--",
+         "dt-cloud", "scan", "step", "list", "s3://a"],
+    ]
+
+
+def test_iris_a_secret_missing_from_the_head_submits_nothing(tmp_path):
+    client = Client()
+    b = FrayBackend(client, request, poll=0, secret_files=True)
+    env = bundle(tmp_path, slack="S")
+    run = iris_run(tmp_path, env)
+    assert (go(b, run), client.submitted) == (1, [])
+    assert b.error(run, 1) == (f"fray exit 1: LookupError: not in the head's secret bundle ({env['RIGGING_SECRETS_DIR']}): "
+                               f"a-key, r2-key (session {run.session})")
+
+
+def test_connects_when_the_run_starts_and_closes_when_it_finishes(tmp_path):
+    from contextlib import ExitStack
+
+    client, events = Client(), []
+
+    def connect():
+        events.append("connect")
+        stack = ExitStack()
+        stack.callback(events.append, "close")
+        return client, stack
+
+    b = FrayBackend(request=request, poll=0, connect=connect)
+    run = mkrun(tmp_path)
+    b.prepare(run)
+    assert events == []  # a dry run stops at `prepare`: no cluster
+    b.start(run)
+    while (rc := b.wait(5)) is None:
+        pass
+    b.finish(run, rc, None)
+    assert (rc, events, len(client.submitted)) == (0, ["connect", "close"], 7)
+
+
+def test_fray_request_on_iris():
+    """An Iris task's job: its bundle, isolated (nothing of the head's inherited), the image as is (no setup)."""
+    pytest.importorskip("fray.types")
+    from rigging.secrets import SecretBehavior
+
+    from dt_cloud.scan_backend_fray import fray_request
+
+    req = fray_request("disky-x", "set -e\n", 2.0, "8g", "100g", "img@sha256:1", 1, {"slack": "S"})
+    env = req.environment
+    assert (req.name, req.entrypoint.binary_entrypoint.command, list(req.entrypoint.binary_entrypoint.args),
+            req.resources.cpu, req.resources.ram, req.resources.disk, req.resources.image, req.max_retries_failure,
+            env.docker_image, env.secrets, env.secret_behavior, list(env.setup_scripts)) == (
+        "disky-x", "bash", ["-c", "set -e\n"], 2.0, "8g", "100g", "img@sha256:1", 1,
+        "img@sha256:1", {"slack": "S"}, SecretBehavior.ISOLATE, [])
+    assert fray_request("disky-x", "", 1.0, "4g", "64g", None, 0).environment is None
+
+
+def test_backend_for_iris(tmp_path):
+    from dt_cloud import iris_cluster
+    from dt_cloud.scan_head import backend_for
+
+    b = backend_for(iris_profile(tmp_path, executor={"kind": "iris", "cluster": "cw-x", "image": "i", "user": "disky"},
+                                 queue_size=7), tmp_path / "nf")
+    assert (type(b), b.client, b.secret_files, b.limit, b.connect.func, b.connect.args) == (
+        FrayBackend, None, True, 7, iris_cluster.client, ("cw-x", None, "disky"))
+
+
+def test_iris_head_records_its_job(tmp_path):
+    """A head in an Iris task: its run id names the engine, and the run record its Iris job, where `reconcile` looks."""
+    from dt_cloud.scan_head import local_run_id, start_args
+
+    prof = iris_profile(tmp_path)
+    rid = local_run_id(prof, SCAN)
+    assert rid == f"fix-iris-{SCAN.lower()}"
+    assert start_args(prof, "G1", SCAN, rid, batch=False, env={"IRIS_TASK_ID": "/disky/fix-scan/0:1"}) == [
+        "-r", rid, "-j", "/disky/fix-scan", "-R", "iris:cw-x", "-g", "G1", SCAN]
+    assert start_args(prof, "G1", SCAN, rid, batch=False, env={}) == ["-r", rid, "-g", "G1", SCAN]
+
+
+class BundleClient:
+    """fray's `LocalClient`, delivering each job's `EnvironmentConfig.secrets` as Iris does: files in a dir of the job's
+    own (`$RIGGING_SECRETS_DIR`, which Iris's mount path stands in for)."""
+    def __init__(self, local, root: Path):
+        self.local, self.root, self.n = local, root, 0
+
+    def submit(self, req):
+        from dataclasses import replace
+
+        from fray.types import Entrypoint
+
+        self.n += 1
+        d = self.root / f"job{self.n}"
+        d.mkdir(parents=True)
+        for k, v in req.environment.secrets.items():
+            (d / k).write_text(f"{v}\n")
+        script = f"export RIGGING_SECRETS_DIR={shlex.quote(str(d))}\n{req.entrypoint.binary_entrypoint.args[1]}"
+        return self.local.submit(replace(req, entrypoint=Entrypoint.from_binary("bash", ["-c", script])))
+
+
+def test_local_client_iris(tmp_path, monkeypatch):
+    """The Iris path through fray's real `LocalClient`: `secrets exec -f` (the real CLI) sets each call's bindings from
+    its job's own bundle, over a value the job inherited; every step is a shim recording what it saw."""
+    local = pytest.importorskip("fray.local_backend")
+    import os
+    import sys
+
+    seen = tmp_path / "seen"
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    (shim / "dt-cloud").write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = scan ] && [ "$2" = step ]; then\n'
+        f'  echo "$3${{4:+ $4}}|$AWS_ACCESS_KEY_ID|$SLACK_BOT_TOKEN|${{R2_KEY-}}" >> {shlex.quote(str(seen))}; exit 0\n'
+        "fi\n"
+        f'exec {sys.executable} -m dt_cloud.cli "$@"\n')
+    (shim / "dt-cloud").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "inherited")
+    monkeypatch.delenv("R2_KEY", raising=False)
+    b = FrayBackend(BundleClient(local.LocalClient(), tmp_path / "jobs"), poll=0.2, secret_files=True)
+    assert go(b, iris_run(tmp_path, bundle(tmp_path, slack="S", a_key="A", r2_key="R"))) == 0
+    assert sorted(seen.read_text().splitlines()) == sorted([
+        "bucket-check|inherited|S|", "list s3://a|A|S|", "list s3://b|inherited|S|",
+        "index|inherited|S|", "index-rows|inherited|S|", "publish-r2|inherited|S|R", "index-sync|inherited|S|",
+        "over-time|inherited|S|", "index-gc|inherited|S|"])
