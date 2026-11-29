@@ -13,7 +13,7 @@ interface Fixture { bust: string; cases: Record<string, Case> }
 describe('digest wire goldens', () => {
   it('posts and edits every body as the job does', async () => {
     const f: Fixture = JSON.parse(await (await fsp()).readFile(FILE, 'utf8'))
-    expect(Object.keys(f.cases).length).toBe(64)
+    expect(Object.keys(f.cases).length).toBe(69)
     for (const [name, c] of Object.entries(f.cases)) {
       const post = postPayload('C0TEST', c.body, { threadTs: '1.000000', sender: { username: 'wk of 11/2', icon_url: 'https://i.example/mark.png' }, bust: f.bust })
       expect([name, post]).toEqual([name, c.post])
