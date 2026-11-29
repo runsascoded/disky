@@ -29,10 +29,20 @@ cw's site already reads its interval store from R2 (`oa-cw-s3-usage-index`, `PAT
 ### 2.3 The node on CoreWeave
 
 The pilot's box is a GCE VM with systemd slices. On CoreWeave the same processes are one pod:
-- `vmd` and `cloudflared` (the tunnel token from a Kubernetes Secret), plus the build loop (§2.2) with `fsb` and `dt-cloud` (the scan image built with `FSB=build` has both), sharing a volume for packs.
+- `vmd` and `cloudflared` (with the tunnel token), plus the build loop (§2.2) with `fsb` and `dt-cloud` (the scan image built with `FSB=build` has both), sharing a volume for packs.
 - Memory request = limit (~96 GB), so the scheduler never places it where the writer could be OOM-killed mid-swap.
-- Where (open, §4 item 1): Marin's CPU nodes (Marin's go; a long-running service isn't what Iris jobs are for, so a Deployment in a namespace of ours, which needs kube access) or a CoreWeave instance of our own. On Marin's 192 vCPU / 1.5 TB nodes it's ~8% of one.
+- Where (open, §4 item 1): an Iris job on Marin's CPU nodes (below; no kube access), a Deployment in a namespace of ours on them (kube access), or a CoreWeave instance of our own. Either of the first two needs Marin's go. On Marin's 192 vCPU / 1.5 TB nodes it's ~8% of one's memory.
 - No scans on it: cw's scans run on Batch (cw) or Iris ([cw2.md]).
+
+**As an Iris job** (found 2026-11-29 from Iris's docs and config at `marin-iris` 0.2.385; not run):
+- **Long-running is supported.** An Iris job has no deadline unless it sets one (`--timeout`), and Iris already serves long-running endpoints: Marin's inference servers, reached through `iris.oa.dev`'s `/proxy/t/…` relay.
+- **Submitted as cw2's head is** ([cw2.md] §2.1 "Submitting the head"): a root job through `marin`, pinned `--target-cluster cw-us-east-02a`, under Ryan's identity or a service principal both clusters admit. It needs `--enable-extra-resources` for its size.
+- **Outbound only works.** `cw-us-east-02a`'s default egress is `CLUSTER` (the node's host network, unfiltered), so `cloudflared` dials out and nothing needs ingress. Because the pod is on the host network, `vmd` should listen on a port Iris allocates (a fray `JobRequest`'s `ports`, read from `IRIS_PORT_<name>`) or an unlikely fixed one, on localhost.
+- **Resources as §2.2 wants.** Iris sets the pod's memory limit equal to its request (~96 GB). CPU is a request with no limit, so ask for a few cores and the build loop bursts onto idle ones.
+- **Disk is ephemeral** (`--disk`, ~60 GB on the node's NVMe) and goes with the pod: a restart rebuilds the pack from R2 (~7 min).
+- **Restarts.** A node drain may evict it (an INTERACTIVE or BATCH single-task job has `maxUnavailable: 1`), and Iris reschedules it (`max_retries_preemption`). It should run at INTERACTIVE, since BATCH yields to anyone. But an owner past their budget has INTERACTIVE silently downgraded to BATCH (Ryan's on `marin`: limit 1000, `max_band` INTERACTIVE), so a standing 96 GB job likely needs a budget uplift from Marin.
+- **Secrets** (the tunnel token, the tenant key, the read-only R2 key) are the job's secret files (`--secret`, `--secret-behavior isolate`). No Kubernetes Secret.
+- **Ownership:** it runs as its submitter, and a resubmit after it fails for good needs that login, with a `marin-iris` client at most 14 days older than the controller's build.
 
 ### 2.4 Is it strictly better?
 
@@ -52,7 +62,7 @@ For the requests it answers, yes: exact over every filter combination the view l
 
 ## 4. Open (Ryan's)
 
-1. Where the pod runs: Marin's CPU nodes (Marin's go, kube access) or a CoreWeave instance of our own. Or, instead of CoreWeave, the pilot's shared box grown to an n2-highmem-16 on GCP ([vm-pilot.md] "Open questions": cw + gcs + the small tenants ~50 GB of packs); its writer would read R2 the same way (paying only Cloud NAT's $0.045/GB on what it mirrors), so the egress argument (§2.2) barely separates them.
+1. Where the pod runs: an Iris job on Marin's CPU nodes (Marin's go, a budget uplift; §2.3), a Deployment on them (Marin's go, kube access), or a CoreWeave instance of our own. Or, instead of CoreWeave, the pilot's shared box grown to an n2-highmem-16 on GCP ([vm-pilot.md] "Open questions": cw + gcs + the small tenants ~50 GB of packs); its writer would read R2 the same way (paying only Cloud NAT's $0.045/GB on what it mirrors), so the egress argument (§2.2) barely separates them.
 
 [cw2.md]: cw2.md
 [vm-pilot.md]: vm-pilot.md

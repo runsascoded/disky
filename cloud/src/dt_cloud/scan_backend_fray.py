@@ -14,7 +14,9 @@ data (`scan_dag`), and each task is one fray job.
   `params`: a source's own, a step's, else the profile's), as `job/nf/prelude.nf`'s `stepScript` writes it. The script
   carries the env, since `LocalClient` runs the command as is.
 - **Resources**: `scan_dag.resources` → fray's `ResourceConfig` (`cpu`, `ram`, `disk`; a GCE machine type is read as
-  its vCPUs and memory, `machine_shape`).
+  its vCPUs and memory, `machine_shape`), and the same budget as the task's `DT_NPROC` / `DT_MEM`, which the steps
+  size their threads and memory by: an Iris pod's cgroup has no CPU quota (a task bursts onto idle cores; its
+  `nproc` would be the node's 192), and a step reading the machine's RAM would see the node's 1.5 TB.
 - **The run's DAG**: `run_dag`'s own JSON (engine `fray`), with the tasks a resume found done as `cached_tasks`.
 - **On Iris** (`secret_files`, `executor.kind: iris`, specs/cw2.md §2.3): no Secret Manager. The head reads every
   secret its tasks' calls bind from its own Iris secret bundle (`secrets.bundle_secret`) before it submits anything (a
@@ -100,14 +102,28 @@ def task_secrets(params: Mapping, task: Task) -> list[str]:
     return list(dict.fromkeys(binding_name(b)[1] for c in task.calls for b in call_bindings(params, c)))
 
 
-def task_script(run: Run, node: Node, task: Task, params: Mapping, machine: str = "", files: bool = False) -> str:
+def mem_size(ram: str) -> str:
+    """A fray RAM string (`machine_shape`'s: `32g`, `512mi`) as a DuckDB size (`32GB`, `512MiB`): `$DT_MEM`'s form."""
+    m = re.fullmatch(r"([0-9.]+)([kmgt])(i?)", ram)
+    if not m:
+        raise ValueError(f"RAM {ram!r}: not <number><k|m|g|t>[i]")
+    return f"{m.group(1)}{m.group(2).upper()}{'iB' if m.group(3) else 'B'}"
+
+
+def task_script(run: Run, node: Node, task: Task, params: Mapping, machine: str = "", files: bool = False,
+                shape: tuple[float, str] | None = None) -> str:
     """The task's `bash -c` script: its env, then each call through `dt-cloud secrets exec` with its bindings
     (`params`: `scan_head.params`'s `sources`, `step_secrets`, `secrets`, `secrets_project`, `env`); `files`: read
-    from the job's Iris secret bundle (`-f`), not Secret Manager."""
-    from .scan_steps import PROFILE_JSON_ENV, profile_env_value
+    from the job's Iris secret bundle (`-f`), not Secret Manager. `shape`: the task's `(cpu, ram)` request, exported
+    as `DT_NPROC` / `DT_MEM` (a profile's `env` may still set either)."""
+    from math import ceil
 
+    from .scan_steps import PROFILE_JSON_ENV, profile_env_value
+    from .task_size import MEM_ENV, NPROC_ENV
+
+    size = {NPROC_ENV: str(max(1, ceil(shape[0]))), MEM_ENV: mem_size(shape[1])} if shape else {}
     env = {"SNAP_ID": run.scan, "SCAN_ID": run.scan, "GEN": run.gen, "DT_JOB_START": run.job_start,
-           "NF_PROCESS": node.name, "NF_TAG": task.tag, "NF_MACHINE": machine, **params["env"],
+           "NF_PROCESS": node.name, "NF_TAG": task.tag, "NF_MACHINE": machine, **size, **params["env"],
            "DT_RUN_ID": run.run_id, PROFILE_JSON_ENV: profile_env_value(run.profile_json)}
     lines = [f"export {k}={shlex.quote(str(v))}" for k, v in env.items()]
     where = ["-f"] if files else ["-p", params["secrets_project"]] if params["secrets_project"] else []
@@ -218,7 +234,7 @@ class FrayBackend(Backend):
         m = resources(run.profile, t.node, t.task if t.node.fanout == "sources" else None)
         cpu, ram = machine_shape(m)
         disk = f"{m.disk.request}g" if m.disk else "64g"
-        script = task_script(run, t.node, t.task, self.params, m.type or "", files=self.secret_files)
+        script = task_script(run, t.node, t.task, self.params, m.type or "", files=self.secret_files, shape=(cpu, ram))
         req = self.request(job_name(run, t.node, t.task), script, cpu, ram, disk,
                            run.image or run.profile.executor.image, t.node.retries,
                            **({"secrets": t.bundle} if self.secret_files else {}))
