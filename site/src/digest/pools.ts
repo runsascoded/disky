@@ -4,7 +4,7 @@
 import type { QuotaScan } from './quota'
 import { deg, diffUrl, type DigestCfg, type Quota, type Shape } from './common'
 import { encodeScan, scanTime } from '../scanSlug'
-import { fixed } from './pyfmt'
+import { fixed, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 
 export interface Pool {
@@ -156,11 +156,17 @@ export function poolMark(mode: PoolMark, r: Runway, pct: number, v: number, shap
   return `:pool-${mode === 'arrow' ? 'bare' : 'disc'}-${n}-${d}: `
 }
 
+/** A runway's days as the replies show them (`runwayText`'s `≈Nd`, `digest_quota.shown_days`): rounded half to even,
+ *  0 under a day (`<1d`); not filling (`Infinity`) as is. */
+export function shownDays(days: number): number {
+  return !Number.isFinite(days) ? days : days < 1 ? 0 : pyRound(days)
+}
+
 /** `, +4.1 Ti/d over 3d, ≈8d to full` (`digest_quota._runway_text`): `[over 3d](url)` given the pool's `url` over
  *  that look-back. */
 export function runwayText(r: Runway, cfg: DigestCfg, url?: string): string {
   if (!(r.days > 0 && r.days < (cfg.runway_text_days ?? RUNWAY_TEXT_D)) || r.growth == null) return ''
-  const days = r.days < 1 ? '<1d' : `${fixed(r.days, 0)}d`
+  const days = r.days < 1 ? '<1d' : `${shownDays(r.days)}d`
   const over = r.windowD == null ? '' : url ? ` [over ${r.windowD}d](${url})` : ` over ${r.windowD}d`
   return `, +${fixed(r.growth, 1)} ${cfg.unit.short}/d${over}, ≈${days} to full`
 }

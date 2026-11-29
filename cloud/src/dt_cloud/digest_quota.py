@@ -337,7 +337,7 @@ def _runway_text(r: Runway, cfg: DigestConfig, url: str | None = None) -> str:
     clause says so)."""
     if not 0 < r.days < cfg.runway_text_days or r.growth is None:
         return ""
-    days = "<1d" if r.days < 1 else f"{r.days:.0f}d"
+    days = "<1d" if r.days < 1 else f"{shown_days(r.days)}d"
     over = "" if r.window_d is None else f" [over {r.window_d}d]({url})" if url else f" over {r.window_d}d"
     return f", +{r.growth:.1f} {cfg.unit.short}/d{over}, ≈{days} to full"
 
@@ -405,11 +405,18 @@ def _clauses(day: DayRow, cfg: DigestConfig, runway: bool = False) -> list[tuple
     return out
 
 
+def shown_days(days: float) -> float:
+    """A runway's days as the replies show them (`_runway_text`'s `≈Nd`): rounded (half to even, as `{:.0f}`), 0 under a
+    day (`<1d`); not filling (`math.inf`) as is."""
+    return days if not math.isfinite(days) else 0 if days < 1 else round(days)
+
+
 def _alerting(fill: float | None, r: Runway | None, cfg: DigestConfig) -> bool:
     """Whether a quota group raises the quota alert: at or over ``cfg.alert_pct``, or within ``cfg.alert_days`` of full
-    (its runway, `_group_runway`: over quota is 0 days, not filling never)."""
+    as the replies show its runway (`shown_days`: `≈3d` alerts at 3, so anything under 3.5 days; `_group_runway`: over
+    quota is 0 days, not filling never)."""
     return ((cfg.alert_pct is not None and fill is not None and fill >= cfg.alert_pct)
-            or (cfg.alert_days is not None and r is not None and r.days <= cfg.alert_days))
+            or (cfg.alert_days is not None and r is not None and shown_days(r.days) <= cfg.alert_days))
 
 
 def alert_body(month: Month, cfg: DigestConfig) -> str | None:

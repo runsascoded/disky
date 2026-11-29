@@ -9,6 +9,7 @@ Hand-built series (12-hourly, 00:00Z / 12:00Z): a lead day Mon 8/31 (700,
 the bullet label is unambiguous. Quota (main) = 910 TiB."""
 import datetime as dt
 import json
+import math
 import re
 from dataclasses import replace
 from datetime import date
@@ -1565,6 +1566,18 @@ def test_alert_days_must_be_positive(days):
     with pytest.raises(ValueError) as e:
         E.config_from_dict({"template": "quota", "alert_days": days})
     assert str(e.value) == f"digest config alert_days: {days} is not a positive number of days"
+
+
+def test_alert_days_reads_the_runway_as_shown():
+    """`alert_days` alerts on the runway the replies show (`≈Nd to full`: rounded half to even, 0 under a day): `≈3d`
+    alerts at 3, so anything under 3.5 days; not filling never."""
+    days = [0.4, 2.5, 3.0, 3.47, 3.5, 3.6, math.inf]
+    shown = [D.shown_days(d) for d in days]
+    alerts = {a: [D._alerting(None, D.Runway(d, 1.0), replace(CFG, alert_pct=None, alert_days=a)) for d in days] for a in (3, 2.5)}
+    assert (shown, alerts) == ([0, 2, 3, 3, 4, 4, math.inf], {
+        3: [True, True, True, True, False, False, False],
+        2.5: [True, True, False, False, False, False, False],
+    })
 
 
 def test_alert_days_and_pct_resolve_together():

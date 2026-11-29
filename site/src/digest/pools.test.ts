@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PARAMS, type DigestCfg, type DigestParams, type DigestRows, imageRequest, opText } from './index'
 import type { QuotaRows, QuotaScan } from './quota'
-import { growth, mark, quotaLine, runway, runwayHue, runwayMark, runwayText } from './pools'
+import { growth, mark, quotaLine, runway, runwayHue, runwayMark, runwayText, shownDays } from './pools'
 
 interface Fs { readFile(p: string, enc: 'utf8'): Promise<string> }
 const fsp = () => import(/* @vite-ignore */ 'node:fs/promises' as string) as Promise<Fs>
@@ -78,6 +78,10 @@ describe('quota pressure', () => {
     // given the pool's url over the look-back, `over Nd` links it
     expect(runwayText({ days: 8.2, growth: 4.1, windowD: 3 }, f.cfg, 'https://x.test/?d=0914-3d&g=z#over-time'))
       .toEqual(', +4.1 Ti/d [over 3d](https://x.test/?d=0914-3d&g=z#over-time), ≈8d to full')
+  })
+
+  it('a runway as shown: rounded half to even, 0 under a day, not filling as is (digest_quota.shown_days, what alert_days reads)', () => {
+    expect([0.4, 2.5, 3.0, 3.47, 3.5, 3.6, Infinity].map(shownDays)).toEqual([0, 2, 3, 3, 4, 4, Infinity])
   })
 
   it('runway-hue: :runway-N: one more than the cut points reached; ≥ 95% never calmer than 3 (digest_quota._runway_hue)', () => {

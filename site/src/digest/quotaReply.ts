@@ -5,7 +5,7 @@ import { compactQuietLines } from './compact'
 import { scanTime } from '../scanSlug'
 import { type DigestCfg, deg, diffUrl, pct, tb as signed, type Quota, weekOf } from './common'
 import { bucketLink, type QuotaRows, type QuotaScan, dextra, dlink, scoped } from './quota'
-import { growth, hueStep, mark, poolMark, type PoolMark, poolUrl, QUIET_PCT, runway, type Runway, RUNWAY_WINDOWS_D, runwayText, weeklyDeg } from './pools'
+import { growth, hueStep, mark, poolMark, type PoolMark, poolUrl, QUIET_PCT, runway, type Runway, RUNWAY_WINDOWS_D, runwayText, shownDays, weeklyDeg } from './pools'
 import { dayOf, fixed, grouped, hhmm, iso, md, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 
@@ -292,9 +292,10 @@ function weekly(rows: QuotaRows, cfg: DigestCfg, rc: ReplyCfg, marks: ReplyMarks
 }
 
 /** Whether a pool raises the quota alert (`digest_quota._alerting`): at or over ``rc.alert_pct``, or within
- *  ``rc.alert_days`` of full (its runway: over quota is 0 days, not filling never). */
+ *  ``rc.alert_days`` of full as the replies show its runway (`shownDays`: `≈3d` alerts at 3; over quota is 0 days, not
+ *  filling never). */
 function alerting(f: number | null, r: Runway | undefined, rc: ReplyCfg): boolean {
-  return (rc.alert_pct !== null && f !== null && f >= rc.alert_pct) || (rc.alert_days != null && r !== undefined && r.days <= rc.alert_days)
+  return (rc.alert_pct !== null && f !== null && f >= rc.alert_pct) || (rc.alert_days != null && r !== undefined && shownDays(r.days) <= rc.alert_days)
 }
 
 /** The quota alert reply's body (`digest_quota.alert_body`): every pool at or over ``rc.alert_pct`` or within
