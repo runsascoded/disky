@@ -1485,7 +1485,7 @@ SEED_GRACE = 3600
 #: The status threads' state a cutover keeps: `KEPT` (the pin, the canvas), and each run's last written link
 #: (`link_threads`), so only runs whose reply moved are written again
 MONTH_KEPT = (*KEPT, 'linked')
-#: The run outcomes (`grade`) whose steps' alerts fold into their line in the month thread (`converge_monthly`'s details)
+#: The run outcomes (`grade`) whose run reply says how they went wrong (`record`'s `describe`)
 OWN_REPLY = ('failed', 'issues')
 #: A month link in an OP's text, as the site's `linkLine` (and `digest.month_links`) writes it
 _MONTH_LINK = r"\[(?:← [A-Z][a-z]+|[A-Z][a-z]+ →)\]\([^()\s]+\)"
@@ -1553,7 +1553,7 @@ DETAIL = '↳ '
 def week_text(cfg: Config, week: str, runs: list[dict], details: Mapping[str, list[str]],
               replies: Mapping[str, str] | None = None) -> str:
     """A week's rolling runs reply: each run's line in `trail`'s format (`reply`; a live run's `running`), oldest first,
-    a non-clean run's detail lines (`details`: its folded alerts' lines, each step's message and task logs) under it, a
+    a run's detail lines (`details`: its folded alerts' lines, each step's message and task logs) under it, a
     run with an old failure reply still standing (`replies`, without `Config.cleanup`) linking it. With senders off,
     headed by the week, which the sender says. Past a `section`'s 3,000 characters the message splits between lines
     (`Slack.post_sections`)."""
@@ -1639,7 +1639,7 @@ def converge_monthly(
     """`Config.monthly`'s report (the caller holds the generation lease; `rows` newest first; specs/admin-monthly-thread.md,
     specs/admin-channel-issues.md). The newest run's month opens a thread when it has none: its OP (`month_op`'s text,
     under `<title> · runs`, the card under it), linking the month before's thread. Each open month then converges: one
-    rolling runs reply per ISO week (`week_text`: a non-clean run's detail lines, its steps' alerts folded in, under its
+    rolling runs reply per ISO week (`week_text`: a run's detail lines, its steps' alerts folded in, under its
     line; edited in place, in several sections past 3,000 characters), and the OP as the site renders it now with the
     months either side linked and, on the newest month, the open issues above it (`op_issues`); once past its end with no
     run going, the month closes (the site's closed render: no status line, no card, no issues) and its OP is never
@@ -1737,13 +1737,15 @@ def converge_monthly(
             persist()
     if state.pop('loud', None) is not None:
         persist()
-    # Each finished non-clean run's alerts, once: their lines its details, the alerts kept to adopt or delete (below)
+    # Each finished run's alerts, once: their lines its details, the alerts kept to adopt or delete (below). A clean run's
+    # too: a step can warn without a phase issue (cw's static-names `runs lag`, 2026-11-26), and its alert left the channel
+    # holding something no issue tracks.
     unfolded: dict[str, list[dict]] = state.setdefault('unfolded', {})
     for m in todo:
         details = months[m].setdefault('details', {})
         for r in by_month.get(m, []):
             rid = r['run']['run_id']
-            if live(r) or grade(r) not in OWN_REPLY or rid in details:
+            if live(r) or rid in details:
                 continue
             alerts = fold(cfg, slack, r)[0] if r['run']['finished_ts'] >= since else []
             details[rid] = [line for a in alerts for line in alert_lines(a)[1]]

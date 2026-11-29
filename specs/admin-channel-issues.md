@@ -18,7 +18,7 @@ Through 2026-11-29 every failing run reached `#<deploy>-admin` twice: its steps'
 
 **The month thread is its OP plus one reply per ISO week:**
 - The OP: the site's render, with the open issues listed above it while any are (`op_issues`), linking their channel messages.
-- Each week's reply: a line per run (`week_text`), a non-clean run's detail lines (its folded alerts: each step's message and task-logs link) under it.
+- Each week's reply: a line per run (`week_text`), its detail lines (its folded alerts: each step's message and task-logs link) under it. A run that counted clean can carry some: a step's warning that recorded no phase issue (cw's 2026-11-26T1203, the static index's `runs lag`), whose alert then leaves the channel like any other.
 - No per-failure replies.
 
 **Migration** (`cleanup`, below; each month the state still lists `failures`): each failure reply's detail lines are read back into the week's reply (`reply_lines`), then the reply is deleted (and with it its channel copy). Once per channel, the old `↪` pointers without replies are deleted (`Slack.folded_pointers`, `folded_swept`).
