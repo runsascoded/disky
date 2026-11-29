@@ -9,6 +9,8 @@
 //! fsb pack GEN -o FILE [-C …]                          load, write the full index as a pack file
 //! fsb pack-slim GEN -o FILE [-C …]                     load, write the slim index as a pack file (no full pack); the
 //!                                                      pack records each class slot's class (`classes`)
+//! fsb pack-format                                     the pack format version this build reads and writes (`pack::VERSION`):
+//!                                                      what `dt-cloud vm-pack pull` holds a pack to before it lands
 //! fsb shard PACK -n N -o DIR                           a slim pack cut into N physical shard packs
 //! fsb slim SRC -o FILE                                 the slim index (object versions + directory structure) of
 //!                                                      SRC's full index, written as a pack file
@@ -208,8 +210,9 @@ fn main() -> Result<()> {
             drop(idx);
             let t = Instant::now();
             let n = ix.write(&PathBuf::from(a.opts.get("o").ok_or("-o FILE")?))?;
-            println!("{}", json!({"bytes": n, "load_s": load_s, "build_s": build_s, "write_s": t.elapsed().as_secs_f64(), "load": load, "stats": ix.stats, "scans": ix.scans.len(), "classes": ix.classes, "proc": pack::proc()}));
+            println!("{}", json!({"bytes": n, "format": pack::VERSION, "load_s": load_s, "build_s": build_s, "write_s": t.elapsed().as_secs_f64(), "load": load, "stats": ix.stats, "scans": ix.scans.len(), "classes": ix.classes, "columns": ix.column_bytes(), "proc": pack::proc()}));
         }
+        "pack-format" => println!("{}", pack::VERSION),
         "shard" => {
             // Physical shards (specs/vm-mode.md §3.1): a slim pack cut into `-n` row ranges, each a slim pack of its own.
             let p = Pack::open(&PathBuf::from(&a.pos[1]))?;

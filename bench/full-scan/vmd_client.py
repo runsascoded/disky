@@ -103,6 +103,8 @@ def body_of(q: dict, pins: dict) -> dict | None:
     for k in ("scan", "from", "to", "owners", "classes", "staged"):
         if q.get(k) is not None:
             b[k] = q[k]
+    if q.get("ages"):
+        b["ages"] = True
     if q.get("q") is not None:
         a = ast_of(q["q"])
         if a is None:

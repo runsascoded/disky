@@ -20,6 +20,33 @@ pub const COMPLEX: u8 = 16;
 /// Rows between ancestor-chain checkpoints.
 pub const CK: usize = 4096;
 
+/// A read day as a `u16` holds it, `day + 1`, at most this (day 65,534, in 2149): a later one is clamped to it.
+pub const READ_MAX: u16 = u16::MAX;
+
+/// An age column's value for the store's `mtime` (epoch seconds; -1 or 0: none): `(value, clamped)`.
+#[inline]
+pub fn mtime_of(t: i64) -> (u32, bool) {
+    if t <= 0 {
+        (0, false)
+    } else if t > u32::MAX as i64 {
+        (u32::MAX, true)
+    } else {
+        (t as u32, false)
+    }
+}
+
+/// An age column's value for the store's `last_read` (epoch days; -1: never read): `day + 1`, 0 for none.
+#[inline]
+pub fn read_of(day: i64) -> (u16, bool) {
+    if day < 0 {
+        (0, false)
+    } else if day >= READ_MAX as i64 {
+        (READ_MAX, true)
+    } else {
+        (day as u16 + 1, false)
+    }
+}
+
 /// A file version whose owner slices or class bytes aren't a single slice (the per-row "runs").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Complex {
@@ -46,6 +73,9 @@ pub struct LoadStats {
     /// Directory versions kept (for the directory-total view), after combining.
     pub dir_versions: u64,
     pub complex_rows: u64,
+    /// Ages past their column's range, clamped (an object's `mtime` past 2106 to `u32::MAX`; a read day past 2149 to
+    /// `READ_MAX`): what the pack can't say exactly.
+    pub ages_clamped: u64,
     pub names: u64,
     pub owners: u64,
     pub max_depth: u8,
@@ -68,11 +98,19 @@ pub struct Index {
     pub vf: Col<u16>,
     pub vt: Col<u16>,
     pub owner: Col<u16>,
+    /// An object version's newest write (the store's `mtime`, epoch seconds; 0: none); 0 on a directory's row. Empty
+    /// when no version has one.
+    pub mtime: Col<u32>,
+    /// An object version's read day (the store's `last_read`, epoch days) + 1, 0: never read; 0 on a directory's row.
+    /// Empty when no object version has one (gcs's access log dates directories only).
+    pub read: Col<u16>,
     /// Directory versions (rolled-up totals), each directory's together by `vf`: what the directory-total view reads.
     pub dir_vf: Col<u16>,
     pub dir_vt: Col<u16>,
     pub dir_size: Col<u64>,
     pub dir_files: Col<u64>,
+    /// Each directory version's read day + 1 (0: never read), as `read`; empty when none has one.
+    pub dir_read: Col<u16>,
     pub complex_rows: Col<u32>,
     pub complex: Vec<Complex>,
     /// Owner names by id; id 0 is `""`, no owner named.
@@ -111,6 +149,7 @@ impl Index {
             ("vf".to_string(), n * 2),
             ("vt".to_string(), n * 2),
             ("owner".to_string(), n * 2),
+            ("ages".to_string(), self.mtime.bytes() + self.read.bytes() + self.dir_read.bytes()),
             ("complex".to_string(), cx),
             ("dict".to_string(), self.dict.bytes()),
             ("dir versions".to_string(), self.dir_vf.len() as u64 * 20),

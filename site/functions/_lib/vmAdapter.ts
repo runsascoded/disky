@@ -44,6 +44,8 @@ export interface VmViewRequest {
   staged?: string[]
   cell: VmCell
   deadline_ms?: number
+  /** A view's: each node's `mtime` and `last_read` too (a diff's rows carry none, as the index reader's). */
+  ages?: true
 }
 
 /** `/v1/view`'s tree: `ViewNode`'s shape, a diff's with the `to` side. */
@@ -60,6 +62,10 @@ export interface VmNode {
   folded?: number
   /** A Δ map's node that expands (it changed enough to hold a cell below): only these list children. */
   open?: true
+  /** A view's ages (`ages`; specs/vm-mode.md §7.2): the newest write at or under the node (epoch seconds; the max over
+   *  its live object versions), and its own read day (epoch days). Absent: none; never on an `(other)`. */
+  mtime?: number
+  last_read?: number
 }
 
 export interface VmAnswer {
@@ -183,6 +189,7 @@ export function vmRequest(o: VmViewOpts): VmViewRequest {
     ...(o.staged ? { staged: o.staged } : {}),
     cell,
     ...(o.deadlineMs ? { deadline_ms: o.deadlineMs } : {}),
+    ...(o.date ? { ages: true as const } : {}),
   }
 }
 
@@ -190,12 +197,23 @@ export function vmRequest(o: VmViewOpts): VmViewRequest {
  *  above the window's last level): no node of the index reader's, so dropped. */
 const kidsOf = (n: VmNode): VmNode[] => (n.kind === 'file' ? [] : n.children ?? [])
 
-const viewNode = (n: VmNode): ViewNode => ({
+const isOther = (n: VmNode) => n.name === '(other)' && n.folded !== undefined
+
+/** A node's ages as the index reader's `display` names them: `mtime` when nonzero (0 is a listing's "unknown"),
+ *  `last_read` when the node has one. An `(other)` takes its parent's, as the index reader's fold does (`subtract`: a
+ *  max isn't subtractable). */
+const ages = (n: VmNode): Pick<ViewNode, 'mtime' | 'last_read'> => ({
+  ...(n.mtime ? { mtime: n.mtime } : {}),
+  ...(n.last_read != null ? { last_read: n.last_read } : {}),
+})
+
+const viewNode = (n: VmNode, parent?: VmNode): ViewNode => ({
   name: n.name,
   kind: n.kind,
   bytes: n.bytes,
   objects: n.objects,
-  ...(kidsOf(n).length ? { children: kidsOf(n).map(viewNode) } : {}),
+  ...ages(parent && isOther(n) ? parent : n),
+  ...(kidsOf(n).length ? { children: kidsOf(n).map(c => viewNode(c, n)) } : {}),
   ...(n.folded !== undefined ? { folded: n.folded } : {}),
   ...(n.matched ? { matched: true as const } : {}),
 })
@@ -375,7 +393,6 @@ export function seriesPoints(a: VmSeries, split: boolean): { points: Pt[]; roots
  *  descent's. `depth`: the request's cap on levels below the folder. */
 export async function deltaRows(a: VmAnswer, o: { top: number; depth?: number }): Promise<{ rows: DiffRow[]; expansions: number; skipped: number }> {
   const join = (p: string, name: string) => (p ? `${p}/${name}` : name)
-  const isOther = (n: VmNode) => n.name === '(other)' && n.folded !== undefined
   const byPath = new Map<string, VmNode>()
   const index = (n: VmNode, p: string) => {
     byPath.set(p, n)

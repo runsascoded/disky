@@ -298,6 +298,9 @@ pub struct ViewReq {
     pub cell: Cell,
     #[serde(default)]
     pub deadline_ms: Option<u64>,
+    /// A view's ages too (each node's `mtime` and `last_read`, `merge::TreeNode`); a diff has none.
+    #[serde(default)]
+    pub ages: bool,
     /// Also answer in the bench's flat form (`answer`), for the parity checks.
     #[serde(default)]
     pub flat: bool,
@@ -635,6 +638,7 @@ impl Server {
             min_ppm: 0,
             cell: Some(rq.cell),
             dirs: false,
+            ages: rq.ages,
             tags: Vec::new(),
         };
         let (ga, gb) = (AtomicU64::new(0), AtomicU64::new(0));

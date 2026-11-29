@@ -11,6 +11,9 @@
 //!    the folder) an `(other)` holding the exact rest, with `folded` = its nonempty children not drawn. A node the cap
 //!    drops is one more undrawn child: `kids` counts every nonempty child, drawn or not. In a Δ map only a node that
 //!    opens (marked `open`) has children or an `(other)`.
+//! 5. Ages (a view that asks): each node's `mtime` and `last_read` the max of its shards' (a node's newest write is the
+//!    max over its versions, wherever they sit; its read day is its own, the same in every shard that holds it). An
+//!    `(other)` has none: a max doesn't subtract (the site gives it its parent's, as the index reader's fold does).
 //!
 //! The cut is final only here: it needs the view's total, which no shard has alone.
 
@@ -46,6 +49,12 @@ pub struct TreeNode {
     /// listed (none at the window's deepest level). Never set outside a Δ map.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
+    /// A view's ages (asked for): the newest write at or under the node (epoch seconds; absent: none), and its own read
+    /// day at the scan (epoch days; absent: never read). Never on an `(other)`.
+    #[serde(skip_serializing_if = "crate::shard::is_zero")]
+    pub mtime: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_read: Option<u32>,
 }
 
 pub const OTHER: &str = "(other)";
@@ -72,6 +81,9 @@ pub struct Tree {
     /// …and its excluded paths.
     #[serde(skip)]
     pub excluded: Vec<SRoot>,
+    /// Asked for ages (any shard's answer was).
+    #[serde(skip)]
+    pub ages: bool,
 }
 
 /// The shards' roots (or excluded paths), each path's pieces summed, in path order.
@@ -147,6 +159,8 @@ fn kway(answers: &[ShardAnswer]) -> Vec<SNode> {
                 m.kids += n.kids;
                 m.partial |= n.partial;
                 m.matched |= n.matched;
+                m.mtime = m.mtime.max(n.mtime);
+                m.last_read = m.last_read.max(n.last_read);
             }
             _ => out.push(n.clone()),
         }
@@ -186,11 +200,15 @@ fn tighten_by(cut: &Cut, count: impl Fn(&Cut) -> usize) -> u8 {
 pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tree {
     let mut total = [0u64; 4];
     let mut root_kids = 0u64;
+    let (mut ages, mut root_mtime, mut root_read) = (false, 0u32, None);
     for a in &answers {
         for k in 0..4 {
             total[k] += a.total[k];
         }
         root_kids += a.root_kids;
+        ages |= a.ages;
+        root_mtime = root_mtime.max(a.mtime);
+        root_read = root_read.max(a.last_read);
     }
     let roots = sum_roots(answers.iter_mut().map(|a| std::mem::take(&mut a.roots)).collect());
     let excluded = sum_roots(answers.iter_mut().map(|a| std::mem::take(&mut a.excluded)).collect());
@@ -257,6 +275,8 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
         children: Vec::new(),
         folded: None,
         open: false,
+        mtime: 0,
+        last_read: None,
     };
     let maxd = cut.maxd();
     // A Δ map marks what opens (the folder: `None`); a node that doesn't has no children and no `(other)`.
@@ -291,7 +311,7 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
             .map(|&k| {
                 let n = &nodes[k];
                 let name = n.path.rsplit('/').next().unwrap_or("").to_string();
-                let own = side(n.a, n.b, name, if n.file { "file" } else { "dir" }, n.matched);
+                let own = TreeNode { mtime: n.mtime, last_read: n.last_read, ..side(n.a, n.b, name, if n.file { "file" } else { "dir" }, n.matched) };
                 build(Some(k), nodes, kids, top, own, n.kids, n.depth, maxd, opens, side)
             })
             .collect();
@@ -317,7 +337,7 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
     }
     let name = path.rsplit('/').next().unwrap_or("").to_string();
     // The folder is drawn as the tree's root, marked when it is the search's one match root.
-    let root = side([total[0], total[1]], [total[2], total[3]], name, "dir", roots.iter().any(|r| r.path == path));
+    let root = TreeNode { mtime: root_mtime, last_read: root_read, ..side([total[0], total[1]], [total[2], total[3]], name, "dir", roots.iter().any(|r| r.path == path)) };
     let root = build(None, &nodes, &kids, &top, root, root_kids, cut.dp, maxd, &opens, &side);
     let at: HashSet<&str> = nodes.iter().zip(&drawn).filter(|(_, &d)| d).map(|(n, _)| n.path.as_str()).collect();
     let roots = roots
@@ -327,15 +347,18 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
             (r, d)
         })
         .collect();
-    Tree { path: path.to_string(), diff, total, nodes: count, root, capped: (tight > 0).then_some(*cut), delta_total: delta_g, roots, excluded }
+    Tree { path: path.to_string(), diff, total, nodes: count, root, capped: (tight > 0).then_some(*cut), delta_total: delta_g, roots, excluded, ages }
 }
 
 impl Tree {
-    /// The bench's flat answer: every drawn node's path and sides, and each `(other)`'s as its parent's rest.
+    /// The bench's flat answer: every drawn node's path and sides, and each `(other)`'s as its parent's rest; a view
+    /// that asked for ages, the folder's and every drawn node's.
     pub fn answer(&self, id: &str) -> Answer {
         let mut nodes = Vec::with_capacity(self.nodes);
         let mut rest = Vec::new();
-        fn walk(t: &TreeNode, path: &str, nodes: &mut Vec<(String, u64, u64, u64, u64)>, rest: &mut Vec<(String, i64, i64, i64, i64)>) {
+        let mut ages = Vec::new();
+        type Ages = Vec<(String, u32, Option<u32>)>;
+        fn walk(t: &TreeNode, path: &str, nodes: &mut Vec<(String, u64, u64, u64, u64)>, rest: &mut Vec<(String, i64, i64, i64, i64)>, ages: &mut Ages) {
             for c in &t.children {
                 if c.folded.is_some() && c.name == OTHER {
                     rest.push((path.to_string(), c.bytes as i64, c.objects as i64, c.bytes_to.unwrap_or(0) as i64, c.objects_to.unwrap_or(0) as i64));
@@ -343,13 +366,20 @@ impl Tree {
                 }
                 let p = if path.is_empty() { c.name.clone() } else { format!("{path}/{}", c.name) };
                 nodes.push((p.clone(), c.bytes, c.objects, c.bytes_to.unwrap_or(0), c.objects_to.unwrap_or(0)));
-                walk(c, &p, nodes, rest);
+                ages.push((p.clone(), c.mtime, c.last_read));
+                walk(c, &p, nodes, rest, ages);
             }
         }
-        walk(&self.root, &self.path, &mut nodes, &mut rest);
+        walk(&self.root, &self.path, &mut nodes, &mut rest, &mut ages);
         nodes.sort();
         rest.sort();
-        Answer { id: id.to_string(), total: self.total, nodes, rest }
+        if self.ages {
+            ages.push((self.path.clone(), self.root.mtime, self.root.last_read));
+            ages.sort();
+        } else {
+            ages.clear();
+        }
+        Answer { id: id.to_string(), total: self.total, nodes, rest, ages }
     }
 }
 
@@ -361,7 +391,7 @@ mod tests {
     use crate::cell::{Cell, Measure};
 
     fn n(path: &str, a: [u64; 2], kids: u64, partial: bool) -> SNode {
-        SNode { path: path.into(), depth: path.split('/').count() as u8, file: false, matched: false, partial, a, b: [0, 0], kids }
+        SNode { path: path.into(), depth: path.split('/').count() as u8, file: false, matched: false, partial, a, b: [0, 0], kids, mtime: 0, last_read: None }
     }
 
     #[test]
@@ -379,6 +409,29 @@ mod tests {
         let folds = |t: &TreeNode| t.children.iter().map(|c| (c.name.clone(), c.folded)).collect::<Vec<_>>();
         assert_eq!(folds(&t.root), vec![("a".to_string(), None), (OTHER.to_string(), Some(1))]);
         assert_eq!(folds(&t.root.children[0]), vec![("x".to_string(), None), ("y".to_string(), None), (OTHER.to_string(), Some(0))]);
+    }
+
+    #[test]
+    fn ages_are_each_shards_max() {
+        // `a` split between two shards (its newest write in the second; its read day, its own, the same in both), `b`
+        // whole in the second; the folder's ages, each shard's max. No `(other)` (nothing folds), and none would carry any.
+        let aged = |n: SNode, mtime: u32, last_read: Option<u32>| SNode { mtime, last_read, ..n };
+        let s1 = ShardAnswer { total: [60, 3, 0, 0], root_kids: 0, nodes: vec![aged(n("a", [60, 3], 0, true), 500, Some(9))], ages: true, mtime: 500, last_read: Some(9), ..Default::default() };
+        let s2 = ShardAnswer {
+            total: [40, 2, 0, 0],
+            root_kids: 1,
+            nodes: vec![aged(n("a", [30, 1], 0, true), 700, Some(9)), aged(n("b", [10, 1], 0, false), 100, None)],
+            ages: true,
+            mtime: 700,
+            last_read: Some(12),
+            ..Default::default()
+        };
+        let t = merge(vec![s1, s2], &Cut::ppm(0, 1, 0), "", false);
+        let aged = |t: TreeNode, mtime: u32, last_read: Option<u32>| TreeNode { mtime, last_read, ..t };
+        assert_eq!(t.root, aged(dir("", [100, 5], vec![aged(dir("a", [90, 4], vec![]), 700, Some(9)), aged(dir("b", [10, 1], vec![]), 100, None)]), 700, Some(12)));
+        assert_eq!(t.answer("q").ages, vec![("".to_string(), 700, Some(12)), ("a".to_string(), 700, Some(9)), ("b".to_string(), 100, None)]);
+        // Without ages asked, the flat answer lists none.
+        assert_eq!(merge(shards(), &Cut::ppm(0, 1, 0), "", false).answer("q").ages, vec![]);
     }
 
     /// A view of 1000 B over two shards, `a` split between them: `a` 600 (`x` 300, `y` 200, `z` 100), `b` 300 (`p` 200,
@@ -404,7 +457,7 @@ mod tests {
     }
 
     fn dir(name: &str, x: [u64; 2], children: Vec<TreeNode>) -> TreeNode {
-        TreeNode { name: name.into(), kind: "dir", bytes: x[0], objects: x[1], bytes_to: None, objects_to: None, matched: false, children, folded: None, open: false }
+        TreeNode { name: name.into(), kind: "dir", bytes: x[0], objects: x[1], bytes_to: None, objects_to: None, matched: false, children, folded: None, open: false, mtime: 0, last_read: None }
     }
 
     fn other(x: [u64; 2], folded: u64) -> TreeNode {
@@ -465,11 +518,11 @@ mod tests {
 
     /// A diff's node: both sides.
     fn nd(path: &str, a: [u64; 2], b: [u64; 2], kids: u64, partial: bool) -> SNode {
-        SNode { path: path.into(), depth: path.split('/').count() as u8, file: false, matched: false, partial, a, b, kids }
+        SNode { path: path.into(), depth: path.split('/').count() as u8, file: false, matched: false, partial, a, b, kids, mtime: 0, last_read: None }
     }
 
     fn side(name: &str, kind: &'static str, a: [u64; 2], b: [u64; 2], open: bool, children: Vec<TreeNode>) -> TreeNode {
-        TreeNode { name: name.into(), kind, bytes: a[0], objects: a[1], bytes_to: Some(b[0]), objects_to: Some(b[1]), matched: false, children, folded: None, open }
+        TreeNode { name: name.into(), kind, bytes: a[0], objects: a[1], bytes_to: Some(b[0]), objects_to: Some(b[1]), matched: false, children, folded: None, open, mtime: 0, last_read: None }
     }
 
     fn rest(a: [u64; 2], b: [u64; 2], folded: u64) -> TreeNode {

@@ -5,7 +5,10 @@
 //! CI on the commit that added this test. Each fixture as committed (class columns `c2`..`c4`, read off the store or
 //! named by `-C`; on gcs's branch, its own names with its `-C`) and as a copy under gcs's names with gcs's `-C`
 //! (`2=nearline_bytes,3=coldline_bytes,4=archive_bytes`, what `dt-cloud vm-pack build` passes there) gives exactly
-//! those bytes: gcs's slots, their order and its packs are unchanged.
+//! those bytes: gcs's slots, their order and its packs are unchanged. Re-pinned, deliberately, for pack format 2 (the
+//! ages: the header's version, `mtime`, `last_read` and the directories' read days, `slim.rs`), with the tenth fixture
+//! (`g10`, `fixtures/iv/gen.py`): every pack's bytes moved there, and each pair of fixtures that held the same pack still
+//! does (`g1`, `g3`, `g4`, `g6`; `g2`, `g5`).
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -31,7 +34,7 @@ fn fixtures() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/functions/_lib/fixtures/iv/interval-store");
     let mut v: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
     v.sort();
-    assert_eq!(v.len(), 9, "{}: the nine fixture generations", dir.display());
+    assert_eq!(v.len(), 10, "{}: the ten fixture generations", dir.display());
     v
 }
 

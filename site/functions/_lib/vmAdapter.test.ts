@@ -15,22 +15,23 @@ describe('vmRequest', () => {
     ])
     const q = { alts: [[{ kind: 'sub' as const, text: 'ckpt' }]], neg: [] }
     expect(vmRequest({ pins, date: '2026-11-13T1734', path: 'b1/', query: q, owner: 'owned', classes: new Set(['3', '2']), w: 1280, h: 768, minArea: 12, atten: 2, deadlineMs: 5000 })).toEqual({
-      pins, scan: '2026-11-13T1734', path: 'b1', q, owners: { not_in: [''] }, classes: [2, 3], cell: { share: [12, 983_040], atten_log2: 1 }, deadline_ms: 5000,
+      pins, scan: '2026-11-13T1734', path: 'b1', q, owners: { not_in: [''] }, classes: [2, 3], cell: { share: [12, 983_040], atten_log2: 1 }, deadline_ms: 5000, ages: true,
     })
     expect(vmRequest({ pins, from: 'a', to: 'b', path: '', w: 256, h: 256, minArea: 16, atten: 1, maxDepth: 3 })).toEqual({
       pins, from: 'a', to: 'b', path: '', cell: { share: [16, 65_536], atten_log2: 0, depth: 3 },
     })
-    // No `atten`: the Worker's own halving (`ATTEN_DEFAULT` = 2), named in the request.
+    // No `atten`: the Worker's own halving (`ATTEN_DEFAULT` = 2), named in the request. A view asks for its nodes' ages; a
+    // diff (above) doesn't.
     expect(vmRequest({ pins, date: 'a', path: '', w: 390, h: 844, minArea: 8 })).toEqual({
-      pins, scan: 'a', path: '', cell: { share: [8, 329_160], atten_log2: 1 },
+      pins, scan: 'a', path: '', cell: { share: [8, 329_160], atten_log2: 1 }, ages: true,
     })
     // The node cap rides in the cell, under a share or a floor.
     expect([
       vmRequest({ pins, date: 'a', path: '', w: 390, h: 844, minArea: 8, maxNodes: 4096 }),
       vmRequest({ pins, date: 'a', path: '', w: 1280, h: 768, minArea: 12, floorBytes: 999.5, maxNodes: 4096 }),
     ]).toEqual([
-      { pins, scan: 'a', path: '', cell: { share: [8, 329_160], atten_log2: 1, max_nodes: 4096 } },
-      { pins, scan: 'a', path: '', cell: { atten_log2: 1, floor_bytes: 1000, depth: 18, max_nodes: 4096 } },
+      { pins, scan: 'a', path: '', cell: { share: [8, 329_160], atten_log2: 1, max_nodes: 4096 }, ages: true },
+      { pins, scan: 'a', path: '', cell: { atten_log2: 1, floor_bytes: 1000, depth: 18, max_nodes: 4096 }, ages: true },
     ])
   })
 
@@ -76,6 +77,30 @@ describe('answers as the API bodies', () => {
           { name: '(other)', kind: 'dir', bytes: 10, objects: 2, folded: 1 },
         ],
       },
+    })
+  })
+
+  it('subtree: each node\'s ages as the index reader names them; an `(other)` its parent\'s', () => {
+    // `vmd`'s ages: `mtime` epoch seconds (absent: none), `last_read` epoch days (absent: never read; day 0 is a day).
+    const a: VmAnswer = {
+      ...answer(false),
+      tree: {
+        name: '', kind: 'dir', bytes: 160, objects: 6, mtime: 1_790_000_000, last_read: 20_700,
+        children: [
+          { name: 'b1', kind: 'dir', bytes: 150, objects: 4, last_read: 0,
+            children: [{ name: 'x', kind: 'file', bytes: 150, objects: 4, mtime: 1_789_000_000 }, { name: '(other)', kind: 'dir', bytes: 0, objects: 0, folded: 2 }] },
+          { name: '(other)', kind: 'dir', bytes: 10, objects: 2, folded: 1 },
+        ],
+      },
+    }
+    expect(subtreeBody(a, { date: 'a', w: 1280, h: 800, minArea: 12, atten: 2, rootLabel: 'all buckets' }).tree).toEqual({
+      name: 'all buckets', kind: 'dir', bytes: 160, objects: 6, mtime: 1_790_000_000, last_read: 20_700,
+      children: [
+        // `b1` was never written (no `mtime`), read on day 0; its `(other)` the same.
+        { name: 'b1', kind: 'dir', bytes: 150, objects: 4, last_read: 0,
+          children: [{ name: 'x', kind: 'file', bytes: 150, objects: 4, mtime: 1_789_000_000 }, { name: '(other)', kind: 'dir', bytes: 0, objects: 0, last_read: 0, folded: 2 }] },
+        { name: '(other)', kind: 'dir', bytes: 10, objects: 2, mtime: 1_790_000_000, last_read: 20_700, folded: 1 },
+      ],
     })
   })
 

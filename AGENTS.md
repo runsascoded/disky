@@ -215,9 +215,13 @@ dt-cloud vm-pack build -o STORE [-w WORK] [-f FSB] [-k N] [-C K=COL,…]  # VM m
                           # server is `bench/full-scan`'s `vmd -c CONF` (tenants' packs mapped; `/v1/view`, `/v1/shard`, `/v1/merge`,
                           # `/v1/series`, `/v1/status`, HMAC per tenant); `fsb shard PACK -n N` cuts physical shard packs. CI's `full-scan`
                           # job runs the crate's `cargo test` and the release `fsb` / `vmd` build (the Dockerfile's Rust).
-                          # `vm-pack pull -o STORE -d DIR`: the serving side's (the VM pilot's pack sync): the pointer's pack
-                          # to `DIR/current.fsb` (sha256-checked, renamed into place) + `DIR/current.json`; `state` pulled |
-                          # current (no-op) | none (nothing published)
+                          # Pack format 2 (`fsb pack-format`; the pointer's `format`): the ages, each object version's `mtime`
+                          # (+ `last_read`) and each directory's read days, so a view asking `ages` dates its nodes as the index
+                          # reader does (specs/vm-mode.md §6.1, §7.2); a pack and a reader of different formats refuse each other.
+                          # `vm-pack pull -o STORE -d DIR [-f FSB | -p N]`: the serving side's (the VM pilot's pack sync): the
+                          # pointer's pack to `DIR/current.fsb` (sha256-checked, renamed into place) + `DIR/current.json`, only
+                          # when its format is the one `fsb pack-format` (or `-p`) says this host's vmd reads (else exit 1, the
+                          # held pack kept); `state` pulled | current (no-op) | none (nothing published)
 dt-cloud scan box submit -a ACCOUNT -i IMAGE PROFILE  # A deployment's scan on the VM pilot's box (`scan_box.py`, specs/vm-pilot.md
                           # "A scan on the box"): PROFILE (its path in the digest-pinned IMAGE) rewritten for Nextflow's local
                           # executor (`box_profile`: one task at a time `-q`, DuckDB memory / threads capped at the budget `-B`,

@@ -1,12 +1,15 @@
 //! The packed in-memory form as one file, mapped back without parsing (a Batch step writes it once; a server maps it).
 //!
-//! Layout (version 1):
+//! Layout (version 2):
 //! - bytes 0..8: magic `FSBPACK\0`; 8..16: the JSON header's length (u64 LE); then the header (≤ `HEADER_MAX`);
-//! - the header: `{"version": 1, "kind": "full" | "slim", "meta": {…}, "sections": [{"name", "elem", "offset", "len"}]}`
+//! - the header: `{"version": 2, "kind": "full" | "slim", "meta": {…}, "sections": [{"name", "elem", "offset", "len"}]}`
 //!   (`elem` one of `u8`/`u16`/`u32`/`u64`, `len` in elements);
 //! - each section's raw little-endian elements at a 4 KiB-aligned offset, so every column maps as a typed slice.
 //!
 //! A reader refuses another magic or version, a section whose element type differs, and a file shorter than its sections.
+//! Version 2 added the ages (`mtime`, `last_read`, the directories' read days: `slim.rs`): a version-1 pack has none, and
+//! a version-1 reader would serve a version-2 pack without them, so each refuses the other (`vmd` keeps its last pack;
+//! `dt-cloud vm-pack pull` checks a pack's version against `fsb pack-format` before it lands).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -25,7 +28,7 @@ use crate::index::{Complex, Index, LoadStats};
 use crate::util::{err, Result};
 
 pub const MAGIC: &[u8; 8] = b"FSBPACK\0";
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 const HEADER_MAX: u64 = 1 << 20;
 const ALIGN: u64 = 4096;
 
@@ -218,6 +221,15 @@ impl Pack {
         self.secs.contains_key(name)
     }
 
+    /// An optional column (`add_opt`): empty when the pack has no section `name`.
+    pub fn opt<T: Elem>(&self, name: &str) -> Result<Col<T>> {
+        if self.has(name) {
+            self.col(name)
+        } else {
+            Ok(Col::default())
+        }
+    }
+
     pub fn len(&self) -> u64 {
         self.map.len() as u64
     }
@@ -286,6 +298,13 @@ impl Pack {
     }
 }
 
+/// An optional column (empty: no section; `Pack::opt` reads it back empty).
+pub fn add_opt<'a, T: Elem>(w: &mut Writer<'a>, name: &str, v: &'a [T]) {
+    if !v.is_empty() {
+        w.add(name, v);
+    }
+}
+
 /// The dictionary's sections, under prefix `p`.
 pub fn add_dict<'a>(w: &mut Writer<'a>, p: &str, d: &'a Dict) {
     w.add(&format!("{p}lower"), &d.lower);
@@ -339,10 +358,13 @@ pub fn write_index(idx: &Index, path: &Path) -> Result<u64> {
     w.add("vf", &idx.vf);
     w.add("vt", &idx.vt);
     w.add("owner", &idx.owner);
+    add_opt(&mut w, "mtime", &idx.mtime);
+    add_opt(&mut w, "read", &idx.read);
     w.add("dir_vf", &idx.dir_vf);
     w.add("dir_vt", &idx.dir_vt);
     w.add("dir_size", &idx.dir_size);
     w.add("dir_files", &idx.dir_files);
+    add_opt(&mut w, "dir_read", &idx.dir_read);
     w.add("complex_rows", &idx.complex_rows);
     w.add("ck_off", &idx.ck_off);
     w.add("ck_rows", &idx.ck_rows);
@@ -374,10 +396,13 @@ pub fn read_index(p: &Pack) -> Result<Index> {
         vf: p.col("vf")?,
         vt: p.col("vt")?,
         owner: p.col("owner")?,
+        mtime: p.opt("mtime")?,
+        read: p.opt("read")?,
         dir_vf: p.col("dir_vf")?,
         dir_vt: p.col("dir_vt")?,
         dir_size: p.col("dir_size")?,
         dir_files: p.col("dir_files")?,
+        dir_read: p.opt("dir_read")?,
         complex_rows: p.col("complex_rows")?,
         complex: p.complex()?,
         ck_off: p.col("ck_off")?,

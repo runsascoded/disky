@@ -28,6 +28,7 @@ fn q(id: &str, tags: &[&str]) -> Query {
         min_ppm: PPM,
         cell: None,
         dirs: false,
+        ages: false,
         tags: tags.iter().map(|s| s.to_string()).collect(),
     }
 }
@@ -315,6 +316,8 @@ pub fn exhaustive_cells(idx: &Index) -> Vec<Query> {
     for (i, q) in base.iter().filter(|q| !q.dirs).enumerate() {
         let mut c = q.clone();
         c.id = format!("c{i:04}");
+        // A view's twin asks for its ages too (the oracle checks them); a diff has none.
+        c.ages = c.scan.is_some();
         c.cell = Some(match i % 5 {
             0 => Cell { share: None, share_log2: Some(2), atten_log2: 0, depth: Some(1 + (i % 3) as u8), floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max },
             1 => Cell { share: None, share_log2: Some(4), atten_log2: 1, depth: None, floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max },

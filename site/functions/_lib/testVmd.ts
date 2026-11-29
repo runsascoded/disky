@@ -116,6 +116,31 @@ export async function sidesAt(env: Env, date: string): Promise<Sides> {
   return out
 }
 
+/** A path's ages at one scan, as `vmd`'s pass answers them (specs/vm-mode.md §7.2): `m` the newest `mtime` of the
+ *  object rows at or under it (0: none), `a` its own row's `last_read` (null: never read). */
+export type Ages = Map<string, { m: number; a: number | null }>
+
+/** Every path's ages at `date` in `env`'s `path` sort, from its rows alone: each object's `mtime` maxed into its path
+ *  and every directory above it (the root `''` too), each row's `last_read` its path's own; the root's read day its
+ *  depth-1 rows' max (as the index reader's root merges them). */
+export async function agesAt(env: Env, date: string): Promise<Ages> {
+  const h = await openIndex(env, date, 'path')
+  const out: Ages = new Map()
+  const at = (p: string) => {
+    let x = out.get(p)
+    if (!x) out.set(p, (x = { m: 0, a: null }))
+    return x
+  }
+  const max = (x: number | null, y: number | null) => (y == null ? x : x == null ? y : Math.max(x, y))
+  for (const r of await readRows(h, 1, 64, '', '￿')) {
+    at(r.path).a = max(at(r.path).a, r.last_read)
+    if (r.depth === 1) at('').a = max(at('').a, r.last_read)
+    if (r.kind !== 'file' || !r.mtime) continue
+    for (const q of ['', ...ancestors(r.path), r.path]) at(q).m = Math.max(at(q).m, r.mtime)
+  }
+  return out
+}
+
 /** The directories at `date` whose rows hold bytes or objects their object rows don't (and every directory above
  *  them): an object at a directory's own path (`fixtures/gen.py`'s `m/twin`), which the store keeps in that directory's
  *  row alone, so `vmd`, summing object versions, doesn't see it. */

@@ -158,6 +158,99 @@ def test_pull_refuses_a_pack_its_pointer_doesnt_name(tmp_path, fsb):
         ["current.fsb", "current.json"], first)
 
 
+def pack_bytes(version: int, body: bytes = b"") -> bytes:
+    """A pack file's first bytes as `fsb` writes them (`pack.rs`): magic, the header's length, the header."""
+    h = json.dumps({"version": version, "kind": "slim", "meta": {}, "sections": []}).encode()
+    return V.MAGIC + len(h).to_bytes(8, "little") + h + body
+
+
+@pytest.fixture
+def fsb2(tmp_path) -> str:
+    """`fsb` at pack format 2: `pack-slim` writes a pack of that format (its header, then the mirrored files) and says
+    so; `pack-format` prints 2. `$FSB_WRITES` makes it write another format (a binary out of step with its pointer)."""
+    p = tmp_path / "fsb2"
+    p.write_text(f"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+if sys.argv[1] == "pack-format":
+    print(2)
+    sys.exit(0)
+gen, out = Path(sys.argv[2]), sys.argv[4]
+files = sorted(str(f.relative_to(gen)) for f in gen.rglob("*") if f.is_file())
+h = json.dumps({{"version": int(os.environ.get("FSB_WRITES", "2")), "kind": "slim", "meta": {{}}, "sections": []}}).encode()
+Path(out).write_bytes({V.MAGIC!r} + len(h).to_bytes(8, "little") + h + json.dumps(files).encode())
+print(json.dumps({{"bytes": 1, "format": 2, "scans": 3}}))
+""")
+    p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    return str(p)
+
+
+def test_pack_and_reader_formats(tmp_path, fsb2):
+    """A pack's format is its header's `version`; the reader's, what `fsb pack-format` says (an `fsb` without the
+    command, from before format 2: 1)."""
+    (tmp_path / "a.fsb").write_bytes(pack_bytes(2, b"\0" * 64))
+    (tmp_path / "b.fsb").write_bytes(b"not a pack, but long enough")
+    with pytest.raises(ValueError) as e:
+        V.pack_format(tmp_path / "b.fsb")
+    old = tmp_path / "fsb-old"
+    old.write_text("#!/bin/sh\necho 'usage: fsb load|plan|run|bench|synth … (see src/main.rs)' >&2\nexit 1\n")
+    old.chmod(old.stat().st_mode | stat.S_IEXEC)
+    assert (V.pack_format(tmp_path / "a.fsb"), str(e.value), V.reader_format(fsb2), V.reader_format(str(old))) == (
+        2, f"{tmp_path}/b.fsb: not a pack file", 2, 1)
+
+
+def test_build_records_the_pack_format(tmp_path, fsb, fsb2):
+    """The pointer says the pack's format: what `fsb pack-slim` reports, 1 from an `fsb` that reports none (before 2)."""
+    root = store(tmp_path / "s", {"2026-11-13T0702.json": []})
+    assert V.build(str(root), tmp_path / "w", fsb)["format"] == 1
+    doc = V.build(str(root), tmp_path / "w", fsb2, force=True)
+    assert (doc["format"], json.loads((root / V.POINTER).read_text())["format"], V.pack_format(root / doc["key"])) == (2, 2, 2)
+
+
+def test_pull_takes_only_the_format_vmd_reads(tmp_path, fsb2, monkeypatch):
+    """A pointer naming another format than this host's `vmd` reads isn't pulled (nothing fetched), nor is a pack whose
+    own header says another (its pointer out of step with it); the held pack stays as it was. A pointer without a
+    format names a format-1 pack."""
+    root = store(tmp_path / "s", {"2026-11-13T0702.json": []})
+    dest = tmp_path / "packs/t"
+    first = V.build(str(root), tmp_path / "w", fsb2)
+    got = V.pull(str(root), dest, reads=2)
+    assert ({k: v for k, v in got.items() if k != "pull_s"}, V.pack_format(dest / "current.fsb")) == ({**first, "state": "pulled"}, 2)
+    held = (dest / "current.fsb").read_bytes()
+
+    def refused(reads: int) -> str:
+        with pytest.raises(V.PackFormatError) as e:
+            V.pull(str(root), dest, reads=reads)
+        assert ((dest / "current.fsb").read_bytes(), json.loads((dest / "current.json").read_text()), sorted(p.name for p in dest.iterdir())) == (
+            held, first, ["current.fsb", "current.json"])
+        return str(e.value)
+
+    # A vmd of format 1 (a box not yet rebuilt): the held pack is the pointer's, but not one it reads.
+    assert refused(1) == f"{root}/{first['key']}: pack format 2, this host's vmd reads 1: not pulled ({dest}/current.fsb left as it is)"
+    # A newer pack whose header says format 1 though its pointer says 2: fetched, checked, refused.
+    (root / "interval-store" / GEN / "manifests/2026-11-14T0702.json").write_text(json.dumps({"runs": []}))
+    monkeypatch.setenv("FSB_WRITES", "1")
+    newer = V.build(str(root), tmp_path / "w", fsb2)
+    assert refused(2) == f"{root}/{newer['key']}: pack format 1, this host's vmd reads 2: not pulled ({dest}/current.fsb left as it is)"
+    # A pointer from before formats were recorded names a format-1 pack.
+    (root / V.POINTER).write_text(json.dumps({k: v for k, v in newer.items() if k != "format"}))
+    assert refused(2) == f"{root}/{newer['key']}: pack format 1, this host's vmd reads 2: not pulled ({dest}/current.fsb left as it is)"
+
+
+def test_pull_cli_asks_fsb_which_format(tmp_path, fsb2):
+    """`vm-pack pull` holds the pack to the format `fsb pack-format` says (`-f`), or to `-p`'s."""
+    from click.testing import CliRunner
+
+    root = store(tmp_path / "s", {"2026-11-13T0702.json": []})
+    doc = V.build(str(root), tmp_path / "w", fsb2)
+    r = CliRunner().invoke(V.cli, ["pull", "-o", str(root), "-d", str(tmp_path / "p"), "-f", fsb2])
+    got = json.loads(r.output)
+    assert (r.exit_code, {k: v for k, v in got.items() if k != "pull_s"}) == (0, {**doc, "state": "pulled"})
+    r = CliRunner().invoke(V.cli, ["pull", "-o", str(root), "-d", str(tmp_path / "p"), "-p", "1"])
+    assert (r.exit_code, type(r.exception), str(r.exception)) == (
+        1, V.PackFormatError, f"{root}/{doc['key']}: pack format 2, this host's vmd reads 1: not pulled ({tmp_path}/p/current.fsb left as it is)")
+
+
 LABELS = {"DISKY_LABELS": "app=disky,deployment=d1", "SCAN_ID": "2026-11-13T1734"}
 COST = {"app": "disky", "deployment": "d1", "component": "vm-pack", "scan_id": "2026-11-13t1734"}
 JOB = dict(image="r/img@sha256:ab", service_account="sa@p.iam", region="us-east1", project="p")

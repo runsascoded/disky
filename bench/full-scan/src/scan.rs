@@ -67,6 +67,10 @@ pub struct Answer {
     pub nodes: Vec<(String, u64, u64, u64, u64)>,
     /// Signed: from directory totals a store whose rows don't add up can leave a negative rest.
     pub rest: Vec<(String, i64, i64, i64, i64)>,
+    /// A view that asked for ages (the slim pass's `Query::ages`): the folder's and every node's `(path, mtime,
+    /// last_read)`, by path (`merge::TreeNode`'s); empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ages: Vec<(String, u32, Option<u32>)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -501,5 +505,5 @@ fn assemble(idx: &Index, c: &Compiled, q: &Query, outs: Vec<ChunkOut>) -> Answer
     }
     out_nodes.sort();
     rest.sort();
-    Answer { id: q.id.clone(), total: [ta.bytes, ta.files, tb.bytes, tb.files], nodes: out_nodes, rest }
+    Answer { id: q.id.clone(), total: [ta.bytes, ta.files, tb.bytes, tb.files], nodes: out_nodes, rest, ages: Vec::new() }
 }

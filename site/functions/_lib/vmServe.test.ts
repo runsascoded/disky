@@ -272,7 +272,7 @@ describe('the vmd client', () => {
     let reply: { status: number; body: unknown } = { status: 400, body: { error: 'bad-request', message: 'class 5: this store\'s classes are 1, 2, 3, 4' } }
     const { views: bodies } = fakeVmd({ view: () => reply })
     expect(await vmView(ON, { ...VIEW, classes: new Set(['5']) }, PINS)).toEqual({ why: 'vmd 400: bad-request: class 5: this store\'s classes are 1, 2, 3, 4' })
-    expect(bodies).toEqual([{ pins: PINS, scan: VIEW.date, path: '', classes: [5], cell: { share: [16, 16_384], atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }])
+    expect(bodies).toEqual([{ pins: PINS, scan: VIEW.date, path: '', classes: [5], cell: { share: [16, 16_384], atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs, ages: true }])
     reply = { status: 503, body: { error: 'loading', message: 'a new pack is loading' } }
     expect(await vmView(ON, VIEW, PINS)).toEqual({ why: 'vmd 503: loading: a new pack is loading' })
     expect(await vmView(ON, { ...VIEW, atten: 3 }, PINS)).toEqual({ why: 'atten 3: VM mode takes a power of 2' })
@@ -315,7 +315,7 @@ describe('the vmd client', () => {
   it('a member read asks under the composite\'s floor', async () => {
     const { views: bodies } = fakeVmd({ view: () => ({ status: 200, body: answer(PINS) }) })
     await vmView(ON, { ...VIEW, floorBytes: 1000.5 }, PINS)
-    expect(bodies).toEqual([{ pins: PINS, scan: VIEW.date, path: '', cell: { atten_log2: 1, floor_bytes: 1001, depth: 11, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }])
+    expect(bodies).toEqual([{ pins: PINS, scan: VIEW.date, path: '', cell: { atten_log2: 1, floor_bytes: 1001, depth: 11, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs, ages: true }])
   })
 })
 

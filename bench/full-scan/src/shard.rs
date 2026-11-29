@@ -39,6 +39,16 @@ pub struct SNode {
     pub b: [u64; 2],
     /// Nonempty children wholly inside the shard.
     pub kids: u64,
+    /// A view's ages (`ages`), as far as the shard saw: its newest write over its live object versions here (epoch
+    /// seconds, 0: none), and its own read day at the scan (epoch days). A merge takes each one's max.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mtime: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_read: Option<u32>,
+}
+
+pub(crate) fn is_zero(x: &u32) -> bool {
+    *x == 0
 }
 
 /// A search's match root (or excluded path) as one shard saw it (`query.rs` `Search::pos_lut`): its sums, summed by
@@ -72,6 +82,13 @@ pub struct ShardAnswer {
     /// …and its excluded paths holding one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded: Vec<SRoot>,
+    /// Asked for ages: the folder's (`SNode`'s), and each node's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ages: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mtime: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_read: Option<u32>,
 }
 
 /// Paths compared segment by segment (so a directory sorts directly before its subtree).

@@ -116,7 +116,7 @@ fn query(v: Value) -> Query {
 type Nodes = Vec<(&'static str, u64, u64, u64, u64)>;
 
 fn answer(total: [u64; 4], nodes: Nodes) -> Answer {
-    Answer { id: "q".into(), total, nodes: nodes.into_iter().map(|(p, a, b, c, d)| (p.to_string(), a, b, c, d)).collect(), rest: Vec::new() }
+    Answer { id: "q".into(), total, nodes: nodes.into_iter().map(|(p, a, b, c, d)| (p.to_string(), a, b, c, d)).collect(), rest: Vec::new(), ages: Vec::new() }
 }
 
 /// The view's answer by the full index and by the slim pack read back from `pack` (equal, or both errors, the same).

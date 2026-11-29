@@ -7,7 +7,9 @@
 without the scanner's code, and compared with the scanner's answers exactly (same nodes, bytes, counts, remainders).
 
 The semantics are `src/query.rs`'s doc comment. Versions are combined as the reader's `combineLive`: one row per
-`(depth, path, vf)` over the base's and every listed run's `path` sort, the smallest `vt`.
+`(depth, path, vf)` over the base's and every listed run's `path` sort, the smallest `vt`. A view asking for ages
+(`ages`) answers them too: each kept node's and the folder's newest write (the max `mtime` of the object versions it
+sums) and its own read day (its row's `last_read` at the scan; the root's, its depth-1 rows' max).
 """
 import json
 import re
@@ -163,7 +165,7 @@ def answer(con, q: dict, scans: dict[str, int], roots: bool = False) -> dict:
     if q.get("owners"):
         lower += """, CASE WHEN starts_with(us, '[') THEN from_json(us, '[["VARCHAR"]]') END AS j"""
     ctes = [f"""live AS (
-        SELECT rowid AS key, path, depth, size, c2, c3, c4, us,
+        SELECT rowid AS key, path, depth, size, mtime, c2, c3, c4, us,
             (vf <= {ta} AND {ta} < vt) AS la, (vf <= {tb} AND {tb} < vt) AS lb{lower}
         FROM f WHERE {' AND '.join(where)})"""]
     cls_sql = class_cols(classes) if classes else "size::BIGINT AS cls_sel, true AS cls_pass, 1 AS n_cls"
@@ -181,8 +183,8 @@ def answer(con, q: dict, scans: dict[str, int], roots: bool = False) -> dict:
         b = "size"
     srch = search_sql(q["q"]) if q.get("q") else "true"
     ctes.append(f"""m AS (
-        SELECT key, path, depth, la, lb, size, {own_cols}, {cls_sql} FROM live {join} WHERE {srch})""")
-    ctes.append(f"""sel AS (SELECT key, path, depth, la, lb, ({b})::BIGINT AS b FROM m WHERE own_pass AND cls_pass)""")
+        SELECT key, path, depth, la, lb, size, mtime, {own_cols}, {cls_sql} FROM live {join} WHERE {srch})""")
+    ctes.append(f"""sel AS (SELECT key, path, depth, la, lb, ({b})::BIGINT AS b, mtime FROM m WHERE own_pass AND cls_pass)""")
     base = "WITH " + ",\n".join(ctes)
     tot = con.execute(f"""{base}
         SELECT coalesce(sum(b) FILTER (WHERE la), 0), count(*) FILTER (WHERE la),
@@ -199,6 +201,8 @@ def answer(con, q: dict, scans: dict[str, int], roots: bool = False) -> dict:
     out = finish(q, tot, {r[0]: (r[1], [int(x) for x in r[2:]]) for r in rows})
     if roots and q.get("q"):
         out.update(match_roots(con, base, q["q"], dp))
+    if q.get("ages") and "scan" in q:
+        out["ages"] = ages(con, base, p, dp, K, ta, [n[0] for n in out["nodes"]])
     return out
 
 
@@ -238,6 +242,26 @@ def match_roots(con, base: str, e: dict, dp: int) -> dict:
     if excl:
         out["excluded"] = order(excl)
     return out
+
+
+def ages(con, base: str, p: str, dp: int, K: int, ta: int, kept: list[str]) -> list:
+    """`[path, mtime, last_read]` for the folder and each kept node, by path: the newest `mtime` (> 0, else 0) of the
+    object versions it sums (`sel`'s live rows), and its own read day at `ta` (`rd`; null: never read; the root's, its
+    depth-1 rows' max). Read days are only a path's that holds an object version at some scan: the pack keeps only
+    those directories (a directory with no object under it, which only a synthetic store has, isn't one `vmd` knows)."""
+    m = dict(con.execute(f"""{base},
+        nodes AS (
+            SELECT array_to_string(string_split(path, '/')[1:{dp} + k], '/') AS node, mtime
+            FROM sel, range(1, {K + 1}) t(k) WHERE k <= depth - {dp} AND la)
+        SELECT node, max(mtime) FROM nodes GROUP BY node""").fetchall())
+    m[p] = con.execute(f"{base} SELECT max(mtime) FILTER (WHERE la) FROM sel").fetchone()[0]
+    paths = [p, *kept]
+    held = "EXISTS (SELECT 1 FROM f WHERE f.path = rd.path OR starts_with(f.path, rd.path || '/'))"
+    live = f"vf <= {ta} AND {ta} < vt AND last_read >= 0 AND {held}"
+    reads = dict(con.execute(f"SELECT path, max(last_read) FROM rd WHERE {live} AND path IN ({', '.join(lit(x) for x in paths)}) GROUP BY path").fetchall())
+    if p == "":
+        reads[""] = con.execute(f"SELECT max(last_read) FROM rd WHERE {live} AND depth = 1").fetchone()[0]
+    return sorted([x, int(m.get(x) or 0), reads.get(x)] for x in paths)
 
 
 def finish(q: dict, tot: list[int], kept: dict) -> dict:
@@ -333,20 +357,29 @@ def main(cache, only, memory, out, roots, threads, tmp, gen, queries, answers):
         names = {r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet({lit(files[0])})").fetchall()}
         # gcs names storage classes 2–4 by name.
         cls = {c: c if c in names else a for c, a in (("c2", "nearline_bytes"), ("c3", "coldline_bytes"), ("c4", "archive_bytes"))}
-        cols = f"depth, path, vf, vt, size, {cls['c2']} AS c2, {cls['c3']} AS c3, {cls['c4']} AS c4, us"
+        # An object's newest write as the pack keeps it (`index::mtime_of`: none is 0, past u32 clamped).
+        mt = "least(greatest(coalesce(mtime, 0), 0), 4294967295)" if "mtime" in names else "0"
+        cols = f"depth, path, vf, vt, size, {mt} AS mtime, {cls['c2']} AS c2, {cls['c3']} AS c3, {cls['c4']} AS c4, us"
         # A version is one `(depth, path, vf)`: the base holds each once; a run may repeat it (a close record, or a
         # merged run's copy), so the runs' rows are combined first (smallest `vt`), then joined to the base's.
         con.execute(f"CREATE TABLE b AS SELECT {cols} FROM read_parquet({lit(files[0])}) WHERE kind = 'file'")
         runs = "[" + ", ".join(lit(f) for f in files[1:]) + "]"
-        con.execute(f"""CREATE TABLE r AS SELECT depth, path, vf, min(vt) AS vt, any_value(size) AS size, any_value(c2) AS c2,
+        con.execute(f"""CREATE TABLE r AS SELECT depth, path, vf, min(vt) AS vt, any_value(size) AS size, any_value(mtime) AS mtime, any_value(c2) AS c2,
                 any_value(c3) AS c3, any_value(c4) AS c4, any_value(us) AS us
             FROM (SELECT {cols} FROM read_parquet({runs}) WHERE kind = 'file') GROUP BY depth, path, vf""" if files[1:] else
             "CREATE TABLE r AS SELECT * FROM b LIMIT 0")
         con.execute("""CREATE TABLE f AS
-            SELECT b.path, b.depth, b.vf, least(b.vt, coalesce(r.vt, b.vt)) AS vt, b.size, b.c2, b.c3, b.c4, b.us
+            SELECT b.path, b.depth, b.vf, least(b.vt, coalesce(r.vt, b.vt)) AS vt, b.size, b.mtime, b.c2, b.c3, b.c4, b.us
             FROM b LEFT JOIN r USING (depth, path, vf)
-            UNION ALL SELECT r.path, r.depth, r.vf, r.vt, r.size, r.c2, r.c3, r.c4, r.us FROM r ANTI JOIN b USING (depth, path, vf)""")
+            UNION ALL SELECT r.path, r.depth, r.vf, r.vt, r.size, r.mtime, r.c2, r.c3, r.c4, r.us FROM r ANTI JOIN b USING (depth, path, vf)""")
         con.execute("DROP TABLE b; DROP TABLE r")
+    # Every path's read days (objects' and directories'), each version once, when a query asks for ages.
+    need_rd = any(q.get("ages") for q in qs if not ids or q["id"] in ids)
+    have_rd = con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = 'rd'").fetchone()[0]
+    if need_rd and not have_rd:
+        src = "[" + ", ".join(lit(f) for f in files) + "]"
+        con.execute(f"""CREATE TABLE rd AS SELECT depth, path, kind, vf, min(vt) AS vt, any_value(last_read) AS last_read
+            FROM read_parquet({src}, union_by_name = true) GROUP BY depth, path, kind, vf""")
     if need_f:
         n = con.execute("SELECT count(*) FROM f").fetchone()[0]
         err(f"oracle: {n:,} object versions from {len(files)} sorts, {len(scans)} scans ({monotonic() - t0:.1f}s)")
@@ -371,7 +404,7 @@ def main(cache, only, memory, out, roots, threads, tmp, gen, queries, answers):
             if have is None:
                 err("  no scanner answer")
             else:
-                for k in ("total", "nodes", "rest", "roots", "excluded"):
+                for k in ("total", "nodes", "rest", "roots", "excluded", "ages"):
                     if have.get(k) == want.get(k):
                         continue
                     a = {tuple(x) if isinstance(x, list) else x for x in (have.get(k, []) if k != "total" else [tuple(have[k])])}

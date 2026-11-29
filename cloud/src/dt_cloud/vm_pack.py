@@ -4,7 +4,7 @@ After the interval store's append, the store's current generation and its newest
 (`fsb pack-slim`, `bench/full-scan/`), published next to the store:
 
     <store>/vm-pack/<gen>/<manifest stem>.fsb     the pack (its header records `{gen, manifest}`: the pins vmd checks)
-    <store>/vm-pack/CURRENT.json                  {gen, manifest, key, bytes, sha256, scans, written}, written last
+    <store>/vm-pack/CURRENT.json                  {gen, manifest, key, bytes, sha256, format, scans, written}, written last
 
 `build` is idempotent: when `CURRENT.json` already names the generation and manifest, it does nothing. Older packs
 beyond the newest `keep` are deleted (the serving VM may still be mapping the previous one).
@@ -14,7 +14,10 @@ GB), so it gets its own machine (default a spot n2-highmem-16) rather than sizin
 (`job_id`), submitted and not waited on.
 
 `pull` is the serving side's: the pointer's pack mirrored to a local dir, checked and renamed into place, where `vmd`
-maps it (specs/vm-pilot.md: the box's pack sync).
+maps it (specs/vm-pilot.md: the box's pack sync). A pack's `format` (its header's version, `pack.rs` `VERSION`: 2 since
+the ages) must be the one this host's `vmd` reads (`fsb pack-format`, built beside it), or it isn't pulled: the held pack
+stays, and the sync says why (a pack and a binary of different formats would refuse each other: `vmd` keeps serving its
+last pack, never misreads one).
 """
 from __future__ import annotations
 
@@ -37,6 +40,30 @@ from .append_runner import current, label, manifest_keys
 from .blobstore import Store, scheme, store_url
 
 err = partial(print, file=sys.stderr)
+
+#: A pack file's magic (`bench/full-scan/src/pack.rs`): then its header's length (u64 LE), then the header's JSON.
+MAGIC = b"FSBPACK\0"
+
+
+class PackFormatError(ValueError):
+    """A pack of another format than this host's `vmd` reads."""
+
+
+def pack_format(p: Path) -> int:
+    """A pack file's format: its header's `version` (`pack.rs` `VERSION`)."""
+    with open(p, "rb") as f:
+        head = f.read(16)
+        if len(head) < 16 or head[:8] != MAGIC:
+            raise ValueError(f"{p}: not a pack file")
+        return int(json.loads(f.read(int.from_bytes(head[8:16], "little")))["version"])
+
+
+def reader_format(fsb: str) -> int:
+    """The pack format `fsb` reads and writes (`fsb pack-format`), and so the `vmd` built beside it. An `fsb` from
+    before format 2 has no `pack-format` (its usage error, exit 1): it reads format 1."""
+    r = subprocess.run([fsb, "pack-format"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return int(r.stdout.strip()) if r.returncode == 0 else 1
+
 
 #: The interval store's prefix in a store (the site's `interval-store/CURRENT.json`).
 STORE_PREFIX = "interval-store"
@@ -135,9 +162,10 @@ def build(root: str, work: Path, fsb: str, *, keep: int = 2, force: bool = False
     info = json.loads(r.stdout.strip().splitlines()[-1])
     pack_s = time.monotonic() - t1
     key = pack_key(gen, manifest)
+    # `fsb pack-slim` says the format it wrote since format 2; before, it wrote 1.
     doc = {"gen": gen, "manifest": manifest or "", "key": key, "bytes": out.stat().st_size, "sha256": sha256(out),
-           "scans": info["scans"], "written": int(time.time()), "mirror_s": round(mirror_s, 1), "pack_s": round(pack_s, 1),
-           "peak_rss_gb": info.get("load", {}).get("peak_rss_gb")}
+           "format": info.get("format", 1), "scans": info["scans"], "written": int(time.time()), "mirror_s": round(mirror_s, 1),
+           "pack_s": round(pack_s, 1), "peak_rss_gb": info.get("load", {}).get("peak_rss_gb")}
     store.put(out, key)
     out.unlink()
     shutil.rmtree(dest)
@@ -167,19 +195,26 @@ PULLED = "current.fsb"
 PULLED_POINTER = "current.json"
 
 
-def pull(root: str, dest: Path) -> dict:
+def pull(root: str, dest: Path, reads: int | None = None) -> dict:
     """Mirror the pack `root`'s `vm-pack/CURRENT.json` names to `dest/current.fsb` (specs/vm-pilot.md: the box's pack
     sync), the pointer to `dest/current.json`; `{"state": "none"}` when the store has no pack yet.
 
-    A no-op (`"state": "current"`) when `dest/current.json` already names that key and checksum and the pack is there at
-    its size. Otherwise the pack is downloaded beside the old one, checked against the pointer's `sha256` (a mismatch
-    raises, leaving the old pack in place), then renamed over `current.fsb`, and only then is the pointer written: the
-    serving process keeps the old pack mapped until it sees the new file."""
+    `reads`: the pack format this host's `vmd` reads (`reader_format`). A pointer naming another (its `format`; a pointer
+    without one, written before formats were recorded, names a format-1 pack) raises `PackFormatError` before anything
+    is fetched, the held pack left as it is (also when it is that pack: `vmd` can't load it). A no-op
+    (`"state": "current"`) when `dest/current.json` already names that key and checksum and the pack is there at its
+    size. Otherwise the pack is downloaded beside the old one, checked against the pointer's `sha256` and its own
+    header's format (a mismatch raises, leaving the old pack in place), then renamed over `current.fsb`, and only then
+    is the pointer written: the serving process keeps the old pack mapped until it sees the new file."""
     store = Store(store_url(root))
     if not store.exists(POINTER):
         return {"state": "none"}
     cur = store.read_json(POINTER)
     pack, have = dest / PULLED, dest / PULLED_POINTER
+    refuse = lambda fmt: PackFormatError(  # noqa: E731
+        f"{store.uri(cur['key'])}: pack format {fmt}, this host's vmd reads {reads}: not pulled ({pack} left as it is)")
+    if reads is not None and cur.get("format", 1) != reads:
+        raise refuse(cur.get("format", 1))
     if have.exists() and pack.exists():
         prev = json.loads(have.read_text())
         if (prev.get("key"), prev.get("sha256")) == (cur["key"], cur["sha256"]) and pack.stat().st_size == cur["bytes"]:
@@ -191,6 +226,9 @@ def pull(root: str, dest: Path) -> dict:
     if (got := sha256(tmp)) != cur["sha256"]:
         tmp.unlink()
         raise ValueError(f"{store.uri(cur['key'])}: sha256 {got} differs from {POINTER}'s {cur['sha256']}")
+    if reads is not None and (fmt := pack_format(tmp)) != reads:
+        tmp.unlink()
+        raise refuse(fmt)
     tmp.replace(pack)
     ptmp = dest / f".{PULLED_POINTER}.tmp"
     ptmp.write_text(json.dumps(cur) + "\n")
@@ -437,11 +475,14 @@ def submit_cmd(service_account: str | None, ssd_gb: int, env_items: tuple[str, .
 
 @cli.command("pull")
 @option("-d", "--dest", type=PathType(file_okay=False, path_type=Path), required=True, help="The tenant's pack dir: `current.fsb` (what vmd maps) + `current.json`")
+@option("-f", "--fsb", help="The `fsb` built beside this host's vmd, asked which pack format it reads (default `$FSB`, then PATH)")
 @option("-o", "--store", "root", required=True, help="The store (a dir or a gs:// / s3:// / r2:// URL) holding vm-pack/")
-def pull_cmd(dest: Path, root: str) -> None:
-    """Mirror the store's current pack to DEST (idempotent; sha256-checked, then renamed into place). Prints the pointer
-    with `state`: `pulled`, `current` (nothing to do) or `none` (no pack published yet)."""
-    print(json.dumps(pull(root, dest)))
+@option("-p", "--pack-format", "reads", type=IntRange(1), help="The pack format this host's vmd reads, instead of asking `fsb pack-format`")
+def pull_cmd(dest: Path, fsb: str | None, root: str, reads: int | None) -> None:
+    """Mirror the store's current pack to DEST (idempotent; sha256-checked, then renamed into place), when its format is
+    the one this host's vmd reads (else exit 1, the held pack left as it is). Prints the pointer with `state`: `pulled`,
+    `current` (nothing to do) or `none` (no pack published yet)."""
+    print(json.dumps(pull(root, dest, reads if reads is not None else reader_format(fsb_path(fsb)))))
 
 
 @cli.command("current")

@@ -19,6 +19,9 @@
 //! - The answer: every node at depths `1..=depth` below `path` whose bytes (the larger side's, in a diff) are at least
 //!   `min_ppm` millionths of the view's total (the larger side's), nonempty; each node's bytes and files per side; and
 //!   per kept node above the deepest level (and `path` itself) the rest its kept children leave, when nonzero.
+//! - **Ages** (`ages`, a view's): per kept node and the folder, `mtime` = the max `mtime` (> 0) of the object versions
+//!   it sums (live at the scan, passing every filter), and `last_read` = its own path's read day at the scan (a
+//!   directory's or an object's row; the root's: its depth-1 rows' max), whatever the filters.
 
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +77,10 @@ pub struct Query {
     /// object versions: a walk of the depth window only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dirs: bool,
+    /// Also each node's ages (a view's, not a diff's; the slim pass only): its newest write, the max over its live
+    /// object versions that pass the query's filters, and its own read day at the scan (`slim.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ages: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }

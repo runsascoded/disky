@@ -8,7 +8,7 @@ per `(date, path, w, h, depth)` the view computed from that scan's own rows by t
 (`interval_verify.Scan.view`), flattened (`interval_read.flatten`). The generator asserts the Python
 interval reader returns the same trees.
 
-    cloud/.venv-or-root/bin/python site/functions/_lib/fixtures/iv/gen.py [g2 | g7 | g8 | g9 | tiered | expected]
+    cloud/.venv-or-root/bin/python site/functions/_lib/fixtures/iv/gen.py [g2 | g7 | g8 | g9 | g10 | tiered | expected]
 
 `expected`: `expected.json` alone, from the listings (the store's bytes untouched).
 
@@ -390,5 +390,117 @@ def closed_gen() -> None:
     _done(G9, out, work)
 
 
+#: `g10`: ages (specs/vm-mode.md §7.2), for `vmAges.test.ts` and `bench/full-scan/tests/ages.rs` (whose `vmd` answers
+#: it pins). Three scans of two buckets whose objects were written at different times: rewritten (a new `mtime`, same
+#: size or not), added, gone and back, one with no write time (`mtime` 0: unknown). Read days on directories alone in
+#: `ga` (gcs's access log dates directories: each one's own reads, rolled up to its ancestors as their max), on objects
+#: in `ob` (each directory the max of what's under it). `ga/many`'s twelve small objects fold into `(other)` at a coarse
+#: share. Each scan's store written here as the engine's rows would be (directories summed and maxed bottom-up), the
+#: generation by the single-machine build (as `g7`), in 8-row groups.
+G10 = "g10"
+G10_SCANS = ["2026-10-01T0000", "2026-10-02T0000", "2026-10-03T0000"]
+G10_T = 1_790_000_000
+G10_DAY = 20_700
+HOUR, DAY_S = 3600, 86400
+
+
+def g10_objects(j: int) -> dict[str, tuple[int, int, int | None]]:
+    """Scan `j`'s objects: path → `(size, mtime, read day or None)`."""
+    T, D = G10_T, G10_DAY
+    objs = {
+        "ga/data/x.pq": (8 * MiB, T - 30 * DAY_S, None),
+        "ga/data/y.pq": (4 * MiB, T - 20 * DAY_S if j == 0 else T + j * DAY_S - HOUR, None),
+        "ga/data/sub/z.pq": (2 * MiB, T - 10 * DAY_S, None),
+        "ga/data/sub/w.pq": (1 * MiB, T - 5 * DAY_S, None),
+        "ga/logs/a.txt": ((512 if j < 2 else 768) * KiB, T - 3 * DAY_S if j < 2 else T + 2 * DAY_S, None),
+        "ga/logs/old/c.bin": (256 * KiB, T - 400 * DAY_S, None),
+        "ga/zero.bin": (2 * MiB, 0, None),
+        "ob/a/f1": (3 * MiB, T - 7 * DAY_S, D + 1 + j),
+        "ob/a/f2": (1 * MiB, T - 8 * DAY_S, None),
+        "ob/b/f3": (2 * MiB, T - 9 * DAY_S, D - 5 if j == 0 else D + 4),
+        "ob/c.bin": (512 * KiB, T - DAY_S, None),
+    }
+    if j != 1:
+        objs["ga/logs/b.txt"] = (128 * KiB, T - 2 * DAY_S, None)
+    if j >= 1:
+        objs["ga/data/sub/v.pq"] = (1 * MiB, T + j * DAY_S, None)
+    for i in range(12):
+        objs[f"ga/many/f{i:02d}"] = ((16 + i) * KiB, T - i * HOUR - (j * 600 if i == 3 else 0), None)
+    return objs
+
+
+def g10_dir_reads(j: int) -> dict[str, int]:
+    """Scan `j`'s own read days of `ga`'s directories (its objects have none)."""
+    D = G10_DAY
+    return {"ga/logs": D + j, "ga/data/sub": D - 3 if j < 2 else D + 9, **({"ga/many": D + 2} if j == 2 else {}), "ga/logs/old": D - 40}
+
+
+def g10_rows(j: int) -> list[dict]:
+    """Scan `j`'s store rows (objects, then every directory above them: sizes and counts summed, `mtime` the newest,
+    `mtime_mean` size-weighted over objects with one, `last_read` the max of its own and everything under it)."""
+    objs, own = g10_objects(j), g10_dir_reads(j)
+    rows = []
+    dirs: dict[str, dict] = {}
+    for p, (size, mtime, read) in sorted(objs.items()):
+        rows.append({"path": p, "size": size, "depth": p.count("/") + 1, "kind": "file", "n_files": 1, "n_children": 0, "n_desc": 0,
+                     "mtime": mtime, "mtime_mean": float(mtime) if mtime else None, "created": mtime or None, "last_read": read})
+        parts = p.split("/")
+        for k in range(1, len(parts)):
+            d = dirs.setdefault("/".join(parts[:k]), {"size": 0, "n_files": 0, "kids": set(), "n_desc": 0, "mtime": 0, "wts": 0.0, "wb": 0, "read": None})
+            d["size"] += size
+            d["n_files"] += 1
+            d["kids"].add("/".join(parts[:k + 1]))
+            d["mtime"] = max(d["mtime"], mtime)
+            if mtime:
+                d["wts"] += mtime * size
+                d["wb"] += size
+            if read is not None:
+                d["read"] = read if d["read"] is None else max(d["read"], read)
+    for p, d in dirs.items():
+        d["n_desc"] = sum(1 for q in [*objs, *dirs] if q.startswith(p + "/"))
+        for q, day in own.items():
+            if q == p or q.startswith(p + "/"):
+                d["read"] = day if d["read"] is None else max(d["read"], day)
+        rows.append({"path": p, "size": d["size"], "depth": p.count("/") + 1, "kind": "dir", "n_files": d["n_files"], "n_children": len(d["kids"]),
+                     "n_desc": d["n_desc"], "mtime": d["mtime"], "mtime_mean": d["wts"] / d["wb"] if d["wb"] else None,
+                     "created": d["mtime"] or None, "last_read": d["read"]})
+    return sorted(rows, key=lambda r: (r["depth"], r["path"]))
+
+
+def ages_gen() -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from dt_cloud import interval_local as il
+    from dt_cloud import static_names as sn
+
+    work = HERE / "work10"
+    shutil.rmtree(work, ignore_errors=True)
+    scans = []
+    for j, d in enumerate(G10_SCANS):
+        rows = g10_rows(j)
+        key = f"src/{d}/path-index.parquet"
+        (work / key).parent.mkdir(parents=True)
+        cols = {c: [r[c] for r in rows] for c in rows[0]}
+        t = pa.table({
+            **{c: cols[c] for c in ("path", "size", "depth", "kind", "n_files", "n_children", "n_desc", "mtime", "mtime_mean", "created")},
+            "depth": pa.array(cols["depth"], pa.int32()), "last_read": pa.array(cols["last_read"], pa.int32()),
+            **{f"sum_storage_class_id_{c}": [0] * len(rows) for c in (2, 3, 4)},
+        })
+        pq.write_table(t, work / key)
+        scans.append({"id": d, "src": key, "ts": sn.scan_epoch(d), "version": 2})
+    s = il.build_gen({"bucket": "b", "scans": scans}, str(work), work / "gen", work / "build", gen=G10, k=1, rg_rows=8, threads=1, mem="1GB")
+    assert s["slices"] is False, s
+    out = HERE / "interval-store" / G10
+    shutil.rmtree(out, ignore_errors=True)
+    (out / "served").mkdir(parents=True)
+    for f in sorted((work / "gen" / "served").glob("*.parquet")):
+        shutil.copy(f, out / "served" / f.name)
+    doc = json.loads((work / "gen" / "scans.json").read_text())
+    (out / "scans.json").write_text(json.dumps({"scans": [{"id": x["id"], "ts": x["ts"]} for x in doc["scans"]], "slices": doc["slices"]}, indent=1) + "\n")
+    shutil.rmtree(work)
+    print(f"{G10}: {sorted(p.name for p in (out / 'served').iterdir())}", file=sys.stderr)
+
+
 if __name__ == "__main__":
-    {"g2": slices_gen, "g7": unowned_gen, "g8": stale_gen, "g9": closed_gen, "tiered": tiered, "expected": expected_gen}.get(sys.argv[1] if sys.argv[1:] else "", main)()
+    {"g2": slices_gen, "g7": unowned_gen, "g8": stale_gen, "g9": closed_gen, "g10": ages_gen, "tiered": tiered, "expected": expected_gen}.get(sys.argv[1] if sys.argv[1:] else "", main)()

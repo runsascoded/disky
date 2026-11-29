@@ -24,7 +24,7 @@ Out of scope (each its own go):
 - **Wiring the live site** to `vmd`: the lane decision ([serverless-tiers.md] §3), the route changes, the 202 state, caching VM answers.
 - **The serving VM's infrastructure**: the instance, its disk, the Tunnel, the waker, the status object's writer service, Pulumi, secrets.
 - **The Worker-scan lanes** ([serverless-tiers.md] §6 phase 3): not built; the long-term goal is an engine fast and cheap enough that lanes aren't needed.
-- Incremental pack appends (each scan rewrites the pack), regex (not in the language), the hex-run rule (cw; § 4.4), `mtime` / `last_read` / per-node owner breakdowns / provenance in the answer (§ 7.2).
+- Incremental pack appends (each scan rewrites the pack), regex (not in the language), the hex-run rule (cw; § 4.4), per-node owner breakdowns / provenance in the answer (§ 7.2).
 
 ## 2. The query and the cell rule
 
@@ -142,11 +142,12 @@ Request body (JSON):
   "classes": [2],
   "staged": ["marin-us-central2/old"],
   "cell": {"share_log2": 15, "atten_log2": 1, "depth": 8, "max_nodes": 4096},
-  "deadline_ms": 5000
+  "deadline_ms": 5000,
+  "ages": true
 }
 ```
 
-`from` + `to` instead of `scan` for a diff. Every field but `pins`, the scan(s) and `cell` is optional.
+`from` + `to` instead of `scan` for a diff. Every field but `pins`, the scan(s) and `cell` is optional. `ages` (a view's; a diff ignores it, as the index reader's diff rows carry none): each node's ages too (§ 7.2), at the cost of one more column on the rows the pass reads (`mtime`, 4 B a row).
 
 Response `200`:
 
@@ -164,7 +165,7 @@ Response `200`:
 }
 ```
 
-A diff's nodes and total carry `bytes_to` / `objects_to` beside `bytes` / `objects` (the `from` side). `tree.name` is the folder's last segment, `""` at the root (the Worker substitutes its `ROOT_LABEL`). The answer echoes the request's `cell`; one the `max_nodes` cap tightened carries `"capped": true` and, as `cell`, the rule it was drawn under (the tighter `share_log2` or `floor_bytes`, and the window as `depth`), which the Worker's `threshold` reads (`/v1/merge` adds both only when capped).
+A view asking for `ages` gives each node (the folder too) `mtime`, the newest write at or under it (epoch seconds: the max over the live object versions it counts, under its filters), and `last_read`, its own read day at the scan (epoch days; the root's, its top-level directories' and objects' max); absent where there is none, never on an `(other)` (a max doesn't subtract: the Worker gives it its parent's, as the index reader's fold does). A diff's nodes and total carry `bytes_to` / `objects_to` beside `bytes` / `objects` (the `from` side). `tree.name` is the folder's last segment, `""` at the root (the Worker substitutes its `ROOT_LABEL`). The answer echoes the request's `cell`; one the `max_nodes` cap tightened carries `"capped": true` and, as `cell`, the rule it was drawn under (the tighter `share_log2` or `floor_bytes`, and the window as `depth`), which the Worker's `threshold` reads (`/v1/merge` adds both only when capped).
 
 A Δ map (`"cell": {"share_log2": 17, "atten_log2": 1, "max_nodes": 4096, "measure": "delta"}`, § 2.3) answers with its total, `"delta_total": G` (under a share), and marks each node that opens `"open": true` (the folder too, when it changed); only those list `children`:
 
@@ -273,7 +274,14 @@ Every array is aligned with `scans`. `roots` (only when asked) lists, by name, e
 
 ### 6.1 `fsb pack-slim GEN -o FILE [-C K=COLUMN,…]`
 
-The store → slim pack in one process: the loader (§ As built in [full-scan-serving-bench.md]), then the slim index, written without the full pack (saves the full pack's 237 s write and its 48 GB). The loader's peak is unchanged (117 GB for gcs, § 11.3), so gcs's writer runs on a 128 GB machine; cw's, at ~1/8 of gcs's versions, should peak near 15 GB (an estimate: not run); the small deployments on anything.
+The store → slim pack in one process: the loader (§ As built in [full-scan-serving-bench.md]), then the slim index, written without the full pack (saves the full pack's 237 s write and its 48 GB). The loader's peak was 117 GB for gcs (§ 11.3), so gcs's writer ran on a 128 GB machine; the ages (format 2, below) add ~4 B per version read and per row held (`mtime`), an estimated 8–10 GB more on gcs's (not run), past what that machine gives a task (120 GiB): gcs's `vm-pack` job wants a larger one (`options.vm-pack.batch.machine`). cw's, at ~1/8 of gcs's versions, should peak near 15 GB (an estimate: not run); the small deployments on anything.
+
+**Format 2: the ages** (`pack.rs` `VERSION`; `fsb pack-format` prints it, `fsb pack-slim` reports it as `format`, and `vm-pack/CURRENT.json` records it). A pack of another format is refused by every reader (`pack version 1, this reader reads 2`): `vmd` keeps its tenant's last pack, and the box's pack sync (`vm-pack pull`) doesn't fetch a pack whose pointer names another format than `fsb pack-format` says (nor keep one whose header does), so a pack and a binary of different formats never meet. The slim pack's age sections, each left out where no version has a value (a store without the column):
+- `mtime` (u32 per object version): its newest write, epoch seconds, 0 for none (the store's `-1` or `0`), past 2106 clamped (`LoadStats.ages_clamped`). Read by a pass only for a view that asks (`ages`): a node's is the max over the live versions it counts, as a directory's row is its objects' max.
+- `last_read` (u16 per object version, `day + 1`, 0: never read): an object's read day, where the store dates objects (the interval store splits a path's versions where its read day moves).
+- `drd_off` (u32 per directory + 1) into `drd_vf` / `drd_vt` (u16 scan ordinals) / `drd_day` (u16, `day + 1`): each directory's own read days as versions (adjacent equal days joined), where the store dates directories (gcs's access log dates directories only: its objects have none). A read day is a path's own, never a sum, so a drawn directory's is looked up when the pass enters it, an object's read off its live version.
+
+What it costs (fixture `g10`, 35 object versions and 9 directories, 19 directory read versions): 140 B of `mtime`, 70 of `last_read`, 40 + 114 of directory read days; per object version 4 B (`mtime`) + 2 (`last_read`, where objects are dated), per directory 4 B + 6 per read version. On gcs's last measured pack (720M object versions, 244M directories; objects undated): ~2.9 GB of `mtime` on 32.4 GB (+9%), plus its directories' read versions.
 
 **Class columns and slots** (`src/classes.rs`). An object version's bytes split into storage classes: each of the store's class columns holds one class's bytes, and class 1 is the rest of `size`. The store doesn't record which class a column holds (its `scans.json` and served sorts carry the names only), so the deployment names them:
 - **Which columns:** a `path` sort's class columns are those between `wb` and `us` (where every interval-store version table holds them, `interval_store.CLASS_COLS`). `-C K=COLUMN,…` gives each one's class id; `dt-cloud vm-pack build` passes the deployment's `interval_store.CLASS_COLS`, the one definition its store was written by. Without `-C` each must be named `c<K>`. In a file, class K's column is its named column, else `c<K>` (a generation written before the deployment renamed them).
@@ -346,12 +354,15 @@ Pure functions, unit-tested; the routes call them through `vmServe.ts` (a sessio
 
 ### 7.2 What the answer doesn't carry yet
 
-The slim pack holds sizes, validity, names, owners and classes only. A VM answer has no `mtime`, `last_read`, per-node `owners` / `class_bytes` breakdown or `provenance` (a search's lists it has: § 4.2). When the site is wired, either the Worker hydrates them for the ≤ M drawn nodes (point reads in the path sort it already plans), or the pack gains the columns and the pass sums them ([full-scan-serving-bench.md] "Output columns beyond paths and sums"). Which, per field, is a wiring-phase decision.
+The slim pack holds sizes, validity, names, owners, classes and ages. A VM answer has no per-node `owners` / `class_bytes` breakdown or `provenance` (a search's lists it has: § 4.2). When the site is wired, either the Worker hydrates them for the ≤ M drawn nodes (point reads in the path sort it already plans), or the pack gains the columns and the pass sums them ([full-scan-serving-bench.md] "Output columns beyond paths and sums"). Which, per field, is a wiring-phase decision.
 
 A search's answer is the index reader's in every list and total (`vmFilter.test.ts`, specs/vm-pilot.md "Name filter parity"). Where they differ, `vmd` is complete and the index reader is bounded or draws by a rule of its filter view's own:
 - **Its tree.** `vmd` draws a filtered view by its cell rule over the matching objects, attenuating from the folder. The index reader's filter view (`view.ts` `readView`, phase 2) subdivides only a drawn root of more than one object and at least `FILTER_SUBDIV_AREA` px², among its `REGION_READS` heaviest, to `FILTER_SUBDIV_LEVELS` below it (any other root is one tile, where `vmd` draws inside it), attenuates inside a root from the root's depth (so a deep root's insides reach levels `vmd`'s doesn't), folds past its tile budget (`tileBudget`; `vmd`'s cap is `max_nodes`), and draws an `(other)` only where it can draw one (`vmd`: every nonzero rest, § 2.2). A diff's rows differ the same ways, each side subdividing on its own.
 - **Its budgets.** A root's kind (file or folder) is looked up for the 48 heaviest drawn roots only (`ROOT_DETAILS`; the rest read as folders), the views' `truncated` past 50,000 roots (`HARD_CAP`), `partial`, `approximate`, `interiors`, `searchLate`, `detailsLate`, `firstPaint`, a heavy literal's `rollup` (P's children's totals in place of its roots), and the refusals its index can't avoid (§ 4.4): none of them `vmd`'s.
 - **Past the list cap** (200 roots): both list the drawn roots and then the heaviest others, so the lists differ where the trees do. A diff side whose matches hold no byte isn't listed by the index reader, but a single literal's count still holds its roots (`foldPhase1`'s union over both scans); the adapter mirrors that within the cap, and past it counts them for any query. Past 1,000 excluded paths `vmd` lists the heaviest 1,000 (`excluded_capped`); the index reader lists every one, or refuses the query as too broad.
+- **Its ages.** The index reader dates a filtered view's nodes from its drawn match roots' own rows, looked up for the `ROOT_DETAILS` heaviest within `FILTER_DETAILS_MS` (`detailsLate` past it; any other root undated), an ancestor the max of theirs. `vmd` dates every drawn node (§ "Ages" below): its `mtime` the newest of the matching objects under it, its `last_read` its own read day (an ancestor's own too, not its roots' max). The `matched` list carries no ages on either side.
+
+**Ages (built: pack format 2, § 6.1).** A view's nodes carry `mtime` and `last_read` as the index reader's do (`view.ts` `display`): a node's `mtime` the newest write at or under it (the index reader's is its row's, a directory's rolled up as its objects' max; `vmd`'s the max over its live object versions, the same number, and under an owner scope or a search the max over what it counts, as the slice rows' are), omitted when 0; its `last_read` its own row's read day (the root's, its depth-1 rows' max), from the pack's directory read days or the object's version; an `(other)` its parent's, as the index reader's fold (`subtract`) gives it. The Worker asks for them on every view (`ages: true`, `vmRequest`), never on a diff (the index reader's diff rows have none); `vmAdapter.ts` `viewNode` names them; `VM_RESPONSE_V` 9. Parity: `bench/full-scan/tests/ages.rs` (every view of fixture `g10` over one pack, logical and physical shards, held to the store's rows read directly; its answers pinned in `site/functions/_lib/fixtures/vm-ages/answers.json`) and `site/functions/_lib/vmAges.test.ts` (those answers through the adapter, node for node the index reader's). A class scope differs: the index reader scales a row's bytes and keeps its whole `mtime`; `vmd` gives the newest write of that class's objects.
 
 ## 8. Parity
 

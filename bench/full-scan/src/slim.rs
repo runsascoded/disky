@@ -15,6 +15,13 @@
 //! versions lead its rows (`dself` lists those directories, sparse; the first own row's `cont` bit is clear, so a
 //! directory's own rows are the `cont` run at `dlo`). Checkpoints every `CKD` directories hold the ancestor chain, for chunk seeds and paths. Directories'
 //! rolled-up versions (`dir_*`) are dropped: every total is a sum over object versions.
+//!
+//! **Ages** (pack version 2; each left out where no version has one, as a store without the column): per object
+//! version its newest write, `mtime` (u32 epoch seconds, 0: none), read only by a view that asks for ages (a node's
+//! `mtime` is the max over its live versions, as a directory's row is its objects' max); its read day, `last_read`
+//! (u16, day + 1, 0: never read); and per directory its own read days as versions (`drd_off` (u32, `n_d + 1`) into
+//! `drd_vf`, `drd_vt`, `drd_day`): a read day is a path's own, not a sum (gcs's access log dates directories only), so a
+//! drawn node's is looked up, never summed.
 
 use std::path::Path;
 use std::time::Instant;
@@ -24,7 +31,7 @@ use serde_json::{json, Value};
 use crate::col::Col;
 use crate::dict::Dict;
 use crate::index::{Complex, Index, COMPLEX, CONT, FILE};
-use crate::pack::{add_dict, ComplexCols, Pack, Writer};
+use crate::pack::{add_dict, add_opt, ComplexCols, Pack, Writer};
 use crate::store::ScanInfo;
 use crate::util::{err, Result};
 
@@ -44,6 +51,13 @@ pub struct SlimIndex {
     pub owner: Col<u16>,
     pub cls: Col<u8>,
     pub cont: Col<u64>,
+    /// Ages (the module doc): empty where the store has none.
+    pub mtime: Col<u32>,
+    pub read: Col<u16>,
+    pub drd_off: Col<u32>,
+    pub drd_vf: Col<u16>,
+    pub drd_vt: Col<u16>,
+    pub drd_day: Col<u16>,
     pub complex_rows: Col<u32>,
     pub complex: Vec<Complex>,
     pub dname: Col<u32>,
@@ -98,6 +112,9 @@ impl SlimIndex {
             ("dictionary: hydration (offs, patches)", self.dict.offs.bytes() + self.dict.patch_ids.bytes() + self.dict.patch_offs.bytes() + self.dict.patch_buf.bytes()),
             ("owner", self.owner.bytes()),
             ("class (cls)", self.cls.bytes()),
+            ("ages: mtime", self.mtime.bytes()),
+            ("ages: last_read (objects)", self.read.bytes()),
+            ("ages: last_read (directories)", self.drd_off.bytes() + self.drd_vf.bytes() + self.drd_vt.bytes() + self.drd_day.bytes()),
             ("complex slices", cx),
         ];
         let total: u64 = groups.iter().map(|g| g.1).sum();
@@ -107,6 +124,36 @@ impl SlimIndex {
             "groups": groups.iter().map(|(k, b)| json!({"group": k, "bytes": b, "per_row": *b as f64 / n})).collect::<Vec<_>>(),
             "total": total, "per_row": total as f64 / n,
         })
+    }
+
+    /// Directory `j`'s read day at scan `s` (`day + 1`; 0: none).
+    #[inline]
+    pub fn dir_read_at(&self, j: usize, s: u16) -> u16 {
+        if self.drd_off.is_empty() {
+            return 0;
+        }
+        let (a, b) = (self.drd_off[j] as usize, self.drd_off[j + 1] as usize);
+        (a..b).find(|&i| self.drd_vf[i] <= s && s < self.drd_vt[i]).map_or(0, |i| self.drd_day[i])
+    }
+
+    /// Directory `j`'s path's read day at scan `s` (`day + 1`; 0: none), whatever it is then: its own read days as a
+    /// directory's, and, where the path is also an object (`dself`), its own versions' as an object's.
+    #[inline]
+    pub fn node_read_at(&self, j: usize, s: u16) -> u16 {
+        let d = self.dir_read_at(j, s);
+        if self.read.is_empty() || self.dself.binary_search(&(j as u32)).is_err() {
+            return d;
+        }
+        d.max(self.obj_read_at(self.dlo[j] as usize, self.own_end(j), s))
+    }
+
+    /// The read day at scan `s` of an object path's versions among rows `[a, b)` (`day + 1`; 0: none).
+    #[inline]
+    pub fn obj_read_at(&self, a: usize, b: usize, s: u16) -> u16 {
+        if self.read.is_empty() {
+            return 0;
+        }
+        (a..b).filter(|&v| self.vf[v] <= s && s < self.vt[v]).map(|v| self.read[v]).max().unwrap_or(0)
     }
 
     /// The end of directory `j`'s own object rows (`dlo` when it has none).
@@ -247,6 +294,11 @@ impl SlimIndex {
         let n_o = idx.stats.file_rows as usize;
         let (mut vf, mut vt, mut size, mut name, mut owner, mut cls) =
             (Vec::with_capacity(n_o), Vec::with_capacity(n_o), Vec::with_capacity(n_o), Vec::with_capacity(n_o), Vec::with_capacity(n_o), Vec::with_capacity(n_o));
+        let (has_mt, has_rd, has_drd) = (!idx.mtime.is_empty(), !idx.read.is_empty(), !idx.dir_read.is_empty());
+        let mut mtime: Vec<u32> = Vec::with_capacity(if has_mt { n_o } else { 0 });
+        let mut read: Vec<u16> = Vec::with_capacity(if has_rd { n_o } else { 0 });
+        let (mut drd_off, mut drd_vf, mut drd_vt, mut drd_day): (Vec<u32>, Vec<u16>, Vec<u16>, Vec<u16>) =
+            (if has_drd { vec![0] } else { Vec::new() }, Vec::new(), Vec::new(), Vec::new());
         let mut cont = vec![0u64; n_o.div_ceil(64) + 1];
         let (mut dname, mut ddepth, mut dend, mut dlo, mut dhi) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut dck_off, mut dck) = (vec![0u64], Vec::new());
@@ -254,12 +306,13 @@ impl SlimIndex {
         let mut dself: Vec<u32> = Vec::new();
         // Whether the rows since the last new path are a directory's own versions (the directory is the stack's top).
         let mut own = false;
-        // Open directories: (depth, name, slim id or NONE). Those with ids are a prefix (assigned top-down).
+        // Open directories: (depth, name, slim id or NONE, the full index's row). Those with ids are a prefix (assigned
+        // top-down).
         const NONE: u32 = u32::MAX;
-        let mut st: Vec<(u8, u32, u32)> = Vec::new();
+        let mut st: Vec<(u8, u32, u32, usize)> = Vec::new();
         let mut assigned = 0usize;
         let mut o = 0usize;
-        let close = |e: (u8, u32, u32), o: usize, nd: usize, dend: &mut Vec<u32>, dhi: &mut Vec<u32>| {
+        let close = |e: (u8, u32, u32, usize), o: usize, nd: usize, dend: &mut Vec<u32>, dhi: &mut Vec<u32>| {
             if e.2 != NONE {
                 dhi[e.2 as usize] = o as u32;
                 dend[e.2 as usize] = (nd - 1) as u32;
@@ -276,7 +329,7 @@ impl SlimIndex {
                 assigned = assigned.min(st.len());
                 own = f & FILE == 0;
                 if own {
-                    st.push((d, idx.name[r], NONE));
+                    st.push((d, idx.name[r], NONE, r));
                     continue;
                 }
             }
@@ -296,6 +349,27 @@ impl SlimIndex {
                 dend.push(0);
                 dlo.push(o as u32);
                 dhi.push(0);
+                if has_drd {
+                    // Its read days as versions (its row's directory versions, by `vf`), adjacent equal days joined.
+                    let (r0, k) = (idx.size[e.3] as usize, idx.owner[e.3] as usize);
+                    let first = drd_day.len();
+                    for i in r0..r0 + k {
+                        let day = idx.dir_read[i];
+                        if day == 0 {
+                            continue;
+                        }
+                        let (f, t) = (idx.dir_vf[i], idx.dir_vt[i]);
+                        match drd_day.len() {
+                            m if m > first && drd_day[m - 1] == day && drd_vt[m - 1] == f => drd_vt[m - 1] = t,
+                            _ => {
+                                drd_vf.push(f);
+                                drd_vt.push(t);
+                                drd_day.push(day);
+                            }
+                        }
+                    }
+                    drd_off.push(drd_day.len() as u32);
+                }
                 assigned += 1;
             }
             let top = st.last().map_or(NONE, |e| e.2);
@@ -312,6 +386,12 @@ impl SlimIndex {
             name.push(idx.name[r]);
             owner.push(idx.owner[r]);
             cls.push(f & !(FILE | CONT));
+            if has_mt {
+                mtime.push(idx.mtime[r]);
+            }
+            if has_rd {
+                read.push(idx.read[r]);
+            }
             if f & COMPLEX != 0 {
                 complex_rows.push(o as u32);
                 complex.push(idx.complex_of(r).clone());
@@ -328,6 +408,9 @@ impl SlimIndex {
             return err("more than 2^32 object rows: dlo/dhi need u64");
         }
         let nd = dname.len();
+        if drd_day.len() > u32::MAX as usize {
+            return err("more directory read days than a u32 offset holds");
+        }
         if dck_off.len() != nd.div_ceil(CKD) + 1 {
             return err(format!("{} directory checkpoints for {nd} directories", dck_off.len() - 1));
         }
@@ -352,6 +435,12 @@ impl SlimIndex {
             owner: owner.into(),
             cls: cls.into(),
             cont: cont.into(),
+            mtime: mtime.into(),
+            read: read.into(),
+            drd_off: drd_off.into(),
+            drd_vf: drd_vf.into(),
+            drd_vt: drd_vt.into(),
+            drd_day: drd_day.into(),
             complex_rows: complex_rows.into(),
             complex,
             dname: dname.into(),
@@ -390,6 +479,12 @@ impl SlimIndex {
         w.add("dname", &self.dname);
         w.add("owner", &self.owner);
         w.add("cls", &self.cls);
+        add_opt(&mut w, "mtime", &self.mtime);
+        add_opt(&mut w, "last_read", &self.read);
+        add_opt(&mut w, "drd_off", &self.drd_off);
+        add_opt(&mut w, "drd_vf", &self.drd_vf);
+        add_opt(&mut w, "drd_vt", &self.drd_vt);
+        add_opt(&mut w, "drd_day", &self.drd_day);
         w.add("complex_rows", &self.complex_rows);
         add_dict(&mut w, "dict_", &self.dict);
         let cx = ComplexCols::of(&self.complex);
@@ -423,6 +518,12 @@ impl SlimIndex {
             owner: p.col("owner")?,
             cls: p.col("cls")?,
             cont: p.col("cont")?,
+            mtime: p.opt("mtime")?,
+            read: p.opt("last_read")?,
+            drd_off: p.opt("drd_off")?,
+            drd_vf: p.opt("drd_vf")?,
+            drd_vt: p.opt("drd_vt")?,
+            drd_day: p.opt("drd_day")?,
             complex_rows: p.col("complex_rows")?,
             complex: p.complex()?,
             dname: p.col("dname")?,
@@ -558,6 +659,19 @@ impl SlimIndex {
         let dself: Vec<u32> = dirs.iter().enumerate().filter(|(_, &g)| self.dself.binary_search(&g).is_ok() && self.own_end(g as usize) > lo).map(|(i, _)| i as u32).collect();
         let first_cont = n > 0 && self.is_cont(lo);
         let last_cont = hi < self.n_o() && self.is_cont(hi);
+        // Each local directory's read days: its whole pack's (an open one's reach past this shard).
+        let (mut drd_off, mut drd_vf, mut drd_vt, mut drd_day) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        if !self.drd_off.is_empty() {
+            drd_off.push(0u32);
+            for &g in &dirs {
+                let (a, b) = (self.drd_off[g as usize] as usize, self.drd_off[g as usize + 1] as usize);
+                drd_vf.extend_from_slice(&self.drd_vf[a..b]);
+                drd_vt.extend_from_slice(&self.drd_vt[a..b]);
+                drd_day.extend_from_slice(&self.drd_day[a..b]);
+                drd_off.push(drd_day.len() as u32);
+            }
+        }
+        let part = |c: &Col<u16>| -> Col<u16> { if c.is_empty() { Col::default() } else { c[lo..hi].to_vec().into() } };
         let stats = json!({"rows": n, "dirs": nd, "shard": shard, "of": of, "lo": lo, "hi": hi, "names": ids.len(), "open_dirs": open.len()});
         Ok(SlimIndex {
             scans: self.scans.clone(),
@@ -571,6 +685,12 @@ impl SlimIndex {
             owner: self.owner[lo..hi].to_vec().into(),
             cls: self.cls[lo..hi].to_vec().into(),
             cont: cont.into(),
+            mtime: if self.mtime.is_empty() { Col::default() } else { self.mtime[lo..hi].to_vec().into() },
+            read: part(&self.read),
+            drd_off: drd_off.into(),
+            drd_vf: drd_vf.into(),
+            drd_vt: drd_vt.into(),
+            drd_day: drd_day.into(),
             complex_rows: self.complex_rows[cx0..cx1].iter().map(|&r| r - lo as u32).collect::<Vec<_>>().into(),
             complex: self.complex[cx0..cx1].to_vec(),
             dname: dirs.iter().map(|&g| remap(self.dname[g as usize])).collect::<Vec<_>>().into(),

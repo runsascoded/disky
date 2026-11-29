@@ -36,8 +36,9 @@ const PIN_MAX_AGE = 30 * 86400
 /** A `vm` answer's own body version (its key's `&vv=`): bumped when its shape changes, leaving idx keys alone. 5: the
  *  series (`/api/series` from `vmd`). 6: the Δ map (`dm=delta`) drawn by `vmd`'s delta rule, as the descent's rows. 7: the
  *  index reader's exact share and node bound (`exactShare`, `VMD.maxNodes`). 8: a name filter's (`q=`) match lists
- *  (`matches`, `matched`, `matchCount`, `excluded`) and marked roots. */
-export const VM_RESPONSE_V = 8
+ *  (`matches`, `matched`, `matchCount`, `excluded`) and marked roots. 9: a view's nodes carry `mtime` and `last_read`
+ *  (`vmd`'s ages, pack format 2). */
+export const VM_RESPONSE_V = 9
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {
@@ -208,7 +209,7 @@ export function vmSeriesWhyNot(o: Parameters<typeof vmWhyNot>[0] & { paths?: boo
 }
 
 /** What a `vm` subtree's nodes leave out (specs/vm-mode.md §7.2): the badge's note on a `vm` answer. */
-export const VM_NODE_NOTE = 'nodes carry no mtime, last read, owners, class breakdown or provenance yet (specs/vm-mode.md 7.2)'
+export const VM_NODE_NOTE = 'nodes carry no owners, class breakdown or provenance yet (specs/vm-mode.md 7.2)'
 
 /** The notes the middleware gives answers no route stamped (a request kind `vmd` doesn't serve at all). */
 export const KIND_NOTES: Record<string, string> = {

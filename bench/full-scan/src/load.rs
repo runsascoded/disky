@@ -6,11 +6,14 @@
 //! reader's `combineLive` does (one row per `(depth, path, vf)`, the smallest `vt`), directory versions collapsed into
 //! one structural row (only objects carry bytes into a view). Then each level's nodes are ordered by
 //! `(parent's position, name + "/")`, which is depth-first order, and every version is scattered to its row.
+//!
+//! Ages (`AGE_COLS`, each optional: a store without one has none): an object version's `mtime` and `last_read`, and
+//! each directory version's `last_read` (gcs's access log dates directories only), as `index.rs` keeps them.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -22,19 +25,23 @@ use rayon::prelude::*;
 
 use crate::classes;
 use crate::dict::{cmp_slash, Dict};
-use crate::index::{Complex, Index, LoadStats, CK, CLS_SHIFT, COMPLEX, CONT, FILE};
+use crate::index::{mtime_of, read_of, Complex, Index, LoadStats, CK, CLS_SHIFT, COMPLEX, CONT, FILE};
 use crate::store::{Generation, OPEN};
 use crate::util::{err, h128, ints, IdMap, Result, Shared, Strs};
 
 /// The columns read besides the store's class columns (`classes.rs`).
 const COLS: [&str; 8] = ["depth", "path", "vf", "vt", "kind", "size", "us", "n_files"];
+/// The age columns, read where a file has them.
+const AGE_COLS: [&str; 2] = ["mtime", "last_read"];
 const NO_PARENT: u32 = u32::MAX;
 
 struct Input {
     path: PathBuf,
     meta: ArrowReaderMetadata,
-    /// Projection indices of `COLS` and `cls` in the file's root columns.
+    /// Projection indices of `COLS`, `cls` and the `AGE_COLS` it has in the file's root columns.
     proj: Vec<usize>,
+    /// Which `AGE_COLS` the file has.
+    ages: [bool; 2],
     /// The file's column for each class column (slots 1.., `classes::columns`).
     cls: Vec<String>,
     /// `(row group, depth min, depth max)`.
@@ -53,6 +60,9 @@ struct Rec {
     size: u64,
     /// A directory version's `n_files`.
     files: u64,
+    /// `index::mtime_of` (an object's; 0 on a directory) and `index::read_of`.
+    mtime: u32,
+    read: u16,
     cx: Option<Box<Complex>>,
 }
 
@@ -145,6 +155,13 @@ fn open_input(path: PathBuf, cs: &[(u8, String)]) -> Result<Input> {
     for c in COLS.iter().copied().chain(cls.iter().map(|c| c.as_str())) {
         proj.push(schema.index_of(c).map_err(|_| format!("{}: no column `{c}`", path.display()))?);
     }
+    let mut ages = [false; 2];
+    for (k, c) in AGE_COLS.iter().enumerate() {
+        if let Ok(i) = schema.index_of(c) {
+            proj.push(i);
+            ages[k] = true;
+        }
+    }
     let md = meta.metadata().clone();
     let leaf = md.file_metadata().schema_descr().columns().iter().position(|c| c.name() == "depth").ok_or("no depth leaf")?;
     let groups = (0..md.num_row_groups())
@@ -153,7 +170,7 @@ fn open_input(path: PathBuf, cs: &[(u8, String)]) -> Result<Input> {
             (g, lo, hi)
         })
         .collect();
-    Ok(Input { path, meta, proj, cls, groups })
+    Ok(Input { path, meta, proj, ages, cls, groups })
 }
 
 /// Owner slices of a file version (`interval_store.us_sql_from_raw`'s `us`): `''` → unnamed; a name → that owner; JSON
@@ -211,6 +228,7 @@ fn read_level(
     names: &Interner,
     owners: &Owners,
     ords: &HashMap<i64, u16>,
+    clamped: &AtomicU64,
 ) -> Result<Vec<Rec>> {
     let f = File::open(&inp.path)?;
     let b = ParquetRecordBatchReaderBuilder::new_with_metadata(f, inp.meta.clone());
@@ -229,6 +247,9 @@ fn read_level(
         // Class column `k`'s values, by slot `k + 1`.
         let cv: Vec<Vec<i64>> = inp.cls.iter().map(|c| ints(&col(c.as_str()))).collect::<Result<_>>()?;
         let n_files = ints(&col("n_files"))?;
+        let age = |k: usize| -> Result<Option<Vec<i64>>> { inp.ages[k].then(|| ints(&col(AGE_COLS[k]))).transpose() };
+        let (mtime, last_read) = (age(0)?, age(1)?);
+        let mut clamps = 0u64;
         let ord = |t: i64| -> Result<u16> {
             ords.get(&t).copied().ok_or_else(|| format!("{}: stamp {t} is no scan's", inp.path.display()).into())
         };
@@ -269,13 +290,23 @@ fn read_level(
                 "dir" => false,
                 k => return err(format!("{p}: kind {k:?}")),
             };
-            let mut r = Rec { h: h128(p.as_bytes()), parent, name: name_id, vf: ord(vf[i])?, vt: ord(vt[i])?, file, cls: 0, owner: 0, size: 0, files: 0, cx: None };
+            let mut r = Rec { h: h128(p.as_bytes()), parent, name: name_id, vf: ord(vf[i])?, vt: ord(vt[i])?, file, cls: 0, owner: 0, size: 0, files: 0, mtime: 0, read: 0, cx: None };
+            if let Some(rd) = &last_read {
+                let (x, c) = read_of(rd[i]);
+                r.read = x;
+                clamps += c as u64;
+            }
             if !file {
                 r.size = size[i].max(0) as u64;
                 r.files = n_files[i].max(0) as u64;
             } else {
                 let sz = size[i].max(0) as u64;
                 r.size = sz;
+                if let Some(mt) = &mtime {
+                    let (x, c) = mtime_of(mt[i]);
+                    r.mtime = x;
+                    clamps += c as u64;
+                }
                 let os = owner_slices(us.get(i), sz, owners)?;
                 let mut c = [0i64; 3];
                 for (k, v) in cv.iter().enumerate() {
@@ -293,6 +324,7 @@ fn read_level(
             }
             out.push(r);
         }
+        clamped.fetch_add(clamps, Ordering::Relaxed);
     }
     Ok(out)
 }
@@ -305,11 +337,17 @@ struct Walk {
     n_ver: Vec<u16>,
     hashes: Vec<u128>,
     vers: Vec<Ver>,
+    /// Per version (`vers`), its `mtime` and `read` (0 on a directory's structural one); `rd` emptied when the chunk
+    /// has none.
+    mt: Vec<u32>,
+    rd: Vec<u16>,
     cxs: Vec<(u64, Box<Complex>)>,
     dir_vf: Vec<u16>,
     dir_vt: Vec<u16>,
     dir_size: Vec<u64>,
     dir_files: Vec<u64>,
+    /// Per directory version, its `read`; emptied when the chunk has none.
+    dir_rd: Vec<u16>,
     dir_read: u64,
     file_read: u64,
     combined: u64,
@@ -342,6 +380,7 @@ fn walk(recs: &mut [Rec], n_scans: u16) -> Result<Walk> {
                     w.dir_vt.push(r.vt);
                     w.dir_size.push(r.size);
                     w.dir_files.push(r.files);
+                    w.dir_rd.push(r.read);
                 }
                 j += 1;
             }
@@ -350,6 +389,8 @@ fn walk(recs: &mut [Rec], n_scans: u16) -> Result<Walk> {
                 return err("a directory with more versions than a u16 holds");
             }
             w.vers.push(Ver { size: first as u64, vf, vt: n_scans, owner: nd as u16, flags: 0 });
+            w.mt.push(0);
+            w.rd.push(0);
             k += 1;
         }
         while j < recs.len() && recs[j].h == h {
@@ -369,6 +410,8 @@ fn walk(recs: &mut [Rec], n_scans: u16) -> Result<Walk> {
                 w.cxs.push((w.vers.len() as u64, cx));
             }
             w.vers.push(Ver { size: r.size, vf, vt, owner: r.owner, flags });
+            w.mt.push(r.mtime);
+            w.rd.push(r.read);
             k += 1;
             j = z;
         }
@@ -378,7 +421,27 @@ fn walk(recs: &mut [Rec], n_scans: u16) -> Result<Walk> {
         w.n_ver.push(k as u16);
         i = j;
     }
+    if w.rd.iter().all(|&x| x == 0) {
+        w.rd = Vec::new();
+    }
+    if w.dir_rd.iter().all(|&x| x == 0) {
+        w.dir_rd = Vec::new();
+    }
     Ok(w)
+}
+
+/// `chunk` appended to the lazily kept column `all` (empty until some chunk has a value): `at` is `all`'s logical
+/// length before it, `n` the chunk's length (`chunk` empty: all zero).
+fn extend_lazy<T: Copy + Default>(all: &mut Vec<T>, at: usize, chunk: &[T], n: usize) {
+    if all.is_empty() && chunk.is_empty() {
+        return;
+    }
+    all.resize(at, T::default());
+    if chunk.is_empty() {
+        all.resize(at + n, T::default());
+    } else {
+        all.extend_from_slice(chunk);
+    }
 }
 
 pub fn rss_peak_gb() -> f64 {
@@ -421,6 +484,11 @@ pub fn load(gen: &Generation, named: Option<&[(u8, String)]>) -> Result<Index> {
     let (mut dir_vf, mut dir_vt): (Vec<u16>, Vec<u16>) = (Vec::with_capacity(bound), Vec::with_capacity(bound));
     let (mut dir_size, mut dir_files): (Vec<u64>, Vec<u64>) = (Vec::with_capacity(bound), Vec::with_capacity(bound));
     let mut cxs: Vec<(u64, Box<Complex>)> = Vec::new();
+    // Ages: per version (`vers`) its `mtime`, and its `read` / each directory version's, kept only once one has a value
+    // (`extend_lazy`).
+    let mut vmt: Vec<u32> = Vec::with_capacity(bound);
+    let (mut vrd, mut dir_rd): (Vec<u16>, Vec<u16>) = (Vec::new(), Vec::new());
+    let clamped = AtomicU64::new(0);
     // The previous level's paths: sorted hashes, and the first node id.
     let mut prev: (Vec<u128>, u32) = (Vec::new(), 0);
     let mut d = 1u8;
@@ -430,7 +498,7 @@ pub fn load(gen: &Generation, named: Option<&[(u8, String)]>) -> Result<Index> {
             .enumerate()
             .flat_map(|(fi, inp)| inp.groups.iter().filter(|g| g.1 <= d && d <= g.2).map(move |g| (fi, g.0)))
             .collect();
-        let parts: Vec<Vec<Rec>> = todo.par_iter().map(|&(fi, g)| read_level(&inputs[fi], g, d, &prev, &names, &owners, &ords)).collect::<Result<_>>()?;
+        let parts: Vec<Vec<Rec>> = todo.par_iter().map(|&(fi, g)| read_level(&inputs[fi], g, d, &prev, &names, &owners, &ords, &clamped)).collect::<Result<_>>()?;
         let mut recs: Vec<Rec> = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
         for p in parts {
             recs.extend(p);
@@ -477,6 +545,9 @@ pub fn load(gen: &Generation, named: Option<&[(u8, String)]>) -> Result<Index> {
             n_ver.extend_from_slice(&w.n_ver);
             hashes.extend_from_slice(&w.hashes);
             vers.extend(w.vers.iter().map(|v| if v.flags & FILE == 0 { Ver { size: v.size + d0, ..*v } } else { *v }));
+            vmt.extend_from_slice(&w.mt);
+            extend_lazy(&mut vrd, v0 as usize, &w.rd, w.vers.len());
+            extend_lazy(&mut dir_rd, d0 as usize, &w.dir_rd, w.dir_vf.len());
             cxs.extend(w.cxs.into_iter().map(|(i, c)| (i + v0, c)));
             dir_vf.extend_from_slice(&w.dir_vf);
             dir_vt.extend_from_slice(&w.dir_vt);
@@ -618,6 +689,10 @@ pub fn load(gen: &Generation, named: Option<&[(u8, String)]>) -> Result<Index> {
     let mut c_vf = vec![0u16; n];
     let mut c_vt = vec![0u16; n];
     let mut c_owner = vec![0u16; n];
+    let mut c_mtime = vec![0u32; n];
+    let mut c_read = vec![0u16; if vrd.is_empty() { 0 } else { n }];
+    let (pm, pr) = (Shared(c_mtime.as_mut_ptr()), Shared(c_read.as_mut_ptr()));
+    let reads = !c_read.is_empty();
     let ptrs = (
         Shared(c_name.as_mut_ptr()),
         Shared(c_depth.as_mut_ptr()),
@@ -659,6 +734,12 @@ pub fn load(gen: &Generation, named: Option<&[(u8, String)]>) -> Result<Index> {
                         ptrs.5.write(row, ver.vf);
                         ptrs.6.write(row, ver.vt);
                         ptrs.7.write(row, if flags & FILE != 0 { oremap[ver.owner as usize] } else { ver.owner });
+                        if flags & FILE != 0 {
+                            pm.write(row, vmt[vi]);
+                            if reads {
+                                pr.write(row, vrd[vi]);
+                            }
+                        }
                     }
                 }
                 let mut c = p.div_ceil(CK) * CK;
@@ -689,6 +770,8 @@ pub fn load(gen: &Generation, named: Option<&[(u8, String)]>) -> Result<Index> {
         complex.push(c);
     }
     drop(vers);
+    drop(vmt);
+    drop(vrd);
     lap("scatter", &mut t, &mut stats);
 
     // Checkpoints: each multiple of CK's ancestor chain.
@@ -719,6 +802,14 @@ pub fn load(gen: &Generation, named: Option<&[(u8, String)]>) -> Result<Index> {
     stats.file_rows = c_flags.par_iter().filter(|&&f| f & FILE != 0).count() as u64;
     stats.dir_rows = stats.rows - stats.file_rows;
     stats.complex_rows = complex_rows.len() as u64;
+    stats.ages_clamped = clamped.load(Ordering::Relaxed);
+    // An age column no version has a value in is left out (a store without it).
+    let some = |v: &[u16]| v.iter().any(|&x| x != 0);
+    let mtime: Vec<u32> = if c_mtime.par_iter().any(|&x| x != 0) { c_mtime } else { Vec::new() };
+    let read: Vec<u16> = if some(&c_read) { c_read } else { Vec::new() };
+    if !some(&dir_rd) {
+        dir_rd = Vec::new();
+    }
     stats.secs.push(("total".to_string(), t0.elapsed().as_secs_f64()));
     stats.peak_rss_gb = rss_peak_gb();
     stats.dir_versions = dir_vf.len() as u64;
@@ -741,6 +832,9 @@ pub fn load(gen: &Generation, named: Option<&[(u8, String)]>) -> Result<Index> {
         vf: c_vf.into(),
         vt: c_vt.into(),
         owner: c_owner.into(),
+        mtime: mtime.into(),
+        read: read.into(),
+        dir_read: dir_rd.into(),
         complex_rows: complex_rows.into(),
         complex,
         owners: owner_names,
