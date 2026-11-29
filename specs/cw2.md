@@ -25,7 +25,16 @@ Status: draft, 2026-11-22; revised 2026-11-29 for [vm-pilot.md]'s `JobBackend` (
 - The head itself runs as an Iris job (a small CPU pod) and submits the DAG's tasks as child jobs.
 - **Two seams.** The DAG's tasks go through `scan_backend.Backend` (`FrayBackend` here). A step can also submit jobs of its own, through `job_backend.JobBackend` ([vm-pilot.md] step 1: `GcpBatch`, `Local`). On Iris such a step needs either an `Iris` `JobBackend` or the profile's in-task path. For the first runs: in-task (§2.1.1).
 - **Not the pilot's route.** The pilot runs a scan's whole head as one job with Nextflow's local executor inside (its tasks processes of that container), because a single VM has no per-task isolation to offer. Iris does (a pod per task, its own resources and secrets), and `FrayBackend` is built for it.
-- **The trigger** (open, §4 item 2): what starts the head on schedule (cw scans every 6 hours). Candidates: a scheduled GitHub Actions workflow running `iris job run` (needs an Iris principal in GHA), or a Kubernetes CronJob in Marin's cluster (needs kube access). Found 2026-11-29 (`lib/iris/config/cw-us-east-02a.yaml` at the pinned `marin-iris`): the controller is IP-locked to Marin's egress ("no off-cluster user surface"), and an off-cluster request must present a bearer whose principal is in `allowed_submitters`. A GitHub-hosted runner can't reach it directly; the routes are a CronJob in the cluster, a runner on Marin's network, or submitting through the federation parent (`iris.oa.dev`, IAP-fronted), if Marin's federation forwards a job to `cw-us-east-02a` (a question for Marin).
+- **Submitting the head** (read-only probes, 2026-11-29, with `marin-iris` 0.2.385):
+  - Not to `cw-us-east-02a` directly. Its controller is IP-locked to Marin's egress, and an off-cluster caller needs a bearer for a principal in its `allowed_submitters`.
+  - Instead, to `marin` (`https://iris.oa.dev`, behind IAP), as a root job pinned with `--target-cluster cw-us-east-02a`. `marin` hands whole root jobs to that peer, which admits the submitter against its `allowed_submitters` (`*@openathena.ai`) and runs the job under the same id. The head's tasks are then its children there (a job tree stays on one cluster), and its env and secrets travel with it.
+  - Ryan's cached `iris login` for `marin` (from July) still works. `GetCurrentUser`: `ryan.williams@openathena.ai`, role `admin` on `marin`. His budget there: limit 1000, `max_band` INTERACTIVE; an unlisted user's INTERACTIVE jobs drop to BATCH past their budget.
+  - `list-peers`: `cw-us-east-02a` reachable, 36 nodes (the 4 `cw-use02a-cpu-genoa` CPU nodes and 32 H100 nodes), 278 pods running and 16 pending. It reports allocatable capacity only, not what's requested; root's Grafana numbers cover that.
+  - The submitting `marin-iris` must be within 14 days of the controller's build. That applies to root launches only; the head's in-cluster child submissions aren't checked.
+- **The image**: Iris's Kubernetes backend sets no image-pull secrets, and CoreWeave pulls `ghcr.io` and Docker Hub images directly. The scan image is in a private Artifact Registry (`us-central1-docker.pkg.dev/oa-internal-450019/…`), which a CoreWeave pod almost certainly can't pull. cw2 needs it published somewhere public, e.g. `ghcr.io/open-athena/disky-scan`. That's Ryan's call: the image holds no secrets, only the code and profiles the public repo has.
+- **A task's resources** on Iris: a CPU request but no CPU limit (it bursts onto idle cores; under contention CFS shares CPU by request), and memory as a hard limit equal to the request (overshoot is an OOM kill). Each task therefore exports its request as `DT_NPROC` / `DT_MEM` (built), so a step sizes its threads and DuckDB memory to what it asked for, not the node's 192 cores and 1.5 TB.
+- **Egress**: `cw-us-east-02a` sets no egress allowlist, so a job's default is `CLUSTER` (the node's host network, unfiltered). R2, the Cloudflare API and Slack are reachable. A cluster that later defaults to `ALLOWLIST` would need each such host as an `--egress-allow` rule.
+- **The trigger** (open, §4 item 2): what starts the head on schedule (cw scans every 6 hours). It submits as above, under an identity `marin`'s IAP admits and `cw-us-east-02a` allows. For an unattended runner that is a service account on both lists, like Marin's `iris-ci-smoke@hai-gcp-models…` (impersonated, or through Workload Identity Federation from GitHub Actions); Marin grants both. The alternative is a Kubernetes CronJob in the cluster (needs kube access).
 - pyarrow ≥ 23 for `marin-finestore`: disky is on 26.0.1 since 2026-11-28 (`[cloud]` b7b463a84 + 4b81fbd24; pyrmts `>=21,<27`).
 
 #### 2.1.1 Steps that submit their own jobs: in-task first
@@ -87,6 +96,64 @@ The bindings: CW keys (scanned buckets read; the cw2 bucket read/write), R2 publ
 2. `executor.kind: iris`: `backend_for`, the Iris client construction (cluster, principal), secrets per §2.3, and the run-record lookup (§2.5). Built 2026-11-29, tested against fray's `LocalClient` and fakes of the Iris client. Left: one manual run on Iris (needs §4 item 1).
 3. The bucket (§2.2) and cw2's profile on a `cw2` branch (one deployment, one branch).
 4. Manual scans (§2.5), then the trigger (§2.1), then the schedule.
+
+### 3.1 The first runs on Iris (plan, 2026-11-29; nothing submitted)
+
+Each stage waits for Ryan's go. All run in the BATCH band (Iris's lowest; anyone else's work preempts it), submitted through `marin` as above. `--secret-behavior isolate` keeps Ryan's own shell credentials out of the job: `inherit`, the default, forwards `HF_TOKEN`, `WANDB_API_KEY` and `CW_KEY_ID`/`CW_KEY_SECRET` when set. Every command runs from an empty directory (`iris job run` bundles a workspace it finds), with the CLI as probed:
+
+```bash
+iris() { uv run -q --no-project --python 3.13 --with 'marin-iris[iap]==0.2.385.dev46273755097' \
+  --with marin-finelog==0.2.90.dev45866220959 iris "$@"; }
+```
+
+**Test 0: the submit path, no disky code** (~1 minute, 0.5 CPU, 512 MB):
+
+```bash
+cd "$(mktemp -d)"
+iris --cluster=marin job run --target-cluster cw-us-east-02a --priority batch \
+  --no-sync --task-image python:3.12-slim --cpu 0.5 --memory 512MB --disk 1GB \
+  --secret-behavior isolate --job-name disky-smoke-1 \
+  -- python -c 'import os; print(os.cpu_count(), open("/sys/fs/cgroup/memory.max").read())'
+```
+
+It shows:
+- the handoff admitted (Ryan's identity);
+- a CPU node scheduling a BATCH pod;
+- a Docker Hub pull;
+- the CPU and memory as a task sees them: 192 CPUs (no CPU limit), and a 512 MB memory cap.
+
+**Test 1: the scan head, one small source, nothing published.** It needs:
+1. The scan image public, at a commit with `executor.kind: iris`.
+2. A CAIOS location for `work` and `data` (§2.2's bucket, or a prefix Ryan names), and a CoreWeave key that reads the source and writes there. It must be cw2's own key, not cw's: no borrowing another deployment's secrets.
+3. A test profile on the `cw2` branch (§3 step 3), `cw2-smoke.yml`:
+   - `executor: {kind: iris, cluster: cw-us-east-02a, image: <the public digest>}`;
+   - `work` and `data` under that location;
+   - one source, cw's smallest;
+   - `skip` the steps that write to R2 or Slack (`static-names`, `interval-store`, `publish-r2`, `warm-cache`, `probe`, `digest`), and `DT_RECORD=off` (cw2 has no D1 yet). `index-rows` and `index-sync` can't be skipped; with no Cloudflare credentials they warn and write nothing;
+   - `queue_size: 2`, and small labels: `list` and `index` 4 CPU / 16 GB.
+4. Then:
+
+```bash
+iris --cluster=marin job run --target-cluster cw-us-east-02a --priority batch \
+  --no-sync --task-image <the public digest> --cpu 1 --memory 2GB --disk 5GB \
+  --secret-behavior isolate \
+  --secret cw2-s3-key-id gcp-secret://projects/<p>/secrets/cw2-s3-key-id/versions/latest \
+  --secret cw2-s3-secret gcp-secret://projects/<p>/secrets/cw2-s3-secret/versions/latest \
+  -e DT_RECORD off -e DT_TRIGGER manual -e DISKY_LABELS app=disky,deployment=cw2 \
+  --job-name disky-cw2-smoke-1 --no-wait \
+  -- dt-cloud scan head /app/job/profiles/cw2-smoke.yml
+```
+
+- The `--secret` sources resolve on the submitter's machine (Ryan's `gcloud`). The profile binds `AWS_ACCESS_KEY_ID: cw2-s3-key-id` and `AWS_SECRET_ACCESS_KEY: cw2-s3-secret`, and the head hands each task exactly those.
+- Peak: the head's 1 CPU / 2 GB plus two tasks of 4 CPU / 16 GB, about 9 CPU and 34 GB in the BATCH band. On the 4 CPU nodes that is a few percent of the CPU still unrequested at ~19:30Z (~44 / 7 / 42 / 16% of 192 each) and under 1% of the ~3.7 TB of memory.
+- It measures each task's wall time and peak memory. Cancelling it mid-run and submitting the same `--job-name` again checks resume on Iris: the tasks with done markers are skipped.
+
+**Test 2: one manual cw2 scan** (after §3 step 3 and §4 items 3 and 4):
+- All of cw's sources, `queue_size: 3`, BATCH.
+- CPU requests of 2–4 per task. Memory as cw's labels: a list task 16 GB; the two big buckets 64 GB and 375 GB of disk (ephemeral, on the node's NVMe); `interval` 64 GB for its 40 GB DuckDB limit; `index` 24 GB for its 16 GB.
+- `static-names` on its one-machine path (§2.1.1), sized after Test 1.
+- Peak about 12 CPU, and memory around 150 GB at the listing (two big buckets and one small at once), in BATCH pods that yield to everything else.
+- Ryan posts what was started in #marin-eng.
 
 ## 4. Open (Ryan's)
 

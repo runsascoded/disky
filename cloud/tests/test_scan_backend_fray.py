@@ -172,6 +172,13 @@ def test_machine_shape(m: Machine, shape: tuple[float, str]):
     assert machine_shape(m) == shape
 
 
+@pytest.mark.parametrize("ram, size", [("32g", "32GB"), ("4g", "4GB"), ("512mi", "512MiB"), ("1.5t", "1.5TB")])
+def test_mem_size(ram: str, size: str):
+    from dt_cloud.scan_backend_fray import mem_size
+
+    assert mem_size(ram) == size
+
+
 def test_machine_shape_unknown():
     with pytest.raises(ValueError) as e:
         machine_shape(Machine("a3-megagpu-8g"))
@@ -213,7 +220,8 @@ def iris_profile(tmp_path: Path, **kw):
     return profile(tmp_path, **{
         "executor": {"kind": "iris", "cluster": "cw-x", "image": "img@sha256:1"},
         "work": f"memory://{tmp_path.name}/work", "data": f"memory://{tmp_path.name}/data",
-        "sources": [{"uri": "s3://a", "secrets": {"AWS_ACCESS_KEY_ID": "a-key"}}, "s3://b"],
+        "sources": [{"uri": "s3://a", "secrets": {"AWS_ACCESS_KEY_ID": "a-key"}},
+                    {"uri": "s3://b", "machine": "n2-highmem-4", "disk": {"request": 200}}],
         "secrets": {"SLACK_BOT_TOKEN": "slack"},
         "options": {"list": {"import": True}, "publish-r2": {"secrets": {"R2_KEY": "r2-key"}}}, **kw})
 
@@ -248,6 +256,12 @@ def test_iris_hands_each_task_exactly_its_secrets(tmp_path):
         ("post", {"slack": "S"}),
         ("over_time", {"slack": "S"}),
     ]
+    def size(script: str) -> tuple[str, str]:
+        env = dict(shlex.split(line)[1].split("=", 1) for line in script.splitlines() if line.startswith("export "))
+        return env["DT_NPROC"], env["DT_MEM"]
+
+    # each task's own request as its budget (the default 1 vCPU / 4g; s3://b's n2-highmem-4)
+    assert [size(r.script) for r in client.submitted[:2]] == [("1", "4GB"), ("4", "32GB")]
     script = client.submitted[0].script.splitlines()
     assert [shlex.split(line) for line in script if line.startswith("dt-cloud")] == [
         ["dt-cloud", "secrets", "exec", "-f", "-s", "SLACK_BOT_TOKEN=slack", "--", "dt-cloud", "scan", "step", "bucket-check"],
