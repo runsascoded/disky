@@ -742,10 +742,27 @@ def fold(cfg: Config, slack: Transport, row: dict) -> tuple[list[dict], str]:
 
 
 def folded(slack: Transport, alerts: list[dict], reply_ts: str, where: str = 'failure thread') -> None:
-    """Each folded alert left as a pointer to the reply that now carries its lines (`where`: what that is called)."""
-    link = slack.permalink(reply_ts)
+    """Each folded alert deleted: the reply now carries its lines, and a pointer left in its place only cluttered the
+    channel (Ryan, 2026-11-29). One with replies of its own stays, as a pointer to that reply (`where`: what that is
+    called), so its thread keeps its head."""
+    link = None
     for a in alerts:
-        slack.edit(a['ts'], f"{FOLDED} {alert_lines(a)[0]}: in the [{where}]({link})")
+        if a.get('replies'):
+            link = link or slack.permalink(reply_ts)
+            slack.edit(a['ts'], f"{FOLDED} {alert_lines(a)[0]}: in the [{where}]({link})")
+        else:
+            slack.delete(a['ts'])
+
+
+def news(before: dict | None, row: dict) -> bool:
+    """Whether a non-clean run's reply is news to the channel: the first of its streak (the counted run before it clean,
+    or none), or failing in a new way (`signature`). A repeat stays in the thread."""
+    return before is None or clean(before) or signature(before) != signature(row)
+
+
+def recovered(cfg: Config, line: str, row: dict) -> str:
+    """A reply sent to the channel, once a later run (`row`) is clean: its first line struck, then when it recovered."""
+    return f"~{line}~\n{EMOJI['clean']} recovered [{stamp(row)}]({cfg.link(row['run'])})"
 
 
 def missing(good: list[dict], posted: dict) -> list[dict]:
@@ -875,10 +892,12 @@ class Slack:
 
     def alert_messages(self, link: str, since: float) -> list[dict]:
         """Our top-level messages since `since` linking `link` (a run's alerts, when they went to this channel), oldest
-        first, each `{ts, text, metadata}`; never a thread's own head (`disky_nominal` metadata), which links runs too."""
+        first, each `{ts, text, metadata, replies}` (`replies`: its thread's reply count); never a thread's own head
+        (`disky_nominal` metadata), which links runs too."""
         hits = [m for m in self._read(None, since) if self.owns(m) and m.get('thread_ts', m['ts']) == m['ts'] and link in m.get('text', '')
                 and (m.get('metadata') or {}).get('event_type') != 'disky_nominal']
-        return [{'ts': m['ts'], 'text': m.get('text', ''), 'metadata': m.get('metadata') or {}} for m in sorted(hits, key=lambda m: float(m['ts']))]
+        return [{'ts': m['ts'], 'text': m.get('text', ''), 'metadata': m.get('metadata') or {}, 'replies': int(m.get('reply_count') or 0)}
+                for m in sorted(hits, key=lambda m: float(m['ts']))]
 
     def alert(self, link: str, since: float) -> str | None:
         """The first top-level message of ours since `since` linking `link`: a run's `fail` alert, when it went to this
@@ -1357,8 +1376,8 @@ def converge(
     return state
 
 
-#: A failure reply is also sent to the channel (`reply_broadcast`) unless its run ended this long before the deployment's
-#: first monthly report (`since`): the failures a cutover seeds the month with were reported in the status threads.
+#: A failure reply that's `news` is also sent to the channel (`reply_broadcast`) unless its run ended this long before the
+#: deployment's first monthly report (`since`): the failures a cutover seeds the month with were reported in the status threads.
 #: The report that cuts over can be the end of a failed run, which is news.
 SEED_GRACE = 3600
 #: The status threads' state a cutover keeps: `KEPT` (the pin, the canvas), and each run's last written link
@@ -1509,7 +1528,9 @@ def converge_monthly(
     """`Config.monthly`'s report (the caller holds the generation lease; `rows` newest first). The newest run's month
     opens a thread when it has none: its OP (`month_op`'s text, under `<title> · runs`, the card under it), linking the
     month before's thread. Each open month then converges: a reply for each finished failed run or run with issues
-    (`run_post`, its step alerts folded in, also sent to the channel), one rolling runs reply per ISO week (`week_text`,
+    (`run_post`, its step alerts folded in and deleted: `folded`), also sent to the channel when it's `news` (once a
+    later run is clean, that copy is collapsed to a struck line and when it recovered: `recovered`), one rolling runs
+    reply per ISO week (`week_text`,
     edited in place, in several sections past 3,000 characters), the OP as the site renders it now with the months
     either side linked; once past its end with no run going, the month closes (the site's closed render: no status line, no card)
     and its OP is never re-rendered again, only relinked when the next month opens (`relink_op`). `posted` maps each of
@@ -1518,7 +1539,8 @@ def converge_monthly(
     writes nothing. The deployment's first monthly report is its cutover (`cutover_start`, `finish_legacy`).
 
     State: `months` = `{YYYY-MM: {op_ts, op_url, op_text, op_card, weeks: {iso_week: ts}, week_bodies: {iso_week: text},
-    failures: {run_id: ts}, failure_urls: {run_id: permalink}, prev_url, next_url, closed}}`, `since`, `posted`."""
+    failures: {run_id: ts}, failure_urls: {run_id: permalink}, prev_url, next_url, closed}}`, `since`, `posted`, `loud` =
+    `{run_id: {ts, line, started}}` (the replies sent to the channel not yet `recovered`: their first line and run start)."""
     if state.get('namespace') != cfg.namespace:
         raise ValueError('nominal: state belongs to another site/store/channel')
 
@@ -1538,6 +1560,8 @@ def converge_monthly(
             ms['week_bodies'][item] = pending['body']
         elif ms is not None and kind == 'fail':
             ms['failures'][item] = ts
+            if pending.get('loud'):
+                state.setdefault('loud', {})[item] = {'ts': ts, 'line': pending['body'].split('\n')[0], 'started': pending['started']}
         state.pop('pending', None)
         state.pop('operator_required', None)
         persist()
@@ -1560,9 +1584,12 @@ def converge_monthly(
     if not rows:
         return state
     months: dict[str, dict] = state['months']
+    chrono = sorted(rows, key=lambda r: (r['run']['started_ts'], r['run']['run_id']))
     by_month: dict[str, list[dict]] = {}
-    for r in sorted(rows, key=lambda r: (r['run']['started_ts'], r['run']['run_id'])):
+    for r in chrono:
         by_month.setdefault(month_of(r), []).append(r)
+    done = [r for r in chrono if counted(r)]
+    before = {r['run']['run_id']: b for b, r in zip([None, *done], done)}
     newest = max(by_month)
     todo = sorted(m for m in {newest, *months} if not months.get(m, {}).get('closed'))
     for m in todo:
@@ -1598,7 +1625,9 @@ def converge_monthly(
                 alerts, extra = fold(cfg, slack, r) if fresh else ([], '')
                 text, sender = run_post(cfg, r)
                 body = text + extra
-                send(f'fail:{m}:{rid}', body, ms['op_ts'], lambda op: slack.post_sections(body, ms['op_ts'], op, sender, fresh))
+                loud = fresh and news(before.get(rid), r)
+                send(f'fail:{m}:{rid}', body, ms['op_ts'], lambda op: slack.post_sections(body, ms['op_ts'], op, sender, loud),
+                     loud=loud, started=r['run']['started_ts'])
                 if alerts:
                     folded(slack, alerts, ms['failures'][rid], 'month thread')
             if new := {rid: slack.permalink(ts) for rid, ts in ms['failures'].items() if rid not in urls}:
@@ -1625,6 +1654,12 @@ def converge_monthly(
             persist()
         if now() >= month_end(m) and not any(live(r) for r in runs):
             ms['closed'] = True
+            persist()
+    for rid, sent in sorted((state.get('loud') or {}).items(), key=lambda kv: kv[1]['started']):
+        if back := next((r for r in done if r['run']['started_ts'] > sent['started'] and clean(r)), None):
+            check()
+            slack.edit_sections(sent['ts'], recovered(cfg, sent['line'], back))
+            del state['loud'][rid]
             persist()
     for m, ms in sorted(months.items()):
         nxt = months.get(following(m), {}).get('op_url')

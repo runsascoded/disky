@@ -91,15 +91,17 @@ class Slack:
     def alert(self, link, since):
         return self.alerts.get(link)
 
-    def top_alert(self, link, text, metadata=None):
-        """A run's top-level alert in the channel, as its steps post it (`alerts` finds it by the run's link)."""
+    def top_alert(self, link, text, metadata=None, replies=0):
+        """A run's top-level alert in the channel, as its steps post it (`alerts` finds it by the run's link), with
+        `replies` in its thread."""
         ts = f'{len(self.messages_by_id) + self.deleted + 1}.0'
-        self.messages_by_id[ts] = dict(ts=ts, parent=None, operation=None, text=text, bot_id='B1', link=link, metadata=metadata or {})
+        self.messages_by_id[ts] = dict(ts=ts, parent=None, operation=None, text=text, bot_id='B1', link=link, metadata=metadata or {},
+                                       replies=replies)
         return ts
 
     def alert_messages(self, link, since):
         """As Slack's: top-level messages linking `link`, but none of the threads' own (their `operation` metadata)."""
-        return [{'ts': m['ts'], 'text': m['text'], 'metadata': m.get('metadata', {})}
+        return [{'ts': m['ts'], 'text': m['text'], 'metadata': m.get('metadata', {}), 'replies': m['replies']}
                 for m in self.messages_by_id.values() if m['parent'] is None and link in m['text'] and m['operation'] is None]
 
     def permalink(self, ts):
@@ -943,9 +945,10 @@ def test_color_is_the_default_grouping():
     assert N.Config(state='unused', site='https://site.test', channel='C123', title='Test scans').group == 'color'
 
 
-def test_a_failure_threads_reply_folds_its_runs_top_level_alerts_and_leaves_each_a_pointer():
+def test_a_failure_threads_reply_folds_its_runs_top_level_alerts_and_deletes_them():
     """r2 2026-11-18: a run's static-names and probe warnings posted top-level (the second before alerts grouped). In a
-    failure thread the run's reply carries their lines, and each alert becomes a one-line pointer to that reply."""
+    failure thread the run's reply carries their lines, and each alert is deleted (Ryan, 2026-11-29: the pointers left in
+    their place cluttered the channel), but one someone replied to, which becomes a one-line pointer to that reply."""
     from dataclasses import replace
 
     w = Writer(replace(CFG, group='color'))
@@ -954,7 +957,8 @@ def test_a_failure_threads_reply_folds_its_runs_top_level_alerts_and_leaves_each
     grouped = w.slack.top_alert(link, f'*⚠️ Test scans 2026-11-04T0800*\nstatic-names failed (exit 1) · <https://logs.test/u1|task logs>\n<{link}|scan>', {
         'event_type': 'disky_alert', 'event_payload': {'group': 'r3', 'title': '⚠️ Test scans 2026-11-04T0800', 'priority': 0, 'links': [], 'lines': [
             {'message': 'static-names failed (exit 1)', 'url': 'https://logs.test/u1', 'url_title': 'task logs'}]}})
-    plain = w.slack.top_alert(link, f'*⚠️ Test scans 2026-11-04T0800*\nprobe failed (exit 1): 4 failed\n<https://logs.test/u2|task logs> · <{link}|scan>')
+    plain = w.slack.top_alert(link, f'*⚠️ Test scans 2026-11-04T0800*\nprobe failed (exit 1): 4 failed\n<https://logs.test/u2|task logs> · <{link}|scan>',
+                              replies=1)
     w.slack.calls.clear()
     r3 = row(3, issues=[{'phase': 'static-names'}, {'phase': 'probe'}])
     w.run([r3, *history(2)])
@@ -969,9 +973,10 @@ def test_a_failure_threads_reply_folds_its_runs_top_level_alerts_and_leaves_each
         ('post', '7.0', '⚠️ :alarm_clock: [11/04 08:00Z](https://site.test/scans/r3) · 1m 00s · phase issues: probe, static-names\n'
                         'static-names failed (exit 1) · [task logs](https://logs.test/u1)\n'
                         'probe failed (exit 1): 4 failed · [task logs](https://logs.test/u2)'),
-        ('edit', grouped, '↪ ⚠️ Test scans 2026-11-04T0800: in the [failure thread](https://slack.test/p7.0)'),
+        ('delete', grouped, None),
         ('edit', plain, '↪ ⚠️ Test scans 2026-11-04T0800: in the [failure thread](https://slack.test/p7.0)'),
     ]
+    assert (grouped in w.slack.messages_by_id, plain in w.slack.messages_by_id) == (False, True)
     w.slack.calls.clear()
     w.run([r3, *history(2)])
     assert w.slack.calls == []
@@ -1740,12 +1745,40 @@ def test_a_month_thread_opens_on_its_first_run_and_keeps_a_reply_a_week_and_one_
                             '2026-W45': '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · failed in index: boom · [reply](https://slack.test/p4.0)'},
             'failures': {'r1': '4.0'}, 'failure_urls': {'r1': 'https://slack.test/p4.0'},
         }},
+        'loud': {'r1': {'ts': '4.0', 'line': ':alarm_clock: [record](https://site.test/scans/r1) · failed in index: boom', 'started': T0 + 86400}},
     }
     # the failed run's link moves from its week's reply to its own
     N.link_threads(m.saved, m.slack, writes.append, m.save)
     assert writes[1:] == [[('r1', 'https://slack.test/p4.0')]]
     # nothing new: no Slack writes
     m.run([F1, row(0)], T0 + 86400 + 120)
+    assert thread(m.slack) == []
+
+
+def test_only_news_reaches_the_channel_and_a_recovery_collapses_it():
+    """Ryan, 2026-11-29 (#cw-admin "spammy"): a failure reply goes to the channel only when it's news, the first of its
+    streak or a new way of failing; a repeat stays in the thread. Once a later run is clean, each reply that went to the
+    channel is cut to its first line, struck, and when it recovered."""
+    m = Monthly()
+    m.run([row(0)], T0 + 120)
+    m.slack.calls.clear()
+    f2 = row(2, 'failed', failed_phase='index', error='boom again')
+    f3 = row(3, issues=[{'phase': 'probe'}])
+    m.run([f2, F1, row(0)], T0 + 2 * 86400 + 120)
+    m.run([f3, f2, F1, row(0)], T0 + 3 * 86400 + 120)
+    loud = [(c[1], c[-1]) for c in thread(m.slack) if c[0] == 'post' and c[2] == '1.0' and c[3] != week('11/02')]
+    assert loud == [('4.0', True), ('5.0', False), ('6.0', True)]
+    assert {rid: v['ts'] for rid, v in m.saved['loud'].items()} == {'r1': '4.0', 'r3': '6.0'}
+    m.run([row(4, 'running', finished_ts=None), f3, f2, F1, row(0)], T0 + 4 * 86400 + 10)
+    assert [c for c in thread(m.slack) if c[1] in ('4.0', '6.0')] == []
+    m.run([row(4), f3, f2, F1, row(0)], T0 + 4 * 86400 + 120)
+    back = '\n✅ recovered [11/05 08:00Z](https://site.test/scans/r4)'
+    assert [c for c in thread(m.slack) if c[1] in ('4.0', '5.0', '6.0')] == [
+        ('edit', '4.0', '~:alarm_clock: [record](https://site.test/scans/r1) · failed in index: boom~' + back),
+        ('edit', '6.0', '~:alarm_clock: [record](https://site.test/scans/r3) · phase issues: probe~' + back),
+    ]
+    assert m.saved['loud'] == {}
+    m.run([row(4), f3, f2, F1, row(0)], T0 + 4 * 86400 + 120)
     assert thread(m.slack) == []
 
 
@@ -1955,7 +1988,7 @@ def test_the_cutover_from_a_failure_thread_finishes_it_and_a_new_failure_folds_i
     assert thread(m.slack) == [
         ('post', '12.0', '6.0', {'username': '11/05 08:00Z · 1m 00s · phase issues', 'icon_emoji': ':warning:'},
          ':alarm_clock: [record](https://site.test/scans/r4) · phase issues: probe\nprobe failed (exit 1): 4 failed · [task logs](https://logs.test/u2)', True),
-        ('edit', '11.0', '↪ ⚠️ Test scans 2026-11-05T0800: in the [month thread](https://slack.test/p12.0)'),
+        ('delete', '11.0', None),
         ('edit', '9.0', f'{TRAIL}\n{f3}\n⚠️ :alarm_clock: [11/05 08:00Z](https://site.test/scans/r4) · 1m 00s · phase issues: probe · [reply](https://slack.test/p12.0)'),
         ('edit', '6.0', 'status\nThis month: 5 runs' + card_line(CARD1, '11/05 08:00Z')),
     ]
