@@ -33,7 +33,7 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from click import IntRange, argument, command, option
+from click import Choice, IntRange, argument, command, option
 
 from . import api_names
 from .diff_bench import CV, Req, random_buckets, requests_for
@@ -261,23 +261,40 @@ def report(samples: list[Sample], cmps: list[tuple[Req, Compare]]) -> list[str]:
     return out
 
 
+def series_pass(host: str, token: str, paths: list[str]) -> tuple[list[str], int]:
+    """Each path's size over time (`/api/series`, as the chart asks it), once per pin: who answered, the Worker's `mw`,
+    and whether the two bodies are equal (`vmd` answers the index reader's body byte for byte); the lines and how many
+    paths' bodies differ."""
+    out, differ = [f"{'series path':40} {'idx ms':>6} {'vm ms':>6} {'be (vm pin)':12} body"], 0
+    for path in paths:
+        got = {pin: fetch(host, "/api/series", {"path": path, "be": pin}, token) for pin in PINS}
+        i, v = got["idx"], got["vm"]
+        same = i.status == v.status == 200 and i.body == v.body
+        differ += not same
+        ms = lambda a: f"{a.timing['mw']:.0f}" if "mw" in a.timing else "-"  # noqa: E731
+        out.append(f"{'/' + path:40} {ms(i):>6} {ms(v):>6} {v.be or '-':12} {'same' if same else f'DIFFERS ({i.status}/{v.status})'}")
+    return out, differ
+
+
 @command("vm-bench")
 @option("-c", "--coverage", "cov", help="Also ask the kinds vmd doesn't serve, once per pin: `TO[:FROM[:PATH]]` (scan ids; PATH a store's folder)")
 @option("-H", "--height", type=IntRange(min=1), help="Canvas height with `-w` (default: each bucket's own)")
+@option("-m", "--mode", type=Choice(["max", "delta"]), default="max", help="The diffs' area mode: `delta` is the page's default (the descent's rows), `max` by max(before, after)")
 @option("-n", "--buckets", default=2, type=IntRange(min=1), help="Cold canvas buckets (diff-bench's: random w×h no page asks for)")
 @option("-o", "--out", type=Path, help="Every sample as TSV")
+@option("-s", "--series", is_flag=True, help="Also each `-v` view's path's size over time (`/api/series`), once per pin, bodies compared")
 @option("-u", "--host", required=True, help="The host with VM mode on (`VMD_URL`, `VM_TENANT`, `VM_KEY`), e.g. a dev stack")
 @option("-v", "--view", "views", multiple=True, help="A map view `DATE:PATH`, repeatable")
 @option("-w", "--widths", help="Comma-separated canvas widths instead of `-n` random buckets")
 @argument("cases", required=False)
-def vm_bench_cmd(cov, height, buckets, out, host, views, widths, cases) -> None:
-    """Time CASES (diff-check's `{from, to, path}` list, inline or a file; drawn at `dm=max`) and `-v` views on HOST as
-    `be=idx` and `be=vm`, and compare what each drew; `$SITE_TOKEN` authenticates. Exit 1 on an error or totals that
-    disagree."""
+def vm_bench_cmd(cov, height, mode, buckets, out, series, host, views, widths, cases) -> None:
+    """Time CASES (diff-check's `{from, to, path}` list, inline or a file; drawn at `-m`) and `-v` views on HOST as
+    `be=idx` and `be=vm`, and compare what each drew; `$SITE_TOKEN` authenticates. Exit 1 on an error, totals that
+    disagree, or (`-s`) a series whose bodies differ."""
     token = os.environ["SITE_TOKEN"].strip()
     cs = json.loads(Path(cases).read_text() if Path(cases).is_file() else cases) if cases else []
     canvases = [(int(x), height or 307) for x in widths.split(",")] if widths else random_buckets(buckets)
-    plan = [((w, h), requests_for(cs, list(views), w, h, mode="max")) for w, h in canvases]
+    plan = [((w, h), requests_for(cs, list(views), w, h, mode=mode)) for w, h in canvases]
     samples, cmps = run(host, token, plan)
     if out:
         with out.open("w") as f:
@@ -290,7 +307,12 @@ def vm_bench_cmd(cov, height, buckets, out, host, views, widths, cases) -> None:
         to, prev, path = (cov.split(":", 2) + ["", ""])[:3]
         print()
         print("\n".join(coverage(host, token, to, prev or to, path)))
+    series_differ = 0
+    if series:
+        lines, series_differ = series_pass(host, token, sorted({v.split(":", 2)[1] for v in views}))
+        print()
+        print("\n".join(lines))
     errors = sum(s.status != 200 for s in samples)
-    bad = sum(not c.totals_equal for _, c in cmps)
+    bad = sum(not c.totals_equal for _, c in cmps) + series_differ
     print(f"{errors} errors, {bad} answers whose totals disagree, {sum(s.phase == 'cold' and not cold(s) for s in samples)} cold samples the edge answered (dropped)")
     sys.exit(1 if errors or bad else 0)
