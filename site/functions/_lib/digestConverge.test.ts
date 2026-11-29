@@ -107,6 +107,39 @@ describe('the Workers digest converge', () => {
     })
   })
 
+  it('mirrors a month to Discord: the OP with its plot, a thread off it, each day reply posted once', async () => {
+    const C: ConvergeConfig = {
+      ...CFG, template: 'cost', variant: 'sender', variants: ['sender', 'weekly'], edited_variants: ['weekly'], track_scan: false,
+      discord: true, discord_state: 'digest/discord/{webhook}', cfg: { ...CFG.cfg, template: 'cost', prices: { 1: 0.02 } },
+    }
+    const day = (date: string, prev: string, tb: number, dtb: number) =>
+      ({ date, slug: null, tb, cost: Math.round(tb * 20.48), dtb, dcost: 20, std: tb, near: 0, cold: 0, arch: 0, prev })
+    const d1 = day('2026-12-01T0702', '2026-11-30T0702', 1000, 1), d2 = day('2026-12-02T0702', '2026-12-01T0702', 1002, 2), d3 = day('2026-12-03T0702', '2026-12-02T0702', 1003, 1)
+    const calls: unknown[][] = []
+    let n = 0
+    const hook = {
+      info: async () => ({ id: '42', channel_id: 'C9' }),
+      post: async (_: string, o: { threadId?: string; username?: string; file?: { name: string } }) => { calls.push(['post', o.threadId ?? null, o.username ?? null, o.file?.name ?? null]); return `m${++n}` },
+      edit: async (id: string, _: string, o: { file?: { name: string } }) => { calls.push(['edit', id, o.file?.name ?? null]) },
+    }
+    const bot = { createThread: async (ch: string, id: string, name: string) => { calls.push(['thread', ch, id, name]); return 'T1' }, appEmojis: async () => ({}) }
+    const discord = { hook, bot } as unknown as Parameters<Converger['convergeDiscord']>[1]
+    const store = memStore()
+    const dep = () => deps(store, fakeSlack(), { fetchBytes: async () => new Uint8Array(5) })
+    await new Converger(C, dep()).convergeDiscord('2026-12', discord, { template: 'cost', pre: [], rows: [d1, d2] })
+    expect(calls).toEqual([
+      ['post', null, 'Open Athena R2 — December 2026', 'digest-2026-12.png'],
+      ['thread', 'C9', 'm1', 'Open Athena R2 — December 2026'],
+      ['post', 'T1', '12/1 — 1,000 TiB (+1.0, 0.1%)', null],
+      ['post', 'T1', '12/2 — 1,002 TiB (+2.0, 0.2%)', null],
+    ])
+    expect(store.objects.get('digest/discord/42/2026-12.json')!.value).toEqual({ op_id: 'm1', thread_id: 'T1', posted: { '2026-12-01': 'm2', '2026-12-02': 'm3' } })
+    // the next day: the OP edited with its new plot, only the new day posted
+    calls.length = 0
+    await new Converger(C, dep()).convergeDiscord('2026-12', discord, { template: 'cost', pre: [], rows: [d1, d2, d3] })
+    expect(calls).toEqual([['edit', 'm1', 'digest-2026-12.png'], ['post', 'T1', '12/3 — 1,003 TiB (+1.0, 0.1%)', null]])
+  })
+
   it('posts the OP and a weekly reply, then edits only what a new scan changes', async () => {
     const store = memStore()
     let slack = fakeSlack()

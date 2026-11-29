@@ -56,6 +56,17 @@ export function fallback(text: string, have: Have): string {
   })
 }
 
+/** `text` (Slack codes) for Discord (`emoji_vocab.discordify`): each vocabulary custom name as `<:name:id>` from
+ *  ``app`` (application emoji name → id), or its key's stock characters when the app has no such emoji. Other codes are
+ *  left as they are. */
+export function discordify(text: string, app: Readonly<Record<string, string>>): string {
+  return text.replace(CODE, (m, name: string) => {
+    const k = BY_CUSTOM[name]
+    if (!k) return m
+    return k.discord && k.discord in app ? `<:${k.discord}:${app[k.discord]}>` : k.stock
+  })
+}
+
 /** Whether a custom `:name:` (a starter's own emoji, say) renders in the workspace: yes when it has it, or when the
  *  workspace is unknown. */
 export const renders = (shortcode: string, have: Have): boolean => have === null || have.has(shortcode.replace(/^:|:$/g, ''))
