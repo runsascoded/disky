@@ -61,8 +61,10 @@ from .static_merge import FOLDED_RETAIN, LONG_ROWS
 from .static_names import PREFIX, err
 from .static_profile import Profile, level_arg, profile
 
+#: The drill's short kind as a job of its own, on this stage's machine (`Runner.drill`), when the profile's `machines` names one.
+DRILL_SHORT = "drill-short"
 #: A stage's cost-attribution `component` (`cost_labels`); the rest of the chain is `static-names`.
-STAGE_COMPONENTS = {"drill": "drill", "anchors": "anchors", "drill-merge": "drill", "anchors-merge": "anchors"}
+STAGE_COMPONENTS = {"drill": "drill", DRILL_SHORT: "drill", "anchors": "anchors", "drill-merge": "drill", "anchors-merge": "anchors"}
 
 
 def ready(p: Profile, gen: str | None = None) -> Profile:
@@ -378,21 +380,37 @@ class Runner(ar.Runner):
         self.concurrently(d, [j for j in (self.cfg.drill and self.drill(d), self.cfg.anchors and self.anchors(d)) if j])
 
     def drill(self, d: str) -> tuple[str, Callable[[], None]] | None:
-        """The run's `drill/` job (None when it's done): one job of two tasks (long ∥ short), each on a whole machine;
-        done once `meta.json` is there."""
+        """The run's `drill/` job(s) (None when done): its long and short kinds at once, each on a whole machine. One job
+        of two tasks; or, with a `drill-short` machine in the profile (`machines`), two jobs, the short kind on that
+        machine (it needs about a third of the long kind's memory, so a smaller one costs less for the same wall time:
+        the long kind is the run's critical path either way). Done once `meta.json` is there (the second kind to finish
+        joins the two kinds' parts). Drop the `drill-short` machine to go back to one job."""
         run = f"{self.root}/deltas/{d}"
         if self.exists(f"{run}/drill/meta.json"):
             self.log(f"{d} drill: done")
             return None
         ck = ("-S", self.cfg.drill_checkpoint) if self.cfg.drill_checkpoint else ()
-        args = ["build", "-g", self.cfg.gen, "-d", d, "-k", "task", *drill_duckdb_args(self.cfg.machine_for("drill")), *ck]
-        name, spec = self.job("drill", d, 2, "static_drill", args)
+
+        def args(kind: str, stage: str) -> list[str]:
+            return ["build", "-g", self.cfg.gen, "-d", d, "-k", kind, *drill_duckdb_args(self.cfg.machine_for(stage)), *ck]
+
+        if DRILL_SHORT not in self.cfg.machines:
+            jobs = [self.job("drill", d, 2, "static_drill", args("task", "drill"))]
+        else:
+            jobs = [self.job("drill", d, 1, "static_drill", args("long", "drill")),
+                    self.job(DRILL_SHORT, d, 1, "static_drill", args("short", DRILL_SHORT))]
 
         def build():
-            self.run_job(name, spec)
+            with ThreadPoolExecutor(len(jobs)) as ex:
+                futures = [ex.submit(self.run_job, name, spec) for name, spec in jobs]
+            errs = [e for f in futures if (e := f.exception()) is not None]
+            if len(errs) == 1:
+                raise errs[0]
+            if errs:
+                raise RuntimeError("; ".join(f"{name}: {e}" for (name, _), f in zip(jobs, futures) if (e := f.exception())))
             if not self.exists(f"{run}/drill/meta.json"):
-                raise RuntimeError(f"{run}/drill/meta.json: not written (both tasks succeeded)")
-        return "drill (long ∥ short)", build
+                raise RuntimeError(f"{run}/drill/meta.json: not written (both kinds succeeded)")
+        return f"drill (long ∥ short{', apart' if len(jobs) > 1 else ''})", build
 
     def anchors(self, d: str) -> tuple[str, Callable[[], None]] | None:
         """The run's `names/` and `anchors/` job (`static_anchors run`; None when it's done): one task; done once

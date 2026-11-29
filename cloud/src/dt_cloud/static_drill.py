@@ -2615,7 +2615,7 @@ def _new_members(mount: str, prefix: str, run: str, prev: pa.Table) -> list[str]
 @option("-g", "--gen", required=True, help="Base generation")
 @option("-j", "--fetch-threads", default=FETCH_THREADS, type=int, help="Concurrent group reads of the prior tiers (≤ 1: no prefetch)")
 @option("-k", "--kind", default="both", type=Choice(["both", "long", "short", "task"]),
-        help="Build one kind (`task`: long for Batch task 0, short for task 1): the two run as parallel tasks, the second to finish writes `meta.json`")
+        help="Build one kind (`task`: long for Batch task 0, short for task 1): the two run as parallel tasks or jobs, the second to finish writes `meta.json`")
 @option("-K", "--keep", "K", type=int, help="Children kept by name per heavy directory (default and only allowed value: the base's)")
 @option("-m", "--mount", required=True, help="Local mount of the bucket")
 @option("-M", "--mem", default="100GB", help="DuckDB memory limit")
@@ -2647,8 +2647,9 @@ def build_cmd(bucket, chunk_rows, cache_gb, date, floor_rows, fuse_reads, gen, f
     dst = dst.rstrip("/")
     db = _gcs().bucket(dst_bucket)
     ck = drill_checkpoint(ckpt_url, gen, date, kinds, work=tmp) if ckpt_url else None
-    if not dry_run and kind == "task" and (db.blob(f"{dst}/meta.json").exists() or db.blob(f"{dst}/meta.{kinds[0]}.json").exists()):
-        # a rerun task (its part done, the other's maybe not): nothing to build; join if both parts are there
+    if not dry_run and len(kinds) == 1 and (db.blob(f"{dst}/meta.json").exists() or db.blob(f"{dst}/meta.{kinds[0]}.json").exists()):
+        # a rerun of one kind's build (a Batch task's, or a kind's own job: its part done, the other's maybe not):
+        # nothing to build; join if both parts are there
         joined = db.blob(f"{dst}/meta.json").exists() or _join_parts(db, dst)
         err(f"gs://{dst_bucket}/{dst}/: {kinds[0]} already built{'' if joined else ' (the other kind not yet)'}")
         if ck:  # reclaimed after its upload, before the clear

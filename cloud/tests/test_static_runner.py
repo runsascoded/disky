@@ -879,6 +879,34 @@ def test_per_stage_machines():
                                      *sd.drill_duckdb_args("n2-highmem-32")))
 
 
+def test_a_drill_short_machine_splits_the_drill_into_two_jobs_at_once():
+    """With a `drill-short` machine (and SSD) in the profile, the drill's kinds run as two one-task jobs, in flight at once
+    (each waits at a barrier for the other): the long kind on the drill's machine, the short on its own, each DuckDB
+    sized to its machine. Without it (the test above), one job of two tasks."""
+    from dataclasses import replace
+
+    d = "2026-10-09T0001"
+    f = Fake({}, [d], barrier=("drill", "drill-short"))
+    sized: dict[str, tuple[str, str, str]] = {}
+    run_job = f.run_job
+
+    def spy(name: str, spec: dict, wait: float | None = None) -> None:
+        pol = spec["allocationPolicy"]["instances"][0]["policy"]
+        sized[spec["labels"]["stage"]] = (pol["machineType"], pol["disks"][0]["newDisk"]["sizeGb"], spec["labels"]["component"])
+        run_job(name, spec, wait)
+
+    f.run_job = spy
+    cfg = replace(DRILL, machines={"drill": "n2-highmem-32", "drill-short": "n2-highmem-8"}, ssd_gbs={"drill": 1500, "drill-short": 375})
+    assert f.daily(cfg).run(d) == [d]
+    assert {k: v for k, v in sized.items() if k.startswith("drill")} == {
+        "drill": ("n2-highmem-32", "1500", "drill"), "drill-short": ("n2-highmem-8", "375", "drill"),
+    }
+    assert sorted(c for c in f.calls if c[0].startswith("drill")) == [
+        ("drill", 1, _py("static_drill", "build", f"-g {GEN} -d {d}", "-k", "long", *sd.drill_duckdb_args("n2-highmem-32"))),
+        ("drill-short", 1, _py("static_drill", "build", f"-g {GEN} -d {d}", "-k", "short", *sd.drill_duckdb_args("n2-highmem-8"))),
+    ]
+
+
 class _SafeKeys(dict):
     """The fake bucket's keys, iterable while another thread writes them (a pipelined backlog's jobs run at once)."""
 
