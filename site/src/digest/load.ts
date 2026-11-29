@@ -1,11 +1,13 @@
 /** A month's digest rows from its scans' `meta.json`s (`digest.load_window` / `window_scans` / `scans_as_of`,
- * `digest_quota.load_month` / `rows_from_meta` / `scan_triggers`, ported; goldens: `./load.test.ts` over
- * `cloud/tests/fixtures/digest/load/*.json`, pinned by `cloud/tests/test_digest_load_parity.py`). Pure: the caller lists
- * the scans and reads the metas (`functions/_lib/digestLoad.ts`), so a Worker converges a thread from what the job
- * would have (specs/slack-in-workers.md). DOM-free. */
+ * `digest_quota.load_month` / `rows_from_meta` / `scan_triggers`, `digest_cost.load_month` / `senders`, ported;
+ * goldens: `./load.test.ts` and `./costLoad.test.ts` over `cloud/tests/fixtures/digest/load/*.json`, pinned by
+ * `cloud/tests/test_digest_load_parity.py` and `test_digest_cost_parity.py`). Pure: the caller lists the scans and
+ * reads the metas (`functions/_lib/digestLoad.ts`), so a Worker converges a thread from what the job would have
+ * (specs/slack-in-workers.md). DOM-free. */
 import { minSlug, SCAN_ID_RE, startKey, timesNeeded } from '../scanSlug'
 import { monthOf, weekOf, windowStart } from './common'
 import { dayOf, pyRound } from './pyfmt'
+import type { CostRow, CostRows } from './cost'
 import type { QuotaRows, QuotaScan } from './quota'
 
 /** The OP window's reach before the latest scan (`digest.WINDOW_DAYS`). */
@@ -138,4 +140,58 @@ export function monthRows(ids: { pre: string[]; lead: string[]; inMonth: string[
   const rows = rowsFromMeta(dated, primary, unit, now)
   const n = ids.pre.length, k = n + ids.lead.length
   return { template: 'quota', closed: ids.closed, pre: rows.slice(0, n), lead: rows.slice(n, k), rows: rows.slice(k) }
+}
+
+// ---- the `cost` template's month (`digest_cost.load_month`) ---------------------------------------------------------
+
+const GIB = 1024 ** 3
+const TIB = 1024 ** 4
+
+/** Each day's sender among ``scans`` (sorted ids; `digest_cost.senders`): its first scan whose trigger isn't `manual`
+ *  (unrecorded counts as scheduled); a day with only manual scans its last, once a later day has a scan or the month is
+ *  ``closed`` (until then the day has none: its scheduled scan may yet land). */
+export function senders(scans: string[], triggers: Readonly<Record<string, string>>, closed = false): string[] {
+  const days = new Map<string, string[]>()
+  for (const s of scans) days.set(s.slice(0, 10), [...(days.get(s.slice(0, 10)) ?? []), s])
+  const out: string[] = []
+  ;[...days.values()].forEach((ss, i) => {
+    const s = ss.find(x => triggers[x] !== 'manual')
+    if (s !== undefined) out.push(s)
+    else if (i + 1 < days.size || closed) out.push(ss[ss.length - 1])
+  })
+  return out
+}
+
+/** ``dated`` (scan order) as the cost renderer's rows (`digest_cost.rows_from_meta`): TiB total and per class (1–4:
+ *  Standard, Nearline, Coldline, Archive) to 0.1, $/mo priced from the class bytes (``prices``: $/GiB/mo by class id),
+ *  each delta vs. the row before; ``slugs``: each scan's canonical `?d=` slug. */
+export function costRowsFromMeta(dated: [string, ScanMeta][], prices: Readonly<Record<string, number>>, slugs: Readonly<Record<string, string>>): CostRow[] {
+  let ptb: number | null = null
+  let pcost: number | null = null
+  let prev: string | null = null
+  return dated.map(([date, m]) => {
+    const tb = m.total_bytes / TIB
+    const cb = m.class_bytes ?? {}
+    const cost = pyRound(Object.entries(prices).reduce((a, [c, p]) => a + ((cb[c] ?? 0) / GIB) * p, 0))
+    const at = (c: string) => pyRound((cb[c] ?? 0) / TIB, 1)
+    const row: CostRow = {
+      date, slug: slugs[date], tb: pyRound(tb, 1), cost, dtb: ptb === null ? null : pyRound(tb - ptb, 1), dcost: pcost === null ? null : cost - pcost,
+      std: at('1'), near: at('2'), cold: at('3'), arch: at('4'), prev,
+    }
+    ;[ptb, pcost, prev] = [tb, cost, date]
+    return row
+  })
+}
+
+/** The cost month's `CostRows` from its metas (`digest_cost.load_month` → `CostTemplate.rows_json`): each day's sender
+ *  (``triggers``) over the ids `monthIds` names, every delta sender to sender; the earliest day only seeds the next
+ *  one's delta. */
+export function costMonthRows(ids: { pre: string[]; lead: string[]; inMonth: string[]; closed: boolean }, metas: Readonly<Record<string, ScanMeta>>,
+  prices: Readonly<Record<string, number>>, triggers: Readonly<Record<string, string>>, now: Date): CostRows {
+  const all = [...ids.pre, ...ids.lead, ...ids.inMonth]
+  const dated = all.map(s => [s, metas[s]] as [string, ScanMeta])
+  const keep = new Set(senders(all, triggers, ids.closed))
+  const rows = costRowsFromMeta(dated.filter(([s]) => keep.has(s)), prices, scanSlugs(dated, now))
+  const nBefore = all.slice(0, all.length - ids.inMonth.length).filter(s => keep.has(s)).length
+  return { template: 'cost', pre: rows.slice(1, nBefore), rows: rows.slice(nBefore) }
 }
