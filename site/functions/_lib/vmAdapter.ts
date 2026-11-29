@@ -175,19 +175,26 @@ const status = (r: Pick<DiffRow, 'bytes_before' | 'bytes_after' | 'objects_befor
   : r.bytes_before !== r.bytes_after || r.objects_before !== r.objects_after ? 'changed'
   : 'unchanged'
 
-/** `/api/diff`'s rows and totals from a diff's answer: every node (pre-order), its path relative to the folder, an
- *  `(other)` under its parent's path; `expanded` where the node's children are drawn. */
+/** `/api/diff`'s rows and totals from a diff's answer: every node (pre-order) with a change in it, its path relative to
+ *  the folder, an `(other)` under its parent's path; `expanded` where rows of its children are kept. A subtree with no
+ *  change anywhere is left out, as the index reader leaves it (it never expands one): `vmd` draws by max(before, after),
+ *  so it sends every unchanged node its cell rule passes, and `capDiffRows` keeps each expanded one, its whole drawn
+ *  subtree (40,763 rows for a folder of r2's that hadn't changed). Without them an unchanged node is filler, in its
+ *  parent's `(other)` (the invariant's: the parent less its kept children), as on the index reader. */
 export function diffBody(a: VmAnswer): { rows: DiffRow[]; bytes_before: number; bytes_after: number; objects_before: number; objects_after: number } {
-  const rows: DiffRow[] = []
-  const walk = (n: VmNode, rel: string, depth: number) => {
+  const walk = (n: VmNode, rel: string, depth: number): DiffRow[] => {
+    const out: DiffRow[] = []
     for (const c of n.children ?? []) {
       const p = rel ? `${rel}/${c.name}` : c.name
       const sides = { bytes_before: c.bytes, bytes_after: c.bytes_to ?? 0, objects_before: c.objects, objects_after: c.objects_to ?? 0 }
-      rows.push({ path: p, depth: depth + 1, kind: c.kind, status: status(sides), ...sides, ...(c.children?.length ? { expanded: true as const } : {}) })
-      walk(c, p, depth + 1)
+      const below = walk(c, p, depth + 1)
+      const st = status(sides)
+      if (st === 'unchanged' && !below.length) continue
+      out.push({ path: p, depth: depth + 1, kind: c.kind, status: st, ...sides, ...(below.length ? { expanded: true as const } : {}) }, ...below)
     }
+    return out
   }
-  walk(a.tree, '', 0)
+  const rows = walk(a.tree, '', 0)
   return { rows, bytes_before: a.total.bytes, bytes_after: a.total.bytes_to ?? 0, objects_before: a.total.objects, objects_after: a.total.objects_to ?? 0 }
 }
 

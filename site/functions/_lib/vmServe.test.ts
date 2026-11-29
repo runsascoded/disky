@@ -233,7 +233,7 @@ describe('the vmd client', () => {
 
 describe('caching and bodies', () => {
   it('a `vm` key is the index reader\'s plus the backend and the pins', () => {
-    expect(vmKey(new Request('https://subtree.cache/v14/d/?w=1&head=0'), PINS).url).toEqual('https://subtree.cache/v14/d/?w=1&head=0&be=vm&vv=1&vp=g1%2Fm1.json')
+    expect(vmKey(new Request('https://subtree.cache/v14/d/?w=1&head=0'), PINS).url).toEqual('https://subtree.cache/v14/d/?w=1&head=0&be=vm&vv=2&vp=g1%2Fm1.json')
   })
 
   it('a diff body: rows cut as the index reader\'s, none for a summary', () => {

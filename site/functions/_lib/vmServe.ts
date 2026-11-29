@@ -31,7 +31,7 @@ export const BE_NOTE = 'x-disky-be-note'
 /** How long a pin lasts without a visit that re-pins it. */
 const PIN_MAX_AGE = 30 * 86400
 /** A `vm` answer's own body version (its key's `&vv=`): bumped when its shape changes, leaving idx keys alone. */
-export const VM_RESPONSE_V = 1
+export const VM_RESPONSE_V = 2
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {

@@ -69,6 +69,26 @@ describe('answers as the API bodies', () => {
       bytes_before: 160, bytes_after: 100, objects_before: 6, objects_after: 4,
     })
   })
+
+  it('diff: leaves out a subtree with no change in it, keeps an unchanged node above a change', () => {
+    const node = (name: string, kind: 'file' | 'dir', b: number, bt: number, children?: VmAnswer['tree'][]): VmAnswer['tree'] =>
+      ({ name, kind, bytes: b, objects: 1, bytes_to: bt, objects_to: 1, ...(children ? { children } : {}) })
+    const a: VmAnswer = {
+      ...answer(true),
+      total: { bytes: 30, objects: 3, bytes_to: 30, objects_to: 3 },
+      tree: node('', 'dir', 30, 30, [
+        node('u', 'dir', 10, 10, [node('y', 'file', 10, 10)]),
+        node('c', 'dir', 20, 20, [node('p', 'file', 15, 5), node('q', 'file', 5, 15), node('r', 'dir', 0, 0, [node('z', 'file', 0, 0)])]),
+      ]),
+    }
+    const row = (path: string, depth: number, kind: 'file' | 'dir', status: string, bb: number, ba: number, expanded = false) =>
+      ({ path, depth, kind, status, bytes_before: bb, bytes_after: ba, objects_before: 1, objects_after: 1, ...(expanded ? { expanded: true } : {}) })
+    expect(diffBody(a).rows).toEqual([
+      row('c', 1, 'dir', 'unchanged', 20, 20, true),
+      row('c/p', 2, 'file', 'changed', 15, 5),
+      row('c/q', 2, 'file', 'changed', 5, 15),
+    ])
+  })
 })
 
 describe('signatures', () => {
