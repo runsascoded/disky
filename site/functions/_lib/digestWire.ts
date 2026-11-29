@@ -1,6 +1,6 @@
 /**
  * The Slack payloads a digest post or edit sends, built as the job's thrds `SlackClient.post` / `.edit` (the version
- * `uv.lock` pins: `3be3fd9`) build them, so a Worker's converge writes exactly what the job would (specs/slack-in-workers.md;
+ * `uv.lock` pins: `372579b`) build them, so a Worker's converge writes exactly what the job would (specs/slack-in-workers.md;
  * goldens: `./digestWire.test.ts` over `cloud/tests/fixtures/digest/wire/payloads.json`, captured from thrds by
  * `cloud/tests/test_digest_wire_parity.py`):
  *
@@ -93,18 +93,33 @@ export function sectionBlocks(text: string): Block[] {
   return chunks.map(c => ({ type: 'section', text: { type: 'mrkdwn', text: c } }))
 }
 
-const utf8 = new TextEncoder()
-const ELLIPSIS_BYTES = utf8.encode('…').length
+/** A character's share of `storedBytes`: its UTF-8 length, `&` as `&amp;`'s 5. */
+function charBytes(c: string): number {
+  if (c === '&') return 5
+  const p = c.codePointAt(0)!
+  return p < 0x80 ? 1 : p < 0x800 ? 2 : p < 0x10000 ? 3 : 4
+}
 
-/** `thrds.slack.fallback_text`: a block message's `text` within 4,000 UTF-8 bytes (Slack's `msg_too_long` count isn't
- *  code points), cut at the last line break that leaves room for `…`; a single line over the cap is cut within it, at a
- *  character boundary. */
+/** `thrds.slack.stored_bytes`: ``text``'s size as Slack counts a message's `text` against its 4,000: the UTF-8 bytes of
+ *  the text as Slack stores it, each `&` as `&amp;` (even inside a link's URL). */
+export function storedBytes(text: string): number {
+  let n = 0
+  for (const c of text) n += charBytes(c)
+  return n
+}
+
+/** `thrds.slack.fallback_text`: a block message's `text` within 4,000 `storedBytes` (Slack's `msg_too_long` count is
+ *  neither code points nor plain bytes), cut at the last line break that leaves room for `…`; a single line over the cap
+ *  is cut within it, at a character boundary. */
 export function fallbackText(wire: string): string {
-  const bytes = utf8.encode(wire)
-  if (bytes.length <= SLACK_MESSAGE_LIMIT) return wire
-  let end = SLACK_MESSAGE_LIMIT - ELLIPSIS_BYTES
-  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--
-  const head = new TextDecoder().decode(bytes.subarray(0, end))
+  if (storedBytes(wire) <= SLACK_MESSAGE_LIMIT) return wire
+  let room = SLACK_MESSAGE_LIMIT - storedBytes('…')
+  let head = ''
+  for (const c of wire) {
+    room -= charBytes(c)
+    if (room < 0) break
+    head += c
+  }
   const cut = head.lastIndexOf('\n')
   return cut > 0 ? `${head.slice(0, cut)}\n…` : `${head}…`
 }

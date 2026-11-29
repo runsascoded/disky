@@ -30,6 +30,9 @@ EXTRA = {
     # under 4,000 characters but over 4,000 UTF-8 bytes (`·` is 2), over an image: the fallback is cut at a line
     # by bytes, as Slack counts them
     "wide-over-image": "\n".join(f"{i:02d} " + "·" * 10 + "q" * 57 for i in range(50)) + "\n\n![plot](https://p.example/p.png)",
+    # under 4,000 UTF-8 bytes as sent but over as Slack stores it (each `&` in a link's URL as `&amp;`), over an
+    # image: the fallback is cut by stored bytes
+    "amp-over-image": "\n".join(f"{i:02d} [zone](https://x.example/?d={i:02d}&g=08a) " + "q" * 30 for i in range(55)) + "\n\n![plot](https://p.example/p.png)",
 }
 
 
