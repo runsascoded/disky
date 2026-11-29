@@ -261,11 +261,14 @@ describe('the vmd client', () => {
     expect(await vmView(ON, VIEW, PINS)).toEqual({ why: 'vmd: the reply\'s signature isn\'t the tenant key\'s' })
   })
 
-  it('a view\'s bytes on the wire are its reply\'s `content-length`, when it has one', async () => {
-    fakeVmd({ view: () => ({ status: 200, body: answer(PINS) }), wireBytes: 1234 })
-    expect(await vmView(ON, VIEW, PINS)).toEqual({ answer: answer(PINS), bytes: 1234 })
-    fakeVmd({ view: () => ({ status: 200, body: answer(PINS) }) })
-    expect(await vmView(ON, VIEW, PINS)).toEqual({ answer: answer(PINS) })
+  it('a view\'s bytes on the wire are what vmd says it sent (`x-disky-bytes`), else its reply\'s `content-length`', async () => {
+    const got = []
+    // A `content-length` alone; re-chunked by the tunnel (no `content-length`), `vmd`'s own count; both; neither.
+    for (const o of [{ wireBytes: 1234 }, { sentBytes: 5678 }, { wireBytes: 1234, sentBytes: 5678 }, {}]) {
+      fakeVmd({ view: () => ({ status: 200, body: answer(PINS) }), ...o })
+      got.push(await vmView(ON, VIEW, PINS))
+    }
+    expect(got).toEqual([{ answer: answer(PINS), bytes: 1234 }, { answer: answer(PINS), bytes: 5678 }, { answer: answer(PINS), bytes: 5678 }, { answer: answer(PINS) }])
   })
 
   it('asks a series at the pins (a `409 pins` once more at vmd\'s); an answer naming other scans is a reason', async () => {

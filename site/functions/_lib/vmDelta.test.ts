@@ -120,4 +120,74 @@ describe('the Δ map through VM mode is the descent\'s', () => {
     // 39 folders a pair holds (`g2`'s and `g5`'s above the twin left out), at both `top`s, 38 answers cut.
     expect([compared, cut]).toEqual([78, 38])
   }, 180_000)
+
+  /** Every folder a pair holds (not one the twin's), in `g2`, `g5` and `g7`. */
+  async function* folders() {
+    for (const gen of ['g2', 'g5', 'g7']) for (let i = 0; i < DATES.length; i++) for (let j = i + 1; j < DATES.length; j++) for (const path of PATHS) {
+      const [from, to] = [DATES[i], DATES[j]]
+      const [A, B] = await Promise.all([sidesOf(gen, from), sidesOf(gen, to)])
+      if ((path !== '' && !A.has(path) && !B.has(path)) || await rollupOnlyAt(gen, from, to, path)) continue
+      yield { gen, from, to, path, A, B }
+    }
+  }
+  /** A union root's floors (`/api/diff`'s member reads: `floor_bytes` to `vmd`, `threshold` to the descent). */
+  const FLOORS = [1 << 20, 1 << 23, 1 << 26]
+
+  it('a union member\'s Δ map (one fixed floor, `floor_bytes`): the descent\'s at that threshold, row for row', async () => {
+    let compared = 0
+    for await (const { gen, from, to, path, A, B } of folders()) for (const T of FLOORS) {
+      const a = deltaAnswer(A, B, { path, cell: { atten_log2: 1, floor_bytes: T, max_nodes: 4096, measure: 'delta' }, from, to })
+      for (const top of [500, 3]) {
+        const descent = await buildDiff(at(gen), { from, to, path, w: 1280, h: 768, minArea: 12, atten: 2, top, threshold: T, descent: true, noHandOff: true })
+        const vm = await vmDiffBody(a, { from, to, path, top, summary: false })
+        expect([gen, from, to, path, T, top, body(vm)]).toEqual([gen, from, to, path, T, top, body(descent)])
+        compared++
+      }
+    }
+    // 39 folders × 3 floors × 2 `top`s.
+    expect(compared).toBe(234)
+  }, 180_000)
+
+  // Where the index reader's descent declines (its planner, its time or row budget: `HandOff`), the as-of walk answers
+  // at the same floor, and it draws by each node's larger side under every node it drew, whatever that node's change:
+  // a changed directory whose |Δ| is under its children's level is a leaf of the descent's map (and of `vmd`'s) but
+  // opened by the walk. Those children are the rows only the index reader draws (r2's 1-day root diff on dev, 2026-11-28:
+  // `marin-na/finelog/cw-us-east-08a-vnext`, |Δ| 3.05 GB under its children's 8 · 570 MB, its `telemetry_v1.marinskyrl`
+  // and `(other)` drawn by the walk alone).
+  it('a descent that hands off answers by the walk, which opens what doesn\'t clear its children\'s level: the rows only the index reader draws', async () => {
+    type R = Diff['rows'][number]
+    const changed = (r: R) => r.status !== 'unchanged'
+    const key = (r: R) => `${r.path}|${r.bytes_before}|${r.bytes_after}|${r.objects_before}|${r.objects_after}`
+    const parentOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
+    const only: string[] = [], bad: string[] = [], descentOnly: string[] = []
+    let handed = 0
+    for await (const { gen, from, to, path, A, B } of folders()) for (const T of FLOORS) {
+      const o = { from, to, path, w: 1280, h: 768, minArea: 12, atten: 2, top: 1e6, threshold: T }
+      // Past its row budget at its first read: what a deep, busy diff does on real data.
+      const answer = await buildDiff(at(gen), { ...o, descent: true, descentBudgetRows: 0 })
+      if (answer.tier === 'descent') continue
+      handed++
+      expect([gen, path, T, answer]).toEqual([gen, path, T, await buildDiff(at(gen), o)])
+      const descent = await buildDiff(at(gen), { ...o, descent: true, noHandOff: true })
+      const vm = await vmDiffBody(deltaAnswer(A, B, { path, cell: { atten_log2: 1, floor_bytes: T, max_nodes: 4096, measure: 'delta' }, from, to }), { from, to, path, top: 1e6, summary: false })
+      expect(vm.rows).toEqual(descent.rows)
+      const inDescent = new Set(descent.rows.filter(changed).map(key))
+      const inWalk = new Set(answer.rows.filter(changed).map(key))
+      descentOnly.push(...descent.rows.filter(r => changed(r) && !inWalk.has(key(r))).map(r => `${gen} /${path} ${T}: ${r.path}`))
+      for (const r of answer.rows.filter(r => changed(r) && !inDescent.has(key(r)))) {
+        // Its parent: opened by the walk, a leaf of the descent's (an unexpanded row, or unchanged filler), and changed
+        // by less than its children's level (`T · 2^(r − 1)`, `r` the child's depth below P), or not at all.
+        const q = parentOf(r.path)
+        const [wp, dp] = [answer.rows.find(x => x.path === q), descent.rows.find(x => x.path === q)]
+        const d = wp ? Math.abs(wp.bytes_after - wp.bytes_before) : 0
+        const level = T * 2 ** (r.depth - 1)
+        only.push(`${gen} ${from}→${to} /${path} ${T}: ${r.path} under ${q} (|Δ| ${d} < ${level})`)
+        if (q === '' || !wp?.expanded || dp?.expanded || (wp.status !== 'unchanged' && d >= level)) bad.push(only.at(-1)!)
+      }
+    }
+    // 14 diffs handed off; 6 rows the walk alone draws, each under a parent that doesn't open (none otherwise); none
+    // the descent alone draws.
+    expect([handed, only.length, only[0], bad, descentOnly])
+      .toEqual([14, 6, 'g7 2026-09-30T0007→2026-09-30T0008 / 8388608: bk/flat under bk (|Δ| 7890747 < 16777216)', [], []])
+  }, 180_000)
 })

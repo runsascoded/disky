@@ -242,11 +242,15 @@ const errText = (text: string): string => {
   }
 }
 
-/** The bytes a reply took on the wire: its `content-length` (the Worker's fetch decodes a gzipped body but keeps the
- *  encoded length), when it has one. */
+/** The bytes a reply took on the wire: what `vmd` says it sent (`x-disky-bytes`, specs/vm-mode.md §4.2: the tunnel
+ *  re-chunks a large reply and drops its `content-length`), else its `content-length` (the Worker's fetch decodes a
+ *  gzipped body but keeps the encoded length), when it has either. */
 const wireBytes = (res: Response): number | undefined => {
-  const n = res.headers.get('content-length')
-  return n !== null && /^\d+$/.test(n) ? Number(n) : undefined
+  for (const h of ['x-disky-bytes', 'content-length']) {
+    const n = res.headers.get(h)
+    if (n !== null && /^\d+$/.test(n)) return Number(n)
+  }
+  return undefined
 }
 
 /** One signed call: its status, body, whether the reply's signature is the tenant key's, and its bytes on the wire. */

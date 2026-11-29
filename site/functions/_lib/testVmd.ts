@@ -28,6 +28,8 @@ export function fakeVmd(o: {
   unsigned?: boolean
   /** Each reply's `content-length`, as a gzipped reply's encoded length (unset: none). */
   wireBytes?: number
+  /** Each reply's `x-disky-bytes`, the length `vmd` says it sent (unset: none). */
+  sentBytes?: number
 }): FakeVmd {
   const real = VMD.fetch
   const calls: string[] = []
@@ -65,6 +67,7 @@ export function fakeVmd(o: {
       headers: {
         ...(o.unsigned ? {} : { 'x-disky-sig': await signResponse(VM_ENV.VM_KEY, VM_ENV.VM_TENANT, ts, text) }),
         ...(o.wireBytes !== undefined ? { 'content-length': String(o.wireBytes) } : {}),
+        ...(o.sentBytes !== undefined ? { 'x-disky-bytes': String(o.sentBytes) } : {}),
       },
     })
   }

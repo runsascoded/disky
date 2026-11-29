@@ -92,6 +92,11 @@ describe('/api/subtree', () => {
     expect(bytes(await get(subtree, MAP, { cookie: 'disky_be=vm' }))).toEqual(['vmd-bytes;dur=5120'])
     resetVmd()
     kv.clear()
+    // A large reply the tunnel re-chunked: no `content-length`, `vmd`'s `x-disky-bytes`.
+    vmd = fakeVmd({ status: () => HOT, view: () => ({ status: 200, body: VIEW }), sentBytes: 40960 })
+    expect(bytes(await get(subtree, MAP, { cookie: 'disky_be=vm' }))).toEqual(['vmd-bytes;dur=40960'])
+    resetVmd()
+    kv.clear()
     vmd = fakeVmd({ status: () => HOT, view: () => ({ status: 200, body: VIEW }) })
     expect(bytes(await get(subtree, MAP, { cookie: 'disky_be=vm' }))).toEqual([])
   })

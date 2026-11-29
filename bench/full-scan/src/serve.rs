@@ -344,6 +344,19 @@ pub fn encode(body: &[u8], accept: Option<&str>) -> (Vec<u8>, bool) {
     }
 }
 
+/// The reply's bytes as sent (`encode`) and the headers that say what they are: `content-type`, `content-encoding` when
+/// gzipped, and `x-disky-bytes`, their length: what the Worker's `vmd-bytes` timing reads, since a proxy that re-chunks
+/// a reply (the Cloudflare tunnel, on large ones) drops its `content-length`.
+pub fn wire(body: &[u8], accept: Option<&str>) -> (Vec<u8>, Vec<(&'static str, String)>) {
+    let (sent, gz) = encode(body, accept);
+    let mut h = vec![("content-type", "application/json".to_string())];
+    if gz {
+        h.push(("content-encoding", "gzip".to_string()));
+    }
+    h.push(("x-disky-bytes", sent.len().to_string()));
+    (sent, h)
+}
+
 pub fn sign(key: &[u8], s: &str) -> String {
     let mut m = HmacSha256::new_from_slice(key).expect("any key length");
     m.update(s.as_bytes());
@@ -456,11 +469,10 @@ impl Server {
                 let path = rq.url().split('?').next().unwrap_or("").to_string();
                 let (r, key) = me.handle(&method, &path, tenant.as_deref(), ts.as_deref(), sig.as_deref(), &body);
                 let out = serde_json::to_vec(&r.body).unwrap();
-                let (sent, gz) = encode(&out, hdr("accept-encoding").as_deref());
+                let (sent, own) = wire(&out, hdr("accept-encoding").as_deref());
                 let mut resp = tiny_http::Response::from_data(sent).with_status_code(r.status);
-                resp.add_header(tiny_http::Header::from_bytes("content-type", "application/json").unwrap());
-                if gz {
-                    resp.add_header(tiny_http::Header::from_bytes("content-encoding", "gzip").unwrap());
+                for (k, v) in own {
+                    resp.add_header(tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
                 }
                 for (k, v) in &r.headers {
                     resp.add_header(tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
@@ -752,6 +764,15 @@ mod tests {
         assert_eq!(encode(&big, Some("gzip;q=0")), (big.clone(), false));
         assert_eq!(encode(&big, None), (big.clone(), false));
         assert_eq!(encode(b"{}", Some("gzip")), (b"{}".to_vec(), false));
+    }
+
+    #[test]
+    fn replies_say_their_bytes() {
+        let big = format!("{{\"rows\":\"{}\"}}", "x".repeat(4096)).into_bytes();
+        let (z, h) = wire(&big, Some("gzip"));
+        assert_eq!(h, vec![("content-type", "application/json".to_string()), ("content-encoding", "gzip".to_string()), ("x-disky-bytes", z.len().to_string())]);
+        assert_eq!((z.len() < big.len(), wire(&big, Some("gzip")).0 == z), (true, true));
+        assert_eq!(wire(b"{}", Some("gzip")), (b"{}".to_vec(), vec![("content-type", "application/json".to_string()), ("x-disky-bytes", "2".to_string())]));
     }
 
     #[test]
