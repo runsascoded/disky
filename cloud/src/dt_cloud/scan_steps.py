@@ -2143,7 +2143,7 @@ def _vm_pack_check(p: ScanProfile) -> list[str]:
     return primary_only("vm-pack", "a pack is the primary interval store's")(p) + ([] if batch is None else batch_problems(batch))
 
 
-@step("vm-pack", core=False, soft=True, options={"store": str, "keep": int, "batch": dict},
+@step("vm-pack", core=False, soft=True, options={"store": str, "keep": int, "batch": dict, "warm": bool},
       requires=_vm_pack_check,
       side=True, converges=True, leaves="VM mode's pack not written: the VM serves the previous one until a later run writes it")
 def vm_pack(ctx: Ctx, arg: str | None) -> None:
@@ -2163,7 +2163,11 @@ def vm_pack(ctx: Ctx, arg: str | None) -> None:
     Without `batch`, the build runs here (a small deployment's: no Batch, little memory).
 
     Needs `fsb` in the image that builds (`$FSB` or PATH; `job/Dockerfile` `FSB=build`): this one when building here or
-    when the job runs this task's image; without it the step is skipped, said in its note."""
+    when the job runs this task's image; without it the step is skipped, said in its note.
+
+    A pack built here is then warmed (`options.vm-pack.warm`, default on, with the job's `SITE_TOKEN`): phase `warm-vm`,
+    `warm-cache -b vm -v VM_WARM_WAIT_S`, which waits for the site to answer the scan from `vmd` (the VM's pack sync
+    pulls it within ~10 min), then replays the page's requests with `be=vm`; a site without VM mode says so at once."""
     if ctx.reproc:
         err("REPROC: not writing a VM pack")
         return
@@ -2186,8 +2190,16 @@ def vm_pack(ctx: Ctx, arg: str | None) -> None:
             ctx.sh(["dt-cloud", "vm-pack", "submit", "-o", store, "-k", keep, *submit_args(batch)],
                    fatal=False, warn=f"VM pack job not submitted for {ctx.scan} (the VM keeps serving the previous pack)")
             return
-        ctx.sh(["dt-cloud", "vm-pack", "build", "-o", store, "-w", str(ctx.work / "vm-pack"), "-k", keep],
-               fatal=False, warn=f"VM pack not written for {ctx.scan} (the VM keeps serving the previous pack)")
+        built = ctx.sh(["dt-cloud", "vm-pack", "build", "-o", store, "-w", str(ctx.work / "vm-pack"), "-k", keep],
+                       fatal=False, warn=f"VM pack not written for {ctx.scan} (the VM keeps serving the previous pack)")
+    if built is not None and ctx.opt("vm-pack", "warm", True) and ctx.has("SITE_TOKEN"):
+        with ctx.phase("warm-vm"):
+            ctx.sh(["dt-cloud", "warm-cache", "-d", ctx.scan, "-r", _snap_root(ctx), "-b", "vm", "-v", str(VM_WARM_WAIT_S)],
+                   fatal=False, warn=f"VM views not warmed for {ctx.scan} (their first viewer pays)")
+
+
+#: How long `vm-pack`'s warm-up waits for the VM to serve the new pack (its pack sync pulls every 10 min).
+VM_WARM_WAIT_S = 1200
 
 
 #: Core steps a profile may `skip`.

@@ -2137,6 +2137,30 @@ def test_vm_pack_builds_beside_the_interval_store(tmp_path, env):
     assert (c.sh_impl.calls, c.run.calls) == ([], [])
 
 
+def test_vm_pack_warms_the_vm_views_it_built(tmp_path, env):
+    """A pack built here, with the job's `SITE_TOKEN`: phase `warm-vm`, `warm-cache -b vm` waiting `VM_WARM_WAIT_S` for
+    the VM to serve it; `options.vm-pack.warm: false` turns it off; no warm-up after a failed build."""
+    fsb = {**env, "FSB": "/usr/local/bin/fsb", "SITE_TOKEN": "tok"}
+    opts = {"list": {"import": True}, "static-names": {"profile": "sn.json"}, "digest": {"template": "t", "config": "c.yml"}}
+    w = "<tmp>/t/dt-scan/2026-10-16T1200/vm-pack"
+    build = f"dt-cloud vm-pack build -o gs://packs -w {w} -k 2"
+    runs = []
+    for o in ({"store": "gs://packs"}, {"store": "gs://packs", "warm": False}):
+        c = ctx(tmp_path, fsb, steps=["vm-pack"], options={**opts, "vm-pack": o})
+        c.run = Notes()
+        S.vm_pack(c, None)
+        runs.append((c.sh_impl.calls, [x[:2] for x in c.run.calls]))
+    warm = f"dt-cloud warm-cache -d 2026-10-16T1200 -r {S._snap_root(c)} -b vm -v {S.VM_WARM_WAIT_S}".replace(str(tmp_path), "<tmp>")
+    assert runs == [
+        ([build, warm], [("begin", "vm-pack"), ("end", "vm-pack"), ("begin", "warm-vm"), ("end", "warm-vm")]),
+        ([build], [("begin", "vm-pack"), ("end", "vm-pack")]),
+    ]
+    c = ctx(tmp_path, fsb, Runner(tmp_path, fail=("dt-cloud vm-pack build",)), steps=["vm-pack"], options={**opts, "vm-pack": {"store": "gs://packs"}})
+    c.run = Notes()
+    S.vm_pack(c, None)
+    assert c.sh_impl.calls == [build]
+
+
 def test_vm_pack_submits_its_own_batch_job(tmp_path, env):
     """`options.vm-pack.batch`: `dt-cloud vm-pack submit` (a Batch job of its own, not waited on) instead of building in
     this task, its keys as `submit`'s flags. The job's image is this task's (`$JOB_IMAGE`) unless named, so `fsb` must be

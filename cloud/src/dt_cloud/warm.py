@@ -137,6 +137,47 @@ def for_backends(paths: list[str], backends: tuple[str, ...]) -> list[str]:
     return out
 
 
+#: How a site without VM mode notes a `be=vm` request (`site/functions/_lib/vmServe.ts` `VM_OFF_NOTE`'s start).
+VM_OFF = "VM mode is off"
+
+
+def backend_of(server_timing: str) -> str:
+    """The backend a response's `Server-Timing` names (`be;desc="vm"`), '' when it names none."""
+    for part in server_timing.split(","):
+        name, *kv = [x.strip() for x in part.split(";")]
+        if name == "be":
+            return next((x[5:].strip('"') for x in kv if x.startswith("desc=")), "")
+    return ""
+
+
+def vm_probe(url: str, headers: dict[str, str], date: str) -> tuple[str, str]:
+    """One small `be=vm` view of ``date``'s root: the backend that answered it and the site's note (`x-disky-be-note`:
+    why not `vmd`), or a transport error as the note."""
+    req = urllib.request.Request(f"{url.rstrip('/')}/api/subtree?date={date}&path=&w=128&h=128&be=vm", headers={**headers, "User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            r.read()
+            return backend_of(", ".join(r.headers.get_all("server-timing") or [])), r.headers.get("x-disky-be-note") or ""
+    except (HTTPException, OSError) as e:  # `HTTPError` included
+        return "", f"{type(e).__name__}: {e}"
+
+
+def wait_vm(probe, timeout_s: float, every_s: float = 30.0, sleep=time.sleep, clock=time.monotonic) -> str | None:
+    """Wait until ``probe()`` (`vm_probe`'s pair) says `vmd` answered: None when it does within ``timeout_s``, else
+    why not: VM mode off, at once; else the last note once the time is up (the VM's pack sync hasn't pulled a pack
+    holding the scan)."""
+    t0 = clock()
+    while True:
+        be, note = probe()
+        if be == "vm":
+            return None
+        if note.startswith(VM_OFF):
+            return note
+        if clock() - t0 + every_s > timeout_s:
+            return f"vmd didn't answer within {timeout_s:.0f} s ({note or 'no note'})"
+        sleep(every_s)
+
+
 def warm(url: str, headers: dict[str, str], paths: list[str], jobs: int = 4, timeout: float = 120) -> list[tuple[str, int, float, str]]:
     """GET each path with ``headers`` (the Access service token pair), ``jobs``
     at a time; returns
