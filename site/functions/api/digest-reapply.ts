@@ -18,10 +18,10 @@
  * thread lease it holds names a job the next taker can see has ended. Before the `digest-thread-variant` recipe, runs
  * read `variant` as null and a POST naming one is a 503.
  *
- * Where the site converges the digest (`DIGEST_CFN = "1"`, specs/slack-in-workers.md) a dry run but a switch's preview
- * is the site's own: a `digest-plan` Slack job (`_lib/slackJobs.ts` `planStep`, reads only), returned as `job` for the
- * page to drive, its run's `out` naming it (`slack-job:<id>`); its output and rewrite plan are the job's report, read
- * here and by the review routes. No Batch, GCP or `DIGEST_REAPPLY` config is needed for it.
+ * Where the site converges the digest (`DIGEST_CFN = "1"`, specs/slack-in-workers.md) a dry run is the site's own: a
+ * `digest-plan` Slack job (`_lib/slackJobs.ts` `planStep`, reads only), returned as `job` for the page to drive, its
+ * run's `out` naming it (`slack-job:<id>`); its output, rewrite plan and switch plan are the job's report, read here, by
+ * the review routes and by `PUT /api/digest-threads`. No Batch, GCP or `DIGEST_REAPPLY` config is needed for it.
  *
  * `DIGEST_REAPPLY` (JSON, `ReapplyConfig`) names what's the deployment's: unset, a POST answers 503. The job is its own
  * (`reapplySpec`): its image, the batch config's `REAPPLY_NEEDS` and exactly its secrets, so a deployment can run it
@@ -175,9 +175,8 @@ type Env = BatchEnv & DigestJobEnv & { DB?: D1Database; JOB_SA?: string; DIGEST_
 const SITE_OUT = 'slack-job:'
 /** The Slack job of a run the site does (its `out`), else null: a Batch job's. */
 export const siteJobOf = (out: string): string | null => (out.startsWith(SITE_OUT) ? out.slice(SITE_OUT.length) : null)
-/** Whether the site does a run itself: a dry run where it converges the digest (`DIGEST_CFN = "1"`), but a switch's
- *  preview (its switch plan is still the job's). */
-export const siteRuns = (env: DigestJobEnv, r: Pick<ReapplyReq, 'target' | 'dry_run' | 'variant'>): boolean => cfnMode(env) === 'live' && r.dry_run && !switches(r)
+/** Whether the site does a run itself: a dry run where it converges the digest (`DIGEST_CFN = "1"`). */
+export const siteRuns = (env: DigestJobEnv, r: Pick<ReapplyReq, 'dry_run'>): boolean => cfnMode(env) === 'live' && r.dry_run
 /** A site job's state as the Batch job states the page waits on. */
 const batchState = (state: string): string => (state === 'done' ? 'SUCCEEDED' : state === 'failed' ? 'FAILED' : 'RUNNING')
 
@@ -254,9 +253,10 @@ export const onRequestGet = async (ctx: Ctx): Promise<Response> => {
   const site = siteJobOf(run.out)
   if (site) {
     const j = await getJob(env.DB, site)
-    const report = j?.report ? (JSON.parse(j.report) as { output?: string }) : null
+    const report = j?.report ? (JSON.parse(j.report) as { output?: string; switch?: unknown }) : null
     const output = report?.output ?? (j?.error ? `${j.state === 'failed' ? 'failed' : 'waiting'}: ${j.error}` : null)
-    return json({ run, status: j ? batchState(j.state) : null, output, switch: null, job: j ? jobView(j) : null }, 200, { 'cache-control': 'no-store' })
+    const plan = report?.switch ? parseSwitchPlan(report.switch) : null
+    return json({ run, status: j ? batchState(j.state) : null, output, switch: typeof plan === 'string' ? null : plan, job: j ? jobView(j) : null }, 200, { 'cache-control': 'no-store' })
   }
   const cfg = batchConfig(env, ['GCP_PROJECT', 'DATA_BUCKET'])
   if ('missing' in cfg || !env.GCP_SA_KEY) return json({ run, status: null, output: null, switch: null }, 200, { 'cache-control': 'no-store' })

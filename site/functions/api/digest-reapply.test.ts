@@ -9,10 +9,10 @@ const base = { month: '2026-11', target: 'op', dry_run: true }
 const CONFIG: ReapplyConfig = { template: 'quota', config: 'job/digest.yml', root: 'snapshots/demo', env_script: 'job/demo-env.sh', r2_bucket: 'demo-index', secrets: { SITE_TOKEN: 'demo-grant' } }
 
 describe('/api/digest-reapply', () => {
-  it('runs a dry run in the site where it converges the digest, but a switch preview; reads its job from `out`', () => {
+  it('runs every dry run in the site where it converges the digest; reads its job from `out`', () => {
     const r = (target: string, dry_run: boolean, variant: string | null = null) => ({ target, dry_run, variant })
     const cases = [r('op', true), r('2026-11-02..2026-11-04', true), r('thread', true), r('thread', true, 'weekly'), r('op', false), r('thread', false)]
-    expect(cases.map(c => siteRuns({ DIGEST_CFN: '1' }, c))).toEqual([true, true, true, false, false, false])
+    expect(cases.map(c => siteRuns({ DIGEST_CFN: '1' }, c))).toEqual([true, true, true, true, false, false])
     expect(cases.map(c => siteRuns({ DIGEST_CFN: 'shadow' }, c) || siteRuns({}, c))).toEqual([false, false, false, false, false, false])
     expect([siteJobOf('slack-job:digest-plan-20261128t230000000z-0a1b2c3d'), siteJobOf('gs://data/digest/reapply/r2-digest-20261128-230000z.txt')])
       .toEqual(['digest-plan-20261128t230000000z-0a1b2c3d', null])

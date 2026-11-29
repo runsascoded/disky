@@ -2,7 +2,8 @@
  * URL, and the dry run's text. */
 import { describe, expect, it } from 'vitest'
 import type { RewritePlan } from '@open-athena/thrds'
-import { dryRunText, editDesired, keepLiveImages, planSummary } from './digestPlan'
+import { dryRunText, editDesired, formatSwitchPlan, keepLiveImages, planSummary, pyRepr } from './digestPlan'
+import type { SwitchPlan } from './digestConverge'
 import { dayRange } from './slackJobs'
 
 const PLOT = 'https://r2.oa.dev/a/ab12.png'
@@ -39,6 +40,30 @@ describe('a re-apply dry run in the site', () => {
       '    c',
       'plan: edit 2, noop 1',
     ])
+  })
+
+  it('prints a switch’s plan as the CLI does', () => {
+    const p: SwitchPlan = {
+      digest_switch: 1, month: '2026-12', channel: 'C1', from: 'sender', to: 'weekly', at: '2026-12-03T08:00:00+00:00',
+      edit: [{ key: '2026-12-01', ts: '1.2', to: 'wk-2026-11-30', scan: '2026-12-02T0702', was: '12/1', headline: "wk's +0.4 T" }],
+      post: [{ key: 'wk-2026-12-07', scan: '2026-12-08T0702', headline: '+1.0 T' }],
+      delete: [{ key: '2026-12-02', ts: '1.3', reactions: [{ name: 'eyes', count: 2 }], replies: 1, files: 0, links: [{ channel: 'general', author: 'ana', permalink: 'p' }] }],
+      reorder: [{ ts: '1.25', user: 'U1' }], thread_read: true, links_checked: false, notes: ['a note'],
+    }
+    expect(formatSwitchPlan(p).split('\n')).toEqual([
+      'digest 2026-12 in C1: switch sender -> weekly; dry-run, nothing posted, edited or deleted',
+      '  note: a note',
+      '  replies to edit in place: 1',
+      `    2026-12-01  ts=1.2  '12/1' -> wk-2026-11-30 "wk's +0.4 T"`,
+      '  replies to post (weekly): 1',
+      "    wk-2026-12-07  2026-12-08T0702  '+1.0 T'",
+      '  replies to delete (sender): 1',
+      '    2026-12-02  ts=1.3  (:eyes: 2; 1 replies of its own; linked from #general by ana)',
+      '  links not checked (no SLACK_SEARCH_TOKEN): a link elsewhere to a deleted reply would break',
+      "  held unless reorder is allowed: 1 people's replies would end up above the new replies",
+      '    ts=1.25 by U1',
+    ])
+    expect([pyRepr('a'), pyRepr("it's"), pyRepr(`it's "x"`), pyRepr('a\\b\nc')]).toEqual(["'a'", `"it's"`, `'it\\'s "x"'`, "'a\\\\b\\nc'"])
   })
 
   it('reads a day or a range of days', () => {

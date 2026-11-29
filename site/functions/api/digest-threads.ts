@@ -21,6 +21,8 @@ import { sweepsOff, SWEEPS_OFF } from '../_lib/dispatch.js'
 import { gcpToken } from '../_lib/gcp.js'
 import { TEMPLATES, VARIANTS } from '../../src/digest/templates.js'
 import { hasThreadSwitch, hasThreadVariant, recipeMissing, SWITCH_RECIPE } from '../_lib/digestRecipe.js'
+import { getJob } from '../_lib/slackJobs.js'
+import { siteJobOf } from './digest-reapply.js'
 
 export const TABLE = 'digest_threads'
 /** `digest_switch.PLAN_VERSION`: keep identical. */
@@ -140,13 +142,19 @@ export const onRequestPut = async (ctx: Ctx): Promise<Response> => {
   const env = ctx.env as unknown as Env
   if (!env.DB) return json({ error: 'not configured (no D1 binding)' }, 503)
   if (!(await hasThreadVariant(env.DB))) return recipeMissing()
-  const cfg = batchConfig(env, ['DATA_BUCKET'])
-  if ('missing' in cfg) return json({ error: notConfigured('digest thread switch', cfg.missing) }, 503)
-  if (!env.GCP_SA_KEY) return json({ error: notConfigured('digest thread switch', 'GCP_SA_KEY') }, 503)
-  const run = await env.DB.prepare('SELECT month, channel, target, dry_run, variant, ts FROM digest_reapply WHERE job_id = ?').bind(req.plan_job)
-    .first<{ month: string; channel: string; target: string; dry_run: number; variant: string | null; ts: number }>()
+  const run = await env.DB.prepare('SELECT month, channel, target, dry_run, variant, ts, out FROM digest_reapply WHERE job_id = ?').bind(req.plan_job)
+    .first<{ month: string; channel: string; target: string; dry_run: number; variant: string | null; ts: number; out: string }>()
   let plan: SwitchPlan | string | null = null
-  if (run) {
+  const site = run ? siteJobOf(run.out) : null
+  if (site) {
+    // a dry run the site did: its plan is its Slack job's report
+    const j = await getJob(env.DB, site)
+    const raw = j?.report ? (JSON.parse(j.report) as { switch?: unknown }).switch : undefined
+    plan = raw === undefined ? null : parseSwitchPlan(raw)
+  } else if (run) {
+    const cfg = batchConfig(env, ['DATA_BUCKET'])
+    if ('missing' in cfg) return json({ error: notConfigured('digest thread switch', cfg.missing) }, 503)
+    if (!env.GCP_SA_KEY) return json({ error: notConfigured('digest thread switch', 'GCP_SA_KEY') }, 503)
     const token = await gcpToken(env.GCP_SA_KEY)
     const got = await fetch(`https://storage.googleapis.com/storage/v1/b/${cfg.dataBucket}/o/${encodeURIComponent(`digest/reapply/${req.plan_job}.switch.json`)}?alt=media`,
       { headers: { authorization: `Bearer ${token}` } })

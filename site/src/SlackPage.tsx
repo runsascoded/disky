@@ -316,9 +316,16 @@ function ThreadStyle({ b }: { b: PreviewBundle }) {
   const row = useQuery({ queryKey: key, queryFn: () => getJson<{ thread: Thread | null }>(`/api/digest-threads?channel=${b.channel}&month=${b.month}`) })
   const pre = useRun(preview)
   const done = useRun(real)
+  // A preview the site does itself (`DIGEST_CFN = "1"`) comes back with its Slack job, which the page steps until done.
   const dry = useMutation({
-    mutationFn: () => send<{ run: Run }>('/api/digest-reapply', 'POST', { month: b.month, channel: b.channel, target: 'thread', dry_run: true, variant: to }),
-    onSuccess: ({ run }) => { setPreview(run.job_id); setReal(null) },
+    mutationFn: async () => {
+      const res = await send<{ run: Run; job?: SlackJob }>('/api/digest-reapply', 'POST', { month: b.month, channel: b.channel, target: 'thread', dry_run: true, variant: to })
+      setPreview(res.run.job_id)
+      setReal(null)
+      if (res.job) await driveJob(async () => res.job!, () => qc.invalidateQueries({ queryKey: ['digest-reapply', res.run.job_id] }))
+      return res
+    },
+    onSuccess: ({ run }) => { qc.invalidateQueries({ queryKey: ['digest-reapply', run.job_id] }) },
   })
   const plan = pre.data?.status === 'SUCCEEDED' ? pre.data.switch : null
   const edits = plan?.edit ?? []

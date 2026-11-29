@@ -14,9 +14,9 @@ import { SlackApiError, SlackClient } from '@open-athena/thrds'
 import { fallback, workspaceCustom } from '@disk-tree/pages-kit/emoji'
 import {
   Converger, convergeConfig, type ConvergeConfig, desiredVariant, type JobMemo, leaseKey, liveOf, priorMonth,
-  type ShadowWrite, stateKey, SwitchRefused, threadStates, type ThreadState, unsupported,
+  type LinkMatch, type LinkSearch, type ShadowWrite, stateKey, SwitchRefused, threadStates, type ThreadState, unsupported,
 } from './digestConverge.js'
-import { dryRunText, rewritePlan } from './digestPlan.js'
+import { dryRunText, formatSwitchPlan, rewritePlan } from './digestPlan.js'
 import { type SnapshotStore, storeFor, type StoreEnv } from './digestStore.js'
 import { postPayload } from './digestWire.js'
 import { scanTriggers } from '../../src/digest/load.js'
@@ -98,6 +98,9 @@ export interface DigestJobEnv extends StoreEnv {
    *  must stay off there); a shadow only reads with it. */
   SLACK_DIGEST_TOKEN?: string
   SLACK_DIGEST_CHANNEL?: string
+  /** A user token with `search:read` (a bot token can't search): a switch's dry run looks up the links to each reply
+   *  it would delete with it. Unset: its plan says the links weren't checked. */
+  SLACK_SEARCH_TOKEN?: string
   DIGEST_CONFIG?: string
   /** `"1"`: converges write; `"shadow"`: a converge records the writes it would make, and audits the thread against
    *  what it would render (the dev stack's mode: it never writes the prod thread). Unset: no Worker converge. */
@@ -164,6 +167,12 @@ export interface PlanArgs { month: string; channel: string; target: string; para
 export async function planJob(env: DigestJobEnv, by: string, args: PlanArgs, now = Date.now()): Promise<SlackJob> {
   if (cfnMode(env) !== 'live') throw new Error('a dry run runs in the site only where it converges the digest (DIGEST_CFN = "1")')
   return createOrJoin(env.DB!, { kind: 'digest-plan', key: `plan:${args.channel}/${args.month}/${crypto.randomUUID().slice(0, 8)}`, args, shadow: false, by }, now)
+}
+
+/** `search.messages` under ``token`` (`digest_switch.link_search`), each call counted in the step's budget. */
+function linkSearch(token: string, budget: Budget): LinkSearch {
+  const c = new SlackClient({ token, channel: '', maxRetryWaitMs: MAX_WAIT_MS, beforeCall: (method: string) => { if (method !== 'search.messages') throw new Error(`dry run: refused Slack ${method}`); budget.check() } })
+  return async query => ((await c.api('search.messages', { query, count: 20 }, { get: true }))['messages'] as { matches?: LinkMatch[] } | undefined)?.matches ?? []
 }
 
 /** Every UTC date of `A..B` (inclusive), or the one of `A` (`digest.day_range`). */
@@ -267,7 +276,9 @@ async function digestStep(env: DigestJobEnv, job: SlackJob, memo: JobMemo, budge
 /** One step of a dry run: everything it does is reads (its client refuses any other call), so a step cut short is
  *  simply run again. The OP or days (`target`): the messages' new bodies under the request's settings and style, and
  *  their thrds rewrite plan (`report.plan`, which `/api/digest-reapply/<job>/{plan,check,apply}` reviews and applies).
- *  The whole thread: the converge run as a shadow, the writes it would make. `report.output`: the CLI's dry-run text. */
+ *  The whole thread: the converge run as a shadow, the writes it would make; naming a style other than the thread's
+ *  live one, a switch's preview: its plan (`report.switch`, `digest_switch.switch_plan`), which `PUT
+ *  /api/digest-threads` stores with the admin's switch. `report.output`: the CLI's dry-run text. */
 async function planStep(env: DigestJobEnv, job: SlackJob, budget: Budget, deps: DigestStepDeps): Promise<unknown> {
   const c = convergeConfig(env.DIGEST_CONFIG)
   const missing = unsupported(c)
@@ -293,6 +304,12 @@ async function planStep(env: DigestJobEnv, job: SlackJob, budget: Budget, deps: 
   const conv = new Converger(c, {
     store, slack, channel: a.channel, have, settings, triggers: scanTriggers(runs), memo: {}, shadow, log, now: () => new Date(deps.now()), plot: deps.plot,
   })
+  if (shadow && a.variant && threadLive && a.variant !== threadLive) {
+    // a switch's preview: its plan, which `PUT /api/digest-threads` stores with the admin's switch
+    const search: LinkSearch | null = env.SLACK_SEARCH_TOKEN ? linkSearch(env.SLACK_SEARCH_TOKEN, budget) : null
+    const plan = await conv.switchPlan(a.month, threadLive, a.variant, search)
+    return { month: a.month, channel: a.channel, variant: a.variant, target: a.target, output: formatSwitchPlan(plan), switch: plan }
+  }
   if (shadow) {
     const variant = a.variant ?? desired
     const list = (v: string | null | undefined): string[] => (v ? (JSON.parse(v) as string[]) : [])
@@ -309,6 +326,7 @@ async function planStep(env: DigestJobEnv, job: SlackJob, budget: Budget, deps: 
       `digest ${a.month} in ${a.channel} (${variant}): ${writes.length} write(s) a converge would make; dry-run, nothing written`,
       ...writes.flatMap(w => [`  ${w['method']}${w['ts'] ? ` ts=${w['ts']}` : ''}`, ...String(w['text'] ?? '').split('\n').filter(Boolean).map(l => `    ${l}`)]),
       ...(held ? [`switch held: ${held}`] : []),
+      ...(a.variant ? [`switch plan: none, ${a.month}'s thread is ${threadLive ? `already ${threadLive}` : 'not posted yet'}; nothing written`] : []),
     ].join('\n')
     return { month: a.month, channel: a.channel, variant, target: a.target, output, writes }
   }

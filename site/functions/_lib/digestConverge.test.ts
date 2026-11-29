@@ -199,6 +199,36 @@ describe('the Workers switch between styles', () => {
     ])
   })
 
+  it('plans a switch as its dry run reports it: what it posts, deletes and moves, and what a delete loses', async () => {
+    const { store } = await senderThread()
+    const thread = [
+      { ts: '100.000001', bot_id: 'B1' },
+      { ts: '100.000002', bot_id: 'B1', reactions: [{ name: 'eyes', count: 2 }], reply_count: 1 },
+      { ts: '100.000025', user: 'U1' },
+      { ts: '100.000003', bot_id: 'B1', files: [{}] },
+    ]
+    const calls: string[] = []
+    const slack = { api: async (method: string) => { calls.push(method); return method === 'conversations.replies' ? { ok: true, messages: thread } : { ok: true } } } as unknown as SlackClient
+    const searched: string[] = []
+    const search = async (q: string) => { searched.push(q); return q === 'p100000002' ? [{ channel: { id: 'C9', name: 'general' }, username: 'ana', permalink: 'https://slack.example.org/archives/C9/p1' }] : [] }
+    const plan = await new Converger(CFG, deps(store, slack)).switchPlan('2026-12', 'sender', 'weekly', search, rows(2))
+    const fresh = new Converger(CFG, deps(memStore(), fakeSlack()))
+    await fresh.converge('2026-12', 'weekly', false, rows(2))
+    expect(plan).toEqual({
+      digest_switch: 1, month: '2026-12', channel: 'C1', from: 'sender', to: 'weekly', at: '2026-12-03T08:00:00+00:00',
+      edit: [],
+      post: [{ key: 'wk-2026-11-30', scan: '2026-12-02T0702', headline: fresh.rendered.replies['wk-2026-11-30'].split('\n')[0] }],
+      delete: [
+        { key: '2026-12-01', ts: '100.000002', reactions: [{ name: 'eyes', count: 2 }], replies: 1, files: 0, links: [{ channel: 'general', author: 'ana', permalink: 'https://slack.example.org/archives/C9/p1' }] },
+        { key: '2026-12-02', ts: '100.000003', reactions: [], replies: 0, files: 1, links: [] },
+      ],
+      reorder: [{ ts: '100.000025', user: 'U1' }],
+      thread_read: true, links_checked: true,
+      notes: ["no reply is edited in place: no weekly reply's sender matches a sender reply's (Slack can't change a message's sender)"],
+    })
+    expect([calls, searched]).toEqual([['conversations.replies'], ['p100000002', 'p100000003']])
+  })
+
   it('holds a switch whose old replies weren\'t all reviewed, converging the live style', async () => {
     const { store } = await senderThread()
     const slack = fakeSlack()
