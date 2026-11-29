@@ -70,7 +70,7 @@ describe('answers as the API bodies', () => {
     })
   })
 
-  it('diff: leaves out a subtree with no change in it, keeps an unchanged node above a change', () => {
+  it('diff: a subtree with no change in it is its top node alone (filler), an unchanged node above a change is expanded', () => {
     const node = (name: string, kind: 'file' | 'dir', b: number, bt: number, children?: VmAnswer['tree'][]): VmAnswer['tree'] =>
       ({ name, kind, bytes: b, objects: 1, bytes_to: bt, objects_to: 1, ...(children ? { children } : {}) })
     const a: VmAnswer = {
@@ -84,9 +84,11 @@ describe('answers as the API bodies', () => {
     const row = (path: string, depth: number, kind: 'file' | 'dir', status: string, bb: number, ba: number, expanded = false) =>
       ({ path, depth, kind, status, bytes_before: bb, bytes_after: ba, objects_before: 1, objects_after: 1, ...(expanded ? { expanded: true } : {}) })
     expect(diffBody(a).rows).toEqual([
+      row('u', 1, 'dir', 'unchanged', 10, 10),
       row('c', 1, 'dir', 'unchanged', 20, 20, true),
       row('c/p', 2, 'file', 'changed', 15, 5),
       row('c/q', 2, 'file', 'changed', 5, 15),
+      row('c/r', 2, 'dir', 'unchanged', 0, 0),
     ])
   })
 })
