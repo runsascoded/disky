@@ -321,6 +321,14 @@ export function resolvedNote(rows: QuotaRows, rc: Pick<ReplyCfg, 'alert_pct'>): 
   return `:white_check_mark: Resolved${when}: ${why}.`
 }
 
+/** The still-open day's provisional reply (`QuotaTemplate.provisional`: `sender` only; `10/3 · so far`, numbers in the
+ *  body), else null. Whether a config posts one is ``rc.provisional``'s, not this. */
+export function provisionalReply(rows: QuotaRows, cfg: DigestCfg, rc: ReplyCfg, variant: string): RenderedReply | null {
+  if (variant !== 'sender') return null
+  const open = dayRows(rows, variant, rc, true).at(-1)
+  return open?.provisional ? reply(open, variant, cfg, rc, rc.quota_marks, rc.total_headline, rc.reply_lines ?? false, false) : null
+}
+
 export function replies(rows: QuotaRows, cfg: DigestCfg, rc: ReplyCfg, variant: string, over: ReplyOverrides = {}): RenderedReply[] {
   const marks = over.marks ?? rc.quota_marks
   const total = over.total ?? rc.total_headline

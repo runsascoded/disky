@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { SlackClient } from '@open-athena/thrds'
 import { Converger, type ConvergeConfig, type ConvergeDeps, dataBase, leaseKey, relinkText, resolvedAlert, stateKey, type ThreadState } from './digestConverge'
 import { toSlack } from './digestWire'
-import { alertBody } from '../../src/digest/index'
+import { alertBody, provisionalReply } from '../../src/digest/index'
 import type { SnapshotStore } from './digestStore'
 import type { QuotaRows, QuotaScan } from '../../src/digest/quota'
 import { Budget, daySlugs, OutOfBudget } from './slackJobs'
@@ -155,6 +155,35 @@ describe('the Workers digest converge', () => {
     expect([resolve.body['text'], (store.objects.get(KEY)!.value as ThreadState).alert])
       .toEqual([toSlack(resolvedAlert(edited, ':white_check_mark: Resolved as of 12/3 07:02Z: every quota is back under 99%.')), undefined])
     expect(resolvedAlert('a\n\nb', 'n')).toEqual('~a~\n\n~b~\nn')
+  })
+
+  it('posts the open day\'s provisional reply, edits it as its scans land, and deletes it once the day\'s reply posts', async () => {
+    // scans at 07Z and 11Z, before `reply_hour`: a day's reply waits for the next day, its earlier scans post `so far`
+    const P: ConvergeConfig = { ...CFG, variant: 'sender', reply: { ...CFG.reply, provisional: true, reply_hour: 12 } }
+    const SK = stateKey(P, 'C1', 'sender', '2026-12')
+    const plus = (r: QuotaRows, s: QuotaScan): QuotaRows => ({ ...r, rows: [...r.rows, s].sort((a, b) => a.scan.localeCompare(b.scan)) })
+    const late = scan('2026-12-02T1102', 281)
+    const at = (slack: ReturnType<typeof fakeSlack>) => writes(slack.calls).map(([m, ts]) => [m, ts])
+    const store = memStore()
+    let slack = fakeSlack()
+    await new Converger(P, deps(store, slack)).converge('2026-12', 'sender', false, rows(2))
+    const open = provisionalReply(rows(2), P.cfg, { ...P.reply, triggers: {} }, 'sender')!
+    expect([at(slack), slack.calls.at(-1)!.body['username'], open.key]).toEqual([
+      [['chat.postMessage', null], ['chat.postMessage', '100.000001'], ['chat.postMessage', '100.000001']], open.username, '2026-12-02'])
+    expect((store.objects.get(SK)!.value as ThreadState).provisional).toEqual({ '2026-12-02': { ts: '100.000003', scan: '2026-12-02T0702' } })
+    // a later scan the same day, still before the reply hour: the provisional reply is edited to it
+    slack = fakeSlack(undefined, 3)
+    await new Converger(P, deps(store, slack)).converge('2026-12', 'sender', false, plus(rows(2), late))
+    expect(at(slack)).toEqual([['chat.update', '100.000001'], ['chat.update', '100.000003']])
+    // the next day: 12/2's reply posts (its last scan stands in), its provisional one goes, 12/3's is posted
+    slack = fakeSlack(undefined, 3)
+    await new Converger(P, deps(store, slack)).converge('2026-12', 'sender', false, plus(rows(3), late))
+    expect(at(slack)).toEqual([['chat.update', '100.000001'], ['chat.postMessage', '100.000001'], ['chat.delete', '100.000003'], ['chat.postMessage', '100.000001']])
+    const st = store.objects.get(SK)!.value as ThreadState
+    expect([st.posted, st.provisional]).toEqual([
+      { '2026-12-01': { ts: '100.000002', scan: '2026-12-01T0702' }, '2026-12-02': { ts: '100.000004', scan: '2026-12-02T1102' } },
+      { '2026-12-03': { ts: '100.000005', scan: '2026-12-03T0702' } },
+    ])
   })
 
   it('a step out of budget resumes where it stopped, posting nothing twice', async () => {

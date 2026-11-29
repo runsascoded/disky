@@ -1,7 +1,7 @@
 /** The replies' goldens: each `cloud/tests/fixtures/digest/replies/*.json` holds what the job's preview bundle carries
  * and the replies the job renders from it (pinned by `cloud/tests/test_digest_reply_parity.py`). */
 import { describe, expect, it } from 'vitest'
-import { alertBody, type QuotaRows, type DigestCfg, type RenderedReply, type ReplyCfg, replies, resolvedNote } from './index'
+import { alertBody, provisionalReply, type QuotaRows, type DigestCfg, type RenderedReply, type ReplyCfg, replies, resolvedNote } from './index'
 import { tokenize } from './mrkdwn'
 import { ARROW_MARKS } from './pools'
 
@@ -26,6 +26,14 @@ describe('digest reply goldens', () => {
   })
   it('renders each fixture\'s replies byte for byte', async () => {
     for (const [n, f] of await fixtures()) expect([n, replies(f.rows, f.cfg, f.reply, f.variant)]).toEqual([n, f.replies])
+  })
+  it('renders the open day\'s provisional reply apart from the day replies: together, the fixture\'s replies', async () => {
+    const withProvisional = (await fixtures()).filter(([, f]) => f.reply.provisional)
+    expect(withProvisional.length).toBeGreaterThan(0)
+    for (const [n, f] of withProvisional) {
+      const p = provisionalReply(f.rows, f.cfg, f.reply, f.variant)
+      expect([n, [...(p ? [p] : []), ...replies(f.rows, f.cfg, { ...f.reply, provisional: false }, f.variant)]]).toEqual([n, f.replies])
+    }
   })
   it('renders each fixture\'s quota alert and its resolved note byte for byte', async () => {
     for (const [n, f] of await fixtures()) {
