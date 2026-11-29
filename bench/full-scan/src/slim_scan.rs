@@ -163,6 +163,8 @@ struct Frame {
     kids: u64,
     a: Acc,
     b: Acc,
+    /// The chunk's drawn nodes when it was pushed: what follows is its subtree's (a Δ map drops them unless it opens).
+    mark: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -230,6 +232,8 @@ struct Ctx<'a> {
     /// The running totals every chunk (of every in-process shard) has published: a lower bound on the view's.
     ga: &'a AtomicU64,
     gb: &'a AtomicU64,
+    /// A Δ map's (`Cut::delta`) lower bound on its totals, fixed for the pass (`delta_lo`): what its cuts run against.
+    delta_lo: Option<u64>,
 }
 
 /// Object row `r`'s `cont` bit.
@@ -440,7 +444,8 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool> Chunk<'a, SEARC
 
     fn publish(&mut self, rows: u64) {
         self.since += rows;
-        if self.since < 1 << 16 || !self.ctx.c.cut.prunes() {
+        // A Δ map cuts against its fixed bound, never the running totals.
+        if self.since < 1 << 16 || !self.ctx.c.cut.prunes() || self.ctx.delta_lo.is_some() {
             return;
         }
         self.since = 0;
@@ -874,6 +879,13 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool> Chunk<'a, SEARC
             return;
         }
         let split = f.partial || f.dhi as usize > self.hi || self.ctx.ix.is_open(f.node as usize);
+        // A Δ map draws nothing under a directory that doesn't open: drop what its subtree drew (a split one's verdict
+        // waits for its sums: `shard_answer`, the merge).
+        if let Some(lo) = self.ctx.delta_lo {
+            if !split && !self.ctx.c.cut.opens([f.a.bytes, f.a.files], [f.b.bytes, f.b.files], f.depth, lo) {
+                self.out.done.truncate(f.mark);
+            }
+        }
         let p = self.st.last_mut().unwrap();
         p.a.add(f.a);
         if DIFF {
@@ -915,7 +927,8 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool> Chunk<'a, SEARC
             matched = self.ctx.c.search.as_ref().unwrap().lut[self.mask[d as usize] as usize];
         }
         self.out.t.dirs += 1;
-        self.st.push(Frame { node: j as u64, depth: d, dhi: k.dhi[j], dend: k.dend[j], dec, partial, matched, kids: 0, a: Acc::default(), b: Acc::default() });
+        let mark = self.out.done.len();
+        self.st.push(Frame { node: j as u64, depth: d, dhi: k.dhi[j], dend: k.dend[j], dec, partial, matched, kids: 0, a: Acc::default(), b: Acc::default(), mark });
     }
 
     /// Whether frame `ti` sums its rows flat (`Some(true)`), skips them (`Some(false)`), or is walked (`None`).
@@ -978,7 +991,7 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool> Chunk<'a, SEARC
         let c0 = ix.dlo.partition_point(|&x| (x as usize) < lo);
         let mut j = c.folder.map_or(c0, |f| c0.max(f + 1));
         let chain = ix.chain_before(j, lo);
-        self.st.push(Frame { node: u64::MAX, depth: c.dp, dhi: u32::MAX, dend: u32::MAX, dec: UNDECIDED, partial: true, matched: false, kids: 0, a: Acc::default(), b: Acc::default() });
+        self.st.push(Frame { node: u64::MAX, depth: c.dp, dhi: u32::MAX, dend: u32::MAX, dec: UNDECIDED, partial: true, matched: false, kids: 0, a: Acc::default(), b: Acc::default(), mark: 0 });
         // The folder and its ancestors give the search its first matched atoms; the chain below it is pushed as
         // partial frames, down to the first frame that sums flat or skips.
         if SEARCH {
@@ -993,9 +1006,9 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool> Chunk<'a, SEARC
             }
             self.push(g as usize, true);
         }
-        // The threshold's lower bound as other chunks have already published it.
+        // The threshold's lower bound as other chunks have already published it (a Δ map's: fixed).
         if c.cut.prunes() {
-            self.gtot = self.ctx.ga.load(Ordering::Relaxed).max(self.ctx.gb.load(Ordering::Relaxed));
+            self.gtot = self.ctx.delta_lo.unwrap_or_else(|| self.ctx.ga.load(Ordering::Relaxed).max(self.ctx.gb.load(Ordering::Relaxed)));
             self.set_thr();
         }
         let mut o = lo;
@@ -1182,7 +1195,7 @@ pub fn shard_pass(
     let len = hi.saturating_sub(lo);
     let step = (len.div_ceil(threads * 8)).max(chunk_min());
     let spans: Vec<(usize, usize)> = if len == 0 { Vec::new() } else { (lo..hi).step_by(step.max(1)).map(|a| (a, (a + step).min(hi))).collect() };
-    let ctx = Ctx { ix, c, ga, gb };
+    let ctx = Ctx { ix, c, ga, gb, delta_lo: delta_lo(c, floor) };
     let outs: Vec<ChunkOut> = pool.install(|| spans.par_iter().map(|&(a, b)| ctx.chunk_any(a, b)).collect());
     let errors: u64 = outs.iter().map(|o| o.errors).sum();
     if errors > 0 {
@@ -1191,6 +1204,18 @@ pub fn shard_pass(
     let mut touched = Touched::default();
     outs.iter().for_each(|o| touched.add(&o.t));
     Ok((shard_answer(ix, c, range, floor, outs), touched, spans.len() as u64))
+}
+
+/// A Δ map's (`Cut::delta`) lower bound on its totals, what a shard's pass cuts against (specs/vm-mode.md §2.3):
+/// `{"total": T}`, the caller's (`/v1/view`'s: the folder's |Δ| from its totals round, `delta::prepass`); none under
+/// `local` or `all` (the view's change isn't any shard's: nothing is dropped by size); and `totals` drops every node, so
+/// its pass cuts as tight as it can. `None` outside a Δ map.
+fn delta_lo(c: &SCompiled, floor: Floor) -> Option<u64> {
+    c.cut.delta.then_some(match floor {
+        Floor::Total(t) => t,
+        Floor::Totals => u64::MAX,
+        Floor::Local | Floor::All => 0,
+    })
 }
 
 /// Whether node `key`'s rows reach outside the shard: a pack row range `range`, and a physical shard's open edges.
@@ -1261,14 +1286,15 @@ fn shard_answer(ix: &SlimIndex, c: &SCompiled, range: (usize, usize), floor: Flo
         }
     }
     let total = ta.bytes.max(tb.bytes);
+    let lo = delta_lo(c, floor);
     nodes.retain(|n| {
         let x = n.a.bytes.max(n.b.bytes);
-        match floor {
-            Floor::Totals => false,
-            Floor::All => true,
+        match (floor, lo) {
+            (Floor::Totals, _) => false,
+            (Floor::All, _) => true,
             _ if split.contains(&n.key) => true,
-            Floor::Local => c.cut.keep(x, n.depth, total),
-            Floor::Total(t) => c.cut.keep(x, n.depth, t),
+            (_, Some(t)) | (Floor::Total(t), None) => c.cut.keep(x, n.depth, t),
+            (Floor::Local, None) => c.cut.keep(x, n.depth, total),
         }
     });
     // Pre-order: a directory at its first object row, before that row; nested directories by id.
@@ -1280,8 +1306,12 @@ fn shard_answer(ix: &SlimIndex, c: &SCompiled, range: (usize, usize), floor: Flo
         }
     };
     nodes.sort_unstable_by_key(|n| pos(n.key));
-    // (depth, rows end, path) of the nodes kept so far that may hold the next one; the folder at the bottom.
-    let mut stack: Vec<(u8, u64, String)> = vec![(c.dp, u64::MAX, c.path.clone())];
+    // A Δ map draws nothing under a whole node that doesn't open (`Cut::opens`, against the pass's bound); a split one's
+    // verdict is the merge's. Every node under `all`.
+    let gate = lo.filter(|_| floor != Floor::All);
+    let opens = |n: &NodeOut| gate.map_or(true, |lo| split.contains(&n.key) || c.cut.opens([n.a.bytes, n.a.files], [n.b.bytes, n.b.files], n.depth, lo));
+    // (depth, rows end, path, opens) of the nodes kept so far that may hold the next one; the folder at the bottom.
+    let mut stack: Vec<(u8, u64, String, bool)> = vec![(c.dp, u64::MAX, c.path.clone(), true)];
     let mut out = Vec::with_capacity(nodes.len());
     for n in nodes {
         let (p, _, _) = pos(n.key);
@@ -1289,8 +1319,8 @@ fn shard_answer(ix: &SlimIndex, c: &SCompiled, range: (usize, usize), floor: Flo
             stack.pop();
         }
         let top = stack.last().unwrap();
-        if top.0 + 1 != n.depth {
-            // Its parent was dropped: it can't be drawn.
+        if top.0 + 1 != n.depth || !top.3 {
+            // Its parent was dropped, or doesn't open: it can't be drawn.
             continue;
         }
         let obj = n.key & OBJ != 0;
@@ -1307,7 +1337,7 @@ fn shard_answer(ix: &SlimIndex, c: &SCompiled, range: (usize, usize), floor: Flo
             b: [n.b.bytes, n.b.files],
             kids: n.kids,
         });
-        stack.push((n.depth, hi, path));
+        stack.push((n.depth, hi, path, opens(&n)));
     }
     out.sort_by(|x, y| cmp_path(&x.path, &y.path));
     ShardAnswer { total: [ta.bytes, ta.files, tb.bytes, tb.files], root_kids, nodes: out }

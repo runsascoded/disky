@@ -554,7 +554,7 @@ impl Server {
             Ok(q) => q.flatten(),
             Err(Unsupported(m)) => return error(422, "unsupported", m),
         };
-        let query = Query {
+        let mut query = Query {
             id: String::new(),
             scan: rq.scan.clone(),
             from: rq.from.clone(),
@@ -581,6 +581,15 @@ impl Server {
             (true, _) => return error(400, "bad-request", format!("`shard`: 0..{}", l.shards)),
             (false, _) => (0..l.shards).collect(),
         };
+        // A Δ map (`cell.measure: delta`, specs/vm-mode.md §2.3): a totals round first, whose bound the shards cut against.
+        let delta = if one_shard { Ok(None) } else { crate::delta::prepass(&l.parts, l.shards, &mut query, &self.pool, self.threads) };
+        let delta = match delta {
+            Ok(d) => d.map(|(floor, read)| {
+                touched.add(&read);
+                floor
+            }),
+            Err(e) => return error(400, "bad-request", e.to_string()),
+        };
         let mut shared = None;
         for i in which {
             let (ix, range) = if l.parts.len() > 1 {
@@ -597,7 +606,7 @@ impl Server {
                 });
             }
             let c = shared.as_ref().unwrap();
-            let floor = if one_shard { rq.floor.unwrap_or(Floor::Local) } else { Floor::Local };
+            let floor = if one_shard { rq.floor.unwrap_or(Floor::Local) } else { delta.unwrap_or(Floor::Local) };
             match shard_pass(ix, c, range, floor, &self.pool, &ga, &gb) {
                 Ok((a, t, _)) => {
                     touched.add(&t);
@@ -636,6 +645,7 @@ impl Server {
         });
         merge_obj(&mut b, &echo);
         say_capped(&mut b, &rq.cell, &tree);
+        say_delta(&mut b, &tree);
         if rq.flat {
             b["answer"] = serde_json::to_value(tree.answer("")).unwrap();
         }
@@ -650,6 +660,13 @@ fn say_capped(b: &mut Value, cell: &Cell, tree: &Tree) {
     if let Some(c) = &tree.capped {
         b["cell"] = serde_json::to_value(cell.at(c)).unwrap();
         b["capped"] = json!(true);
+    }
+}
+
+/// A Δ map's answer (specs/vm-mode.md §2.3) carries its total `G`, what its shares are of: `delta_total`.
+fn say_delta(b: &mut Value, tree: &Tree) {
+    if let Some(g) = tree.delta_total {
+        b["delta_total"] = json!(g);
     }
 }
 
@@ -682,6 +699,7 @@ fn merge_req(tenant: &str, body: &[u8]) -> Reply {
     let tree = merge(rq.answers, &cut, &path, rq.diff);
     let mut b = json!({"v": 1, "tenant": tenant, "path": path, "nodes": tree.nodes, "total": tree.total});
     say_capped(&mut b, &rq.cell, &tree);
+    say_delta(&mut b, &tree);
     if rq.flat {
         b["answer"] = serde_json::to_value(tree.answer("")).unwrap();
     }

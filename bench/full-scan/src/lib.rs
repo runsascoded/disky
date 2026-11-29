@@ -4,6 +4,7 @@
 pub mod cell;
 pub mod classes;
 pub mod col;
+pub mod delta;
 pub mod dict;
 pub mod index;
 pub mod load;

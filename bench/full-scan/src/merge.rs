@@ -4,10 +4,13 @@
 //!    children counts.
 //! 2. A node some shard saw only part of, nonempty once summed, counts once toward its parent's children.
 //! 3. The cell rule (`cell.rs`) against the summed total, top down: a node is drawn only under a drawn parent. Past
-//!    `max_nodes`, under the cut tightened by the fewest powers of 2 that draw at most that many (`Tree::capped`).
+//!    `max_nodes`, under the cut tightened by the fewest powers of 2 that draw at most that many (`Tree::capped`). A Δ
+//!    map (`Measure::Delta`, specs/vm-mode.md §2.3) draws the folder's children against the folder's |Δ|, deeper nodes
+//!    against the map's total `G` (`delta_total`), and only under a parent that opens (`Cut::opens`).
 //! 4. The tree: drawn children by bytes (then name), and under each drawn node above the window's deepest level (and
 //!    the folder) an `(other)` holding the exact rest, with `folded` = its nonempty children not drawn. A node the cap
-//!    drops is one more undrawn child: `kids` counts every nonempty child, drawn or not.
+//!    drops is one more undrawn child: `kids` counts every nonempty child, drawn or not. In a Δ map only a node that
+//!    opens (marked `open`) has children or an `(other)`.
 //!
 //! The cut is final only here: it needs the view's total, which no shard has alone.
 
@@ -39,6 +42,10 @@ pub struct TreeNode {
     /// An `(other)`: how many nonempty children it stands for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folded: Option<u64>,
+    /// A Δ map's node that opens (`Cut::opens`, the folder when it changed): its drawn children and `(other)` are
+    /// listed (none at the window's deepest level). Never set outside a Δ map.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
 }
 
 pub const OTHER: &str = "(other)";
@@ -55,6 +62,18 @@ pub struct Tree {
     /// The tighter cut it was drawn under, when the requested one drew more than `max_nodes`.
     #[serde(skip)]
     pub capped: Option<Cut>,
+    /// A Δ map's total `G` (`delta_total`), when its cut has a share (a floor alone needs none).
+    #[serde(skip)]
+    pub delta_total: Option<u64>,
+}
+
+/// The Δ map's total (specs/vm-mode.md §2.3), as the index reader's descent takes it: the folder's |Δ bytes|
+/// (`dp_delta`), or, when larger, the |Δ bytes| of its children drawn against that (`cut` at the folder's first level)
+/// summed: their changes cancel in the folder's. `first`: each first-level node's sides.
+pub fn delta_total(cut: &Cut, dp_delta: u64, first: impl Iterator<Item = ([u64; 2], [u64; 2])>) -> u64 {
+    let d = cut.dp + 1;
+    let sum: u64 = first.filter(|(a, b)| (*a != [0, 0] || *b != [0, 0]) && cut.keep(a[0].max(b[0]), d, dp_delta)).map(|(a, b)| a[0].abs_diff(b[0])).sum();
+    dp_delta.max(sum)
 }
 
 struct Key(String, usize, usize);
@@ -156,19 +175,35 @@ pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tr
             Some(i) => nodes[i].kids += k,
         }
     }
-    // Step 3: nodes are in path order, so a parent's verdict precedes its children's.
-    let g = total[0].max(total[2]);
-    let up: Vec<Option<usize>> = nodes.iter().map(|n| if n.depth == cut.dp + 1 { None } else { at.get(parent_of(&n.path)).copied() }).collect();
-    let draw = |cut: &Cut| -> Vec<bool> {
-        let mut drawn = vec![false; nodes.len()];
-        for (i, n) in nodes.iter().enumerate() {
-            drawn[i] = nonzero(n) && cut.keep(n.a[0].max(n.b[0]), n.depth, g) && (n.depth == cut.dp + 1 || up[i].is_some_and(|p| drawn[p]));
-        }
-        drawn
+    // Step 3: nodes are in path order, so a parent's verdict precedes its children's. A plain view or diff cuts every
+    // level against its larger total; a Δ map its first level against the folder's |Δ| and below against `G`, which
+    // the requested cut fixes (the cap's tighter cuts keep it).
+    // The folder opens when it changed (a Δ map), always otherwise; an unchanged one's `G` is its |Δ| (nothing below
+    // it is read).
+    let root_open = !cut.delta || [total[0], total[1]] != [total[2], total[3]];
+    let dp_delta = total[0].abs_diff(total[2]);
+    let (t1, g, delta_g) = if cut.delta {
+        let g = if root_open { delta_total(cut, dp_delta, nodes.iter().filter(|n| n.depth == cut.dp + 1).map(|n| (n.a, n.b))) } else { dp_delta };
+        (dp_delta, g, (cut.share_log2.is_some() || cut.min_ppm > 0).then_some(g))
+    } else {
+        let t = total[0].max(total[2]);
+        (t, t, None)
     };
-    let tight = tighten_by(cut, |c| draw(c).iter().filter(|&&d| d).count());
+    let up: Vec<Option<usize>> = nodes.iter().map(|n| if n.depth == cut.dp + 1 { None } else { at.get(parent_of(&n.path)).copied() }).collect();
+    // Each node's (drawn, opens): drawn only under a parent that opens. A plain view's drawn nodes all open.
+    let draw = |cut: &Cut| -> Vec<(bool, bool)> {
+        let mut v = vec![(false, false); nodes.len()];
+        for (i, n) in nodes.iter().enumerate() {
+            let first = n.depth == cut.dp + 1;
+            let under = if first { root_open } else { up[i].is_some_and(|p| v[p].1) };
+            let drawn = under && nonzero(n) && cut.keep(n.a[0].max(n.b[0]), n.depth, if first { t1 } else { g });
+            v[i] = (drawn, drawn && !(cut.delta && n.file) && cut.opens(n.a, n.b, n.depth, g));
+        }
+        v
+    };
+    let tight = tighten_by(cut, |c| draw(c).iter().filter(|d| d.0).count());
     let cut = &cut.tighter(tight);
-    let drawn = draw(cut);
+    let (drawn, open): (Vec<bool>, Vec<bool>) = draw(cut).into_iter().unzip();
     let mut kids: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
     let mut top: Vec<usize> = Vec::new();
     for i in (0..nodes.len()).filter(|&i| drawn[i]) {
@@ -188,9 +223,13 @@ pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tr
         matched,
         children: Vec::new(),
         folded: None,
+        open: false,
     };
     let maxd = cut.maxd();
+    // A Δ map marks what opens (the folder: `None`); a node that doesn't has no children and no `(other)`.
+    let opens = |i: Option<usize>| -> Option<bool> { cut.delta.then(|| i.map_or(root_open, |i| open[i])) };
     // Step 4.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         i: Option<usize>,
         nodes: &[SNode],
@@ -200,9 +239,16 @@ pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tr
         nk: u64,
         depth: u8,
         maxd: u8,
+        opens: &dyn Fn(Option<usize>) -> Option<bool>,
         side: &dyn Fn([u64; 2], [u64; 2], String, &'static str, bool) -> TreeNode,
     ) -> TreeNode {
         let mut t = own;
+        if let Some(o) = opens(i) {
+            t.open = o;
+            if !o {
+                return t;
+            }
+        }
         let list = match i {
             None => top,
             Some(i) => &kids[i],
@@ -213,7 +259,7 @@ pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tr
                 let n = &nodes[k];
                 let name = n.path.rsplit('/').next().unwrap_or("").to_string();
                 let own = side(n.a, n.b, name, if n.file { "file" } else { "dir" }, n.matched);
-                build(Some(k), nodes, kids, top, own, n.kids, n.depth, maxd, side)
+                build(Some(k), nodes, kids, top, own, n.kids, n.depth, maxd, opens, side)
             })
             .collect();
         let big = |x: &TreeNode| x.bytes.max(x.bytes_to.unwrap_or(0));
@@ -238,8 +284,8 @@ pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tr
     }
     let name = path.rsplit('/').next().unwrap_or("").to_string();
     let root = side([total[0], total[1]], [total[2], total[3]], name, "dir", false);
-    let root = build(None, &nodes, &kids, &top, root, root_kids, cut.dp, maxd, &side);
-    Tree { path: path.to_string(), diff, total, nodes: count, root, capped: (tight > 0).then_some(*cut) }
+    let root = build(None, &nodes, &kids, &top, root, root_kids, cut.dp, maxd, &opens, &side);
+    Tree { path: path.to_string(), diff, total, nodes: count, root, capped: (tight > 0).then_some(*cut), delta_total: delta_g }
 }
 
 impl Tree {
@@ -270,7 +316,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::cell::Cell;
+    use crate::cell::{Cell, Measure};
 
     fn n(path: &str, a: [u64; 2], kids: u64, partial: bool) -> SNode {
         SNode { path: path.into(), depth: path.split('/').count() as u8, file: false, matched: false, partial, a, b: [0, 0], kids }
@@ -315,7 +361,7 @@ mod tests {
     }
 
     fn dir(name: &str, x: [u64; 2], children: Vec<TreeNode>) -> TreeNode {
-        TreeNode { name: name.into(), kind: "dir", bytes: x[0], objects: x[1], bytes_to: None, objects_to: None, matched: false, children, folded: None }
+        TreeNode { name: name.into(), kind: "dir", bytes: x[0], objects: x[1], bytes_to: None, objects_to: None, matched: false, children, folded: None, open: false }
     }
 
     fn other(x: [u64; 2], folded: u64) -> TreeNode {
@@ -372,5 +418,94 @@ mod tests {
             dir("", [1000, 10], vec![dir("a", [600, 6], vec![other([600, 6], 3)]), dir("b", [300, 3], vec![other([300, 3], 2)]), other([100, 1], 1)])
         );
         assert_eq!(serde_json::to_value(cell.at(&t.capped.unwrap())).unwrap(), json!({"atten_log2": 1, "depth": 2, "floor_bytes": 200, "max_nodes": 4}));
+    }
+
+    /// A diff's node: both sides.
+    fn nd(path: &str, a: [u64; 2], b: [u64; 2], kids: u64, partial: bool) -> SNode {
+        SNode { path: path.into(), depth: path.split('/').count() as u8, file: false, matched: false, partial, a, b, kids }
+    }
+
+    fn side(name: &str, kind: &'static str, a: [u64; 2], b: [u64; 2], open: bool, children: Vec<TreeNode>) -> TreeNode {
+        TreeNode { name: name.into(), kind, bytes: a[0], objects: a[1], bytes_to: Some(b[0]), objects_to: Some(b[1]), matched: false, children, folded: None, open }
+    }
+
+    fn rest(a: [u64; 2], b: [u64; 2], folded: u64) -> TreeNode {
+        TreeNode { folded: Some(folded), ..side(OTHER, "dir", a, b, false, vec![]) }
+    }
+
+    /// A diff over two shards: `a` +300 (split between them: `x` +300 in the first, `y` and `z` unchanged), `b` −300
+    /// (`p` gone, `q` unchanged), `f` added (50 B). The folder: 1000 → 1050 B.
+    fn diff_shards() -> Vec<ShardAnswer> {
+        let f = SNode { file: true, ..nd("f", [0, 0], [50, 1], 0, false) };
+        vec![
+            ShardAnswer {
+                total: [400, 4, 700, 7],
+                root_kids: 0,
+                nodes: vec![nd("a", [400, 4], [700, 7], 2, true), nd("a/x", [300, 3], [600, 6], 0, false), nd("a/z", [100, 1], [100, 1], 0, false)],
+            },
+            ShardAnswer {
+                total: [600, 6, 350, 4],
+                root_kids: 2,
+                nodes: vec![
+                    nd("a", [200, 2], [200, 2], 1, true),
+                    nd("a/y", [200, 2], [200, 2], 0, false),
+                    nd("b", [400, 4], [100, 1], 2, false),
+                    nd("b/p", [300, 3], [0, 0], 0, false),
+                    nd("b/q", [100, 1], [100, 1], 0, false),
+                    f,
+                ],
+            },
+        ]
+    }
+
+    #[test]
+    fn delta_map() {
+        // |Δ| = 50 draws the folder's children of at least 50 / 2^3 B (`a`, `b`, `f`); their |Δ|s sum to `G` = 650, more
+        // than the folder's (they cancel there), so below them a node needs 650 · 2^(r−1) / 2^3 (162.5 B at depth 2)
+        // under a parent that opens: `a` and `b` (|Δ| 300 ≥ 162.5), not `f` (an object), nor `a/x` or `b/p` (300 < 325).
+        let cell = |max_nodes| Cell { share_log2: Some(3), depth: Some(3), max_nodes, measure: Measure::Delta, ..Cell::default() };
+        let t = merge(diff_shards(), &cell(None).cut(0).unwrap(), "", true);
+        assert_eq!((t.capped, t.nodes, t.delta_total), (None, 6, Some(650)));
+        assert_eq!(
+            t.root,
+            side("", "dir", [1000, 10], [1050, 11], true, vec![
+                side("a", "dir", [600, 6], [900, 9], true, vec![
+                    side("x", "dir", [300, 3], [600, 6], false, vec![]),
+                    side("y", "dir", [200, 2], [200, 2], false, vec![]),
+                    rest([100, 1], [100, 1], 1),
+                ]),
+                side("b", "dir", [400, 4], [100, 1], true, vec![side("p", "dir", [300, 3], [0, 0], false, vec![]), rest([100, 1], [100, 1], 1)]),
+                side("f", "file", [0, 0], [50, 1], false, vec![]),
+            ])
+        );
+        // The same answers under the plain rule: everything against the larger total, 1050 B (131.25 B at depth 1,
+        // 262.5 at 2), under any drawn node: `a/x` and `b/p`, not `a/y` nor `f`.
+        let plain = merge(diff_shards(), &Cell { measure: Measure::Max, ..cell(None) }.cut(0).unwrap(), "", true);
+        assert_eq!(plain.answer("q").nodes, vec![
+            ("a".into(), 600, 6, 900, 9),
+            ("a/x".into(), 300, 3, 600, 6),
+            ("b".into(), 400, 4, 100, 1),
+            ("b/p".into(), 300, 3, 0, 0),
+        ]);
+        // At most 4: under 2^-2 nothing opens (|Δ| 300 < 325), so the folder's three children alone; `G` stays.
+        let t = merge(diff_shards(), &cell(Some(4)).cut(0).unwrap(), "", true);
+        assert_eq!((t.capped.map(|c| c.share_log2), t.nodes, t.delta_total), (Some(Some(2)), 3, Some(650)));
+        assert_eq!(
+            t.root,
+            side("", "dir", [1000, 10], [1050, 11], true, vec![
+                side("a", "dir", [600, 6], [900, 9], false, vec![]),
+                side("b", "dir", [400, 4], [100, 1], false, vec![]),
+                side("f", "file", [0, 0], [50, 1], false, vec![]),
+            ])
+        );
+    }
+
+    #[test]
+    fn delta_map_unchanged_folder() {
+        // `a` −50, `b` +50: the folder's sides are equal, so nothing opens and nothing is drawn; `G` is its |Δ|, 0.
+        let s = ShardAnswer { total: [200, 2, 200, 2], root_kids: 2, nodes: vec![nd("a", [100, 1], [50, 1], 0, false), nd("b", [100, 1], [150, 1], 0, false)] };
+        let t = merge(vec![s], &Cell { share_log2: Some(3), measure: Measure::Delta, ..Cell::default() }.cut(0).unwrap(), "", true);
+        assert_eq!((t.nodes, t.delta_total, t.root), (0, Some(0), side("", "dir", [200, 2], [200, 2], false, vec![])));
+        assert_eq!(delta_total(&Cell { share_log2: Some(3), measure: Measure::Delta, ..Cell::default() }.cut(0).unwrap(), 0, [([100, 1], [50, 1]), ([100, 1], [150, 1])].into_iter()), 100);
     }
 }

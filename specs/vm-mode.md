@@ -36,7 +36,7 @@ A view is the bench's query ([full-scan-serving-bench.md] "Query"; `src/query.rs
 - **Search** `q`: the Worker's parsed `QueryAst` (`site/functions/_lib/queryAst.ts`), never the raw text (§ 4.4).
 - **Owners** `{"in": [...]}` / `{"not_in": [...]}` (`""` = no owner); **classes** by the deployment's class ids, those its pack holds (§ 6.1: gcs 1–4, hf 1, 5, 6); **staged** prefixes (the overlay's regions inside D, resolved by the Worker at the overlay head, [serverless-tiers.md] §5.1).
 - **Owners are the store's attribution** (each object version's folded `us` slices, [interval-store.md] §2.2), as the bench's oracle defines them. The live ledger (D1 `owner_prefixes` / `actions`, which the Worker folds into owner pools and lenses at query time) isn't applied in phase 1: an owner-scoped answer is exact for the store's attribution, and differs from the Worker's wherever a live claim repaints a path. The wiring phase sends the claims inside D as regions (`owner_regions: [{prefix, owner}]`, newest action winning, as `ledger.ts` folds them), which the pass applies per row like staged prefixes.
-- **Cell rule** `cell`: `share_log2`, `atten_log2`, `depth`, `max_nodes` (below).
+- **Cell rule** `cell`: `share_log2`, `atten_log2`, `depth`, `max_nodes` (below); a diff's `measure: "delta"`, the Δ map's rule (§2.3).
 
 ### 2.2 The cell rule
 
@@ -54,6 +54,30 @@ in exact integer arithmetic (u128). Every drawn node's parent is drawn (bytes on
 - **`(other)`**: under every drawn node above the window's deepest level (and the folder), one `(other)` child holds the exact rest (its bytes and objects less its drawn children's, per side) exactly when it is nonzero (on either side of a diff), with `folded` = its nonempty children not drawn. It is returned whatever its size, never cut by the share; the renderer may decline to *label* a tiny one, never drop or resize it (Ryan, 2026-11-14: § 10 item 2). Signed per side: directory totals don't enter, so on object sums a rest is never negative.
 - Legacy forms, for the bench and the oracle only: `min_ppm` (`x · 10^6 ≥ min_ppm · T`) and `floor_bytes` (`x ≥ floor_bytes · 2^(atten_log2 · (r − 1))`, an absolute threshold, used to compare with today's Worker, whose threshold is `T · minArea / (w · h)`, § 8.3).
 
+### 2.3 The Δ map (`measure: "delta"`)
+
+The site's default diff map (`dm=delta`) lays its cells out by change, and where the index reader answers it by its lazy descent (`DIFF_DESCENT`, `site/functions/_lib/diffDescent.ts`, specs/diff-from-changes.md revision 3) it reads only what can hold a cell by change: the folder's children, then the children of the children whose net |Δ| can hold a cell, level by level. `cell.measure: "delta"` (default `"max"`, the rule above) is that rule for a diff, the same tests in the same integer arithmetic against the change's totals instead of the view's. For a folder P at depth `dp` with sides `(a_P, b_P)` (bytes and objects at `from` and `to`):
+
+- **P's children** are drawn against `|Δ_P| = |bytes(b_P) − bytes(a_P)|`: a child `c` with `max(bytes a_c, bytes b_c) · 2^share_log2 ≥ |Δ_P|` (the descent's first floor, `|Δ P| · minArea / (w · h)`).
+- **The map's total** `G = max(|Δ_P|, Σ |Δ_c|)` over those children (their changes cancel in P's: `G ≥` both). The answer carries it, `delta_total` (when the cut has a share).
+- **Below P's children**, a node `r ≥ 2` levels down is drawn against `G` by §2.2's test (`x · 2^share_log2 ≥ G · 2^(atten_log2 · (r − 1))`, `x` its larger side), and only under a parent that **opens**.
+- **A node opens** when it is a directory that changed (its bytes or objects differ between the sides) and its `|Δ bytes|` passes the same test at its children's level (`|Δ| · 2^share_log2 ≥ G · 2^(atten_log2 · r)`): a smaller change can't hold a drawn cell below it. P opens when it changed at all. An unchanged P draws nothing (`G = |Δ_P|`, 0). The answer marks each node that opens `open: true`, whatever the window (one at the window's deepest level opens with nothing listed under it), since a caller limiting the levels still needs to know which nodes would expand.
+- **`(other)`** is under each node that opens, above the window's deepest level (P when it opens), exactly as §2.2's; a node that doesn't open has no children and no `(other)`: it is a leaf of the map.
+- **`floor_bytes`** (a union member's, the composite's one threshold): every level against it, doubling per level as in §2.2, and nodes open by it; no `G` is needed or reported.
+- **The window** is `depth` when given (the first paint's `depth=1`); else `/v1/view` finds it: the last level whose threshold is at most the view's larger total, against `|Δ_P|` (no node passes beyond it under `G ≥ |Δ_P|`, nor opens at it). A Δ map's thresholds are shares of the change, not of the view, so `1 + share_log2 / atten_log2` would cut it short.
+- **`max_nodes`** tightens as in §2.2 (a smaller `share_log2`, else a doubled `floor_bytes`), with `|Δ_P|` and `G` fixed by the requested cut; tightening raises every threshold, so it only drops nodes and openings.
+
+**How `vmd` draws it.** Its thresholds need the change, which only a pass knows, and a pass prunes nothing without a lower bound on them, so `/v1/view` runs a **totals round** first (`delta::prepass`: a pass that drops every node, `Floor::Totals`, pruning maximally) for P's sides. An unchanged P's draw round is another totals round. Else the draw round's shards cut against `|Δ_P|` (`Floor::Total(|Δ_P|)`): exactly the first level's rule, and a lower bound on `G` below it, so they keep a superset of what the merge draws; a whole directory that doesn't open against it drops what its subtree drew, in the pass (`Chunk::pop`) and in the shard's answer (`shard_answer`), so an unchanged subtree costs its walk but sends nothing. The merge (§3.2) fixes `G` from the first level and draws. Over HTTP shards (§3.3) a merging caller does the same: `floor: "totals"`, then `floor: {"total": |Δ_P|}`, then `/v1/merge`; `local` or `all` cut against nothing (correct, unpruned). Cost: the totals round is about a flat pass (P's rows summed, almost no directory walked); the draw round walks the window as a plain diff at the lower threshold `|Δ_P| / 2^share_log2` does (`dever` still prunes), so a Δ map costs more than a plain diff where `G ≪ max(T_from, T_to)`. Not measured on real data yet.
+
+**The site** (`vmAdapter.ts` `deltaRows`, §7.1) draws the map's rows with the descent's own loop (`site/functions/_lib/descend.ts`, shared): best first by `|Δ|`, at most 64 nodes a round, each round's children a taken node's drawn ones, a child expanding where `vmd` marked it `open`, stopping once the changed leaves drawn reach `top`. So the expanded skeleton, the stop, `expansions` and `expansions_skipped` are the descent's, and `capDiffRows` cuts both the same way.
+
+**Parity with the descent** holds exactly where `minArea / (w · h)` is a power of 2 (then `vmd`'s share is the descent's floor): tested on the descent's fixtures row for row (specs/vm-pilot.md "Tests"). Where it differs:
+- **The share is rounded down to a power of 2** (§2.2), as for every `vmd` answer: on a page's canvas `vmd`'s thresholds are up to 2× lower than the descent's, so it draws and opens more. A parity check on real data asks a power-of-2 canvas (e.g. `w = h = 1024, minArea = 16`), not `floor_bytes`: the descent's first level and the levels below use two floors (`|Δ_P| · k`, then `G · k`), which one absolute floor can't express.
+- **The cap**: past `max_nodes` (4096 from the site) `vmd` draws under a tighter share; the descent instead stops expanding at `top` changed leaves (and the adapter then stops where it would, on whatever `vmd` drew). A map that opens more than 4096 nodes under its requested share differs.
+- **The descent hands off** to the as-of walk (a max-rule answer) when P has more than 2 children to expand or past its time and row budgets; `vmd` never does, so there it answers the Δ map the descent declined: a different, not a worse, answer. Parity is with the descent's own answer (`noHandOff`).
+- **Zero-byte sides**: the descent takes a side of P with objects but no bytes as absent (`readRootAgg`), `vmd` as present; only a folder of zero-byte objects tells them apart.
+- **An object at a directory's own path** that the store keeps only in that directory's row (the fixtures' `bk/m/twin`, `fixtures/gen.py`: `g2` and `g5` have no object row for it): `vmd` sums object versions, so it doesn't see it, and every folder above it differs by its bytes, on any view (not the Δ map's doing). Whether real stores built from listings do this is unchecked; the parity tests leave those folders out (`rollupOnly`).
+
 ## 3. Shards and merge
 
 Two layers with a serialized boundary between them, so the same code runs them in one process or across machines.
@@ -69,6 +93,7 @@ What a shard may leave out depends on its `floor`:
 - `local` (one round): a node wholly inside the shard is dropped when it fails the cell rule against the shard's **own** total. The global total is at least the shard's, so this keeps a superset of what the merge draws. Partial nodes are always kept.
 - `totals`, then `{"total": T}` (two rounds): the first returns the shard's totals alone; the caller sums them and asks again with the global total, and the shard drops what fails the rule against it, sending the fewest nodes.
 - `all`: every node the pass emitted (tests).
+- A Δ map (§2.3): `{"total": T}` is a lower bound on its totals (the caller's `|Δ_P|`), cut against from the pass's start; `local` and `all` cut against nothing, since no shard's change is the view's.
 
 A shard is either **logical** (a row range of a mapped pack; `vmd` splits one pack into its configured shard count) or **physical** (`fsb shard PACK -n N -o DIR`: N self-contained slim packs, each a row range with the directories its rows sit under, its own sub-dictionary, and the edge it was cut at: which directories and which object path continue past either end). A physical shard pack answers on its own, with the same partial answers as the logical one (tested).
 
@@ -77,8 +102,8 @@ A shard is either **logical** (a row range of a mapped pack; `vmd` splits one pa
 `merge(answers, cell) → Tree` (`src/merge.rs`):
 1. A k-way merge of the shards' node lists by path (each sorted), summing each path's sides and `kids`.
 2. Each node that was partial in some shard and is nonempty after the sum counts once toward its parent's `kids` (or `root_kids`).
-3. The global total is the sum of the shards' totals; the cell rule (§ 2.2) runs against it, top down (a node is drawn only under a drawn parent), tightened when it draws more than `max_nodes`.
-4. The tree: drawn nodes as children, sorted by bytes then name; each drawn node above the window's deepest level gets its `(other)`.
+3. The global total is the sum of the shards' totals; the cell rule (§ 2.2) runs against it, top down (a node is drawn only under a drawn parent), tightened when it draws more than `max_nodes`. A Δ map's (§ 2.3): `G` from the first level's summed nodes, then drawn only under a parent that opens.
+4. The tree: drawn nodes as children, sorted by bytes then name; each drawn node above the window's deepest level gets its `(other)` (a Δ map's: each that opens).
 
 The merge is the only place the cut is final, which is why it is two-phase across machines: the cut needs the global total. In one process the shards' passes run on one thread pool and share a running total (only ever a lower bound on the final one), so in-process "phase 1" costs nothing extra.
 
@@ -141,6 +166,15 @@ Response `200`:
 ```
 
 A diff's nodes and total carry `bytes_to` / `objects_to` beside `bytes` / `objects` (the `from` side). `tree.name` is the folder's last segment, `""` at the root (the Worker substitutes its `ROOT_LABEL`). The answer echoes the request's `cell`; one the `max_nodes` cap tightened carries `"capped": true` and, as `cell`, the rule it was drawn under (the tighter `share_log2` or `floor_bytes`, and the window as `depth`), which the Worker's `threshold` reads (`/v1/merge` adds both only when capped).
+
+A Δ map (`"cell": {"share_log2": 17, "atten_log2": 1, "max_nodes": 4096, "measure": "delta"}`, § 2.3) answers with its total, `"delta_total": G` (under a share), and marks each node that opens `"open": true` (the folder too, when it changed); only those list `children`:
+
+```json
+{"tree": {"name": "bk", "kind": "dir", "bytes": 1000, "objects": 10, "bytes_to": 1300, "objects_to": 12, "open": true,
+          "children": [{"name": "g", "kind": "dir", "bytes": 400, "objects": 4, "bytes_to": 800, "objects_to": 7, "open": true, "children": […]},
+                       {"name": "s", "kind": "dir", "bytes": 500, "objects": 5, "bytes_to": 400, "objects_to": 4}]},
+ "delta_total": 500, "nodes": 6, …}
+```
 
 Errors (JSON `{"error": code, "message": …}`):
 - `400 bad-request`: malformed, an unknown scan, a class the pack doesn't hold (`class 2: this store's classes are 1, 5, 6`; § 6.1), more than 16 search atoms.
@@ -296,6 +330,7 @@ Pure functions, unit-tested; the routes call them through `vmServe.ts` (a sessio
 - `subtreeBody(answer, ctx)`: the `/v1/view` answer → `/api/subtree`'s JSON (`tree` with the deployment's `ROOT_LABEL` at the root, `nodes`, `threshold`, `tier: "vm"`, `index: "vm:<gen>/<manifest>"`).
 - `diffRows(answer)`: → `/api/diff`'s `rows` (`DiffRow`: path relative to the folder, depth, kind, status from the two sides, `expanded` where it has children) and its four totals.
 - `vmSeriesRequest` / `seriesPoints(answer, split)`: an unscoped `/api/series` request → the `/v1/series` body (§ 4.5), and its answer → the index reader's points (a scan where the path holds no object has none; with `split=roots`, every scan has one and its roots are those holding an object then). The route builds its body from them exactly as from the index reader's (`api/series.ts` `bodyOf`: the tier-less scans' `meta.json` points, scan order), so a `vm` series body is the index reader's byte for byte, with no `vm` block (`Server-Timing` says who answered).
+- `deltaRows(answer, {top, depth})`: a Δ map's (§ 2.3) rows, by the descent's own best-first loop (`descend.ts`, which `diffDescent.ts` runs over the interval store) over `vmd`'s tree: a taken node's children are its drawn ones, a child expands where it is `open`, the loop stops at `top` changed leaves; with `expansions` and the expansions the stop skipped. `vmServe.ts` `vmDiffBody` cuts them with `capDiffRows` as the descent does, and reports `threshold` as `delta_total / 2^share_log2` (the descent's floor below P's children). `vmRequest` sends `measure: "delta"` when the route's answer would be the descent's (`dm=delta`, unscoped, `DIFF_DESCENT`), and no window unless the request caps it (`depth=1`).
 - `signRequest` / `checkResponse`: § 4.3, over WebCrypto.
 
 ### 7.2 What the answer doesn't carry yet
@@ -340,7 +375,7 @@ For all nine interval-store fixture generations, the exhaustive query mix with c
 ### 11.1 Where the code is
 
 The engine and the server are `bench/full-scan/` (the crate graduates to its own directory when the site is wired):
-- `src/cell.rs` the cell rule; `src/classes.rs` the class columns and slots (§ 6.1); `src/shard.rs` / `src/merge.rs` the two layers; `src/slim_scan.rs` the pass (`shard_pass`, `run_sharded`); `src/slim.rs` the slim index (+ `slice`: physical shards; `dever`: § 11.4); `src/serve.rs` + `src/bin/vmd.rs` the server; `src/series.rs` `/v1/series` (§ 4.5; its end-to-end test `tests/series.rs`).
+- `src/cell.rs` the cell rule (`Measure::Delta`, `Cut::opens`: § 2.3); `src/delta.rs` a Δ map's totals round and window; `src/classes.rs` the class columns and slots (§ 6.1); `src/shard.rs` / `src/merge.rs` the two layers; `src/slim_scan.rs` the pass (`shard_pass`, `run_sharded`); `src/slim.rs` the slim index (+ `slice`: physical shards; `dever`: § 11.4); `src/serve.rs` + `src/bin/vmd.rs` the server; `src/series.rs` `/v1/series` (§ 4.5; its end-to-end test `tests/series.rs`).
 - `fsb pack-slim`, `fsb shard`, `fsb plan -c` (the exhaustive mix plus cell-rule twins).
 - `check-vmd` (+ `oracle/vmd_check.py`), `run-vmd` + `vmd_bench.py` + `vmd_summary.py` (the measurements), `vmd_client.py` (the signed client), `worker_parity.py` (§ 11.3).
 - `cloud/src/dt_cloud/vm_pack.py` (`dt-cloud vm-pack build|submit|current`: `job_id`, `job_spec`, `submit`), the `vm-pack` step (`scan_steps.py`, `options.vm-pack.batch`), tests `cloud/tests/test_vm_pack.py` + `test_scan_steps.py`.
