@@ -154,6 +154,7 @@ export function deltaAnswer(A: Sides, B: Sides, req: Pick<VmViewRequest, 'path' 
   const passes = (x: number, d: number, total: number): boolean => {
     const shift = BigInt(cell.atten_log2 * (d - dp - 1))
     if (cell.share_log2 !== undefined && BigInt(x) << BigInt(cell.share_log2) < BigInt(total) << shift) return false
+    if (cell.share && BigInt(x) * BigInt(cell.share[1]) < (BigInt(total) * BigInt(cell.share[0])) << shift) return false
     if (cell.floor_bytes && BigInt(x) < BigInt(cell.floor_bytes) << shift) return false
     return true
   }
@@ -188,7 +189,7 @@ export function deltaAnswer(A: Sides, B: Sides, req: Pick<VmViewRequest, 'path' 
   return {
     v: 1, tenant: VM_ENV.VM_TENANT, pins: req.pins ?? { gen: '', manifest: '' }, from: req.from, to: req.to, path, cell,
     total: { bytes: ta[0], objects: ta[1], bytes_to: tb[0], objects_to: tb[1] },
-    ...(cell.share_log2 !== undefined ? { delta_total: g } : {}),
+    ...(cell.share_log2 !== undefined || cell.share ? { delta_total: g } : {}),
     nodes, tree,
     timing: { pass_ms: 0, merge_ms: 0, total_ms: 0, rows: 0, dirs: 0, shards: 1 },
   }

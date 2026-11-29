@@ -19,6 +19,8 @@ export interface VmPins {
 /** The cell rule (specs/vm-mode.md §2.2). */
 export interface VmCell {
   share_log2?: number
+  /** The exact share `[num, den]`: the page's cell over its canvas (`[minArea, w · h]`), the index reader's own rule. */
+  share?: [number, number]
   atten_log2: number
   depth?: number
   floor_bytes?: number
@@ -79,9 +81,18 @@ export interface VmAnswer {
   timing: { pass_ms: number; merge_ms: number; total_ms: number; rows: number; dirs: number; shards: number }
 }
 
-/** `⌈log2(viewport area / cell area)⌉`: the share `2^-share_log2` is the cell's share of the viewport rounded down to a
- *  power of 2 (specs/serverless-tiers.md §7 item 1). */
+/** `⌈log2(viewport area / cell area)⌉`: the cell's share of the viewport rounded down to a power of 2. Only a union
+ *  member's window comes from it now (no deeper node clears the composite's floor); views and diffs send the exact
+ *  share (`exactShare`). */
 export const shareLog2 = (w: number, h: number, minArea: number): number => max(0, ceil(log2((w * h) / minArea)))
+
+/** The cell's exact share of the canvas as integers `[num, den]` (`minArea / (w · h)`): what the index reader's
+ *  threshold is (`view.ts`: `total · minArea / (w · h)`), so `vmd` draws the nodes it draws, on any canvas. A
+ *  fractional `minArea` is scaled to thousandths. */
+export function exactShare(w: number, h: number, minArea: number): [number, number] {
+  const k = Number.isInteger(minArea) ? 1 : 1000
+  return [round(minArea * k), round(w) * round(h) * k]
+}
 
 /** The per-level attenuation as a power of 2 (`atten` 1 → 0, 2 → 1, 4 → 2); anything else has no exact form. */
 export function attenLog2(atten: number): number {
@@ -137,7 +148,7 @@ export function vmRequest(o: VmViewOpts): VmViewRequest {
   const rest = { ...(depth ? { depth } : {}), ...(o.maxNodes ? { max_nodes: o.maxNodes } : {}), ...(o.delta ? { measure: 'delta' as const } : {}) }
   const cell: VmCell = o.floorBytes !== undefined
     ? { atten_log2: a, floor_bytes: ceil(o.floorBytes), ...rest }
-    : { share_log2: s, atten_log2: a, ...rest }
+    : { share: exactShare(o.w, o.h, o.minArea), atten_log2: a, ...rest }
   const owners = vmOwners(o)
   return {
     pins: o.pins,
@@ -167,7 +178,8 @@ const viewNode = (n: VmNode): ViewNode => ({
  *  floor): its share of the map's total `G`, below the folder's children. */
 export const vmThreshold = (a: VmAnswer): number => {
   const t = a.cell.measure === 'delta' ? a.delta_total ?? 0 : max(a.total.bytes, a.total.bytes_to ?? 0)
-  return max(a.cell.floor_bytes ?? 0, a.cell.share_log2 === undefined ? 0 : t / 2 ** a.cell.share_log2)
+  const share = a.cell.share ? a.cell.share[0] / a.cell.share[1] : a.cell.share_log2 === undefined ? 0 : 2 ** -a.cell.share_log2
+  return max(a.cell.floor_bytes ?? 0, t * share)
 }
 
 /** `/api/subtree`'s body from a view's answer (`rootLabel`: the deployment's `ROOT_LABEL`, the root's name). */

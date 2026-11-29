@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! x · 2^share_log2 ≥ T · 2^(atten_log2 · (r − 1))        (share)
+//! x · den ≥ T · num · 2^(atten_log2 · (r − 1))            (an exact share `[num, den]`: the page's cell over its canvas)
 //! x ≥ floor_bytes · 2^(atten_log2 · (r − 1))              (an absolute floor, when given)
 //! x · 10^6 ≥ min_ppm · T                                  (the bench's legacy form)
 //! ```
@@ -14,9 +15,13 @@
 //! cut against any `T' ≤ T` keeps a superset of the cut against `T` (what a shard or a chunk that hasn't seen the
 //! whole total relies on).
 //!
+//! `share` is the index reader's own rule (`view.ts`: a node's bytes at least `T · minArea / (w · h)`, halving per level),
+//! exactly: the site sends `[minArea, w · h]`, so both backends draw the same nodes on any canvas. `share_log2` (the
+//! share rounded down to a power of 2) stays for the bench and its checks.
+//!
 //! `max_nodes` caps the drawn set: past it, the merge draws under the cut tightened by the fewest powers of 2 that fit
-//! (`Cut::tighter`: a smaller `share_log2`, else a doubled `floor_bytes`), which only drops nodes and keeps the set a
-//! tree.
+//! (`Cut::tighter`: a smaller `share_log2`, a doubled `share`, else a doubled `floor_bytes`), which only drops nodes and
+//! keeps the set a tree.
 //!
 //! `measure: delta` is the Δ map's rule (specs/vm-mode.md §2.3): the same tests, against the change's totals instead
 //! of the view's, and a node's children are drawn only where it changed enough to hold a cell below (`Cut::opens`).
@@ -59,6 +64,9 @@ impl Measure {
 pub struct Cell {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_log2: Option<u8>,
+    /// The exact share `num / den` (`[minArea, w · h]` from the site): `x · den ≥ T · num · 2^(atten_log2 · (r − 1))`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<[u64; 2]>,
     /// Absent: `ATTEN_LOG2` (halving per level).
     #[serde(default = "atten_log2_default")]
     pub atten_log2: u8,
@@ -79,7 +87,7 @@ pub struct Cell {
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { share_log2: None, atten_log2: ATTEN_LOG2, depth: None, floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max }
+        Cell { share_log2: None, share: None, atten_log2: ATTEN_LOG2, depth: None, floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max }
     }
 }
 
@@ -91,6 +99,8 @@ pub struct Cut {
     /// The window: nodes at relative depths `1..=depth`.
     pub depth: u8,
     pub share_log2: Option<u8>,
+    /// The exact share `[num, den]` (`Cell::share`).
+    pub share: Option<[u64; 2]>,
     pub atten_log2: u8,
     pub floor_bytes: u64,
     pub min_ppm: u64,
@@ -105,7 +115,7 @@ impl Cell {
     /// thresholds are shares of its change, not of the view, so nothing bounds its window but the pack: `MAX_DEPTH`
     /// (`/v1/view` narrows it from its totals round, `delta::prepass`).
     pub fn default_depth(&self) -> u8 {
-        match (self.measure, self.share_log2, self.atten_log2) {
+        match (self.measure, self.share_log2.or(self.share.map(share_bits)), self.atten_log2) {
             (Measure::Delta, _, _) => MAX_DEPTH,
             (_, Some(s), a) if a > 0 => (1 + s / a).min(MAX_DEPTH),
             _ => 8,
@@ -123,10 +133,17 @@ impl Cell {
         if self.max_nodes == Some(0) {
             return err("cell.max_nodes is at least 1");
         }
+        if self.share.is_some_and(|[n, d]| n == 0 || d == 0) {
+            return err("cell.share [num, den]: both at least 1");
+        }
+        if self.share.is_some() && self.share_log2.is_some() {
+            return err("cell.share and cell.share_log2: one or the other");
+        }
         Ok(Cut {
             dp,
             depth,
             share_log2: self.share_log2,
+            share: self.share,
             atten_log2: self.atten_log2,
             floor_bytes: self.floor_bytes.unwrap_or(0),
             min_ppm: self.min_ppm.unwrap_or(0),
@@ -137,32 +154,34 @@ impl Cell {
 
     /// This rule as cut `c` (its tightened form, `merge::Tree::capped`) draws: `c`'s share, floor and window.
     pub fn at(&self, c: &Cut) -> Cell {
-        Cell { share_log2: c.share_log2, depth: Some(c.depth), floor_bytes: self.floor_bytes.map(|_| c.floor_bytes), ..*self }
+        Cell { share_log2: c.share_log2, share: c.share, depth: Some(c.depth), floor_bytes: self.floor_bytes.map(|_| c.floor_bytes), ..*self }
     }
 }
 
 impl Cut {
     /// The bench's rule: `min_ppm` millionths of the total, a fixed window, no attenuation.
     pub fn ppm(dp: u8, depth: u8, min_ppm: u64) -> Cut {
-        Cut { dp, depth, share_log2: None, atten_log2: 0, floor_bytes: 0, min_ppm, max_nodes: None, delta: false }
+        Cut { dp, depth, share_log2: None, share: None, atten_log2: 0, floor_bytes: 0, min_ppm, max_nodes: None, delta: false }
     }
 
-    /// How many powers of 2 the cut can tighten by: its share down to `2^0`, else its floor up to what a u64 holds;
-    /// `min_ppm` alone never tightens.
+    /// How many powers of 2 the cut can tighten by: its share up to the whole total, else its floor up to what a u64
+    /// holds; `min_ppm` alone never tightens.
     pub fn slack(&self) -> u8 {
-        match self.share_log2 {
-            Some(s) => s,
-            None if self.floor_bytes > 0 => self.floor_bytes.leading_zeros() as u8,
-            None => 0,
+        match (self.share_log2, self.share) {
+            (Some(s), _) => s,
+            (None, Some(f)) => share_bits(f),
+            (None, None) if self.floor_bytes > 0 => self.floor_bytes.leading_zeros() as u8,
+            (None, None) => 0,
         }
     }
 
-    /// The cut `k ≤ slack()` powers of 2 tighter: the share `2^-(share_log2 − k)`, else the floor `floor_bytes · 2^k`.
-    /// It draws a subset of this cut's nodes, still closed under parents (each test stays monotone).
+    /// The cut `k ≤ slack()` powers of 2 tighter: the share `2^-(share_log2 − k)` or `num · 2^k / den`, else the floor
+    /// `floor_bytes · 2^k`. It draws a subset of this cut's nodes, still closed under parents (each test stays monotone).
     pub fn tighter(&self, k: u8) -> Cut {
-        match self.share_log2 {
-            Some(s) => Cut { share_log2: Some(s - k), ..*self },
-            None => Cut { floor_bytes: self.floor_bytes << k, ..*self },
+        match (self.share_log2, self.share) {
+            (Some(s), _) => Cut { share_log2: Some(s - k), ..*self },
+            (None, Some([n, d])) => Cut { share: Some([n << k, d]), ..*self },
+            (None, None) => Cut { floor_bytes: self.floor_bytes << k, ..*self },
         }
     }
 
@@ -200,6 +219,13 @@ impl Cut {
                 return false;
             }
         }
+        if let Some([n, d]) = self.share {
+            // T · num · 2^shift past u128 is past x · den too (< 2^128): nothing passes then but a zero right side.
+            let rhs = total as u128 * n as u128;
+            if rhs != 0 && (shift >= 128 || rhs.leading_zeros() < shift || x * (d as u128) < rhs << shift) {
+                return false;
+            }
+        }
         if self.floor_bytes > 0 && (shift > 63 || x < (self.floor_bytes as u128) << shift) {
             return false;
         }
@@ -224,6 +250,15 @@ impl Cut {
                 m = m.max((v + (1u128 << s) - 1) >> s);
             }
         }
+        if let Some([n, d]) = self.share {
+            let v = total as u128 * n as u128;
+            if v != 0 {
+                if shift >= 128 || v.leading_zeros() < shift {
+                    return u64::MAX;
+                }
+                m = m.max((v << shift).div_ceil(d as u128));
+            }
+        }
         if self.floor_bytes > 0 {
             if shift > 63 {
                 return u64::MAX;
@@ -238,7 +273,16 @@ impl Cut {
 
     /// Whether the rule can drop anything (a chunk tracks the running total only then).
     pub fn prunes(&self) -> bool {
-        self.share_log2.is_some() || self.floor_bytes > 0 || self.min_ppm > 0
+        self.share_log2.is_some() || self.share.is_some() || self.floor_bytes > 0 || self.min_ppm > 0
+    }
+}
+
+/// `⌊log2(den / num)⌋`: the powers of 2 an exact share `[num, den]` can double by before it is the whole total, and the
+/// deepest level (under halving) a node can pass at.
+fn share_bits([n, d]: [u64; 2]) -> u8 {
+    match d / n.max(1) {
+        0 => 0,
+        q => (63 - q.leading_zeros()) as u8,
     }
 }
 
@@ -249,7 +293,7 @@ mod tests {
     #[test]
     fn share_and_atten() {
         // Folder at depth 1, share 2^-4, halving per level: depth 2 needs x ≥ T/16, depth 3 x ≥ T/8.
-        let c = Cell { share_log2: Some(4), atten_log2: 1, depth: None, floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max }.cut(1).unwrap();
+        let c = Cell { share: None, share_log2: Some(4), atten_log2: 1, depth: None, floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max }.cut(1).unwrap();
         assert_eq!(c.depth, 5);
         assert_eq!(
             [(100, 2), (99, 2), (200, 3), (199, 3), (1600, 6), (1600, 7)].map(|(x, d)| c.keep(x, d, 1600)),
@@ -261,7 +305,7 @@ mod tests {
     fn halving_is_the_default() {
         // A request naming only the share gets `ATTEN_LOG2` = 1: a phone's 2^-16 draws 17 levels.
         let c: Cell = serde_json::from_str(r#"{"share_log2": 16}"#).unwrap();
-        assert_eq!(c, Cell { share_log2: Some(16), atten_log2: 1, depth: None, floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max });
+        assert_eq!(c, Cell { share: None, share_log2: Some(16), atten_log2: 1, depth: None, floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max });
         assert_eq!(c, Cell { share_log2: Some(16), ..Cell::default() });
         assert_eq!(c.cut(0).unwrap().depth, 17);
         assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"share_log2":16,"atten_log2":1}"#);
@@ -272,7 +316,7 @@ mod tests {
 
     #[test]
     fn floor_and_ppm() {
-        let c = Cell { share_log2: None, atten_log2: 1, depth: Some(3), floor_bytes: Some(10), min_ppm: None, max_nodes: None, measure: Measure::Max }.cut(0).unwrap();
+        let c = Cell { share: None, share_log2: None, atten_log2: 1, depth: Some(3), floor_bytes: Some(10), min_ppm: None, max_nodes: None, measure: Measure::Max }.cut(0).unwrap();
         assert_eq!([(10, 1), (9, 1), (20, 2), (19, 2), (40, 3), (1000, 4)].map(|(x, d)| c.keep(x, d, 0)), [true, false, true, false, true, false]);
         let p = Cut::ppm(0, 2, 500);
         assert_eq!([(500, 1), (499, 1), (500, 3)].map(|(x, d)| p.keep(x, d, 1_000_000)), [true, false, false]);
@@ -281,10 +325,12 @@ mod tests {
     #[test]
     fn min_bytes_is_the_boundary() {
         let cells = [
-            Cell { share_log2: Some(15), atten_log2: 1, depth: None, floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max },
-            Cell { share_log2: Some(3), atten_log2: 0, depth: Some(4), floor_bytes: Some(7), min_ppm: None, max_nodes: None, measure: Measure::Max },
-            Cell { share_log2: None, atten_log2: 2, depth: Some(5), floor_bytes: Some(1000), min_ppm: None, max_nodes: None, measure: Measure::Max },
-            Cell { share_log2: None, atten_log2: 0, depth: Some(3), floor_bytes: None, min_ppm: Some(500), max_nodes: None, measure: Measure::Max },
+            Cell { share: None, share_log2: Some(15), atten_log2: 1, depth: None, floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max },
+            Cell { share: None, share_log2: Some(3), atten_log2: 0, depth: Some(4), floor_bytes: Some(7), min_ppm: None, max_nodes: None, measure: Measure::Max },
+            Cell { share: None, share_log2: None, atten_log2: 2, depth: Some(5), floor_bytes: Some(1000), min_ppm: None, max_nodes: None, measure: Measure::Max },
+            Cell { share: None, share_log2: None, atten_log2: 0, depth: Some(3), floor_bytes: None, min_ppm: Some(500), max_nodes: None, measure: Measure::Max },
+            Cell { share: Some([12, 6_553_600]), ..Cell::default() },
+            Cell { share: Some([7, 1000]), atten_log2: 2, depth: Some(4), ..Cell::default() },
         ];
         let mut got = Vec::new();
         for (i, cell) in cells.iter().enumerate() {
@@ -300,6 +346,32 @@ mod tests {
             }
         }
         assert_eq!(got, vec![]);
+    }
+
+    #[test]
+    fn exact_share_is_the_index_readers_rule() {
+        // The site's `[minArea, w · h]`: 12 px² on a 2048×3200 canvas. The index reader draws a node at the folder's
+        // children when its bytes are at least T · 12 / 6,553,600, doubling per level; `vmd` now does exactly that.
+        let cell: Cell = serde_json::from_str(r#"{"share": [12, 6553600]}"#).unwrap();
+        assert_eq!(cell, Cell { share: Some([12, 6_553_600]), ..Cell::default() });
+        let c = cell.cut(0).unwrap();
+        let t = 6_553_600 * 1000;
+        assert_eq!(
+            [(12_000, 1), (11_999, 1), (24_000, 2), (23_999, 2)].map(|(x, d)| c.keep(x, d, t)),
+            [true, false, true, false]
+        );
+        // As deep as a node can pass: ⌊log2(6,553,600 / 12)⌋ = 19 halvings, so 20 levels; tightening doubles the share.
+        assert_eq!((c.depth, c.slack(), c.tighter(3).share), (20, 19, Some([96, 6_553_600])));
+        assert_eq!(serde_json::to_string(&cell).unwrap(), r#"{"share":[12,6553600],"atten_log2":1}"#);
+        // One share form at a time, and neither side zero.
+        assert_eq!(
+            [r#"{"share": [12, 100], "share_log2": 3}"#, r#"{"share": [0, 100]}"#, r#"{"share": [1, 0]}"#]
+                .map(|j| serde_json::from_str::<Cell>(j).unwrap().cut(0).is_err()),
+            [true, true, true]
+        );
+        // A right side past u128 (a huge total, deep) draws nothing nonzero; a zero total draws everything.
+        let deep = Cell { share: Some([u64::MAX, 1]), atten_log2: 63, depth: Some(3), ..Cell::default() }.cut(0).unwrap();
+        assert_eq!([deep.keep(u64::MAX, 3, u64::MAX), deep.keep(1, 3, 0)], [false, true]);
     }
 
     #[test]
@@ -328,7 +400,7 @@ mod tests {
 
     #[test]
     fn deep_shift() {
-        let c = Cell { share_log2: Some(63), atten_log2: 63, depth: Some(3), floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max }.cut(0).unwrap();
+        let c = Cell { share: None, share_log2: Some(63), atten_log2: 63, depth: Some(3), floor_bytes: None, min_ppm: None, max_nodes: None, measure: Measure::Max }.cut(0).unwrap();
         assert_eq!([c.keep(u64::MAX, 1, u64::MAX), c.keep(u64::MAX, 2, u64::MAX), c.keep(1, 3, 0)], [true, true, true]);
         assert!(!c.keep(u64::MAX, 3, 1));
     }

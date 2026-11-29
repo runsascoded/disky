@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { attenLog2, checkResponse, diffBody, pinsMatch, seriesPoints, shareLog2, signRequest, subtreeBody, type VmAnswer, vmOwners, vmRequest, type VmSeries, vmSeriesRequest, vmThreshold } from './vmAdapter.js'
+import { attenLog2, checkResponse, diffBody, exactShare, pinsMatch, seriesPoints, shareLog2, signRequest, subtreeBody, type VmAnswer, vmOwners, vmRequest, type VmSeries, vmSeriesRequest, vmThreshold } from './vmAdapter.js'
 
 const pins = { gen: '2026-10-09b.g3.c001', manifest: '2026-11-13T1734.m001.json' }
 
 describe('vmRequest', () => {
   it('derives the cell rule from the viewport and maps the scopes', () => {
     expect([shareLog2(390, 844, 8), shareLog2(2560, 1440, 8), shareLog2(1280, 768, 12)]).toEqual([16, 19, 17])
+    // The share a request carries is exact: the index reader's `minArea / (w · h)`, a fractional `minArea` in thousandths.
+    expect([exactShare(1280, 768, 12), exactShare(390, 844, 8), exactShare(1280, 768, 12.5)]).toEqual([[12, 983_040], [8, 329_160], [12_500, 983_040_000]])
     expect([1, 2, 4].map(attenLog2)).toEqual([0, 1, 2])
     expect(() => attenLog2(3)).toThrow('atten 3: VM mode takes a power of 2')
     expect([vmOwners({ owner: 'owned' }), vmOwners({ owner: 'unowned' }), vmOwners({ owner: { not: ['a', 'b'] } }), vmOwners({ lens: 'u1' }), vmOwners({})]).toEqual([
@@ -13,21 +15,21 @@ describe('vmRequest', () => {
     ])
     const q = { alts: [[{ kind: 'sub' as const, text: 'ckpt' }]], neg: [] }
     expect(vmRequest({ pins, date: '2026-11-13T1734', path: 'b1/', query: q, owner: 'owned', classes: new Set(['3', '2']), w: 1280, h: 768, minArea: 12, atten: 2, deadlineMs: 5000 })).toEqual({
-      pins, scan: '2026-11-13T1734', path: 'b1', q, owners: { not_in: [''] }, classes: [2, 3], cell: { share_log2: 17, atten_log2: 1 }, deadline_ms: 5000,
+      pins, scan: '2026-11-13T1734', path: 'b1', q, owners: { not_in: [''] }, classes: [2, 3], cell: { share: [12, 983_040], atten_log2: 1 }, deadline_ms: 5000,
     })
     expect(vmRequest({ pins, from: 'a', to: 'b', path: '', w: 256, h: 256, minArea: 16, atten: 1, maxDepth: 3 })).toEqual({
-      pins, from: 'a', to: 'b', path: '', cell: { share_log2: 12, atten_log2: 0, depth: 3 },
+      pins, from: 'a', to: 'b', path: '', cell: { share: [16, 65_536], atten_log2: 0, depth: 3 },
     })
     // No `atten`: the Worker's own halving (`ATTEN_DEFAULT` = 2), named in the request.
     expect(vmRequest({ pins, date: 'a', path: '', w: 390, h: 844, minArea: 8 })).toEqual({
-      pins, scan: 'a', path: '', cell: { share_log2: 16, atten_log2: 1 },
+      pins, scan: 'a', path: '', cell: { share: [8, 329_160], atten_log2: 1 },
     })
     // The node cap rides in the cell, under a share or a floor.
     expect([
       vmRequest({ pins, date: 'a', path: '', w: 390, h: 844, minArea: 8, maxNodes: 4096 }),
       vmRequest({ pins, date: 'a', path: '', w: 1280, h: 768, minArea: 12, floorBytes: 999.5, maxNodes: 4096 }),
     ]).toEqual([
-      { pins, scan: 'a', path: '', cell: { share_log2: 16, atten_log2: 1, max_nodes: 4096 } },
+      { pins, scan: 'a', path: '', cell: { share: [8, 329_160], atten_log2: 1, max_nodes: 4096 } },
       { pins, scan: 'a', path: '', cell: { atten_log2: 1, floor_bytes: 1000, depth: 18, max_nodes: 4096 } },
     ])
   })
@@ -39,9 +41,9 @@ describe('vmRequest', () => {
       vmRequest({ ...d, floorBytes: 999.5 }),
       vmRequest({ ...d, maxDepth: 1 }),
     ]).toEqual([
-      { pins, from: 'a', to: 'b', path: 'bk', cell: { share_log2: 17, atten_log2: 1, max_nodes: 4096, measure: 'delta' } },
+      { pins, from: 'a', to: 'b', path: 'bk', cell: { share: [12, 983_040], atten_log2: 1, max_nodes: 4096, measure: 'delta' } },
       { pins, from: 'a', to: 'b', path: 'bk', cell: { atten_log2: 1, floor_bytes: 1000, max_nodes: 4096, measure: 'delta' } },
-      { pins, from: 'a', to: 'b', path: 'bk', cell: { share_log2: 17, atten_log2: 1, depth: 1, max_nodes: 4096, measure: 'delta' } },
+      { pins, from: 'a', to: 'b', path: 'bk', cell: { share: [12, 983_040], atten_log2: 1, depth: 1, max_nodes: 4096, measure: 'delta' } },
     ])
   })
 })
@@ -81,7 +83,10 @@ describe('answers as the API bodies', () => {
     const o = { date: 'a', w: 1280, h: 800, minArea: 12, atten: 2, rootLabel: 'all buckets' }
     const share: VmAnswer = { ...answer(false), cell: { share_log2: 3, atten_log2: 1, depth: 5, max_nodes: 2 }, capped: true }
     const floor: VmAnswer = { ...answer(false), cell: { atten_log2: 1, floor_bytes: 64, depth: 3, max_nodes: 2 }, capped: true }
-    expect([vmThreshold(answer(false)), vmThreshold(share), vmThreshold(floor)]).toEqual([10, 20, 64])
+    // An exact share (`[3, 48]` of 160 B) and its capped form, doubled twice by `vmd`.
+    const exact: VmAnswer = { ...answer(false), cell: { share: [3, 48], atten_log2: 1 } }
+    const exactCapped: VmAnswer = { ...answer(false), cell: { share: [12, 48], atten_log2: 1, max_nodes: 2 }, capped: true }
+    expect([vmThreshold(answer(false)), vmThreshold(share), vmThreshold(floor), vmThreshold(exact), vmThreshold(exactCapped)]).toEqual([10, 20, 64, 10, 40])
     expect(subtreeBody(share, o)).toEqual({ ...subtreeBody(answer(false), o), threshold: 20 })
   })
 

@@ -3,15 +3,15 @@ import type { Env } from './auth'
 import { sqliteD1 } from './testD1'
 import { fixtureR2, readJson } from './testStore'
 import { deltaAnswer, rollupOnly, type Sides, sidesAt } from './testVmd'
-import { shareLog2, type VmAnswer, type VmCell } from './vmAdapter'
+import { exactShare, shareLog2, type VmAnswer, type VmCell } from './vmAdapter'
 import { vmDiffBody } from './vmServe'
 import { buildDiff, type Diff } from './view'
 
 // VM mode's Δ map (`cell.measure: delta`, specs/vm-mode.md §2.3) against the index reader's descent (`diffDescent.ts`,
 // specs/diff-from-changes.md revision 3), on the interval-store fixtures the descent is tested on (built from per-scan
-// listings: `g2`, `g5` base + run, `g7` unowned). Each canvas's cell is an exact power of 2 of the view
-// (`minArea / (w · h) = 2^-share_log2`), so `vmd`'s share is the descent's floor exactly; on a page's canvas `vmd`'s is
-// that rounded down to a power of 2. `fixtures/vm-delta/answers.json` holds `vmd`'s own answers (written by
+// listings: `g2`, `g5` base + run, `g7` unowned). The pinned answers' canvases are powers of 2 of the view
+// (`minArea / (w · h) = 2^-share_log2`); a page's request carries the exact share (`[minArea, w · h]`, `exactShare`),
+// the descent's floor on any canvas, which the last cases check on canvases that aren't. `fixtures/vm-delta/answers.json` holds `vmd`'s own answers (written by
 // `bench/full-scan/tests/delta.rs`, which holds `vmd` to them): those, and this file's reference of the same rule
 // (`deltaAnswer`) at a finer share, through the adapter (`vmDiffBody`), must give the descent's body (never handing
 // off), row for row, at a `top` the descent stops at and one it doesn't.
@@ -59,8 +59,8 @@ const body = (d: Pick<Diff, 'rows' | 'bytes_before' | 'bytes_after' | 'objects_b
 })
 
 /** The descent's body and the adapter's over `a`, for one view at each `top`. */
-async function both(gen: string, from: string, to: string, path: string, a: VmAnswer, top: number) {
-  const [w, h, minArea] = CANVAS[a.cell.share_log2!]!
+async function both(gen: string, from: string, to: string, path: string, a: VmAnswer, top: number, canvas = CANVAS[a.cell.share_log2!]!) {
+  const [w, h, minArea] = canvas
   const depth = a.cell.depth
   const descent = await buildDiff(at(gen), { from, to, path, w, h, minArea, atten: 2, top, ...(depth !== undefined ? { depth } : {}), descent: true, noHandOff: true })
   const vm = await vmDiffBody(a, { from, to, path, top, summary: false, ...(depth !== undefined ? { depth } : {}) })
@@ -120,6 +120,26 @@ describe('the Δ map through VM mode is the descent\'s', () => {
     // 39 folders a pair holds (`g2`'s and `g5`'s above the twin left out), at both `top`s, 38 answers cut.
     expect([compared, cut]).toEqual([78, 38])
   }, 180_000)
+
+  it('the exact share draws the descent\'s rows on canvases that aren\'t a power of 2 of the view', async () => {
+    // A page's canvases: the cell is 2^-9.3, 2^-10.9 and 2^-14.3 of the view, where a power-of-2 share drew up to 2×
+    // lower than the descent's floor.
+    const canvases: [number, number, number][] = [[96, 80, 12], [200, 150, 16], [640, 384, 12]]
+    let compared = 0
+    for (const canvas of canvases) {
+      const cell: VmCell = { share: exactShare(...canvas), atten_log2: 1, max_nodes: 50_000, measure: 'delta' }
+      for await (const { gen, from, to, path, A, B } of folders()) {
+        const a = deltaAnswer(A, B, { path, cell, from, to })
+        for (const top of [500, 3]) {
+          const { descent, vm } = await both(gen, from, to, path, a, top, canvas)
+          expect([gen, from, to, path, canvas, top, vm]).toEqual([gen, from, to, path, canvas, top, descent])
+          compared++
+        }
+      }
+    }
+    // The 39 folders, both `top`s, three canvases.
+    expect(compared).toEqual(234)
+  }, 300_000)
 
   /** Every folder a pair holds (not one the twin's), in `g2`, `g5` and `g7`. */
   async function* folders() {

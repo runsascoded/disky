@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeVmd, VM_ENV as ON } from './testVmd'
 import type { VmAnswer, VmPins, VmSeries } from './vmAdapter'
 import {
-  beOf, beOfResponse, BeTrack, pinCookie, pinOf, resetVmd, stampBe, stampKind, VM_OFF_NOTE, vmDiffBody, VMD, type VmdStatus,
+  beOf, beOfResponse, BeTrack, pinCookie, pinOf, resetVmd, stampBe, stampKind, VM_OFF_NOTE, VM_RESPONSE_V, vmDiffBody, VMD, VMD_NO_SHARE, type VmdStatus,
   vmKey, vmReady, vmSeries, vmSeriesWhyNot, vmShare, vmView, vmWhyNot,
 } from './vmServe'
 
@@ -176,7 +176,7 @@ const NEW: VmPins = { gen: 'g1', manifest: 'm2.json' }
 
 const hot = (pins = PINS, newest = '2026-11-02T0000'): VmdStatus => ({ tenant: 't1', state: 'hot', current: { pins, scans: 2, newest, classes: [1, 2, 3, 4] } })
 const answer = (pins: VmPins): VmAnswer => ({
-  v: 1, tenant: 't1', pins, scan: '2026-11-01T0000', path: '', cell: { share_log2: 4, atten_log2: 1 },
+  v: 1, tenant: 't1', pins, scan: '2026-11-01T0000', path: '', cell: { share: [16, 16_384], atten_log2: 1 },
   total: { bytes: 10, objects: 1 }, nodes: 1, tree: { name: '', kind: 'dir', bytes: 10, objects: 1, children: [{ name: 'b', kind: 'dir', bytes: 10, objects: 1 }] },
   timing: { pass_ms: 1, merge_ms: 0, total_ms: 1.4, rows: 1, dirs: 1, shards: 1 },
 })
@@ -249,11 +249,17 @@ describe('the vmd client', () => {
     expect(calls).toEqual(['GET /v1/status', 'POST /v1/view', 'POST /v1/view'])
   })
 
+  it('an answer that drops the exact share (a vmd built before it) is a reason, never drawn', async () => {
+    const { views: bodies } = fakeVmd({ view: () => ({ status: 200, body: { ...answer(PINS), cell: { share_log2: 4, atten_log2: 1 } } }) })
+    expect(await vmView(ON, VIEW, PINS)).toEqual({ why: VMD_NO_SHARE })
+    expect(bodies.map(b => (b as { cell: unknown }).cell)).toEqual([{ share: [16, 16_384], atten_log2: 1, max_nodes: VMD.maxNodes }])
+  })
+
   it('an error, a loading pack or an unsigned answer is a reason; the request names the cell rule', async () => {
     let reply: { status: number; body: unknown } = { status: 400, body: { error: 'bad-request', message: 'class 5: this store\'s classes are 1, 2, 3, 4' } }
     const { views: bodies } = fakeVmd({ view: () => reply })
     expect(await vmView(ON, { ...VIEW, classes: new Set(['5']) }, PINS)).toEqual({ why: 'vmd 400: bad-request: class 5: this store\'s classes are 1, 2, 3, 4' })
-    expect(bodies).toEqual([{ pins: PINS, scan: VIEW.date, path: '', classes: [5], cell: { share_log2: 10, atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }])
+    expect(bodies).toEqual([{ pins: PINS, scan: VIEW.date, path: '', classes: [5], cell: { share: [16, 16_384], atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }])
     reply = { status: 503, body: { error: 'loading', message: 'a new pack is loading' } }
     expect(await vmView(ON, VIEW, PINS)).toEqual({ why: 'vmd 503: loading: a new pack is loading' })
     expect(await vmView(ON, { ...VIEW, atten: 3 }, PINS)).toEqual({ why: 'atten 3: VM mode takes a power of 2' })
@@ -302,7 +308,7 @@ describe('the vmd client', () => {
 
 describe('caching and bodies', () => {
   it('a `vm` key is the index reader\'s plus the backend and the pins', () => {
-    expect(vmKey(new Request('https://subtree.cache/v14/d/?w=1&head=0'), PINS).url).toEqual('https://subtree.cache/v14/d/?w=1&head=0&be=vm&vv=6&vp=g1%2Fm1.json')
+    expect(vmKey(new Request('https://subtree.cache/v14/d/?w=1&head=0'), PINS).url).toEqual(`https://subtree.cache/v14/d/?w=1&head=0&be=vm&vv=${VM_RESPONSE_V}&vp=g1%2Fm1.json`)
   })
 
   it('a diff body: rows cut as the index reader\'s, none for a summary', async () => {

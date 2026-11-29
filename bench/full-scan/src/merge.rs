@@ -184,7 +184,7 @@ pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tr
     let dp_delta = total[0].abs_diff(total[2]);
     let (t1, g, delta_g) = if cut.delta {
         let g = if root_open { delta_total(cut, dp_delta, nodes.iter().filter(|n| n.depth == cut.dp + 1).map(|n| (n.a, n.b))) } else { dp_delta };
-        (dp_delta, g, (cut.share_log2.is_some() || cut.min_ppm > 0).then_some(g))
+        (dp_delta, g, (cut.share_log2.is_some() || cut.share.is_some() || cut.min_ppm > 0).then_some(g))
     } else {
         let t = total[0].max(total[2]);
         (t, t, None)

@@ -31,8 +31,9 @@ export const BE_NOTE = 'x-disky-be-note'
 /** How long a pin lasts without a visit that re-pins it. */
 const PIN_MAX_AGE = 30 * 86400
 /** A `vm` answer's own body version (its key's `&vv=`): bumped when its shape changes, leaving idx keys alone. 5: the
- *  series (`/api/series` from `vmd`). 6: the Δ map (`dm=delta`) drawn by `vmd`'s delta rule, as the descent's rows. */
-export const VM_RESPONSE_V = 6
+ *  series (`/api/series` from `vmd`). 6: the Δ map (`dm=delta`) drawn by `vmd`'s delta rule, as the descent's rows. 7: the
+ *  index reader's exact share and node bound (`exactShare`, `VMD.maxNodes`). */
+export const VM_RESPONSE_V = 7
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {
@@ -44,12 +45,11 @@ export const VMD = {
   /** A view's fetch is given up after this; `vmd` itself is told `deadlineMs` (it answers `504`, never partial). */
   viewTimeoutMs: 8_000,
   deadlineMs: 6_000,
-  /** The most nodes a view draws (`cell.max_nodes`): past it, `vmd` draws under the largest share, a power of 2, that
-   *  fits. On a 2048×3200 canvas (6.6M px², a big desktop's), 4096 cells average 1,600 px² (40×40), about the smallest
-   *  that holds a name and a size; more is dust the map can't label. The share alone can land just below a cliff: there
-   *  `marin-na/marin/datakit` drew 686 nodes from the index reader and 18,346 from `vmd`, whose cutoff (the cell's share
-   *  rounded down to a power of 2) was 1.92× lower and fell under ~17,600 entries of 1–2 GB (r2, 2026-11-28). */
-  maxNodes: 4096,
+  /** The most nodes a view draws (`cell.max_nodes`): the index reader's own bound (`view.ts` `HARD_CAP`), so a view
+   *  draws the same nodes from either backend. Past it, `vmd` draws under the share doubled the fewest times that fits.
+   *  The cell rule is the index reader's exact share (`exactShare`), so nothing short of that bound trims a view: a
+   *  4096 cap here drew `marin-na/iris` at 3,081 nodes where the index reader drew 4,637–41,824 (r2, 2026-11-29). */
+  maxNodes: 50_000,
 }
 
 export const vmOn = (env: VmEnv): boolean => !!(env.VMD_URL?.trim() && env.VM_TENANT?.trim() && env.VM_KEY)
@@ -331,8 +331,14 @@ export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPi
   } catch (e) {
     return { why: (e as Error).message }
   }
-  return vmPost<VmAnswer>(env, '/v1/view', req)
+  const r = await vmPost<VmAnswer>(env, '/v1/view', req)
+  // A `vmd` built before the exact share ignores it and draws by no share at all: its answer echoes a cell without one.
+  if ('answer' in r && req.cell.share && !r.answer.cell.share) return { why: VMD_NO_SHARE }
+  return r
 }
+
+/** Why a view goes to the index reader when `vmd` answered without the exact share it was sent (a box not yet rebuilt). */
+export const VMD_NO_SHARE = 'vmd predates the exact cell share (its answer names none): the box needs the current vmd'
 
 /** A path's series from `vmd` at `pins` (`roots`: each top-level child's too), at `scans`; an answer naming other scans
  *  is a reason, never points at the wrong scans. */

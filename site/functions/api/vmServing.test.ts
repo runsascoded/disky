@@ -35,13 +35,13 @@ beforeAll(async () => {
 
 const HOT: VmdStatus = { tenant: 't1', state: 'hot', current: { pins: PINS, scans: 2, newest: B, classes: [1, 2, 3, 4] } }
 const VIEW: VmAnswer = {
-  v: 1, tenant: 't1', pins: PINS, scan: A, path: '', cell: { share_log2: 17, atten_log2: 1 },
+  v: 1, tenant: 't1', pins: PINS, scan: A, path: '', cell: { share: [12, 983_040], atten_log2: 1 },
   total: { bytes: 2048, objects: 9 }, nodes: 2,
   tree: { name: '', kind: 'dir', bytes: 2048, objects: 9, children: [{ name: 'bk', kind: 'dir', bytes: 2048, objects: 9, children: [{ name: 'keep', kind: 'dir', bytes: 2048, objects: 9 }] }] },
   timing: { pass_ms: 3, merge_ms: 0, total_ms: 3.2, rows: 9, dirs: 4, shards: 1 },
 }
 const DIFF: VmAnswer = {
-  v: 1, tenant: 't1', pins: PINS, from: A, to: B, path: 'bk', cell: { share_log2: 17, atten_log2: 1 },
+  v: 1, tenant: 't1', pins: PINS, from: A, to: B, path: 'bk', cell: { share: [12, 983_040], atten_log2: 1 },
   total: { bytes: 300, objects: 3, bytes_to: 100, objects_to: 1 }, nodes: 2,
   tree: { name: 'bk', kind: 'dir', bytes: 300, objects: 3, bytes_to: 100, objects_to: 1, children: [{ name: 'del', kind: 'dir', bytes: 200, objects: 2, bytes_to: 0, objects_to: 0 }, { name: 'keep', kind: 'dir', bytes: 100, objects: 1, bytes_to: 100, objects_to: 1 }] },
   timing: { pass_ms: 4, merge_ms: 0, total_ms: 4.4, rows: 4, dirs: 2, shards: 1 },
@@ -77,7 +77,7 @@ describe('/api/subtree', () => {
     expect(vmd.calls).toEqual([])
 
     expect(await read(await get(subtree, MAP, { cookie: 'disky_be=vm' }))).toEqual({ status: 200, be: 'vm', note: VM_NODE_NOTE, body: MAP_VM })
-    expect(vmd.views).toEqual([{ pins: PINS, scan: A, path: '', cell: { share_log2: 17, atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }])
+    expect(vmd.views).toEqual([{ pins: PINS, scan: A, path: '', cell: { share: [12, 983_040], atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }])
 
     // Each session again, both answers now in the cache: the `idx` session still gets the index reader's, and the `vm`
     // one `vmd`'s from its own entry (no second view).
@@ -124,8 +124,8 @@ describe('/api/diff', () => {
     expect(await read(await get(diff, D, { cookie: 'disky_be=vm' }))).toEqual({ status: 200, be: 'vm', body: await vmDiffBody(DIFF, { from: A, to: B, path: 'bk', top: 500, summary: false }) })
     expect(await read(await get(diff, `${D}&summary=1`, { cookie: 'disky_be=vm' }))).toEqual({ status: 200, be: 'vm', body: await vmDiffBody(DIFF, { from: A, to: B, path: 'bk', top: 500, summary: true }) })
     expect(vmd.views).toEqual([
-      { pins: PINS, from: A, to: B, path: 'bk', cell: { share_log2: 17, atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs },
-      { pins: PINS, from: A, to: B, path: 'bk', cell: { share_log2: 17, atten_log2: 1, depth: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs },
+      { pins: PINS, from: A, to: B, path: 'bk', cell: { share: [12, 983_040], atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs },
+      { pins: PINS, from: A, to: B, path: 'bk', cell: { share: [12, 983_040], atten_log2: 1, depth: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs },
     ])
   })
 
@@ -152,7 +152,7 @@ describe('/api/diff, the Δ map (`dm=delta`) where the index reader answers it b
     diff({ request: new Request(`http://localhost/api/diff?${qs}`, cookie ? { headers: { cookie } } : {}), env: { ...(env ?? iv), CACHE_KV: envOf(true).CACHE_KV, ...VM_ENV } })
   const Q = `from=${F}&to=${T}&path=bk&w=128&h=128&minArea=16`
   // 128 · 128 / 16 = 2^10: the share is the descent's floor exactly.
-  const CELL = { share_log2: 10, atten_log2: 1, max_nodes: VMD.maxNodes, measure: 'delta' as const }
+  const CELL = { share: [16, 16_384] as [number, number], atten_log2: 1, max_nodes: VMD.maxNodes, measure: 'delta' as const }
 
   it('a `vm` session\'s Δ map and its first paint are vmd\'s delta rule, drawn as the descent\'s rows', async () => {
     vmd = fakeVmd({ status: () => ({ ...HOT, current: { ...HOT.current!, pins: IV_PINS, newest: T } }), view: b => ({ status: 200, body: deltaAnswer(...sides, b as Parameters<typeof deltaAnswer>[2]) }) })
@@ -170,7 +170,7 @@ describe('/api/diff, the Δ map (`dm=delta`) where the index reader answers it b
     vmd = fakeVmd({ status: () => ({ ...HOT, current: { ...HOT.current!, pins: IV_PINS, newest: T } }), view: () => ({ status: 503, body: { error: 'loading', message: 'test' } }) })
     await at(`${Q}&dm=max`, 'disky_be=vm')
     await at(`${Q}&dm=delta`, 'disky_be=vm', { ...iv, DIFF_DESCENT: undefined } as unknown as Env)
-    const plain = { pins: IV_PINS, from: F, to: T, path: 'bk', cell: { share_log2: 10, atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }
+    const plain = { pins: IV_PINS, from: F, to: T, path: 'bk', cell: { share: [16, 16_384], atten_log2: 1, max_nodes: VMD.maxNodes }, deadline_ms: VMD.deadlineMs }
     expect(vmd.views).toEqual([plain, plain])
   })
 })

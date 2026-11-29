@@ -107,12 +107,16 @@ def window(q: dict) -> int:
     if c.get("depth") is not None:
         return c["depth"]
     s, a = c.get("share_log2"), c.get("atten_log2", ATTEN_LOG2)
+    if s is None and c.get("share") is not None:
+        n, d = c["share"]
+        s = (d // n).bit_length() - 1 if d >= n else 0  # ⌊log2(den / num)⌋
     return min(1 + s // a, 64) if s is not None and a > 0 else 8
 
 
 def keep_sql(q: dict, x: str, total: int) -> str:
     """Whether a node `k` levels below the folder, with bytes `x` (the larger side's), is drawn in a view whose total
-    (the larger side's) is `total`: the cell rule (`share_log2`, `atten_log2`, `floor_bytes`), else `min_ppm`."""
+    (the larger side's) is `total`: the cell rule (`share_log2` or the exact `share`, `atten_log2`, `floor_bytes`), else
+    `min_ppm`."""
     c = q.get("cell")
     if c is None:
         return f"({x})::HUGEINT * 1000000 >= {q['min_ppm']}::HUGEINT * {total}"
@@ -120,6 +124,9 @@ def keep_sql(q: dict, x: str, total: int) -> str:
     conds = ["true"]
     if c.get("share_log2") is not None:
         conds.append(f"({x})::HUGEINT << {c['share_log2']} >= {total}::HUGEINT << ({a} * (k - 1))")
+    if c.get("share") is not None:
+        n, d = c["share"]
+        conds.append(f"({x})::HUGEINT * {d} >= ({total}::HUGEINT * {n}) << ({a} * (k - 1))")
     if c.get("floor_bytes"):
         conds.append(f"({x})::HUGEINT >= {c['floor_bytes']}::HUGEINT << ({a} * (k - 1))")
     return " AND ".join(conds)
