@@ -1,6 +1,6 @@
 /**
  * The Slack payloads a digest post or edit sends, built as the job's thrds `SlackClient.post` / `.edit` (the version
- * `uv.lock` pins: `bcc8a60`) build them, so a Worker's converge writes exactly what the job would (specs/slack-in-workers.md;
+ * `uv.lock` pins: `3be3fd9`) build them, so a Worker's converge writes exactly what the job would (specs/slack-in-workers.md;
  * goldens: `./digestWire.test.ts` over `cloud/tests/fixtures/digest/wire/payloads.json`, captured from thrds by
  * `cloud/tests/test_digest_wire_parity.py`):
  *
@@ -93,14 +93,20 @@ export function sectionBlocks(text: string): Block[] {
   return chunks.map(c => ({ type: 'section', text: { type: 'mrkdwn', text: c } }))
 }
 
-/** `thrds.slack.fallback_text`: a block message's `text` within 4,000 characters, cut at the last line break that
- *  leaves room for `…`. */
+const utf8 = new TextEncoder()
+const ELLIPSIS_BYTES = utf8.encode('…').length
+
+/** `thrds.slack.fallback_text`: a block message's `text` within 4,000 UTF-8 bytes (Slack's `msg_too_long` count isn't
+ *  code points), cut at the last line break that leaves room for `…`; a single line over the cap is cut within it, at a
+ *  character boundary. */
 export function fallbackText(wire: string): string {
-  if (len(wire) <= SLACK_MESSAGE_LIMIT) return wire
-  const cps = [...wire]
-  const head = cps.slice(0, SLACK_MESSAGE_LIMIT - 1).join('')
+  const bytes = utf8.encode(wire)
+  if (bytes.length <= SLACK_MESSAGE_LIMIT) return wire
+  let end = SLACK_MESSAGE_LIMIT - ELLIPSIS_BYTES
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--
+  const head = new TextDecoder().decode(bytes.subarray(0, end))
   const cut = head.lastIndexOf('\n')
-  return cut > 0 ? `${[...head.slice(0, cut)].join('')}\n…` : `${head}…`
+  return cut > 0 ? `${head.slice(0, cut)}\n…` : `${head}…`
 }
 
 export const BUST_PARAM = 'thrds_bust'

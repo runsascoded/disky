@@ -27,6 +27,9 @@ EXTRA = {
     # past Slack's 4,000-character `text`, no image: sections (one paragraph past a section's 3,000 split at its
     # lines), the text cut to fit as the fallback
     "long": "\n\n".join(f"para {i} " + "x" * 600 for i in range(8)) + "\n\n" + "\n".join(f"line {i} " + "y" * 200 for i in range(20)),
+    # under 4,000 characters but over 4,000 UTF-8 bytes (`·` is 2), over an image: the fallback is cut at a line
+    # by bytes, as Slack counts them
+    "wide-over-image": "\n".join(f"{i:02d} " + "·" * 10 + "q" * 57 for i in range(50)) + "\n\n![plot](https://p.example/p.png)",
 }
 
 
