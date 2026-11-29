@@ -621,7 +621,9 @@ export function SizeOverTime({ scans, times, fmt = fmtScan, prefix, user, pool, 
         {seriesQ.isPlaceholderData && <Busy label="loading series…" />}
         </div>
       ) : (
-        <SeriesEmpty err={refused ?? (seriesQ.isError ? seriesQ.error : undefined)} loading={seriesQ.isLoading} onRetry={() => void seriesQ.refetch()} />
+        // Loading too while the last path's series stands in for this one's (`keepPreviousData`): a drill from a path
+        // with one scan would otherwise say this path has fewer than two until its own series lands
+        <SeriesEmpty err={refused ?? (seriesQ.isError ? seriesQ.error : undefined)} loading={seriesQ.isLoading || seriesQ.isPlaceholderData} onRetry={() => void seriesQ.refetch()} />
       )}
       {gaps.note && !tooMany && <p className="gap-note">{gaps.note}</p>}
       {/* A union's points before some member's first scan: partial totals, named — never a zero for it. */}
