@@ -1,8 +1,10 @@
 /** VM mode's Worker-side adapter (specs/vm-mode.md §7): a parsed view as `vmd`'s `/v1/view` request, its answer as
- * `/api/subtree`'s or `/api/diff`'s body, and the signatures both ways (§4.3). Pure (WebCrypto only); `vmServe.ts`
+ * `/api/subtree`'s or `/api/diff`'s body, a series' `/v1/series` request and its answer as `/api/series`' points, and
+ * the signatures both ways (§4.3). Pure (WebCrypto only); `vmServe.ts`
  * is the routes' side (the session's pin, the `vmd` client, the fallback; specs/vm-pilot.md step 4). */
 import type { QueryAst } from './queryAst.js'
 import type { OwnerScope } from './scope.js'
+import type { Pt, RootRow } from './series.js'
 import { ATTEN_DEFAULT, type DiffRow, type ViewNode } from './view.js'
 
 const { ceil, log2, max, min, round } = Math
@@ -212,6 +214,51 @@ export function diffBody(a: VmAnswer): { rows: DiffRow[]; bytes_before: number; 
   }
   const { rows } = walk(a.tree, '', 0)
   return { rows, bytes_before: a.total.bytes, bytes_after: a.total.bytes_to ?? 0, objects_before: a.total.objects, objects_after: a.total.objects_to ?? 0 }
+}
+
+/** `/v1/series`'s request (specs/vm-mode.md §4.5): a path's bytes and objects at each of `scans`, in that order; with
+ *  `roots`, each top-level child's too (the store root's only). */
+export interface VmSeriesRequest {
+  pins: VmPins
+  path: string
+  scans: string[]
+  roots?: true
+  deadline_ms?: number
+}
+
+/** `/v1/series`'s answer: per asked scan (each array aligned with `scans`), the path's bytes and objects (every
+ *  object version under it live at the scan), and each top-level child's holding an object at any of them. */
+export interface VmSeries {
+  v: 1
+  tenant: string
+  pins: VmPins
+  path: string
+  scans: string[]
+  bytes: number[]
+  objects: number[]
+  roots?: { name: string; bytes: number[]; objects: number[] }[]
+  timing: { pass_ms: number; total_ms: number; rows: number; shards: number }
+}
+
+export const vmSeriesRequest = (o: { pins: VmPins; path: string; scans: readonly string[]; roots?: boolean; deadlineMs?: number }): VmSeriesRequest => ({
+  pins: o.pins,
+  path: o.path.replace(/\/+$/, ''),
+  scans: [...o.scans],
+  ...(o.roots ? { roots: true as const } : {}),
+  ...(o.deadlineMs ? { deadline_ms: o.deadlineMs } : {}),
+})
+
+/** `/api/series`' points from a series' answer, as the index reader reads them (`readRootAgg`, `readRootRows`): a scan
+ *  where the path holds no object has no point (the path isn't in that scan). With `split` (`split=roots`, the store
+ *  root's), every scan has one, the sum of its roots, and its roots are those holding an object then. */
+export function seriesPoints(a: VmSeries, split: boolean): { points: Pt[]; roots: Map<string, RootRow[]> } {
+  const points: Pt[] = []
+  const roots = new Map<string, RootRow[]>()
+  a.scans.forEach((date, i) => {
+    if (split) roots.set(date, (a.roots ?? []).filter(r => r.objects[i] > 0).map(r => ({ path: r.name, b: r.bytes[i], o: r.objects[i] })))
+    if (split || a.objects[i] > 0) points.push({ date, b: a.bytes[i], o: a.objects[i] })
+  })
+  return { points, roots }
 }
 
 const enc = new TextEncoder()

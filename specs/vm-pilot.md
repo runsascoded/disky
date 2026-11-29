@@ -130,9 +130,13 @@ Per request, after the gate, the scan checks and the restriction checks, so a `v
 | `q=` on either | `idx`: `vmd`'s answer has no match lists (`matched`, `matchCount`) yet (specs/vm-mode.md §7.2) |
 | `lens=`, `o=`, `by=` | `idx`: `vmd` doesn't fold the live ledger yet (§2.1) |
 | a path-restricted link | `idx`: never sent to `vmd` (§4.3) |
-| `/api/series`, `/api/name-summary` | `idx`: `vmd` has neither yet |
+| `/api/series`: a path's series, the store root's `split=roots`, a group root's members, a union root's primary | `vmd` (`/v1/series`, specs/vm-mode.md §4.5; the body the index reader's, byte for byte) |
+| `/api/series` with `lens=`, `o=`, `cl=`, `q=` or `paths=` | `idx`: the live ledger (§2.1), a class scope's apportioned object counts, a filter's match roots |
+| `/api/name-summary` | `idx`: `vmd` has no name summary yet |
 
-A `vm` subtree's nodes carry no `mtime`, `last_read`, `owners`, `class_bytes` or `provenance` (§7.2), and its answer's note says so: the map's tree color is unaffected, the written / read / owner colors have nothing to draw. A `vm` body is `vmAdapter`'s (`tier: "vm"`, `index: "vm:<gen>/<manifest>"`) plus `vm: {tenant, pins, ms}`.
+A `vm` subtree's nodes carry no `mtime`, `last_read`, `owners`, `class_bytes` or `provenance` (§7.2), and its answer's note says so: the map's tree color is unaffected, the written / read / owner colors have nothing to draw. A `vm` map or diff body is `vmAdapter`'s (`tier: "vm"`, `index: "vm:<gen>/<manifest>"`) plus `vm: {tenant, pins, ms}`; a `vm` series body is exactly the index reader's (its points from `vmd`'s sums, the tier-less scans' `meta.json` points filled in by the Worker as before).
+
+**A series** (`/api/series`) asks `vmd` for every scan the index reader would answer (`pathScans`), and falls back unless the pack holds them all: one newer than the pack is caught by the status (as a map's), one the pack never held (a scan in D1's `index_schema` older than the interval store's generation) by `vmd`'s `400` (`no scan <id>`), named in the note.
 
 **Fallback.** A `vm` session's request goes to the indexes, saying why, when `vmd`: is unreachable or its status unsigned (the reason cached per isolate for 10 s, so a down box costs one 3 s timeout per isolate per window, not one per request); has no pack for the tenant, or is loading its first one; holds no scan as new as the request's; answers anything but `200` (a `400` for a class its pack doesn't hold, a `503` mid-swap, a `504` past the 6 s deadline; the fetch itself is given up at 8 s); or signs its answer with another key. A `409 pins` (a new pack swapped in since the status was read) is asked once more at the pins `vmd` names. Never a partial answer: `vmd` answers whole or not at all.
 
@@ -145,11 +149,11 @@ A `vm` subtree's nodes carry no `mtime`, `last_read`, `owners`, `class_bytes` or
 
 ### Caching
 
-A `vm` answer is kept (colo + KV, as any answer) under the index reader's key for the same request plus `&be=vm&vv=<VM_RESPONSE_V>&vp=<gen>/<manifest>` (`vmKey`): an `idx` session never computes that key, so it never reads a `vm` answer, and a new pack's pins never hit an old pack's entry. An answer is stored under the pins it came back with. No index reader's body or key changed, so neither `CACHE_V` nor the static filter's `RESPONSE_V` moved; `VM_RESPONSE_V` (1) versions the `vm` bodies alone.
+A `vm` answer is kept (colo + KV, as any answer) under the index reader's key for the same request plus `&be=vm&vv=<VM_RESPONSE_V>&vp=<gen>/<manifest>` (`vmKey`): an `idx` session never computes that key, so it never reads a `vm` answer, and a new pack's pins never hit an old pack's entry. An answer is stored under the pins it came back with. No index reader's body or key changed, so neither `CACHE_V` nor the static filter's `RESPONSE_V` moved; `VM_RESPONSE_V` (5 since `/api/series` from `vmd`) versions the `vm` bodies alone.
 
 ### Tests
 
-`functions/_lib/vmServe.test.ts` (the pin, the cookie, the share, the stamps and composites, which kinds go to `vmd`; the client against a fake `vmd`: status caching, a down box, a newer scan, the `409` retry, unsigned replies, a member read's floor; the diff body), `functions/api/vmServing.test.ts` (the routes over two fixture scans and a fake `vmd`, `_lib/testVmd.ts`: a `vm` session's map and diff from `vmd`, an `idx` session never served a `vm` entry from the shared cache, a fallback with its reason, VM mode off, a union root's composite), `src/backend.test.ts` (the page's pin, the URL and `/api/` carrying, the badge's state).
+`functions/_lib/vmServe.test.ts` (the pin, the cookie, the share, the stamps and composites, which kinds go to `vmd`; the client against a fake `vmd`: status caching, a down box, a newer scan, the `409` retry, unsigned replies, a member read's floor, a series' request and an answer naming other scans; the diff body; which series go to `vmd`), `functions/api/vmServing.test.ts` (the routes over two fixture scans and a fake `vmd`, `_lib/testVmd.ts`: a `vm` session's map and diff from `vmd`, an `idx` session never served a `vm` entry from the shared cache, a fallback with its reason, VM mode off, a union root's composite; a `vm` series' body equal to the index reader's byte for byte over a path, a dir gone at the second scan, an object, an absent path, the root and its `split=roots`, kept under the pins, falling back for a class scope, a pack lacking a scan and a down box), `functions/_lib/vmAdapter.test.ts` (`seriesPoints`), `bench/full-scan/tests/series.rs` (`/v1/series` end to end: a pack whole, at 4 logical shards and cut into physical shard packs at every row, against the sums over the store's objects), `src/backend.test.ts` (the page's pin, the URL and `/api/` carrying, the badge's state).
 
 ### Turning it on: r2's dev stack (dev.r2.oa.dev)
 
@@ -171,13 +175,13 @@ The `vmd` key is the tenant's: `oa-r2`'s is Secret Manager's `vm-pilot-vmd-key-o
 4. Check, signed in on dev:
    - `https://dev.r2.oa.dev/` (a new session): badge `idx`; DevTools' Server-Timing on `/api/subtree`: `be;desc="idx"`.
    - `https://dev.r2.oa.dev/?be=vm`: the URL keeps `be=vm`, badge `vm`; `/api/subtree?…&be=vm` carries `be;desc="vm"`, `vm-status`, `vmd`, `vmd-total`, and its note names `meta` (no tenant). Drill into a bucket: still `vm`, `tier: "vm"` in the body.
-   - On that `vm` session: the over-time chart (`/api/series`) shows `idx-fallback` (`size over time: vmd has no series yet`) in the badge's tooltip; a diff (`dm=delta` by default, under `DIFF_DESCENT`) `idx*`, and with `&dm=max` `vm`; a `q=` search `idx*`.
+   - On that `vm` session: the over-time chart (`/api/series`, the root's `split=roots` and a drilled bucket's) shows `vm` in the badge's tooltip, with `vmd-total` in its Server-Timing (or `idx*` naming a scan `vmd`'s pack lacks: `scan … is newer than vmd's pack`, `vmd 400: bad-request: no scan …`); a diff (`dm=delta` by default, under `DIFF_DESCENT`) `idx*`, and with `&dm=max` `vm`; a `q=` search `idx*`.
    - `https://dev.r2.oa.dev/?be=idx`: re-pinned, badge `idx`.
    - With the box down (or `VMD_URL` pointed elsewhere), a `vm` session's map answers `idx*` with `vmd unreachable: …` in the tip.
 
 hf likewise (tenant `hf`, secret `vm-pilot-vmd-key-hf`, project `oa-hf-usage`, dev.hf.oa.dev): its pack holds classes 1, 5 and 6, and a `cl=` scope reaches `vmd` with hf's own ids. Prod, for either, later: the same two vars in `[vars]` and `wrangler pages secret put VM_KEY --project-name <project>` without `--env`; `VM_SHARE` only after a bake.
 
-Not built (open): `VM_SHARE` as an `/admin` setting (a D1 row the middleware reads) rather than a var; the status object copied to the store (step 4's first form; the Worker reads `/v1/status` itself, cached per isolate); `vmd` answering search with match lists, owner scopes with the live ledger's regions (§2.1), a Δ cell rule for `dm=delta`, series and the name summary; per-node `mtime` / owners in the pack (§7.2).
+Not built (open): `VM_SHARE` as an `/admin` setting (a D1 row the middleware reads) rather than a var; the status object copied to the store (step 4's first form; the Worker reads `/v1/status` itself, cached per isolate); `vmd` answering search with match lists, owner scopes with the live ledger's regions (§2.1), a Δ cell rule for `dm=delta`, class-scoped series and the name summary; per-node `mtime` / owners in the pack (§7.2).
 ## A scan on the box (Order step 1)
 
 Built 2026-11-28 (`[cloud]`); first run the same day ("First run", below): [`cloud/src/dt_cloud/scan_box.py`] (`dt-cloud scan box submit|report`), on the local backend's gcsfuse volumes, existing disks, per-job metadata server and usage sampling ("`Local`" above); `bootstrap.sh` installs gcsfuse.

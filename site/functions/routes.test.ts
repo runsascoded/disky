@@ -175,7 +175,7 @@ describe('VM mode\'s pin (`_lib/vmServe.ts`, specs/vm-pilot.md step 4)', () => {
       null,
     ])
   })
-  it('a map answer no route stamped says which backend gave it: a `vm` session\'s series is the indexes\'', async () => {
+  it('a map answer no route stamped says which backend gave it: the indexes\', before the backend choice', async () => {
     const [series, idx, other] = await Promise.all([
       at('https://r2.example/api/series?d=x', json(), 'disky_be=vm'),
       at('https://r2.example/api/series?d=x', json()),
@@ -183,7 +183,7 @@ describe('VM mode\'s pin (`_lib/vmServe.ts`, specs/vm-pilot.md step 4)', () => {
     ])
     const be = (r: Response) => [(r.headers.get('server-timing') ?? '').split(', ').filter(e => e.startsWith('be;')), r.headers.get('x-disky-be-note')]
     expect([be(series), be(idx), be(other)]).toEqual([
-      [['be;desc="idx-fallback"'], 'size over time: vmd has no series yet'],
+      [['be;desc="idx-fallback"'], 'answered by the index reader before the backend choice'],
       [['be;desc="idx"'], null],
       [[], null],
     ])

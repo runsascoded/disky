@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { attenLog2, checkResponse, diffBody, pinsMatch, shareLog2, signRequest, subtreeBody, type VmAnswer, vmOwners, vmRequest, vmThreshold } from './vmAdapter.js'
+import { attenLog2, checkResponse, diffBody, pinsMatch, seriesPoints, shareLog2, signRequest, subtreeBody, type VmAnswer, vmOwners, vmRequest, type VmSeries, vmSeriesRequest, vmThreshold } from './vmAdapter.js'
 
 const pins = { gen: '2026-10-09b.g3.c001', manifest: '2026-11-13T1734.m001.json' }
 
@@ -106,6 +106,35 @@ describe('answers as the API bodies', () => {
       row('c/q', 2, 'file', 'changed', 5, 15),
       row('c/r', 2, 'dir', 'unchanged', 0, 0),
     ])
+  })
+})
+
+describe('series', () => {
+  const sp = { gen: 'g', manifest: 'm.json' }
+  it('the request: the path without a trailing `/`, the scans as asked, `roots` only when asked', () => {
+    expect([
+      vmSeriesRequest({ pins: sp, path: 'bk/a/', scans: ['s2', 's1'], deadlineMs: 6000 }),
+      vmSeriesRequest({ pins: sp, path: '', scans: [], roots: true }),
+    ]).toEqual([
+      { pins: sp, path: 'bk/a', scans: ['s2', 's1'], deadline_ms: 6000 },
+      { pins: sp, path: '', scans: [], roots: true },
+    ])
+  })
+
+  // Three scans: the path holds nothing at `s1` (no point), 0 B in one object at `s3` (a point); root `y` arrives at `s2`.
+  const a: VmSeries = {
+    v: 1, tenant: 't', pins: sp, path: '', scans: ['s1', 's2', 's3'], bytes: [0, 30, 0], objects: [0, 3, 1],
+    roots: [{ name: 'x', bytes: [0, 10, 0], objects: [0, 1, 1] }, { name: 'y', bytes: [0, 20, 0], objects: [0, 2, 0] }],
+    timing: { pass_ms: 1, total_ms: 1, rows: 4, shards: 1 },
+  }
+  it('a scan where the path holds no object has no point', () => {
+    expect(seriesPoints(a, false)).toEqual({ points: [{ date: 's2', b: 30, o: 3 }, { date: 's3', b: 0, o: 1 }], roots: new Map() })
+  })
+  it('`split`: every scan a point, its roots those holding an object then', () => {
+    expect(seriesPoints(a, true)).toEqual({
+      points: [{ date: 's1', b: 0, o: 0 }, { date: 's2', b: 30, o: 3 }, { date: 's3', b: 0, o: 1 }],
+      roots: new Map([['s1', []], ['s2', [{ path: 'x', b: 10, o: 1 }, { path: 'y', b: 20, o: 2 }]], ['s3', [{ path: 'x', b: 0, o: 1 }]]]),
+    })
   })
 })
 

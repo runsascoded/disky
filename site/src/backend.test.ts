@@ -79,7 +79,7 @@ describe('what answered', () => {
     const replaced: string[] = []
     const answers: Record<string, Record<string, string>> = {
       '/api/subtree': { 'server-timing': 'be;desc="vm"', 'x-disky-be-note': 'nodes carry no mtime' },
-      '/api/series': { 'server-timing': 'mw;dur=2, be;desc="idx-fallback"', 'x-disky-be-note': 'size over time: vmd has no series yet' },
+      '/api/series': { 'server-timing': 'mw;dur=2, be;desc="idx-fallback"', 'x-disky-be-note': 'class scope (cl=): vmd has no class-scoped series yet' },
       '/api/largest': { 'server-timing': 'be;desc="idx"' },
     }
     const win = {
@@ -104,7 +104,7 @@ describe('what answered', () => {
       pin: 'vm',
       by: {
         '/api/subtree': { be: 'vm', note: 'nodes carry no mtime' },
-        '/api/series': { be: 'idx-fallback', note: 'size over time: vmd has no series yet' },
+        '/api/series': { be: 'idx-fallback', note: 'class scope (cl=): vmd has no class-scoped series yet' },
       },
     })
   })

@@ -10,7 +10,7 @@
  * - **What answered** (`stampBe`): `Server-Timing` `be;desc="vm"` / `"idx"` / `"idx-fallback"` (a `vm` session answered
  *   by `idx`), and `x-disky-be-note` saying why, when there is something to say. A union or group root says the
  *   composite of its members' (`beOf`).
- * - **The `vmd` client** (`vmReady`, `vmView`): signed both ways (§4.3 of specs/vm-mode.md); `/v1/status` cached per
+ * - **The `vmd` client** (`vmReady`, `vmView`, `vmSeries`): signed both ways (§4.3 of specs/vm-mode.md); `/v1/status` cached per
  *   isolate (`VMD.statusTtlMs`, a failure `VMD.downTtlMs`), so a down box costs one timeout per isolate per window,
  *   not one per request; a `409 pins` (a new pack swapped in) retried once at the pins `vmd` holds.
  * - **Caching** (`vmServe`): a `vm` answer is kept under the index reader's key plus `&be=vm` and the pack's pins
@@ -19,7 +19,7 @@ import type { Env } from './auth.js'
 import { cacheMatch, cacheStore, type serverTiming } from './edgeCache.js'
 import { IsoMap } from './shared.js'
 import { capDiffRows, type DiffRow } from './view.js'
-import { checkResponse, diffBody, signRequest, type VmAnswer, type VmPins, type VmViewOpts, vmRequest, vmThreshold } from './vmAdapter.js'
+import { checkResponse, diffBody, signRequest, type VmAnswer, type VmPins, type VmSeries, vmSeriesRequest, type VmViewOpts, vmRequest, vmThreshold } from './vmAdapter.js'
 
 export type VmEnv = Pick<Env, 'VMD_URL' | 'VM_TENANT' | 'VM_KEY' | 'VM_SHARE'>
 export type Backend = 'idx' | 'vm'
@@ -31,7 +31,7 @@ export const BE_NOTE = 'x-disky-be-note'
 /** How long a pin lasts without a visit that re-pins it. */
 const PIN_MAX_AGE = 30 * 86400
 /** A `vm` answer's own body version (its key's `&vv=`): bumped when its shape changes, leaving idx keys alone. */
-export const VM_RESPONSE_V = 4
+export const VM_RESPONSE_V = 5
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {
@@ -184,6 +184,17 @@ export function vmWhyNot(o: { primary: boolean; store?: string; query?: unknown;
   return null
 }
 
+/** Why a series isn't sent to `vmd` (null: it is): `vmWhyNot`'s reasons, and the scopes `vmd`'s series doesn't take
+ *  (specs/vm-mode.md §4.5): a filter's match roots (`paths=`), and a class scope (`cl=`), whose objects the index reader
+ *  apportions by bytes. */
+export function vmSeriesWhyNot(o: Parameters<typeof vmWhyNot>[0] & { paths?: boolean; classes?: unknown }): { why: string; outside?: true } | null {
+  const not = vmWhyNot(o)
+  if (not) return not
+  if (o.paths) return { why: 'match roots (paths=): vmd\'s series sums one path' }
+  if (o.classes) return { why: 'class scope (cl=): vmd has no class-scoped series yet (specs/vm-mode.md 4.5)' }
+  return null
+}
+
 /** What a `vm` subtree's nodes leave out (specs/vm-mode.md §7.2): the badge's note on a `vm` answer. */
 export const VM_NODE_NOTE = 'nodes carry no mtime, last read, owners, class breakdown or provenance yet (specs/vm-mode.md 7.2)'
 
@@ -191,7 +202,7 @@ export const VM_NODE_NOTE = 'nodes carry no mtime, last read, owners, class brea
 export const KIND_NOTES: Record<string, string> = {
   '/api/subtree': 'answered by the index reader before the backend choice',
   '/api/diff': 'answered by the index reader before the backend choice',
-  '/api/series': 'size over time: vmd has no series yet',
+  '/api/series': 'answered by the index reader before the backend choice',
   '/api/name-summary': 'search summary: vmd has no name summary yet',
 }
 
@@ -308,8 +319,7 @@ export async function vmReady(env: VmEnv, scans: readonly string[], origin?: str
   return { pins: current.pins }
 }
 
-/** One view from `vmd` at `pins` (and its reply's bytes on the wire, when it says); a `409 pins` (another pack swapped
- *  in since the status was read) is asked once more at the pins `vmd` holds, which then replace the cached status's. */
+/** One view from `vmd` at `pins` (and its reply's bytes on the wire, when it says). */
 export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPins): Promise<{ answer: VmAnswer; bytes?: number } | { why: string }> {
   let req
   try {
@@ -317,10 +327,25 @@ export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPi
   } catch (e) {
     return { why: (e as Error).message }
   }
+  return vmPost<VmAnswer>(env, '/v1/view', req)
+}
+
+/** A path's series from `vmd` at `pins` (`roots`: each top-level child's too), at `scans`; an answer naming other scans
+ *  is a reason, never points at the wrong scans. */
+export async function vmSeries(env: VmEnv, o: { path: string; scans: readonly string[]; roots?: boolean }, pins: VmPins): Promise<{ answer: VmSeries; bytes?: number } | { why: string }> {
+  const r = await vmPost<VmSeries>(env, '/v1/series', vmSeriesRequest({ ...o, pins, deadlineMs: VMD.deadlineMs }))
+  if ('answer' in r && r.answer.scans.join() !== o.scans.join()) return { why: 'vmd\'s series names other scans than asked' }
+  return r
+}
+
+/** One signed `POST` of a request at its pins; a `409 pins` (another pack swapped in since the status was read) is
+ *  asked once more at the pins `vmd` holds, which then replace the cached status's. */
+async function vmPost<A>(env: VmEnv, path: '/v1/view' | '/v1/series', req0: { pins: VmPins }): Promise<{ answer: A; bytes?: number } | { why: string }> {
+  let req = req0
   for (let attempt = 0; ; attempt++) {
     let r
     try {
-      r = await call(env, 'POST', '/v1/view', JSON.stringify(req), VMD.viewTimeoutMs)
+      r = await call(env, 'POST', path, JSON.stringify(req), VMD.viewTimeoutMs)
     } catch (e) {
       known.set(knownKey(env), { at: Date.now(), ttl: VMD.downTtlMs, down: `vmd unreachable: ${(e as Error).message ?? e}` })
       return { why: `vmd unreachable: ${(e as Error).message ?? e}` }
@@ -339,7 +364,7 @@ export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPi
       return { why: `vmd ${r.status}: ${errText(r.text)}` }
     }
     if (!r.signed) return { why: 'vmd: the reply\'s signature isn\'t the tenant key\'s' }
-    return { answer: JSON.parse(r.text) as VmAnswer, ...(r.bytes !== undefined ? { bytes: r.bytes } : {}) }
+    return { answer: JSON.parse(r.text) as A, ...(r.bytes !== undefined ? { bytes: r.bytes } : {}) }
   }
 }
 
@@ -379,10 +404,19 @@ export function vmDiffBody(a: VmAnswer, o: { from: string; to: string; path: str
 
 /** A view answered by `vmd`: its colo / KV entry when the pack's pins have one, else `vmd`'s answer as `body` shapes it,
  *  kept under the pins it came back with. `{ why }`: `vmd` can't answer it now; the route falls back. */
-export async function vmServe(
+export const vmServe = (
   ctx: { env: Env; waitUntil?: (p: Promise<unknown>) => void },
   st: ReturnType<typeof serverTiming>,
   o: { scans: string[]; view: Omit<VmViewOpts, 'pins'>; idxKey: Request; body: (a: VmAnswer) => unknown },
+): Promise<Response | { why: string }> =>
+  vmServeWith(ctx, st, { scans: o.scans, idxKey: o.idxKey, ask: pins => vmView(ctx.env, o.view, pins), body: o.body })
+
+/** `vmServe` for any `vmd` call (`ask`, at the status's pins: a view, a series): the `vm` entry under `idxKey` and the
+ *  pins when there is one, else `ask`'s answer as `body` shapes it (awaited), kept under the pins it came back with. */
+export async function vmServeWith<A extends { pins: VmPins; timing: { pass_ms: number; total_ms: number } }>(
+  ctx: { env: Env; waitUntil?: (p: Promise<unknown>) => void },
+  st: ReturnType<typeof serverTiming>,
+  o: { scans: readonly string[]; idxKey: Request; ask: (pins: VmPins) => Promise<{ answer: A; bytes?: number } | { why: string }>; body: (a: A) => unknown },
 ): Promise<Response | { why: string }> {
   const ready = await st.time('vm-status', vmReady(ctx.env, o.scans, new URL(o.idxKey.url).origin))
   if ('why' in ready) return ready
@@ -390,11 +424,11 @@ export async function vmServe(
   const hit = await st.time('match', cacheMatch(ctx.env, key))
   if (hit) return hit
   st.mark('fixed')
-  const v = await st.time('vmd', vmView(ctx.env, o.view, ready.pins))
+  const v = await st.time('vmd', o.ask(ready.pins))
   if ('why' in v) return v
   st.trace('vmd-pass', v.answer.timing.pass_ms)
   st.trace('vmd-total', v.answer.timing.total_ms)
   // Bytes, not ms: `trace` writes any number as the entry's `dur`.
   if (v.bytes !== undefined) st.trace('vmd-bytes', v.bytes)
-  return cacheStore(ctx.env, vmKey(o.idxKey, v.answer.pins), JSON.stringify(o.body(v.answer)), { 'server-timing': st.header() }, ctx.waitUntil?.bind(ctx), true)
+  return cacheStore(ctx.env, vmKey(o.idxKey, v.answer.pins), JSON.stringify(await o.body(v.answer)), { 'server-timing': st.header() }, ctx.waitUntil?.bind(ctx), true)
 }

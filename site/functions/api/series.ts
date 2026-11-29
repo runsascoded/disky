@@ -34,16 +34,18 @@ import { type Hit, scanAt } from '../_lib/staticNames.js'
 import { type OverTime, overTimePoint, readOverTime } from '../_lib/overTime.js'
 import { parsePaths } from '../_lib/filter.js'
 import { SERIES_CHUNK, SERIES_MAX_PATHS } from '../_lib/seriesLimits.js'
-import { metaRoots, rootPoints, type RootRow, type SeriesPoint, type SeriesTrace, wirePoint, wireTraces } from '../_lib/series.js'
+import { metaRoots, type Pt, rootPoints, type RootRow, type SeriesPoint, type SeriesTrace, wirePoint, wireTraces } from '../_lib/series.js'
 import { cutoffOf, latestCutoff, memberOf, memberRequest, membersAt, namesCutoff, openUnion, unionFor } from '../_lib/union.js'
 import type { UnionView } from '../_lib/stores.js'
 import { scanTimes } from '../_lib/scanTimes.js'
 import { carryForward } from '../../src/federatedViews.js'
 import { cacheEnvTag, cacheKeyFor, cacheMatch, cacheStore, serverTiming } from '../_lib/edgeCache.js'
-import { LENS_PRIMARY_ONLY, storeKey, withStore } from '../_lib/stores.js'
+import { isPrimary, LENS_PRIMARY_ONLY, storeKey, withStore } from '../_lib/stores.js'
 import { lensParam, ME_UNRESOLVED, resolveLens } from '../_lib/me.js'
 import { isScanId, scanInstant } from '../../src/scanSlug.js'
 import { atRoot, groupBlock, groupOf, groupReachesHidden, memberRequestOf, memberTraces, requestedGroup, sumPoints } from '../_lib/groups.js'
+import { seriesPoints } from '../_lib/vmAdapter.js'
+import { BeTrack, beOf, stampBe, vmSeries, vmSeriesWhyNot, vmServeWith } from '../_lib/vmServe.js'
 
 // The default store's snapshot dirs (`snapshots/<date>/`; other stores live in
 // a named subdir that `isScanId` keeps out), and the scan-id shape they're named by.
@@ -140,11 +142,11 @@ async function groupSeries(ctx0: SeriesCtx, name: string): Promise<Response> {
     if (!r.ok) return r
     const body = await r.json() as MemberSeries
     const roots = memberTraces(group, body.roots ?? [])
-    return new Response(JSON.stringify({
+    return stampBe(new Response(JSON.stringify({
       path: '', points: sumPoints(roots.map(t => t.points)), roots,
       ...(body.failed?.length ? { failed: body.failed } : {}),
       group: groupBlock(group),
-    }), { headers: headers([r], !!body.failed?.length) })
+    }), { headers: headers([r], !!body.failed?.length) }), beOf(ctx.request, ctx.env, [r]))
   }
   const reads = await Promise.all(group.buckets.map(b => seriesRead({ ...ctx, request: memberRequestOf(ctx.request, b) }, gate)))
   const bodies: MemberSeries[] = []
@@ -158,7 +160,7 @@ async function groupSeries(ctx0: SeriesCtx, name: string): Promise<Response> {
   const unindexed = union('unindexed')
   const chunks = bodies.reduce<number | undefined>((n, b) => (b.chunks === undefined ? n : Math.max(n ?? 0, b.chunks)), undefined)
   const lead = bodies[0]
-  return new Response(JSON.stringify({
+  return stampBe(new Response(JSON.stringify({
     path: '',
     ...(chunks !== undefined ? { chunks } : {}),
     ...(lead?.hexRuns ? { hexRuns: lead.hexRuns } : {}),
@@ -168,7 +170,7 @@ async function groupSeries(ctx0: SeriesCtx, name: string): Promise<Response> {
     points: sumPoints(bodies.map(b => b.points)),
     ...(failed.length ? { failed } : {}),
     group: groupBlock(group),
-  }), { headers: headers(reads, failed.length > 0) })
+  }), { headers: headers(reads, failed.length > 0) }), beOf(ctx.request, ctx.env, reads))
 }
 
 /**
@@ -227,10 +229,10 @@ async function unionSeries(ctx0: SeriesCtx, view: UnionView): Promise<Response> 
     ...(failed.length ? { failed } : {}),
     union: { view: view.key, sources: view.members.map((store, i) => ({ store, from: bodies[i].points[0]?.date ?? null })) },
   })
-  return new Response(body, { headers: {
+  return stampBe(new Response(body, { headers: {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': failed.length ? 'no-store' : reads.map(r => r.headers.get('cache-control')).find(c => c === 'no-store') ?? reads[0]?.headers.get('cache-control') ?? 'no-store',
-  } })
+  } }), beOf(ctx0.request, ctx0.env, reads))
 }
 
 async function seriesOf(ctx0: SeriesCtx): Promise<Response> {
@@ -262,6 +264,13 @@ export async function summaryGate(ctx: SeriesCtx): Promise<Identity | Response> 
  * (`og/series.ts`) passes none (`null`): its own credential (an `og=` token, a share grant) or the deployment's
  * anonymous policy admitted it, and without an identity nothing is restricted and `user:me` doesn't resolve. */
 export async function seriesRead(ctx: SeriesCtx, gate: (ctx: SeriesCtx) => Promise<Identity | null | Response>): Promise<Response> {
+  // Which backend answered (`_lib/vmServe.ts`, specs/vm-pilot.md step 4): a `vm` session's series from `vmd` where it
+  // can answer, else the index reader's, saying why.
+  const be = new BeTrack(ctx.request, ctx.env)
+  return stampBe(await seriesAt(ctx, gate, be), be)
+}
+
+async function seriesAt(ctx: SeriesCtx, gate: (ctx: SeriesCtx) => Promise<Identity | null | Response>, be: BeTrack): Promise<Response> {
   const { env, request } = ctx
   if (!env.DB) return json({ error: 'index backend not configured (DB)' }, 503)
   if (!storeReady(env)) return json({ error: 'index reader not configured' }, 503)
@@ -357,6 +366,51 @@ export async function seriesRead(ctx: SeriesCtx, gate: (ctx: SeriesCtx) => Promi
   // a 94-scan history, 5–20 s) while the diff beside it was a cache hit.
   const g = await st.time('gens', pathGens(env, dates))
   const cacheKey = cacheKeyFor('series', cacheEnvTag(env, request), `${encodeURIComponent(path)}?P=${encodeURIComponent(paths.join(','))}&l=${lensTag}&o=${owner ? ownerKey(owner) : ''}&cl=${classKey(classes)}&s=${split ?? ''}&qs=${keyed ? qp.syntax : ''}&q=${encodeURIComponent(keyed ? url.searchParams.get('q') ?? '' : '')}&st=${staticTag(env, keyed)}&d=${dates.join(',')}&x=${extra.join(',')}&head=${head}&g=${g}&ch=${!chunked ? '' : chunkRaw ?? `n${nChunks}`}`, storeKey(env))
+  /** The body over the scans' points (and, `split`, each scan's depth-1 rows), whichever backend read them: the
+   *  tier-less scans' (`extra`) filled in from their `meta.json`, every point in scan order. A single-bucket store's
+   *  tier-less history belongs to its sole root: the earliest indexed scan having exactly one root says which. */
+  const bodyOf = async (points: Pt[], rootsByDate: Map<string, RootRow[]>, unindexed: string[], failed: string[]) => {
+    const first = [...rootsByDate.keys()].sort()[0]
+    const soleRoot = first && rootsByDate.get(first)!.length === 1 ? rootsByDate.get(first)![0].path : null
+    for (let i = 0; i < extra.length; i += 12) {
+      const got = await Promise.all(extra.slice(i, i + 12).map(async d => {
+        if (!split) return metaPoint(env, d)
+        const m = await readMeta(env, d)
+        if (!m || typeof m.total_bytes !== 'number') return null
+        const roots = metaRoots(m, soleRoot)
+        if (roots.length) rootsByDate.set(d, roots)
+        return { date: d, b: m.total_bytes, o: m.total_objects ?? 0 }
+      }))
+      for (const g of got) if (g) points.push(g)
+    }
+    points.sort((a, b) => a.date.localeCompare(b.date))
+    return { path, ...(chunked && chunkRaw == null ? { chunks: nChunks } : {}), ...(qp.query ? hexNote(hx.hexRuns, qp.query.ast) : {}), ...(unindexed.length ? { unindexed: unindexed.sort() } : {}), ...(paths.length ? { paths } : {}), ...(lens ? { lens: lensTag } : {}), ...(owner ? { owner } : {}), points: points.map(wirePoint), ...(split ? { roots: wireTraces(rootPoints(rootsByDate)) } : {}), ...(failed.length ? { failed: failed.sort() } : {}) }
+  }
+
+  // A `vm` session: `vmd` sums a path's plain series (and the store root's per bucket, `split=roots`) over its pack,
+  // kept under this key plus the backend and the pack's pins; a scope it doesn't take, or `vmd` unable to answer (down,
+  // loading, a scan its pack lacks), falls through to the index reader, and the response says why.
+  if (be.pin === 'vm') {
+    const not = vmSeriesWhyNot({ primary: isPrimary(env), store: storeKey(env), restricted: !!restriction, query: qp.query, lens, owner, paths: paths.length > 0, classes })
+    if (not?.outside) be.outside(not.why)
+    else if (not) be.fallback(not.why)
+    else {
+      const r = await vmServeWith(ctx, st, {
+        scans: dates,
+        idxKey: cacheKey,
+        ask: pins => vmSeries(env, { path, scans: dates, roots: !!split }, pins),
+        body: a => {
+          const got = seriesPoints(a, !!split)
+          return bodyOf(got.points, got.roots, [], [])
+        },
+      })
+      if (r instanceof Response) {
+        be.vm()
+        return r
+      }
+      be.fallback(r.why)
+    }
+  }
   const hit = await st.time('cache', cacheMatch(env, cacheKey))
   if (hit) return hit
 
@@ -475,23 +529,7 @@ export async function seriesRead(ctx: SeriesCtx, gate: (ctx: SeriesCtx) => Promi
     if (r) return r
     throw e
   }
-  // A single-bucket store's tier-less history belongs to its sole root: the
-  // earliest indexed scan having exactly one root says which.
-  const first = [...rootsByDate.keys()].sort()[0]
-  const soleRoot = first && rootsByDate.get(first)!.length === 1 ? rootsByDate.get(first)![0].path : null
-  for (let i = 0; i < extra.length; i += 12) {
-    const got = await Promise.all(extra.slice(i, i + 12).map(async d => {
-      if (!split) return metaPoint(env, d)
-      const m = await readMeta(env, d)
-      if (!m || typeof m.total_bytes !== 'number') return null
-      const roots = metaRoots(m, soleRoot)
-      if (roots.length) rootsByDate.set(d, roots)
-      return { date: d, b: m.total_bytes, o: m.total_objects ?? 0 }
-    }))
-    for (const g of got) if (g) points.push(g)
-  }
-  points.sort((a, b) => a.date.localeCompare(b.date))
-  const body = JSON.stringify({ path, ...(chunked && chunkRaw == null ? { chunks: nChunks } : {}), ...(qp.query ? hexNote(hx.hexRuns, qp.query.ast) : {}), ...(unindexed.length ? { unindexed: unindexed.sort() } : {}), ...(paths.length ? { paths } : {}), ...(lens ? { lens: lensTag } : {}), ...(owner ? { owner } : {}), points: points.map(wirePoint), ...(split ? { roots: wireTraces(rootPoints(rootsByDate)) } : {}), ...(failed.length ? { failed: failed.sort() } : {}) })
+  const body = JSON.stringify(await bodyOf(points, rootsByDate, unindexed, failed))
   // A series missing points to errors is served (gaps beat no chart) but never cached: the next request retries them.
   if (failed.length) return new Response(body, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'server-timing': st.header() } })
   return cacheStore(env, cacheKey, body, { 'server-timing': st.header() }, ctx.waitUntil?.bind(ctx))

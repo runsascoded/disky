@@ -295,6 +295,7 @@ Pure functions, unit-tested; the routes call them through `vmServe.ts` (a sessio
 - `vmRequest(view)`: a parsed `/api/subtree` or `/api/diff` request (scan(s), path, `QueryAst`, owner scope, classes, staged regions, `w`, `h`, `minArea`, `atten`) → the `/v1/view` body. `share_log2 = ⌈log2(w · h / minArea)⌉`, `atten_log2 = log2(atten)` (an integer; a non-power-of-2 `atten` is refused).
 - `subtreeBody(answer, ctx)`: the `/v1/view` answer → `/api/subtree`'s JSON (`tree` with the deployment's `ROOT_LABEL` at the root, `nodes`, `threshold`, `tier: "vm"`, `index: "vm:<gen>/<manifest>"`).
 - `diffRows(answer)`: → `/api/diff`'s `rows` (`DiffRow`: path relative to the folder, depth, kind, status from the two sides, `expanded` where it has children) and its four totals.
+- `vmSeriesRequest` / `seriesPoints(answer, split)`: an unscoped `/api/series` request → the `/v1/series` body (§ 4.5), and its answer → the index reader's points (a scan where the path holds no object has none; with `split=roots`, every scan has one and its roots are those holding an object then). The route builds its body from them exactly as from the index reader's (`api/series.ts` `bodyOf`: the tier-less scans' `meta.json` points, scan order), so a `vm` series body is the index reader's byte for byte, with no `vm` block (`Server-Timing` says who answered).
 - `signRequest` / `checkResponse`: § 4.3, over WebCrypto.
 
 ### 7.2 What the answer doesn't carry yet
