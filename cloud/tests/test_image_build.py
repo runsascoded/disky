@@ -151,11 +151,12 @@ def test_submit_command():
 
 
 class Recorder(ib.Runner):
-    """Records every command; `describe` answers from `digests` (image → digest), `run … describe` from `existing`."""
+    """Records every command; `describe` answers from `digests` (image → digest), `run … describe` from `existing`,
+    `batch jobs list` with `in_flight` (its tab-separated lines; None: the listing fails)."""
 
-    def __init__(self, digests: dict[str, str], existing: set[str] = frozenset(), on_submit=None):
+    def __init__(self, digests: dict[str, str], existing: set[str] = frozenset(), on_submit=None, in_flight: str | None = ""):
         super().__init__(dry_run=False)
-        self.digests, self.existing, self.on_submit = dict(digests), existing, on_submit
+        self.digests, self.existing, self.on_submit, self.in_flight = dict(digests), existing, on_submit, in_flight
         self.calls: list[list[str]] = []
 
     def run(self, cmd):
@@ -170,6 +171,8 @@ class Recorder(ib.Runner):
             return (0, d) if d else (1, "")
         if cmd[:2] == ["gcloud", "run"]:
             return (0, cmd[4]) if cmd[4] in self.existing else (1, "")
+        if cmd[:4] == ["gcloud", "batch", "jobs", "list"]:
+            return (1, "") if self.in_flight is None else (0, self.in_flight)
         raise AssertionError(cmd)
 
 
@@ -178,6 +181,9 @@ def promote_calls(tag: str) -> list[list[str]]:
     return [
         ib.describe_command(f"{PRIMARY}:{tag}"),
         ib.describe_command(f"{MIRROR}:{tag}"),
+        ["gcloud", "batch", "jobs", "list", "--project", "p", "--location=-",
+         "--filter=status.state=QUEUED OR status.state=SCHEDULED OR status.state=RUNNING",
+         "--format=value(name,status.state,createTime,taskGroups[0].taskSpec.runnables[0].container.imageUri)"],
         ["gcloud", "artifacts", "docker", "tags", "add", f"{PRIMARY}@{D1}", f"{PRIMARY}:latest", "--quiet"],
         ["gcloud", "artifacts", "docker", "tags", "add", f"{MIRROR}@{D2}", f"{MIRROR}:latest", "--quiet"],
         ["gcloud", "run", "jobs", "describe", "submit-job", *loc, "--format=value(name)"],
@@ -206,6 +212,59 @@ def test_promote_refusals():
     with pytest.raises(ClickException) as e:
         ib.promote(ib.parse_config({"project": "p", "repository": PRIMARY}), Recorder({}), "c1")
     assert e.value.message == "nothing to promote: the config has no live_tags (its consumers pin a digest)"
+
+
+#: In-flight Batch jobs: a run's head and a task on the live tag (primary and mirror), a job pinned to a digest, and
+#: another repository's live tag; only the first two are on this config's live tags.
+IN_FLIGHT = "\n".join("\t".join(f) for f in (
+    ("projects/p/locations/us-central1/jobs/head-12", "RUNNING", "2026-11-29T12:01:10Z", f"{PRIMARY}:latest"),
+    ("projects/p/locations/us-east1/jobs/nf-task", "SCHEDULED", "2026-11-29T13:20:11Z", f"{MIRROR}:latest"),
+    ("projects/p/locations/us-east1/jobs/sn-pinned", "RUNNING", "2026-11-29T13:00:00Z", f"{PRIMARY}@{D1}"),
+    ("projects/p/locations/us-west1/jobs/other", "RUNNING", "2026-11-29T12:50:00Z", "us-west1-docker.pkg.dev/p/other/scan:latest"),
+))
+RUNNING = ["us-central1/head-12 RUNNING since 2026-11-29T12:01:10Z", "us-east1/nf-task SCHEDULED since 2026-11-29T13:20:11Z"]
+
+
+def test_promote_refused_while_a_run_is_on_a_live_tag(capsys):
+    """Work on a live tag would start its later steps on the new image: refused, listed, nothing moved; `--mid-scan`
+    promotes anyway, naming them. A job pinned to a digest, or on another repository's tag, isn't counted."""
+    cfg = ib.parse_config(LIVE)
+    digests = {f"{PRIMARY}:c1": D1, f"{MIRROR}:c1": D2}
+    r = Recorder(digests, existing={"submit-job"}, in_flight=IN_FLIGHT)
+    assert ib.in_flight_on_live_tags(cfg, r) == RUNNING
+    with pytest.raises(ClickException) as e:
+        ib.promote(cfg, Recorder(digests, existing={"submit-job"}, in_flight=IN_FLIGHT), "c1", expect=D1)
+    assert e.value.message.split("\n") == [
+        "work is running on a live tag, and its later steps would start on c1:", *(f"  {j}" for j in RUNNING),
+        "Wait for it, or pass --mid-scan for a change that can't alter what a run's steps hand each other (not listing, "
+        "index or store formats, nor the step list)",
+    ]
+    r = Recorder(digests, existing={"submit-job"}, in_flight=IN_FLIGHT)
+    capsys.readouterr()
+    assert ib.promote(cfg, r, "c1", expect=D1, mid_scan=True) == {PRIMARY: D1, MIRROR: D2}
+    assert r.calls == promote_calls("c1")
+    assert capsys.readouterr().err.splitlines() == [
+        "promoting mid-run (--mid-scan): these start their remaining steps on c1:", *(f"  {j}" for j in RUNNING),
+        "skipped: services relay doesn't exist",
+    ]
+
+
+def test_promote_when_runs_cant_be_listed(capsys):
+    """Unlisted runs aren't assumed idle: refused, nothing moved; `--mid-scan` promotes anyway, saying it couldn't tell."""
+    cfg = ib.parse_config(LIVE)
+    digests = {f"{PRIMARY}:c1": D1, f"{MIRROR}:c1": D2}
+    why = "couldn't list the project's in-flight Batch jobs (`gcloud batch jobs list --location=-`), so can't tell whether a run is on a live tag"
+    r = Recorder(digests, in_flight=None)
+    with pytest.raises(ClickException) as e:
+        ib.promote(cfg, r, "c1", expect=D1)
+    assert e.value.message == why
+    assert [c for c in r.calls if c[3:5] == ["tags", "add"]] == []
+    r = Recorder(digests, existing={"submit-job"}, in_flight=None)
+    capsys.readouterr()
+    assert ib.promote(cfg, r, "c1", expect=D1, mid_scan=True) == {PRIMARY: D1, MIRROR: D2}
+    assert r.calls == promote_calls("c1")
+    assert capsys.readouterr().err.splitlines() == [f"promoting mid-run (--mid-scan) without knowing what runs: {why}",
+                                                     "skipped: services relay doesn't exist"]
 
 
 def git(root: Path, *args: str) -> str:

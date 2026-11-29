@@ -18,6 +18,13 @@ re-points the config's `repoint` Cloud Run jobs and services at the primary repo
 resolves a tag to a digest when a job or service is updated, not when it runs). `-x` refuses a primary digest other
 than the one a reviewer approved.
 
+A promote while work runs on a live tag (`in_flight_on_live_tags`: the project's queued, scheduled or running Batch jobs,
+every location, whose container names `<repository>:<live tag>`) reaches that work mid-run: a scan head on the tag starts
+its later steps on whatever the tag names then (Nextflow's tasks name the tag, so a resume after a fix keeps its cache),
+while the jobs a coordinator submits run the digest it pinned at its start (`image_pin`) and aren't counted. So such a
+promote is refused, the jobs listed, unless `--mid-scan`: for a change that can't alter what a run's steps hand each
+other (the digest's text, an alert), not for listing, index or store formats or the step list.
+
 Nothing here names a deployment: every project, repository, region and account is the config's.
 """
 from __future__ import annotations
@@ -263,6 +270,35 @@ def submit_command(cfg: BuildConfig, context: Path) -> list[str]:
     return cmd
 
 
+#: Batch states whose jobs still run, or will, on whatever their image names.
+ACTIVE_STATES = ("QUEUED", "SCHEDULED", "RUNNING")
+
+
+def in_flight_command(cfg: BuildConfig) -> list[str]:
+    """The project's queued, scheduled and running Batch jobs in every location, each with its first container's image."""
+    states = " OR ".join(f"status.state={s}" for s in ACTIVE_STATES)
+    return ["gcloud", "batch", "jobs", "list", "--project", cfg.project, "--location=-", f"--filter={states}",
+            "--format=value(name,status.state,createTime,taskGroups[0].taskSpec.runnables[0].container.imageUri)"]
+
+
+def in_flight_on_live_tags(cfg: BuildConfig, runner: Runner) -> list[str]:
+    """`<location>/<job> <state> since <created>` for each in-flight Batch job whose container names a live tag of any
+    of the config's repositories (`in_flight_command`): the work a promote now reaches mid-run. A job naming a digest
+    isn't one. Raises (never assumes idle) when the jobs can't be listed."""
+    live = {f"{repo}:{t}" for repo in cfg.repositories for t in cfg.live_tags}
+    rc, out = runner.capture(in_flight_command(cfg))
+    if rc != 0:
+        raise ClickException("couldn't list the project's in-flight Batch jobs (`gcloud batch jobs list --location=-`), "
+                             "so can't tell whether a run is on a live tag")
+    jobs = []
+    for line in out.splitlines():
+        name, state, created, image = (line.split("\t") + ["", "", "", ""])[:4]
+        if image in live:
+            parts = name.split("/")
+            jobs.append(f"{parts[3]}/{parts[5]} {state} since {created}" if len(parts) == 6 else f"{name} {state} since {created}")
+    return jobs
+
+
 def describe_command(image: str) -> list[str]:
     return ["gcloud", "artifacts", "docker", "images", "describe", image, "--format=value(image_summary.digest)"]
 
@@ -315,9 +351,9 @@ def digest_of(runner: Runner, image: str) -> str | None:
     return out
 
 
-def promote(cfg: BuildConfig, runner: Runner, tag: str, expect: str | None = None) -> dict[str, str]:
-    """Move each repository's live tags to the digest `tag` names there, then re-point the Cloud Run consumers.
-    Returns `{repository: digest}`."""
+def promote(cfg: BuildConfig, runner: Runner, tag: str, expect: str | None = None, mid_scan: bool = False) -> dict[str, str]:
+    """Move each repository's live tags to the digest `tag` names there, then re-point the Cloud Run consumers; refused
+    while Batch work runs on a live tag (`in_flight_on_live_tags`) unless ``mid_scan``. Returns `{repository: digest}`."""
     if not cfg.live_tags:
         raise ClickException("nothing to promote: the config has no live_tags (its consumers pin a digest)")
     digests = {}
@@ -331,6 +367,20 @@ def promote(cfg: BuildConfig, runner: Runner, tag: str, expect: str | None = Non
         digests[repo] = d
     if expect is not None and digests[cfg.repository] != expect and not runner.dry_run:
         raise ClickException(f"{cfg.repository}:{tag} is {digests[cfg.repository]}, not the expected {expect}")
+    try:
+        running = [] if runner.dry_run else in_flight_on_live_tags(cfg, runner)
+    except ClickException as e:
+        if not mid_scan:
+            raise
+        err(f"promoting mid-run (--mid-scan) without knowing what runs: {e.message}")
+        running = []
+    if running:
+        listed = "".join(f"\n  {j}" for j in running)
+        if not mid_scan:
+            raise ClickException(f"work is running on a live tag, and its later steps would start on {tag}:{listed}\n"
+                                 "Wait for it, or pass --mid-scan for a change that can't alter what a run's steps hand each "
+                                 "other (not listing, index or store formats, nor the step list)")
+        err(f"promoting mid-run (--mid-scan): these start their remaining steps on {tag}:{listed}")
     for repo, d in digests.items():
         for live in cfg.live_tags:
             runner.run(tag_command(repo, d, live))
@@ -374,8 +424,10 @@ def stage_context(root: Path, cfg: BuildConfig, sha: str, dirty: bool, dest: Pat
 
 
 def build(cfg: BuildConfig, root: Path, runner: Runner, *, mode: str, tag: str | None, allow_dirty: bool,
-          build_args: Mapping[str, str], now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> dict[str, str]:
-    """Build (or find) the candidate, print each repository's `<repository>@<digest>`, and in `live` mode promote it."""
+          build_args: Mapping[str, str], now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+          mid_scan: bool = False) -> dict[str, str]:
+    """Build (or find) the candidate, print each repository's `<repository>@<digest>`, and in `live` mode promote it
+    (``mid_scan``: `promote`'s)."""
     sha, changes = source_revision(root)
     dirty = bool(changes)
     err(f"building checkout {root}: sha {sha}, dirty {int(dirty)}")
@@ -414,7 +466,7 @@ def build(cfg: BuildConfig, root: Path, runner: Runner, *, mode: str, tag: str |
         print(f"{repo}@{d}", flush=True)
     err(f"candidate tag: {tag}")
     if mode == "live":
-        promote(cfg, runner, tag, expect=None if runner.dry_run else digests[cfg.repository])
+        promote(cfg, runner, tag, expect=None if runner.dry_run else digests[cfg.repository], mid_scan=mid_scan)
     return digests
 
 
@@ -443,6 +495,7 @@ def cli() -> None:
 
 config_opt = option("-c", "--config", type=ClickPath(dir_okay=False), help="The deployment's build config (default: <checkout>/job/build.json)")
 dry_opt = option("-n", "--dry-run", is_flag=True, help="Print the commands (and keep the staged context under tmp/), run nothing")
+mid_scan_opt = option("-s", "--mid-scan", is_flag=True, help="Promote though Batch work runs on a live tag (its later steps start on the new image): only for a change that can't alter what a run's steps hand each other")
 other_opt = option("-O", "--other-checkout", is_flag=True, help="Build the config's checkout though the cwd is in another one")
 
 
@@ -453,23 +506,26 @@ other_opt = option("-O", "--other-checkout", is_flag=True, help="Build the confi
 @option("-m", "--mode", type=Choice(MODES), help="candidate: an immutable tag, nothing live moves; live: then promote it (default: the config's mode)")
 @dry_opt
 @other_opt
+@mid_scan_opt
 @option("-t", "--tag", help="The candidate's tag (default: the commit's first 12 hex chars)")
-def build_cmd(build_args, config, allow_dirty, mode, dry_run, other_checkout, tag) -> None:
+def build_cmd(build_args, config, allow_dirty, mode, dry_run, other_checkout, mid_scan, tag) -> None:
     """Build this checkout's image and print `<repository>@<digest>` per repository (primary first)."""
     root, cfg = resolve(config, other_checkout)
-    build(cfg, root, Runner(dry_run), mode=mode or cfg.mode, tag=tag, allow_dirty=allow_dirty, build_args=parse_build_args(build_args))
+    build(cfg, root, Runner(dry_run), mode=mode or cfg.mode, tag=tag, allow_dirty=allow_dirty, build_args=parse_build_args(build_args),
+          mid_scan=mid_scan)
 
 
 @cli.command("promote")
 @config_opt
 @dry_opt
 @other_opt
+@mid_scan_opt
 @option("-x", "--expect", help="Refuse unless the primary repository's TAG is this digest (sha256:…)")
 @argument("tag")
-def promote_cmd(config, dry_run, other_checkout, expect, tag) -> None:
+def promote_cmd(config, dry_run, other_checkout, mid_scan, expect, tag) -> None:
     """Move the config's live tags to candidate TAG's image in every repository, then re-point its Cloud Run consumers."""
     if expect is not None and not DIGEST.fullmatch(expect):
         raise ClickException(f"-x {expect!r}: expected sha256:<64 hex>")
     _, cfg = resolve(config, other_checkout)
-    for repo, d in promote(cfg, Runner(dry_run), tag, expect).items():
+    for repo, d in promote(cfg, Runner(dry_run), tag, expect, mid_scan=mid_scan).items():
         print(f"{repo}@{d}")

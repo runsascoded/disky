@@ -243,8 +243,11 @@ dt-cloud image build -c job/build.json [-m candidate|live] [-t TAG] [-D] [-a K=V
                           # Cloud Build from `job/Dockerfile` (`build_args`: `SITE`, `APT_PACKAGES`, `UV_SYNC_ARGS`,
                           # `ENTRYPOINT`) to an immutable candidate tag (the sha's first 12; dirty `-D`: `-dirty-<time>`) in
                           # `repository` + `mirrors`; prints `<repository>@<digest>` each. `live` mode then promotes.
-                          # `image promote TAG [-x DIGEST]`: `live_tags` moved to TAG's digest in each repository, then the
-                          # config's `repoint` Cloud Run jobs / services updated to the first live tag
+                          # `image promote TAG [-x DIGEST] [-s]`: `live_tags` moved to TAG's digest in each repository, then the
+                          # config's `repoint` Cloud Run jobs / services updated to the first live tag. Refused while any of the
+                          # project's in-flight Batch jobs (every location) names a live tag by tag: a scan head on it starts its
+                          # later steps on the new image (jobs a coordinator pinned to a digest don't count). `-s`/`--mid-scan`
+                          # promotes anyway, for a change that can't alter what a run's steps hand each other (text, alerts)
 dt-cloud batch submit -c COMPONENT [-L REGION] [-b BUCKET]… [-X] [-t] [-e] [-r SECONDS] JOB_ID SPEC  # The shell's Batch submit, through `batch.submit_job` (the
                           # one place a job is created): labelled from `$DISKY_LABELS` + `-c` on the job and its allocation policy
                           # (`cost_labels.py`), in `-L`, else `$BATCH_REGION`. There is no default region (`deploy.batch_region`): neither
