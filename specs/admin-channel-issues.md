@@ -1,0 +1,28 @@
+# Admin channel: open issues only; the month thread: OP + weekly replies
+
+Ryan, 2026-11-29, over #cw-admin screenshots ("I'm struggling to make sense of the channel feed, and the monthly thread is also a mess … cw seems to be stable/green atm but admin channel and thread don't convey that"), then "Yes all sg go".
+
+## Why
+
+Through 2026-11-29 every failing run reached `#<deploy>-admin` twice: its steps' alerts (top-level, posted mid-run by `scan_runs.post_alert`), later edited into `↪ … in the month thread` pointers, and its own failure reply in the month thread, sent to the channel (`reply_broadcast`). Slack can't take a broadcast back out of the channel: `chat.update` with `reply_broadcast: false` answers `ok` and leaves it there (tested in the cw bot's DM, 2026-11-29), and the docs document no other way. So resolved failures lingered in the channel, and the thread interleaved weekly rollups with per-failure replies.
+
+## Contract
+
+**The channel holds only what is broken now** (`converge_monthly`'s issues pass, `open_issues`):
+- One top-level message per open issue, keyed by phase (`issue_keys`: the phase a run failed in, and each phase with issues that no `recovery` or `passing` run has cleared).
+- Opened by the first run with it. That run's own mid-run alert becomes the issue's message when it has one (its text edited), so the channel gets no second post; else nominal posts one.
+- Edited as later runs repeat it: since when, how many runs, the latest run and its detail lines, a link to its week's reply.
+- Deleted once it resolves: a later clean run, or a later run that succeeded without it. A run that failed outright leaves the issues it didn't reach open. One with replies of its own (a discussion) is struck through instead.
+- The run's other mid-run alerts are deleted once their lines are in its week's reply (one with replies: a pointer to the issue).
+- No broadcasts anywhere.
+
+**The month thread is its OP plus one reply per ISO week:**
+- The OP: the site's render, with the open issues listed above it while any are (`op_issues`), linking their channel messages.
+- Each week's reply: a line per run (`week_text`), a non-clean run's detail lines (its folded alerts: each step's message and task-logs link) under it.
+- No per-failure replies.
+
+**Migration** (each month the state still lists `failures`): each failure reply's detail lines are read back into the week's reply (`reply_lines`), then the reply is deleted (and with it its channel copy). Once per channel, the old `↪` pointers are deleted (`sweep_folded`).
+
+## Toggle
+
+The monthly mode only (`Config.monthly`); the status threads (`converge`) are unchanged. Nothing to configure: every monthly deployment gets it on its next report.

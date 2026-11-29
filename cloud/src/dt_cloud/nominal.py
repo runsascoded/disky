@@ -718,6 +718,11 @@ def next_thread(cfg: Config, body: str, url: str) -> str:
 FOLDED = '↪'
 
 
+def is_folded(text: str) -> bool:
+    """A folded alert's pointer: its text starts with `FOLDED`, which Slack stores as its code."""
+    return text.startswith((FOLDED, ':arrow_right_hook:'))
+
+
 def alert_lines(alert: dict) -> tuple[str, list[str]]:
     """A run's top-level alert as its title and its lines (each step's message, with its own links, e.g. a busy skip's
     lease holder, then its task logs), in the thread's markdown: from its `disky_alert` metadata (`push.Notice.group`),
@@ -737,7 +742,7 @@ def alert_lines(alert: dict) -> tuple[str, list[str]]:
 
 def fold(cfg: Config, slack: Transport, row: dict) -> tuple[list[dict], str]:
     """A run's unfolded top-level alerts, and the lines they add to its reply in a failure thread."""
-    found = [a for a in slack.alert_messages(cfg.link(row['run']), row['run']['started_ts']) if not a['text'].startswith(FOLDED)]
+    found = [a for a in slack.alert_messages(cfg.link(row['run']), row['run']['started_ts']) if not is_folded(a['text'])]
     return found, ''.join(f"\n{line}" for a in found for line in alert_lines(a)[1])
 
 
@@ -754,15 +759,99 @@ def folded(slack: Transport, alerts: list[dict], reply_ts: str, where: str = 'fa
             slack.delete(a['ts'])
 
 
-def news(before: dict | None, row: dict) -> bool:
-    """Whether a non-clean run's reply is news to the channel: the first of its streak (the counted run before it clean,
-    or none), or failing in a new way (`signature`). A repeat stays in the thread."""
-    return before is None or clean(before) or signature(before) != signature(row)
+def issue_keys(row: dict) -> list[str]:
+    """A non-clean run's channel issues (specs/admin-channel-issues.md), by phase: the phase it failed in, then each
+    phase with issues that neither a `recovery` nor a `passing` run has since cleared."""
+    run = row['run']
+    keys = [run.get('failed_phase') or 'run'] if run['status'] == 'failed' else []
+    for p in sorted({str(i.get('phase')) for i in issues(row) if not i.get('recovery') and not i.get('passing')}):
+        if p not in keys:
+            keys.append(p)
+    return keys
 
 
-def recovered(cfg: Config, line: str, row: dict) -> str:
-    """A reply sent to the channel, once a later run (`row`) is clean: its first line struck, then when it recovered."""
-    return f"~{line}~\n{EMOJI['clean']} recovered [{stamp(row)}]({cfg.link(row['run'])})"
+def open_issues(done: list[dict]) -> dict[str, dict]:
+    """The issues still open after the newest of `done` (counted runs, oldest first), as `{phase: {first, latest, runs}}`
+    in the order they opened: a clean run closes them all; a run that succeeded closes those it doesn't carry; a run that
+    failed outright closes none (it never reached them)."""
+    out: dict[str, dict] = {}
+    for r in done:
+        if clean(r):
+            out.clear()
+            continue
+        keys = issue_keys(r)
+        if r['run']['status'] == 'succeeded':
+            for k in [k for k in out if k not in keys]:
+                del out[k]
+        for k in keys:
+            o = out.get(k)
+            out[k] = {'first': o['first'] if o else r, 'latest': r, 'runs': (o['runs'] if o else 0) + 1}
+    return out
+
+
+def clipped(text: object) -> str:
+    """Free text in a line: one line, at most 160 characters, with no markup (`_MARKUP`)."""
+    one = ' '.join(str(text or '').translate(_MARKUP).split())
+    return one if len(one) <= 160 else one[:159] + '…'
+
+
+def issue_what(row: dict, key: str) -> str:
+    """What a run's issue `key` was: `failed: <error>` for the phase it failed in, else that phase issue's outcome and
+    its detail or reason."""
+    run = row['run']
+    if run['status'] == 'failed' and (run.get('failed_phase') or 'run') == key:
+        return 'failed' + (f": {d}" if (d := detail(row)) else '')
+    i = next((i for i in issues(row) if str(i.get('phase')) == key), {})
+    more = i.get('detail') or i.get('reason')
+    return str(i.get('outcome') or 'issue') + (f": {clipped(more)}" if more else '')
+
+
+def issue_kind(row: dict) -> str:
+    """An issue's outcome kind (its emoji and sender): its latest run's, `failed` or `issues`."""
+    return 'failed' if row['run']['status'] == 'failed' else 'issues'
+
+
+def issue_text(cfg: Config, key: str, o: dict, lines: list[str], url: str | None) -> str:
+    """An open issue's channel message: the phase and what went wrong in its latest run, since which run and over how
+    many (the latest linked), a link to the latest run's week's reply (`url`, its details), then that run's detail
+    lines about it."""
+    first, latest, n = o['first'], o['latest'], o['runs']
+    head = (f"{cfg.mark(issue_kind(latest))} **{cfg.title}: {key}** {issue_what(latest, key)} · "
+            f"since [{stamp(first)}]({cfg.link(first['run'])}) · {plural(n, 'run')}"
+            + (f", latest [{stamp(latest)}]({cfg.link(latest['run'])})" if n > 1 else '')
+            + (f" · [details]({url})" if url else ''))
+    return '\n'.join([head, *lines])
+
+
+def issue_lines(lines: list[str], key: str) -> list[str]:
+    """A run's detail lines about issue `key` (each step's alert line starts with its phase), else all of them."""
+    return [line for line in lines if line.startswith(key)] or lines
+
+
+def op_issues(cfg: Config, want: Mapping[str, dict], have: Mapping[str, dict]) -> str:
+    """The open issues' lines above the month's OP, each linking its channel message, then a blank line; else nothing."""
+    lines = [f"{cfg.mark(issue_kind(o['latest']))} Open: [{k}]({have[k]['url']}) {issue_what(o['latest'], k)} · since "
+             f"{stamp(o['first'])} ({plural(o['runs'], 'run')})" for k, o in want.items() if have.get(k, {}).get('url')]
+    return '\n'.join(lines) + '\n\n' if lines else ''
+
+
+def resolved_issue(cfg: Config, body: str, row: dict | None) -> str:
+    """An issue's message once it resolves, when it has replies of its own (so its thread keeps its head): its first
+    line struck, then the run it resolved at."""
+    return f"~{body.split(chr(10))[0]}~\n{EMOJI['clean']} resolved" + (f" [{stamp(row)}]({cfg.link(row['run'])})" if row else '')
+
+
+def reply_lines(message: dict | None) -> list[str]:
+    """A month thread's old failure reply's detail lines (its folded alerts', after its record line), as markdown; none
+    for a reply that's gone. The migration's (specs/admin-channel-issues.md)."""
+    if not message:
+        return []
+    from thrds.mrkdwn import to_markdown
+
+    # Its section blocks keep its lines; Slack stores a block message's `text` with them run together
+    sections = [b['text']['text'] for b in message.get('blocks') or [] if b.get('type') == 'section' and (b.get('text') or {}).get('text')]
+    wire = '\n'.join(sections) if sections else message.get('text') or ''
+    return [line for line in to_markdown(wire).split('\n')[1:] if line.strip()]
 
 
 def missing(good: list[dict], posted: dict) -> list[dict]:
@@ -787,6 +876,7 @@ class Transport(Protocol):
     def delete(self, ts: str) -> None: ...
     def alert(self, link: str, since: float) -> str | None: ...
     def alert_messages(self, link: str, since: float) -> list[dict]: ...
+    def folded_pointers(self) -> list[dict]: ...
     def permalink(self, ts: str) -> str: ...
     def join(self) -> None: ...
     def pin(self, ts: str) -> None: ...
@@ -898,6 +988,12 @@ class Slack:
                 and (m.get('metadata') or {}).get('event_type') != 'disky_nominal']
         return [{'ts': m['ts'], 'text': m.get('text', ''), 'metadata': m.get('metadata') or {}, 'replies': int(m.get('reply_count') or 0)}
                 for m in sorted(hits, key=lambda m: float(m['ts']))]
+
+    def folded_pointers(self) -> list[dict]:
+        """Our top-level `↪` pointers (folded alerts, as the month thread used to leave them), oldest first, each `{ts,
+        replies}`: the channel's whole history, read once (`sweep_folded`)."""
+        hits = [m for m in self._read(None) if self.owns(m) and m.get('thread_ts', m['ts']) == m['ts'] and is_folded(m.get('text', ''))]
+        return [{'ts': m['ts'], 'replies': int(m.get('reply_count') or 0)} for m in sorted(hits, key=lambda m: float(m['ts']))]
 
     def alert(self, link: str, since: float) -> str | None:
         """The first top-level message of ours since `since` linking `link`: a run's `fail` alert, when it went to this
@@ -1383,7 +1479,7 @@ SEED_GRACE = 3600
 #: The status threads' state a cutover keeps: `KEPT` (the pin, the canvas), and each run's last written link
 #: (`link_threads`), so only runs whose reply moved are written again
 MONTH_KEPT = (*KEPT, 'linked')
-#: The run outcomes (`grade`) that get a reply of their own in the month thread
+#: The run outcomes (`grade`) whose steps' alerts fold into their line in the month thread (`converge_monthly`'s details)
 OWN_REPLY = ('failed', 'issues')
 #: A month link in an OP's text, as the site's `linkLine` (and `digest.month_links`) writes it
 _MONTH_LINK = r"\[(?:← [A-Z][a-z]+|[A-Z][a-z]+ →)\]\([^()\s]+\)"
@@ -1444,13 +1540,18 @@ def week_sender(cfg: Config, week: str) -> dict[str, str] | None:
     return {'username': f"{week_label(week)} · runs", **cfg.avatar('runs')} if cfg.senders else None
 
 
-def week_text(cfg: Config, week: str, runs: list[dict], urls: Mapping[str, str]) -> str:
+#: A run's detail line under its line in its week's reply (`week_text`)
+DETAIL = '↳ '
+
+
+def week_text(cfg: Config, week: str, runs: list[dict], details: Mapping[str, list[str]]) -> str:
     """A week's rolling runs reply: each run's line in `trail`'s format (`reply`; a live run's `running`), oldest first,
-    a run with a reply of its own (`urls`) linking it. With senders off, headed by the week, which the sender says.
-    Past a `section`'s 3,000 characters the message splits between lines (`Slack.post_sections`)."""
+    a non-clean run's detail lines (`details`: its folded alerts' lines, each step's message and task logs) under it.
+    With senders off, headed by the week, which the sender says. Past a `section`'s 3,000 characters the message splits
+    between lines (`Slack.post_sections`)."""
     head = [] if cfg.senders else [f"**{week_label(week)} · runs**"]
-    return '\n'.join(head + [running(cfg, r) if live(r) else reply(cfg, r)
-                             + (f" · [reply]({urls[r['run']['run_id']]})" if r['run']['run_id'] in urls else '')
+    return '\n'.join(head + [(running(cfg, r) if live(r) else reply(cfg, r))
+                             + ''.join(f"\n{DETAIL}{line}" for line in details.get(r['run']['run_id'], []))
                              for r in runs])
 
 
@@ -1525,22 +1626,30 @@ def converge_monthly(
     month_op: MonthOp,
     now: Callable[[], float] = time.time,
 ) -> dict:
-    """`Config.monthly`'s report (the caller holds the generation lease; `rows` newest first). The newest run's month
-    opens a thread when it has none: its OP (`month_op`'s text, under `<title> · runs`, the card under it), linking the
-    month before's thread. Each open month then converges: a reply for each finished failed run or run with issues
-    (`run_post`, its step alerts folded in and deleted: `folded`), also sent to the channel when it's `news` (once a
-    later run is clean, that copy is collapsed to a struck line and when it recovered: `recovered`), one rolling runs
-    reply per ISO week (`week_text`,
-    edited in place, in several sections past 3,000 characters), the OP as the site renders it now with the months
-    either side linked; once past its end with no run going, the month closes (the site's closed render: no status line, no card)
-    and its OP is never re-rendered again, only relinked when the next month opens (`relink_op`). `posted` maps each of
-    those months' runs to its line's reply (its own reply, else its week's), for `link_threads`. Every post is a
-    persisted send intent (`recover`) and every edit is made only when its text changed, so a report with nothing new
-    writes nothing. The deployment's first monthly report is its cutover (`cutover_start`, `finish_legacy`).
+    """`Config.monthly`'s report (the caller holds the generation lease; `rows` newest first; specs/admin-monthly-thread.md,
+    specs/admin-channel-issues.md). The newest run's month opens a thread when it has none: its OP (`month_op`'s text,
+    under `<title> · runs`, the card under it), linking the month before's thread. Each open month then converges: one
+    rolling runs reply per ISO week (`week_text`: a non-clean run's detail lines, its steps' alerts folded in, under its
+    line; edited in place, in several sections past 3,000 characters), and the OP as the site renders it now with the
+    months either side linked and, on the newest month, the open issues above it (`op_issues`); once past its end with no
+    run going, the month closes (the site's closed render: no status line, no card, no issues) and its OP is never
+    re-rendered again, only relinked when the next month opens (`relink_op`).
+
+    The channel holds only what is broken now: one top-level message per open issue (`open_issues`, by phase), opened
+    by the first run with it (that run's own alert, its text edited, when it posted one; else posted), edited as later
+    runs repeat it, and deleted once it resolves (struck through instead when it has replies). A run's other alerts are
+    deleted once their lines are in its week's reply (a pointer when they have replies). Nothing is broadcast.
+
+    `posted` maps each of those months' runs to its week's reply, for `link_threads`. Every post is a persisted send
+    intent (`recover`) and every edit is made only when its text changed, so a report with nothing new writes nothing.
+    The deployment's first monthly report is its cutover (`cutover_start`, `finish_legacy`). A month the state still
+    lists failure replies for (the thread before specs/admin-channel-issues.md) has their detail lines read into its
+    weeks' replies, then each deleted; and once, the channel's old `↪` pointers are deleted (`folded_swept`).
 
     State: `months` = `{YYYY-MM: {op_ts, op_url, op_text, op_card, weeks: {iso_week: ts}, week_bodies: {iso_week: text},
-    failures: {run_id: ts}, failure_urls: {run_id: permalink}, prev_url, next_url, closed}}`, `since`, `posted`, `loud` =
-    `{run_id: {ts, line, started}}` (the replies sent to the channel not yet `recovered`: their first line and run start)."""
+    week_urls: {iso_week: permalink}, details: {run_id: [line]}, prev_url, next_url, closed}}`, `since`, `posted`,
+    `issues` = `{phase: {ts, url, body}}` (the open issues' channel messages), `unfolded` = `{run_id: [{ts, replies,
+    title, lines}]}` (a run's alerts read but not yet adopted or deleted)."""
     if state.get('namespace') != cfg.namespace:
         raise ValueError('nominal: state belongs to another site/store/channel')
 
@@ -1558,10 +1667,8 @@ def converge_monthly(
         elif ms is not None and kind == 'week':
             ms['weeks'][item] = ts
             ms['week_bodies'][item] = pending['body']
-        elif ms is not None and kind == 'fail':
-            ms['failures'][item] = ts
-            if pending.get('loud'):
-                state.setdefault('loud', {})[item] = {'ts': ts, 'line': pending['body'].split('\n')[0], 'started': pending['started']}
+        elif kind == 'issue':
+            state.setdefault('issues', {})[pending['issue']] = {'ts': ts, 'body': pending['body']}
         state.pop('pending', None)
         state.pop('operator_required', None)
         persist()
@@ -1588,12 +1695,12 @@ def converge_monthly(
     by_month: dict[str, list[dict]] = {}
     for r in chrono:
         by_month.setdefault(month_of(r), []).append(r)
-    done = [r for r in chrono if counted(r)]
-    before = {r['run']['run_id']: b for b, r in zip([None, *done], done)}
+    since = state['since'] - SEED_GRACE
+    done = [r for r in chrono if counted(r) and r['run']['finished_ts'] >= since]
     newest = max(by_month)
     todo = sorted(m for m in {newest, *months} if not months.get(m, {}).get('closed'))
     for m in todo:
-        ms = months.setdefault(m, {'weeks': {}, 'week_bodies': {}, 'failures': {}, 'failure_urls': {}})
+        ms = months.setdefault(m, {'weeks': {}, 'week_bodies': {}})
         if not ms.get('op_ts'):
             prev = months.get(prior(m), {}).get('op_url')
             text, card = month_op(m, prev, None)
@@ -1604,44 +1711,120 @@ def converge_monthly(
             persist()
     if 'legacy' in state:
         finish_legacy(cfg, state, slack, check, persist, newest, months[newest]['op_url'])
+    # The thread before specs/admin-channel-issues.md: each failure reply's lines into its run's details, the reply
+    # deleted once its week's reply carries them (below); its channel copy goes with it
+    for m in todo:
+        ms = months[m]
+        if ms.get('failures'):
+            got = {x['ts']: x for x in slack.messages(ms['op_ts'])}
+            details = ms.setdefault('details', {})
+            for rid, ts in ms['failures'].items():
+                details.setdefault(rid, reply_lines(got.get(ts)))
+            ms['retire'] = sorted({*ms.get('retire', []), *ms['failures'].values()})
+            del ms['failures']
+            ms.pop('failure_urls', None)
+            persist()
+    if state.pop('loud', None) is not None:
+        persist()
+    # Each finished non-clean run's alerts, once: their lines its details, the alerts kept to adopt or delete (below)
+    unfolded: dict[str, list[dict]] = state.setdefault('unfolded', {})
+    for m in todo:
+        details = months[m].setdefault('details', {})
+        for r in by_month.get(m, []):
+            rid = r['run']['run_id']
+            if live(r) or grade(r) not in OWN_REPLY or rid in details:
+                continue
+            alerts = fold(cfg, slack, r)[0] if r['run']['finished_ts'] >= since else []
+            details[rid] = [line for a in alerts for line in alert_lines(a)[1]]
+            if alerts:
+                unfolded[rid] = [{'ts': a['ts'], 'replies': a['replies'], 'title': alert_lines(a)[0], 'lines': alert_lines(a)[1]} for a in alerts]
+            persist()
     posted: dict[str, str] = {}
     for m in todo:
         ms, runs = months[m], by_month.get(m, [])
-        urls = ms['failure_urls']
         weeks: dict[str, list[dict]] = {}
         for r in runs:
             weeks.setdefault(week_of(r), []).append(r)
-        # Thread order is time order: each week's runs reply, then that week's failure replies (a cutover seeds every
-        # week at once), then the week's reply edited to link them, as a steady report links a new failure
         for wk, wruns in weeks.items():
+            text = week_text(cfg, wk, wruns, ms['details'])
             if wk not in ms['weeks']:
-                first = week_text(cfg, wk, wruns, urls)
-                send(f'week:{m}:{wk}', first, ms['op_ts'], lambda op: slack.post_sections(first, ms['op_ts'], op, week_sender(cfg, wk)))
-            for r in wruns:
-                rid = r['run']['run_id']
-                if live(r) or grade(r) not in OWN_REPLY or rid in ms['failures']:
-                    continue
-                fresh = r['run']['finished_ts'] >= state['since'] - SEED_GRACE
-                alerts, extra = fold(cfg, slack, r) if fresh else ([], '')
-                text, sender = run_post(cfg, r)
-                body = text + extra
-                loud = fresh and news(before.get(rid), r)
-                send(f'fail:{m}:{rid}', body, ms['op_ts'], lambda op: slack.post_sections(body, ms['op_ts'], op, sender, loud),
-                     loud=loud, started=r['run']['started_ts'])
-                if alerts:
-                    folded(slack, alerts, ms['failures'][rid], 'month thread')
-            if new := {rid: slack.permalink(ts) for rid, ts in ms['failures'].items() if rid not in urls}:
-                urls.update(new)
-                persist()
-            text = week_text(cfg, wk, wruns, urls)
-            if ms['week_bodies'].get(wk) != text:
+                send(f'week:{m}:{wk}', text, ms['op_ts'], lambda op: slack.post_sections(text, ms['op_ts'], op, week_sender(cfg, wk)))
+            elif ms['week_bodies'].get(wk) != text:
                 check()
                 slack.edit_sections(ms['weeks'][wk], text)
                 ms['week_bodies'][wk] = text
                 persist()
-            posted.update({r['run']['run_id']: ms['failures'].get(r['run']['run_id']) or ms['weeks'][wk] for r in wruns})
+            posted.update({r['run']['run_id']: ms['weeks'][wk] for r in wruns})
+        for ts in list(ms.get('retire', [])):
+            check()
+            slack.delete(ts)
+            ms['retire'].remove(ts)
+            persist()
+        if 'retire' in ms:
+            del ms['retire']
+            persist()
+
+    def week_url(row: dict) -> str | None:
+        ms, wk = months.get(month_of(row)), week_of(row)
+        if not ms or wk not in ms['weeks']:
+            return None
+        if wk not in ms.setdefault('week_urls', {}):
+            ms['week_urls'][wk] = slack.permalink(ms['weeks'][wk])
+            persist()
+        return ms['week_urls'][wk]
+
+    want = open_issues(done)
+    have: dict[str, dict] = state.setdefault('issues', {})
+    for k, o in want.items():
+        latest = o['latest']
+        body = issue_text(cfg, k, o, issue_lines(months.get(month_of(latest), {}).get('details', {}).get(latest['run']['run_id'], []), k),
+                          week_url(latest))
+        if k not in have:
+            mine = unfolded.get(latest['run']['run_id']) or []
+            if mine:
+                # the alert about this phase (its thread, if any, stays about it), else the run's first
+                pick = next((a for a in mine if any(line.startswith(k) for line in a.get('lines') or [])), mine[0])
+                check()
+                slack.edit(pick['ts'], body)
+                have[k] = {'ts': pick['ts'], 'body': body}
+                mine.remove(pick)
+                persist()
+            else:
+                send(f"issue:{k}:{o['first']['run']['run_id']}", body, None,
+                     lambda op: slack.post(body, None, op, cfg.sender(issue_kind(latest))), issue=k)
+        elif have[k]['body'] != body:
+            check()
+            slack.edit(have[k]['ts'], body)
+            have[k]['body'] = body
+            persist()
+        if not have[k].get('url'):
+            have[k]['url'] = slack.permalink(have[k]['ts'])
+            persist()
+    for k in [k for k in have if k not in want]:
+        check()
+        if len(slack.messages(have[k]['ts'])) > 1:
+            slack.edit(have[k]['ts'], resolved_issue(cfg, have[k]['body'], done[-1] if done else None))
+        else:
+            slack.delete(have[k]['ts'])
+        del have[k]
+        persist()
+    for rid in list(unfolded):
+        for a in unfolded[rid]:
+            check()
+            if a['replies']:
+                row = next((r for r in chrono if r['run']['run_id'] == rid), None)
+                where = week_url(row) if row else None
+                slack.edit(a['ts'], f"{FOLDED} {a['title']}" + (f": in the [month thread]({where})" if where else ''))
+            else:
+                slack.delete(a['ts'])
+        del unfolded[rid]
+        persist()
+    for m in todo:
+        ms, runs = months[m], by_month.get(m, [])
         prev, nxt = months.get(prior(m), {}).get('op_url'), months.get(following(m), {}).get('op_url')
+        closing = now() >= month_end(m) and not any(live(r) for r in runs)
         text, card = month_op(m, prev, nxt)
+        text = (op_issues(cfg, want, have) if m == newest and not closing else '') + text
         body = op_body(text, card, runs)
         # A card that didn't come this time (the route failing it) is no reason to drop the one posted
         if text != ms['op_text'] or (body != text and not ms['op_card']):
@@ -1652,14 +1835,8 @@ def converge_monthly(
         if (ms['prev_url'], ms['next_url']) != (prev, nxt):
             ms.update(prev_url=prev, next_url=nxt)
             persist()
-        if now() >= month_end(m) and not any(live(r) for r in runs):
+        if closing:
             ms['closed'] = True
-            persist()
-    for rid, sent in sorted((state.get('loud') or {}).items(), key=lambda kv: kv[1]['started']):
-        if back := next((r for r in done if r['run']['started_ts'] > sent['started'] and clean(r)), None):
-            check()
-            slack.edit_sections(sent['ts'], recovered(cfg, sent['line'], back))
-            del state['loud'][rid]
             persist()
     for m, ms in sorted(months.items()):
         nxt = months.get(following(m), {}).get('op_url')
@@ -1669,6 +1846,13 @@ def converge_monthly(
             slack.edit(ms['op_ts'], text)
             ms.update(op_text=text, next_url=nxt)
             persist()
+    if not state.get('folded_swept'):
+        for p in slack.folded_pointers():
+            if not p['replies']:
+                check()
+                slack.delete(p['ts'])
+        state['folded_swept'] = True
+        persist()
     if state.get('posted') != posted:
         state['posted'] = posted
         persist()
@@ -1707,8 +1891,8 @@ def site_month_op(cfg: Config, token: str) -> MonthOp:
 
 
 def month_preview(cfg: Config, rows: list[dict], month_op: MonthOp) -> str:
-    """What the newest run's month would post, as a month's first report (no state: no months either side, no reply
-    links): its OP (`shown` under its sender), then each week's runs reply followed by its failure replies."""
+    """What the newest run's month would post, as a month's first report (no state: no months either side, no alerts
+    read): its OP (`shown` under its sender), then each week's runs reply."""
     if not rows:
         return 'nominal: waiting for a run'
     month = max(month_of(r) for r in rows)
@@ -1720,7 +1904,6 @@ def month_preview(cfg: Config, rows: list[dict], month_op: MonthOp) -> str:
     posts = [shown(cfg.sender('runs'), with_card(cfg, text, card, runs[-1]))]
     for wk, wruns in weeks.items():
         posts.append(shown(week_sender(cfg, wk), week_text(cfg, wk, wruns, {})))
-        posts += [shown(run_post(cfg, r)[1], run_post(cfg, r)[0]) for r in wruns if not live(r) and grade(r) in OWN_REPLY]
     return '\n\n+++\n\n'.join(posts)
 
 
@@ -1872,7 +2055,7 @@ def run(
     if cfg.monthly:
         month, ms = max((state.get('months') or {'none': {}}).items())
         return (f"nominal: month {month} thread {ms.get('op_ts', 'none')}; {len(ms.get('weeks', {}))} weekly, "
-                f"{len(ms.get('failures', {}))} failure replies")
+                f"{plural(len(state.get('issues') or {}), 'open issue')}")
     return f"nominal: parent {state.get('parent', 'none')}; {len(state.get('posted', {}))} run replies"
 
 
@@ -1919,7 +2102,8 @@ def report_start(job: JobRun) -> None:
 
 def report_job(job: JobRun) -> None:
     """Opt-in finalizer: failure is logged/redacted, never substituted for the scan's exit status. A run's deferred
-    `fail` alerts post top-level unless the run is now a reply in a failure thread."""
+    `fail` alerts post top-level unless the run is now in its thread: a reply in a failure thread, or (`monthly`) its
+    line in the month thread, its channel issue opened or updated."""
     if not job.profile.nominal or not job.recording or job.dry_run or (job.env.get('DT_ALERTS') or '').strip() in ('stderr', 'off', '0'):
         return
     from .scan_runs import err
@@ -1934,7 +2118,7 @@ def report_job(job: JobRun) -> None:
         final: list[dict] = []
         err(run(job.profile.nominal, job.env, job.profile.project, job.run_id, execute=True, final=final, sink=job_sink(job)))
         state = final[0] if final else {}
-        threaded = (any(job.run_id in ms.get('failures', {}) for ms in (state.get('months') or {}).values()) if cfg.monthly
+        threaded = (any(job.run_id in ms.get('details', {}) for ms in (state.get('months') or {}).values()) if cfg.monthly
                     else state.get('key', 'clean') != 'clean' and job.run_id in state.get('posted', {}))
     except (Exception, SystemExit) as exc:  # Reporting must not fail (or end) the job; its failure remains visible in the head log.
         err(job.redact(f'nominal report failed: {type(exc).__name__}: {exc}'))
