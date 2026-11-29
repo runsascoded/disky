@@ -9,25 +9,24 @@
 import type { D1Database } from "@cloudflare/workers-types"
 import { type Ctx, type Env as AuthEnv, json, requireAdmin } from "../../_lib/auth.js"
 import { batchConfig, type BatchEnv, notConfigured } from "../../_lib/batchConfig.js"
+import { sweepRunRe } from "../../_lib/batchJobs.js"
 import { sweepsOff, SWEEPS_OFF } from "../../_lib/dispatch.js"
 import { batchJobsUrl, gcpToken } from "../../_lib/gcp.js"
 import { auditRunControl } from "../../_lib/plans.js"
 
 type Env = AuthEnv & BatchEnv & { DB?: D1Database }
 
-const JOB_RE = /^cw-sweep-(dry|real)-\d{8}-\d{6}z$/
-
 export const onRequestPost = async (ctx: Ctx & { env: Env }): Promise<Response> => {
   const gated = await requireAdmin(ctx)
   if (gated instanceof Response) return gated
   if (sweepsOff(ctx.env)) return json({ error: SWEEPS_OFF }, 403)
   if (!ctx.env.GCP_SA_KEY) return json({ error: "stop not configured (no GCP_SA_KEY)" }, 503)
-  const cfg = batchConfig(ctx.env, ["GCP_PROJECT", "BATCH_REGION"])
+  const cfg = batchConfig(ctx.env, ["GCP_PROJECT", "BATCH_REGION", "STORE"])
   if ("missing" in cfg) return json({ error: notConfigured("stop", cfg.missing) }, 503)
 
   const body = (await ctx.request.json().catch(() => null)) as { job_id?: string } | null
   const jobId = body?.job_id ?? ""
-  if (!JOB_RE.test(jobId)) return json({ error: "bad job_id" }, 400)
+  if (!sweepRunRe(cfg).test(jobId)) return json({ error: "bad job_id" }, 400)
 
   const token = await gcpToken(ctx.env.GCP_SA_KEY)
   const r = await fetch(`${batchJobsUrl(cfg, cfg.region)}/${jobId}:cancel`, {

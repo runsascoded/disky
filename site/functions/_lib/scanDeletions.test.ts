@@ -136,7 +136,7 @@ describe('scanDeletions', () => {
         mode: 'real', bucket: 'b', deleted_objects: 5, deleted_bytes: 50, skipped_gone: 0, skipped_overwritten: 0, drift_new: 0, delete_failed: failures, finished_ts: 200,
         bands: [{ prefix: 'x/', bytes: 50, objects: 5, gone: 0, overwritten: 0, drift_new: 0 }],
       }))))
-      await reflectRuns({ dataBucket: 'data' } as BatchConfig, db, 'token', [{ name: 'projects/p/locations/r/jobs/cw-sweep-real-test', uid: 'uid', createTime: '2026-11-04T12:00:00Z', status: { state } }], 'b')
+      await reflectRuns({ dataBucket: 'data', store: 'cw' } as BatchConfig, db, 'token', [{ name: 'projects/p/locations/r/jobs/cw-sweep-real-test', uid: 'uid', createTime: '2026-11-04T12:00:00Z', status: { state } }], { scheme: 's3://', buckets: ['b'] })
       return scanDeletions(db, SCAN)
     }
     it('a summarized run that succeeded with every delete answered: counted', async () => {

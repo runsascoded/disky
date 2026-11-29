@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { batchConfig } from './batchConfig.js'
-import { sweepBatchSpec } from './cwBatch.js'
+import { sweepBatchSpec } from './batchJobs.js'
 import { labelBatchSpec, parseLabels } from './costLabels.js'
 import { sweepJobSpec } from './sweepDispatch.js'
 

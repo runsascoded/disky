@@ -29,9 +29,12 @@ export interface BatchEnv {
   D1_DB_NAME?: string
   /** The executor's container image. */
   SWEEP_IMAGE?: string
-  /** The Secret Manager secret (a name in `GCP_PROJECT`) holding a read-only site token: the `sweep`
-   *  executor's jobs get it as `$SITE_TOKEN`. */
+  /** The Secret Manager secret (a name in `GCP_PROJECT`) holding a read-only site token: the executors' jobs get it as
+   *  `$SITE_TOKEN`. */
   SWEEP_SITE_TOKEN_SECRET?: string
+  /** The store this build serves (`src/stores.ts`): the plan-sweep executor names its run dirs
+   *  (`sweep/<store>/runs/<job>`) and jobs (`<store>-sweep-<mode>-…`, `<store>-undo-…`, `<store>-purge-…`) by it. */
+  STORE?: string
   /** Historical review source after per-scan files retire, and its Secret Manager ENV-to-name bindings. */
   SWEEP_REVIEW_STORE?: string
   SWEEP_REVIEW_SECRETS?: string
@@ -41,6 +44,9 @@ export interface BatchEnv {
   CF_ACCOUNT_ID?: string
   /** The S3 endpoint a plan-sweep run deletes through. */
   SWEEP_S3_ENDPOINT?: string
+  /** A plan-sweep run's store keys: `{"<ENV>": "<secret>"}` JSON (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`), each a
+   *  Secret Manager name in `GCP_PROJECT`. */
+  SWEEP_S3_SECRETS?: string
   /** Cost-attribution labels (`k=v,…`) for the jobs' VMs and disks (`costLabels.ts`). Unset: none. */
   DISKY_LABELS?: string
 }
@@ -55,6 +61,10 @@ export interface BatchConfig {
   siteTokenSecret: string
   cfAccountId: string
   s3Endpoint: string
+  /** `SWEEP_S3_SECRETS`, as given (`batchJobs.secretBindings` reads it). */
+  s3Secrets: string
+  /** `STORE`. */
+  store: string
   /** The deployment's D1 (`sweep execute`/`undo` record their runs there). */
   d1DbId: string
   d1DbName: string
@@ -62,7 +72,7 @@ export interface BatchConfig {
   labels?: Labels
 }
 
-export type BatchKey = 'GCP_PROJECT' | 'BATCH_REGION' | 'DATA_BUCKET' | 'SWEEP_IMAGE' | 'SWEEP_SITE_TOKEN_SECRET' | 'CF_ACCOUNT_ID' | 'SWEEP_S3_ENDPOINT' | 'D1_DB_ID'
+export type BatchKey = 'GCP_PROJECT' | 'BATCH_REGION' | 'DATA_BUCKET' | 'SWEEP_IMAGE' | 'SWEEP_SITE_TOKEN_SECRET' | 'CF_ACCOUNT_ID' | 'SWEEP_S3_ENDPOINT' | 'SWEEP_S3_SECRETS' | 'STORE' | 'D1_DB_ID'
 
 const projectOfKey = (saKey?: string): string => {
   if (!saKey) return ''
@@ -81,12 +91,14 @@ export function batchConfig(env: BatchEnv, need: readonly BatchKey[]): BatchConf
     siteTokenSecret: env.SWEEP_SITE_TOKEN_SECRET ?? '',
     cfAccountId: env.CF_ACCOUNT_ID ?? '',
     s3Endpoint: env.SWEEP_S3_ENDPOINT ?? '',
+    s3Secrets: env.SWEEP_S3_SECRETS ?? '',
+    store: env.STORE ?? '',
     d1DbId: env.D1_DB_ID ?? '',
     d1DbName: env.D1_DB_NAME ?? '',
     labels: parseLabels(env.DISKY_LABELS),
   }
   const field: Record<BatchKey, keyof BatchConfig> = {
-    GCP_PROJECT: 'project', BATCH_REGION: 'region', DATA_BUCKET: 'dataBucket', SWEEP_IMAGE: 'image', SWEEP_SITE_TOKEN_SECRET: 'siteTokenSecret', CF_ACCOUNT_ID: 'cfAccountId', SWEEP_S3_ENDPOINT: 's3Endpoint', D1_DB_ID: 'd1DbId',
+    GCP_PROJECT: 'project', BATCH_REGION: 'region', DATA_BUCKET: 'dataBucket', SWEEP_IMAGE: 'image', SWEEP_SITE_TOKEN_SECRET: 'siteTokenSecret', CF_ACCOUNT_ID: 'cfAccountId', SWEEP_S3_ENDPOINT: 's3Endpoint', SWEEP_S3_SECRETS: 's3Secrets', STORE: 'store', D1_DB_ID: 'd1DbId',
   }
   const missing = need.find(k => !cfg[field[k]])
   return missing ? { missing } : cfg

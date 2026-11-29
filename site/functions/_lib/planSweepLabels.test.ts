@@ -48,7 +48,8 @@ describe.skipIf(RUN_DIR !== 'manifest')('plan-sweep jobs, as posted to Batch', (
     })
     const env = {
       DB: db, GCP_SA_KEY: await saKey(), JOB_SA: 'job@my-project.iam.gserviceaccount.com', GCP_PROJECT: 'my-project', BATCH_REGION: 'us-east1',
-      DATA_BUCKET: 'my-data', SWEEP_IMAGE: 'img:1', SWEEP_S3_ENDPOINT: 'https://s3.example.com', STORE_SCHEME: 's3://', STORE_BUCKETS: B1, ...extra,
+      DATA_BUCKET: 'my-data', SWEEP_IMAGE: 'img:1', SWEEP_S3_ENDPOINT: 'https://s3.example.com', SWEEP_S3_SECRETS: '{"AWS_ACCESS_KEY_ID":"cw-s3-access-key-id","AWS_SECRET_ACCESS_KEY":"cw-s3-secret-access-key"}',
+      SWEEP_SITE_TOKEN_SECRET: 'cw-s3-job-grant', STORE: 'cw', STORE_SCHEME: 's3://', STORE_BUCKETS: B1, ...extra,
     }
     await act(env as never, db)
     return out

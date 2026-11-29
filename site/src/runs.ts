@@ -108,7 +108,7 @@ export const EXEC_CAPS: Record<'plan-sweep' | 'sweep', ExecCaps> = {
 export const LIVE_STATES = new Set(['QUEUED', 'SCHEDULED', 'RUNNING'])
 
 /** The Batch job that ran a run: its log dir's last segment when that is a
- * job id (gcs: `…/sweep/runs/<job>`; cw: `…/sweep/cw/runs/<job>` = its run
+ * job id (gcs: `…/sweep/runs/<job>`; plan-sweep: `…/sweep/<store>/runs/<job>` = its run
  * id), else the run id (a CLI run). */
 export function runJobId(r: Pick<DeletionRun, 'run_id' | 'log_dir'>): string {
   const last = (r.log_dir ?? '').replace(/\/+$/, '').split('/').pop() ?? ''

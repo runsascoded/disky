@@ -1,4 +1,4 @@
-// GET /api/plan-sweep/jobs — recent `cw-sweep-*` Batch jobs with live state, so
+// GET /api/plan-sweep/jobs — recent plan-sweep Batch jobs (`<STORE>-sweep-*`) with live state, so
 // the console shows a dispatch from the moment it's submitted. Any
 // authenticated viewer may read; the payload holds no bucket data. Reading
 // also reflects finished runs into D1 (`_lib/runReflect.ts`) and posts each
@@ -10,7 +10,7 @@
 import type { D1Database } from "@cloudflare/workers-types"
 import { type Ctx, type Env as AuthEnv, json, requireViewer } from "../../_lib/auth.js"
 import { batchConfig, type BatchEnv, notConfigured } from "../../_lib/batchConfig.js"
-import { runGsPath } from "../../_lib/cwBatch.js"
+import { opJobNameRe, runGsPath, runMode } from "../../_lib/batchJobs.js"
 import { batchLogsUrl, gcpToken } from "../../_lib/gcp.js"
 import { NO_SHAPE, prefixShape, settleOpenPlan } from "../../_lib/plans.js"
 import { jobIdOf, listBatchJobs, reflectRuns, sweepJobs } from "../../_lib/runReflect.js"
@@ -24,7 +24,7 @@ export const onRequestGet = async (ctx: Ctx & { env: Env; waitUntil?: (p: Promis
   const gated = await requireViewer(ctx)
   if (gated instanceof Response) return gated
   if (!ctx.env.GCP_SA_KEY) return json({ jobs: [], configured: false })
-  const cfg = batchConfig(ctx.env, ["GCP_PROJECT", "BATCH_REGION", "DATA_BUCKET"])
+  const cfg = batchConfig(ctx.env, ["GCP_PROJECT", "BATCH_REGION", "DATA_BUCKET", "STORE"])
   if ("missing" in cfg) return json({ error: notConfigured("jobs", cfg.missing) }, 503)
   const shape = prefixShape(ctx.env)
   if (!shape) return json({ error: `jobs ${NO_SHAPE}` }, 503)
@@ -37,8 +37,8 @@ export const onRequestGet = async (ctx: Ctx & { env: Env; waitUntil?: (p: Promis
   }
   const db = ctx.env.DB
   if (db && !sweepsOff(ctx.env)) {
-    const finished = await reflectRuns(cfg, db, token, jobs, shape.buckets[0])
-    await settleOpenPlan(db, sweepJobs(jobs).filter(j => j.status?.state === 'SUCCEEDED').map(jobIdOf))
+    const finished = await reflectRuns(cfg, db, token, jobs, shape)
+    await settleOpenPlan(db, sweepJobs(jobs, cfg).filter(j => j.status?.state === 'SUCCEEDED').map(jobIdOf))
     // With any earlier run whose own announcement never posted (`missedRuns`).
     const announce = [...finished, ...await missedRuns(ctx.env, db, undefined, finished.map(f => f.run_id))]
     if (announce.length) {
@@ -51,8 +51,8 @@ export const onRequestGet = async (ctx: Ctx & { env: Env; waitUntil?: (p: Promis
 
   // The sweep runs, then the undo / purge ops on them (`op`, `target` = the
   // run id), which /staged shows on their run's row while they're live.
-  const ops = jobs.filter(j => /\/jobs\/cw-(undo|purge)-/.test(j.name)).slice(0, 20)
-  const out = [...sweepJobs(jobs), ...ops].map(j => {
+  const ops = jobs.filter(j => opJobNameRe(cfg).test(j.name)).slice(0, 20)
+  const out = [...sweepJobs(jobs, cfg), ...ops].map(j => {
     const jobId = jobIdOf(j)
     const vars = j.taskGroups?.[0]?.taskSpec?.environment?.variables ?? {}
     const ev = j.status?.statusEvents ?? []
@@ -64,7 +64,7 @@ export const onRequestGet = async (ctx: Ctx & { env: Env; waitUntil?: (p: Promis
       op,
       target: op === "sweep" ? null : vars.TARGET_RUN ?? null,
       plan_id: null,
-      mode: op !== "sweep" || jobId.startsWith("cw-sweep-real-") ? "real" : "dry",
+      mode: op !== "sweep" ? "real" : runMode(cfg, jobId),
       state: j.status?.state ?? "UNKNOWN",
       created: j.createTime,
       updated: j.updateTime ?? null,

@@ -20,7 +20,7 @@ it.each([
     skipped_overwritten: 0, drift_new: 9, delete_failed: failures, finished_ts: 200, bands: [],
   }))))
   const jobs: BatchJob[] = [{ name: 'projects/p/locations/r/jobs/cw-sweep-real-test', uid: 'uid', createTime: '2026-10-21T00:00:00Z', status: { state } }]
-  expect(await reflectRuns({ dataBucket: 'data' } as BatchConfig, db, 'token', jobs, 'b')).toEqual(expected)
+  expect(await reflectRuns({ dataBucket: 'data', store: 'cw' } as BatchConfig, db, 'token', jobs, { scheme: 's3://', buckets: ['b'] })).toEqual(expected)
   expect(raw.prepare('SELECT finished_ts,plan_digest FROM deletion_runs').all()).toEqual([{ finished_ts: finished, plan_digest: digest }])
 })
 
@@ -42,7 +42,7 @@ describe('what a real run retained', () => {
       finished_ts: FINISHED, bands: [], min_soft_delete_days: 0, soft_delete_days: measured,
     }))))
     const jobs: BatchJob[] = [{ name: 'projects/p/locations/r/jobs/cw-sweep-real-test', uid: 'uid', createTime: '2026-10-21T00:00:00Z', status: { state: 'SUCCEEDED' } }]
-    await reflectRuns({ dataBucket: 'data' } as BatchConfig, db, 'token', jobs, 'b')
+    await reflectRuns({ dataBucket: 'data', store: 'cw' } as BatchConfig, db, 'token', jobs, { scheme: 's3://', buckets: ['b'] })
     expect(raw.prepare('SELECT min_soft_delete_days, soft_delete_days, undo_deadline, purge_state FROM deletion_runs').all()).toEqual([
       { min_soft_delete_days: 0, soft_delete_days: days, undo_deadline: deadline, purge_state: purge },
     ])
@@ -64,7 +64,7 @@ describe('undo_state', () => {
       INSERT INTO deletion_runs (run_id,plan_id,${RUN_DIR},scan,head,exec_head,actor,mode,started_ts,finished_ts,log_dir,plan_digest,undo_state)
       VALUES ('${RUN}',1,'manifest','scan',0,0,'actor','real',100,200,'logs','review','${before}')`)
     vi.stubGlobal('fetch', vi.fn(async () => body ? new Response(JSON.stringify(body)) : new Response('', { status: 404 })))
-    await reflectRuns({ dataBucket: 'data' } as BatchConfig, db, 'token', jobs, 'b')
+    await reflectRuns({ dataBucket: 'data', store: 'cw' } as BatchConfig, db, 'token', jobs, { scheme: 's3://', buckets: ['b'] })
     return (raw.prepare('SELECT undo_state FROM deletion_runs').all() as { undo_state: string }[])[0].undo_state
   }
 
@@ -103,7 +103,7 @@ describe('mirrorProgress', () => {
     const urls: string[] = []
     for (const body of bodies) {
       vi.stubGlobal('fetch', vi.fn(async (url: string) => { urls.push(url); return body ? new Response(JSON.stringify(body)) : new Response('', { status: 404 }) }))
-      await mirrorProgress({ dataBucket: 'data' } as BatchConfig, db, 'token', RUN, 'b')
+      await mirrorProgress({ dataBucket: 'data', store: 'cw' } as BatchConfig, db, 'token', RUN, 'b')
     }
     return { urls, rows: raw.prepare('SELECT * FROM deletion_progress ORDER BY ts').all() }
   }

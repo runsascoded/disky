@@ -28,6 +28,7 @@ import { notifyPlan, refreshClosed, refreshStagedCard, refreshThread, type Notif
 import { batchConfig, type BatchEnv } from "../../_lib/batchConfig.js"
 import { gcpToken } from "../../_lib/gcp.js"
 import { readRunJson } from "../../_lib/runReflect.js"
+import { sweepRunRe } from "../../_lib/batchJobs.js"
 
 type Env = AuthEnv & NotifyEnv & BatchEnv & {
   DB?: D1Database
@@ -223,8 +224,8 @@ export const onRequest = async (ctx0: Ctx & { env: Env; waitUntil?: Bg }): Promi
     const d = await runDetail(db, runId)
     if (!d) return json({ error: "no such run" }, 404)
     if (segs[0] === 'run') return json(d)
-    const cfg = batchConfig(ctx.env, ["GCP_PROJECT", "DATA_BUCKET"])
-    if (ctx.env.GCP_SA_KEY && !("missing" in cfg) && /^cw-sweep-(real|dry)-[a-z0-9-]+$/.test(runId)) {
+    const cfg = batchConfig(ctx.env, ["GCP_PROJECT", "DATA_BUCKET", "STORE"])
+    if (ctx.env.GCP_SA_KEY && !("missing" in cfg) && sweepRunRe(cfg).test(runId)) {
       const token = await gcpToken(ctx.env.GCP_SA_KEY)
       const [review, result, analysis] = await Promise.all([
         readRunJson(cfg, token, runId, 'plan-summary.json'),

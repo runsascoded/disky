@@ -2,7 +2,7 @@
 // becomes, and the Batch task's script.
 import { describe, expect, it } from 'vitest'
 import { batchConfig, type BatchEnv } from '../_lib/batchConfig'
-import { PLAN_SWEEP_NEEDS } from '../_lib/cwBatch'
+import { PLAN_SWEEP_NEEDS } from '../_lib/batchJobs'
 import { parseReapply, reapplyArgs, reapplyConfig, type ReapplyConfig, reapplyScript, reapplySpec, REAPPLY_NEEDS, siteJobOf, siteRuns } from './digest-reapply'
 
 const base = { month: '2026-11', target: 'op', dry_run: true }
@@ -144,7 +144,7 @@ describe('/api/digest-reapply', () => {
     const env: BatchEnv = { GCP_PROJECT: 'p', BATCH_REGION: 'us-west1', DATA_BUCKET: 'data', CF_ACCOUNT_ID: 'acct', DISKY_LABELS: 'app=disky,deployment=r2' }
     expect('missing' in batchConfig(env, REAPPLY_NEEDS)).toBe(false)
     expect(batchConfig(env, PLAN_SWEEP_NEEDS)).toEqual({ missing: 'SWEEP_IMAGE' })
-    expect(PLAN_SWEEP_NEEDS.filter(k => !(REAPPLY_NEEDS as readonly string[]).includes(k))).toEqual(['SWEEP_IMAGE', 'SWEEP_S3_ENDPOINT'])
+    expect(PLAN_SWEEP_NEEDS.filter(k => !(REAPPLY_NEEDS as readonly string[]).includes(k))).toEqual(['SWEEP_IMAGE', 'SWEEP_S3_ENDPOINT', 'SWEEP_S3_SECRETS', 'SWEEP_SITE_TOKEN_SECRET', 'STORE'])
   })
 
   it('runs as exactly its own config: its image and secrets, no sweep env or source keys', () => {

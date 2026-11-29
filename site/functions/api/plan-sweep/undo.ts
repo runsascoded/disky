@@ -6,7 +6,7 @@
 import type { D1Database } from "@cloudflare/workers-types"
 import { type Ctx, type Env as AuthEnv, json, requireAdmin } from "../../_lib/auth.js"
 import { batchConfig, type BatchEnv, notConfigured } from "../../_lib/batchConfig.js"
-import { jobStamp, PLAN_SWEEP_NEEDS, runMountPath, submitBatch, sweepBatchSpec } from "../../_lib/cwBatch.js"
+import { opJobId, PLAN_SWEEP_NEEDS, runMountPath, submitBatch, sweepBatchSpec, sweepRunRe } from "../../_lib/batchJobs.js"
 import { sweepsOff, SWEEPS_OFF } from "../../_lib/dispatch.js"
 import { gcpToken } from "../../_lib/gcp.js"
 import { auditRunControl, NO_SHAPE, prefixShape } from "../../_lib/plans.js"
@@ -14,8 +14,6 @@ import { runUndoNow } from "../../_lib/softDeleteNow.js"
 import { runHasNoUndo, runNoUndoText, undoUnavailableText } from "../../../src/softDelete.js"
 
 type Env = AuthEnv & BatchEnv & { DB?: D1Database; STORE_SCHEME?: string; STORE_BUCKETS?: string }
-
-const RUN_RE = /^cw-sweep-(dry|real)-\d{8}-\d{6}z$/
 
 interface RunRow {
   run_id: string
@@ -40,7 +38,7 @@ export const onRequestPost = async (ctx: Ctx & { env: Env }): Promise<Response> 
   const db = ctx.env.DB
 
   const runId = ((await ctx.request.json().catch(() => null)) as { run_id?: string } | null)?.run_id ?? ""
-  if (!RUN_RE.test(runId)) return json({ error: "bad run_id" }, 400)
+  if (!sweepRunRe(cfg).test(runId)) return json({ error: "bad run_id" }, 400)
   const run = await db.prepare("SELECT run_id, mode, undo_state, undo_deadline, min_soft_delete_days, soft_delete_days FROM deletion_runs WHERE run_id = ?").bind(runId).first<RunRow>()
   if (!run) return json({ error: "no such run" }, 404)
   if (run.mode !== "real") return json({ error: "only real runs can be undone (a dry run deleted nothing)" }, 400)
@@ -52,7 +50,7 @@ export const onRequestPost = async (ctx: Ctx & { env: Env }): Promise<Response> 
   const { unavailable } = await runUndoNow(ctx.env, db, run, Math.floor(Date.now() / 1000))
   if (unavailable) return json({ error: undoUnavailableText(unavailable) }, 409)
 
-  const jobId = `cw-undo-${jobStamp()}z`
+  const jobId = opJobId(cfg, "undo")
   const script = `set -euo pipefail\ndt-cloud plan-sweep undo "${runMountPath(cfg, runId)}"`
   const token = await gcpToken(ctx.env.GCP_SA_KEY)
   const { ok, status, text } = await submitBatch(cfg, token, jobId, sweepBatchSpec(cfg, ctx.env.JOB_SA, script, shape.buckets[0], { OP: "undo", TARGET_RUN: runId }, {}, "sweep-undo"))

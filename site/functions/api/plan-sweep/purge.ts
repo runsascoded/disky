@@ -6,14 +6,12 @@
 import type { D1Database } from "@cloudflare/workers-types"
 import { type Ctx, type Env as AuthEnv, json, requireAdmin } from "../../_lib/auth.js"
 import { batchConfig, type BatchEnv, notConfigured } from "../../_lib/batchConfig.js"
-import { jobStamp, PLAN_SWEEP_NEEDS, runMountPath, submitBatch, sweepBatchSpec } from "../../_lib/cwBatch.js"
+import { opJobId, PLAN_SWEEP_NEEDS, runMountPath, submitBatch, sweepBatchSpec, sweepRunRe } from "../../_lib/batchJobs.js"
 import { sweepsOff, SWEEPS_OFF } from "../../_lib/dispatch.js"
 import { gcpToken } from "../../_lib/gcp.js"
 import { auditRunControl, NO_SHAPE, prefixShape } from "../../_lib/plans.js"
 
 type Env = AuthEnv & BatchEnv & { DB?: D1Database; STORE_SCHEME?: string; STORE_BUCKETS?: string }
-
-const RUN_RE = /^cw-sweep-(dry|real)-\d{8}-\d{6}z$/
 
 interface RunRow {
   run_id: string
@@ -37,7 +35,7 @@ export const onRequestPost = async (ctx: Ctx & { env: Env }): Promise<Response> 
   const db = ctx.env.DB
 
   const runId = ((await ctx.request.json().catch(() => null)) as { run_id?: string } | null)?.run_id ?? ""
-  if (!RUN_RE.test(runId)) return json({ error: "bad run_id" }, 400)
+  if (!sweepRunRe(cfg).test(runId)) return json({ error: "bad run_id" }, 400)
   const run = await db.prepare(
     "SELECT run_id, mode, undo_state, purge_state, undo_deadline FROM deletion_runs WHERE run_id = ?",
   ).bind(runId).first<RunRow>()
@@ -49,7 +47,7 @@ export const onRequestPost = async (ctx: Ctx & { env: Env }): Promise<Response> 
     return json({ error: "still within the undo hold; purge is refused until the window closes" }, 409)
   }
 
-  const jobId = `cw-purge-${jobStamp()}z`
+  const jobId = opJobId(cfg, "purge")
   const script = `set -euo pipefail\ndt-cloud plan-sweep purge "${runMountPath(cfg, runId)}"`
   const token = await gcpToken(ctx.env.GCP_SA_KEY)
   const { ok, status, text } = await submitBatch(cfg, token, jobId, sweepBatchSpec(cfg, ctx.env.JOB_SA, script, shape.buckets[0], { OP: "purge", TARGET_RUN: runId }, {}, "sweep-purge"))

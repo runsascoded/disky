@@ -1,5 +1,5 @@
 import { type Ctx, json, requireAdmin } from '../../_lib/auth.js'
-import { submitBatch } from '../../_lib/cwBatch.js'
+import { submitBatch } from '../../_lib/batchJobs.js'
 import { batchJobsUrl, gcpToken } from '../../_lib/gcp.js'
 import { historySourceScans } from '../../_lib/historySource.js'
 import {

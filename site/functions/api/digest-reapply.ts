@@ -30,7 +30,7 @@
 import type { D1Database } from '@cloudflare/workers-types'
 import { type Ctx, json, requireAdmin } from '../_lib/auth.js'
 import { batchConfig, type BatchConfig, type BatchEnv, notConfigured } from '../_lib/batchConfig.js'
-import { batchTaskSpec, jobStamp, secretRef, submitBatch } from '../_lib/cwBatch.js'
+import { batchTaskSpec, jobStamp, secretRef, submitBatch } from '../_lib/batchJobs.js'
 import { sweepsOff, SWEEPS_OFF } from '../_lib/dispatch.js'
 import { batchJobsUrl, gcpToken } from '../_lib/gcp.js'
 import { parseParams } from '../../src/digest/codec.js'

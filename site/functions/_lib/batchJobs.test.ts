@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { batchConfig, type BatchConfig } from './batchConfig.js'
-import { secretRef, sweepBatchSpec } from './cwBatch.js'
+import { secretRef, sweepBatchSpec } from './batchJobs.js'
 
 const config = (): BatchConfig => {
-  const cfg = batchConfig({ GCP_PROJECT: 'p', BATCH_REGION: 'us-east4', DATA_BUCKET: 'data', SWEEP_IMAGE: 'img', SWEEP_S3_ENDPOINT: 'https://s3', DISKY_LABELS: 'app=disky,deployment=cw' }, [])
+  const cfg = batchConfig({ GCP_PROJECT: 'p', BATCH_REGION: 'us-east4', DATA_BUCKET: 'data', SWEEP_IMAGE: 'img', SWEEP_S3_ENDPOINT: 'https://s3', SWEEP_S3_SECRETS: '{"AWS_ACCESS_KEY_ID":"cw-s3-access-key-id","AWS_SECRET_ACCESS_KEY":"cw-s3-secret-access-key"}', STORE: 'cw', DISKY_LABELS: 'app=disky,deployment=cw' }, [])
   if ('missing' in cfg) throw new Error(cfg.missing)
   return cfg
 }

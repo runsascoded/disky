@@ -21,14 +21,14 @@ describe('D1', () => {
       expect(batchConfig({
         GCP_SA_KEY: JSON.stringify({ project_id: 'key-project' }), DATA_BUCKET: 'my-data', SWEEP_IMAGE: 'img:1', SWEEP_SITE_TOKEN_SECRET: 'site-token',
         CF_ACCOUNT_ID: 'acct', SWEEP_S3_ENDPOINT: 'https://s3.example.com', BUCKET_REGIONS: '{"b1":"us-east1","b2":"europe-west4"}',
-        D1_DB_ID: 'd1-id', D1_DB_NAME: 'my-db', DISKY_LABELS: 'app=disky,deployment=d',
+        D1_DB_ID: 'd1-id', D1_DB_NAME: 'my-db', DISKY_LABELS: 'app=disky,deployment=d', SWEEP_S3_SECRETS: '{}', STORE: 'my-store',
       }, ['GCP_PROJECT', 'DATA_BUCKET'])).toEqual({
         project: 'key-project', region: '', bucketRegions: { b1: 'us-east1', b2: 'europe-west4' },
         dataBucket: 'my-data', image: 'img:1', siteTokenSecret: 'site-token', cfAccountId: 'acct', s3Endpoint: 'https://s3.example.com',
-        d1DbId: 'd1-id', d1DbName: 'my-db', labels: { app: 'disky', deployment: 'd' },
+        s3Secrets: '{}', store: 'my-store', d1DbId: 'd1-id', d1DbName: 'my-db', labels: { app: 'disky', deployment: 'd' },
       })
       expect(batchConfig({ GCP_PROJECT: 'p', BATCH_REGION: 'us-east5' }, []))
-        .toEqual({ project: 'p', region: 'us-east5', bucketRegions: {}, dataBucket: '', image: '', siteTokenSecret: '', cfAccountId: '', s3Endpoint: '', d1DbId: '', d1DbName: '', labels: {} })
+        .toEqual({ project: 'p', region: 'us-east5', bucketRegions: {}, dataBucket: '', image: '', siteTokenSecret: '', cfAccountId: '', s3Endpoint: '', s3Secrets: '', store: '', d1DbId: '', d1DbName: '', labels: {} })
     })
     it('names the first needed key that is unset', () => {
       expect(batchConfig({}, ['GCP_PROJECT'])).toEqual({ missing: 'GCP_PROJECT' })
@@ -59,7 +59,7 @@ describe('D1', () => {
   const FULL = {
     GCP_SA_KEY: '{}', JOB_SA: 'job@my-project.iam.gserviceaccount.com', GCP_PROJECT: 'my-project', BATCH_REGION: 'my-region', DATA_BUCKET: 'my-data',
     SWEEP_IMAGE: 'img:1', SWEEP_SITE_TOKEN_SECRET: 'site-token', CF_ACCOUNT_ID: 'acct', SWEEP_S3_ENDPOINT: 'https://s3.example.com',
-    D1_DB_ID: 'd1-id', D1_DB_NAME: 'my-db',
+    D1_DB_ID: 'd1-id', D1_DB_NAME: 'my-db', SWEEP_S3_SECRETS: '{}', STORE: 'my-store',
     STORE_SCHEME: 's3://', STORE_BUCKETS: 'b1,b2',
   }
   const post = (path: string, body: unknown) => new Request(`http://localhost${path}`, { method: 'POST', body: JSON.stringify(body) })
@@ -78,6 +78,9 @@ describe('D1', () => {
         pdDispatch({ request: post('/api/plan-sweep/dispatch', dispatch), env: await without('DATA_BUCKET') } as never).then(answer),
         pdDispatch({ request: post('/api/plan-sweep/dispatch', dispatch), env: await without('SWEEP_S3_ENDPOINT') } as never).then(answer),
         pdDispatch({ request: post('/api/plan-sweep/dispatch', dispatch), env: await without('STORE_BUCKETS') } as never).then(answer),
+        pdDispatch({ request: post('/api/plan-sweep/dispatch', dispatch), env: await without('SWEEP_S3_SECRETS') } as never).then(answer),
+        pdDispatch({ request: post('/api/plan-sweep/dispatch', dispatch), env: await without('STORE') } as never).then(answer),
+        pdStop({ request: post('/api/plan-sweep/stop', { job_id: 'x' }), env: await without('STORE') } as never).then(answer),
         pdUndo({ request: post('/api/plan-sweep/undo', { run_id: 'x' }), env: await without('SWEEP_IMAGE') } as never).then(answer),
         pdPurge({ request: post('/api/plan-sweep/purge', { run_id: 'x' }), env: await without('GCP_PROJECT') } as never).then(answer),
         pdStop({ request: post('/api/plan-sweep/stop', { job_id: 'x' }), env: await without('GCP_PROJECT') } as never).then(answer),
@@ -92,6 +95,9 @@ describe('D1', () => {
         [503, 'dispatch not configured (DATA_BUCKET unset)'],
         [503, 'dispatch not configured (SWEEP_S3_ENDPOINT unset)'],
         [503, 'dispatch not configured (STORE_BUCKETS unset)'],
+        [503, 'dispatch not configured (SWEEP_S3_SECRETS unset)'],
+        [503, 'dispatch not configured (STORE unset)'],
+        [503, 'stop not configured (STORE unset)'],
         [503, 'undo not configured (SWEEP_IMAGE unset)'],
         [503, 'purge not configured (GCP_PROJECT unset)'],
         [503, 'stop not configured (GCP_PROJECT unset)'],

@@ -7,13 +7,13 @@
  * refused, not split.
  *
  * The job's exit trap pings `<site>/api/plan-sweep/jobs` with the job's read
- * grant (`cw-s3-job-grant`), so the run summary is reflected into D1
+ * grant (`SWEEP_SITE_TOKEN_SECRET`), so the run summary is reflected into D1
  * (`_lib/runReflect.ts`) — and its result posted to the plan's Slack thread —
  * the moment the executor finishes, not when someone next opens /staged.
  */
 import type { D1Database } from '@cloudflare/workers-types'
 import { batchConfig, notConfigured } from './batchConfig.js'
-import { jobStamp, PLAN_SWEEP_NEEDS, runGsPath, runMountPath, secretRef, submitBatch, sweepBatchSpec } from './cwBatch.js'
+import { PLAN_SWEEP_NEEDS, runGsPath, runKey, runMountPath, secretBindings, secretRef, submitBatch, sweepBatchSpec, sweepJobId } from './batchJobs.js'
 import { type DispatchReq, type ExecEnv, type Executor, expectedVars, type Prepared, refuse } from './dispatch.js'
 import { gcpToken } from './gcp.js'
 import { NO_SHAPE, PlanSpansBuckets, planItemLines, prefixShape, snapshotPlan } from './plans.js'
@@ -25,12 +25,7 @@ import { minSoftDeleteDays } from './sweepSettings.js'
 export function reviewConfig(env: ExecEnv, cfg: Parameters<typeof secretRef>[0]): { vars: Record<string, string>; secrets: Record<string, string> } {
   const store = env.SWEEP_REVIEW_STORE?.trim()
   if (!store) return { vars: {}, secrets: {} }
-  const bindings = JSON.parse(env.SWEEP_REVIEW_SECRETS || '{}') as Record<string, unknown>
-  const secrets: Record<string, string> = {}
-  for (const [key, name] of Object.entries(bindings)) {
-    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || typeof name !== 'string' || !/^[\w-]+$/.test(name)) throw new Error('invalid sweep review secret binding')
-    secrets[key] = secretRef(cfg, name)
-  }
+  const secrets = secretBindings(cfg, env.SWEEP_REVIEW_SECRETS, 'sweep review')
   const vars: Record<string, string> = { SWEEP_INTERVAL_STORE: store }
   if (store.startsWith('r2://')) {
     vars.R2_BUCKET = new URL(store).hostname
@@ -70,13 +65,13 @@ async function prepare(env: ExecEnv, db: D1Database, req: DispatchReq): Promise<
   }
 
   const launch: Prepared['launch'] = async (date, digest) => {
-    const jobId = `cw-sweep-${req.mode}-${jobStamp()}z`
+    const jobId = sweepJobId(cfg, req.mode)
     const runGs = runGsPath(cfg, jobId)
     const runMnt = runMountPath(cfg, jobId)
     const token = await gcpToken(env.GCP_SA_KEY!)
 
     // Drop plan.json into the run dir (the executor reads it via the FUSE mount).
-    const planObj = encodeURIComponent(`sweep/cw/runs/${jobId}/plan.json`)
+    const planObj = encodeURIComponent(`${runKey(cfg, jobId)}/plan.json`)
     const up = await fetch(
       `https://storage.googleapis.com/upload/storage/v1/b/${cfg.dataBucket}/o?uploadType=media&name=${planObj}`,
       { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(plan) },
@@ -87,7 +82,7 @@ async function prepare(env: ExecEnv, db: D1Database, req: DispatchReq): Promise<
 
     // the executor deletes from the plan's bucket (`SWEEP_BUCKET` in the job env)
     const spec = sweepBatchSpec(cfg, jobSa, script, plan.bucket, { JOB_ID: jobId, SWEEP_DATE: date, SITE_URL: req.siteUrl, ...expectedVars(req.expected), ...review.vars },
-      { SITE_TOKEN: secretRef(cfg, 'cw-s3-job-grant'), ...review.secrets })
+      { SITE_TOKEN: secretRef(cfg, cfg.siteTokenSecret), ...review.secrets })
     const { ok, status, text } = await submitBatch(cfg, token, jobId, spec)
     if (!ok) {
       console.error('batch submit failed', status, text.slice(0, 2000))
@@ -137,6 +132,6 @@ export const planSweep: Executor = {
     const token = await gcpToken(env.GCP_SA_KEY)
     const jobs = await listBatchJobs(cfg, token)
     if (!Array.isArray(jobs)) throw new Error(jobs.error)
-    return reflectRuns(cfg, db, token, jobs, shape.buckets[0])
+    return reflectRuns(cfg, db, token, jobs, shape)
   },
 }
