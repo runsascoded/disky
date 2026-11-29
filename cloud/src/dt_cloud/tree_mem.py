@@ -79,8 +79,10 @@ APPEND_GROUPS = 6 + (APPEND_WRITERS - 1) * WRITER_IDLE
 SORT_COPIES = 2
 #: Spool groups' worth of rows a writing worker holds while it reads (`cut_part` → `_file_rows`): the group's compressed
 #: column chunks (pyarrow reads a chunk whole), their decompressed pages, the decoded group, the batch sliced from it.
-#: Measured: 2.9–3.9 × a spool group's `rb` bytes past the worker's imports (64Ki-row spool groups, 270–440 B rows).
-PART_SPOOL = 4
+#: Measured: 2.9–3.9 × a spool group's `rb` bytes past the worker's imports (64Ki-row spool groups, 270–440 B rows)
+#: under pyarrow 22; under 26 a little more (`test_a_cut_worker_holds_its_estimate` measured up to 2% past an estimate
+#: at 4 on CI, 2026-11-29), so one group of headroom.
+PART_SPOOL = 5
 #: Served groups a writing worker holds: pending rows (≤ a group + a spool batch), the group's combined copy, its encoding.
 PART_GROUPS = 3
 #: Bytes the parquet writer keeps per column chunk it has written until it closes (`pq.ParquetWriter`: the chunk's

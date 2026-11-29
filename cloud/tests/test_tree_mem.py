@@ -42,18 +42,18 @@ def test_fold_split():
 
 def test_cut_plan_most_workers():
     """8 cores, 4 GiB, rows of 128 B: half of what this process leaves (1,948 MiB) holds 8 workers (80 MiB each, + a
-    writer's 4 spool groups' and 3 served groups' worth of rows: 35 MiB) and 8 runs' or pieces' sort batches (2 × 8 ×
-    64Ki rows: 128 MiB). DuckDB gets 4,096 − 200 − 8 × 80 − 408."""
+    writer's 5 spool groups' and 3 served groups' worth of rows: 43 MiB) and 8 runs' or pieces' sort batches (2 × 8 ×
+    64Ki rows: 128 MiB). DuckDB gets 4,096 − 200 − 8 × 80 − 472."""
     b = tm.Budget(total=4096 * MIB, base=200 * MIB, proc_base=80 * MIB)
-    assert tm.part_bytes(65536, 8192, 128) == 35 * MIB
-    assert b.cut(1, 8, 8192, 128, 65536) == tm.CutPlan(at_once=1, procs=8, spool_rows=65536, arrow=408 * MIB, duck=2848 * MIB)
+    assert tm.part_bytes(65536, 8192, 128) == 43 * MIB
+    assert b.cut(1, 8, 8192, 128, 65536) == tm.CutPlan(at_once=1, procs=8, spool_rows=65536, arrow=472 * MIB, duck=2784 * MIB)
     # Two sorts at once split the cores: 4 workers each.
-    assert b.cut(2, 8, 8192, 128, 65536) == tm.CutPlan(at_once=2, procs=4, spool_rows=65536, arrow=2 * (4 * 35 + 64) * MIB,
-                                                     duck=(4096 - 200 - 8 * 80 - 408) * MIB)
-    # A small budget (412 MiB for the workers): fewer of them (131 MiB each with its sort batches); none fitting, one.
+    assert b.cut(2, 8, 8192, 128, 65536) == tm.CutPlan(at_once=2, procs=4, spool_rows=65536, arrow=2 * (4 * 43 + 64) * MIB,
+                                                     duck=(4096 - 200 - 8 * 80 - 472) * MIB)
+    # A small budget (412 MiB for the workers): fewer of them (139 MiB each with its sort batches); none fitting, one.
     small = tm.Budget(total=1024 * MIB, base=200 * MIB, proc_base=80 * MIB)
-    assert small.cut(1, 8, 8192, 128, 65536) == tm.CutPlan(at_once=1, procs=3, spool_rows=65536, arrow=(3 * 35 + 48) * MIB,
-                                                         duck=(1024 - 200 - 3 * 80 - 153) * MIB)
+    assert small.cut(1, 8, 8192, 128, 65536) == tm.CutPlan(at_once=1, procs=2, spool_rows=65536, arrow=(2 * 43 + 32) * MIB,
+                                                         duck=(1024 - 200 - 2 * 80 - 118) * MIB)
     tiny = tm.Budget(total=600 * MIB, base=200 * MIB, proc_base=80 * MIB)
     assert tiny.cut(1, 8, 8192, 128, 65536).procs == 1
     # Sorts of 10,000 rows: each count charged at most that (2 × 10,000 rows sorting; a worker's largest task the join's
@@ -73,14 +73,14 @@ def test_cut_plan_charges_the_writers_metadata():
     b = tm.Budget(total=8192 * MIB, base=200 * MIB, proc_base=80 * MIB)
     rows = 1000 * 8192
     plan = b.cut(1, 8, 8192, 128, 65536, rows, meta=MIB)
-    assert plan == tm.CutPlan(at_once=1, procs=8, spool_rows=65536, arrow=(408 + 1000) * MIB, duck=(8192 - 200 - 8 * 80 - 408 - 1000) * MIB)
+    assert plan == tm.CutPlan(at_once=1, procs=8, spool_rows=65536, arrow=(472 + 1000) * MIB, duck=(8192 - 200 - 8 * 80 - 472 - 1000) * MIB)
     # Two sorts at once of up to that many rows each: both their metadata.
     two = b.cut(2, 8, 8192, 128, 65536, 2 * rows, meta=MIB, sort_rows=rows)
-    assert two == tm.CutPlan(at_once=2, procs=4, spool_rows=65536, arrow=(2 * (4 * 35 + 64) + 2 * 1000) * MIB,
-                             duck=(8192 - 200 - 8 * 80 - 408 - 2000) * MIB)
+    assert two == tm.CutPlan(at_once=2, procs=4, spool_rows=65536, arrow=(2 * (4 * 43 + 64) + 2 * 1000) * MIB,
+                             duck=(8192 - 200 - 8 * 80 - 472 - 2000) * MIB)
     # More metadata than half the budget: one worker, and DuckDB what's left.
     big = b.cut(1, 8, 8192, 128, 65536, 5 * rows, meta=MIB)
-    assert (big.procs, big.arrow) == (1, (35 + 16 + 5000) * MIB)
+    assert (big.procs, big.arrow) == (1, (43 + 16 + 5000) * MIB)
 
 
 def test_append_split():
