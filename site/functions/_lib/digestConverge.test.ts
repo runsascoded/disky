@@ -2,7 +2,9 @@
  * resumed after a step's budget runs out, and run as a shadow, over an in-memory store and a fake Slack. */
 import { describe, expect, it } from 'vitest'
 import type { SlackClient } from '@open-athena/thrds'
-import { Converger, type ConvergeConfig, type ConvergeDeps, dataBase, leaseKey, relinkText, stateKey, type ThreadState } from './digestConverge'
+import { Converger, type ConvergeConfig, type ConvergeDeps, dataBase, leaseKey, relinkText, resolvedAlert, stateKey, type ThreadState } from './digestConverge'
+import { toSlack } from './digestWire'
+import { alertBody } from '../../src/digest/index'
 import type { SnapshotStore } from './digestStore'
 import type { QuotaRows, QuotaScan } from '../../src/digest/quota'
 import { Budget, daySlugs, OutOfBudget } from './slackJobs'
@@ -124,6 +126,35 @@ describe('the Workers digest converge', () => {
       variant: 'weekly', op_ts: '100.000001', posted: { 'wk-2026-11-30': { ts: '100.000002', scan: '2026-12-02T0702' } },
     })
     await expect(conv.selected('2026-11', 'weekly', true, [], rows(2))).rejects.toThrow('digest: 2026-11 has no OP in C1 yet (converge posts it)')
+  })
+
+  it('posts the quota alert to the thread and the channel, edits it, and strikes it through once resolved', async () => {
+    const at = (pct: number): ConvergeConfig => ({
+      ...CFG, reply: { ...CFG.reply, alert_pct: pct },
+      cfg: { ...CFG.cfg, buckets: { ...CFG.cfg.buckets, 'marin-na': { ...CFG.cfg.buckets['marin-na'], quotas: [{ bytes: 300e12, name: '300 TB', short: '300T', classes: [] }] } } },
+    })
+    const store = memStore()
+    let slack = fakeSlack()
+    await new Converger(at(90), deps(store, slack)).converge('2026-12', 'weekly', false, rows(2))
+    const alert = slack.calls.find(c => c.body['username'] === 'Open Athena R2: quota alert')!
+    expect([writes(slack.calls), alert.body['reply_broadcast'], alert.body['icon_emoji']]).toEqual([[
+      ['chat.postMessage', null, 'Open Athena R2 — December 2026'],
+      ['chat.postMessage', '100.000001', 'wk of 11/30'],
+      ['chat.postMessage', '100.000001', 'Open Athena R2: quota alert'],
+    ], true, ':warning:'])
+    expect((store.objects.get(KEY)!.value as ThreadState).alert).toEqual({ ts: '100.000003', body: alertBody(rows(2), at(90).cfg, { ...at(90).reply, triggers: {} }) })
+    // a third scan: its numbers move, so the alert is edited in place
+    slack = fakeSlack(undefined, 3)
+    await new Converger(at(90), deps(store, slack)).converge('2026-12', 'weekly', false, rows(3))
+    expect(writes(slack.calls)).toEqual([['chat.update', '100.000001', null], ['chat.update', '100.000002', null], ['chat.update', '100.000003', null]])
+    const edited = (store.objects.get(KEY)!.value as ThreadState).alert!.body
+    // every quota back under the threshold: struck through, a line at a time, with when it resolved; the state forgets it
+    slack = fakeSlack(undefined, 3)
+    await new Converger(at(99), deps(store, slack)).converge('2026-12', 'weekly', false, rows(3))
+    const resolve = slack.calls.find(c => c.method === 'chat.update' && c.body['ts'] === '100.000003')!
+    expect([resolve.body['text'], (store.objects.get(KEY)!.value as ThreadState).alert])
+      .toEqual([toSlack(resolvedAlert(edited, ':white_check_mark: Resolved as of 12/3 07:02Z: every quota is back under 99%.')), undefined])
+    expect(resolvedAlert('a\n\nb', 'n')).toEqual('~a~\n\n~b~\nn')
   })
 
   it('a step out of budget resumes where it stopped, posting nothing twice', async () => {

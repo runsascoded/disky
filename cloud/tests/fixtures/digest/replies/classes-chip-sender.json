@@ -481,5 +481,7 @@
    "icon_url": "https://icons.example.org/arrows/av_deg40.png?v=4",
    "icon_emoji": null
   }
- ]
+ ],
+ "alert": null,
+ "resolved": null
 }

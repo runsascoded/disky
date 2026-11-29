@@ -11,12 +11,12 @@
  * remembered in the job's ``memo``.
  *
  * Phase 1 converges what r2 uses: the `quota` template; the `sender`, `body` and `weekly` styles. A config using what
- * it doesn't port yet (the `cost` template, a provisional reply, the quota alert, the split reply, Discord) is refused
+ * it doesn't port yet (the `cost` template, a provisional reply, the split reply, Discord) is refused
  * by name (`unsupported`), and that deployment keeps its Batch converge.
  */
 import { apply, findIds, plan, type SlackClient, SlackApiError } from '@open-athena/thrds'
 import { fallback, type Have } from '@disk-tree/pages-kit/emoji'
-import { type DigestCfg, monthLinks, monthOf, opText, imageRequest, type RenderedReply, type ReplyCfg, replies, type QuotaRows } from '../../src/digest/index.js'
+import { alertBody, type DigestCfg, monthLinks, monthOf, opText, imageRequest, type RenderedReply, type ReplyCfg, replies, resolvedNote, type QuotaRows } from '../../src/digest/index.js'
 import { decodeParams } from '../../src/digest/codec.js'
 import { MONTHS } from '../../src/digest/pyfmt.js'
 import { loadMonth, parseRoot, type SnapshotStore } from './digestStore.js'
@@ -61,7 +61,6 @@ export function unsupported(c: ConvergeConfig): string[] {
   return [
     ...(c.template !== 'quota' ? [`the ${c.template} template`] : []),
     ...(c.reply.provisional ? ['provisional replies'] : []),
-    ...(c.reply.alert_pct !== null ? ['the quota alert (alert_pct)'] : []),
     ...(c.split_reply ? ['the split reply'] : []),
     ...(c.discord ? ['the Discord twin'] : []),
   ]
@@ -151,6 +150,8 @@ export interface JobMemo {
   pinned?: boolean
   relinked?: boolean
   preview?: boolean
+  /** The month before's thread was closed (`close_previous`: its quota alert resolved). */
+  prev_closed?: boolean
 }
 
 /** A Slack write a shadow run would have made: its method and body. */
@@ -230,6 +231,14 @@ function movedAbove(msgs: ThreadMessage[], gone: ReadonlySet<string>): { ts: str
   if (first < 0) return []
   return msgs.slice(first + 1).filter(m => !m.bot_id && (m.subtype === undefined || m.subtype === 'thread_broadcast')).map(m => ({ ts: m.ts, user: m.user ?? null }))
 }
+
+/** The quota alert reply's sender icon (`digest.ALERT_ICON`). */
+export const ALERT_ICON = ':warning:'
+
+/** A resolved quota alert's text (`digest.resolved_alert`): its last body struck through (Slack's `~…~`, a line at a
+ *  time: a strike can't span lines), then ``note`` (when it resolved). */
+export const resolvedAlert = (body: string, note: string): string =>
+  `${body.split('\n').map(l => (l.trim() ? `~${l}~` : l)).join('\n')}\n${note}`
 
 /** A switch held back: the live style was converged, and this says why the switch waits. */
 export class SwitchRefused extends Error {}
@@ -446,7 +455,7 @@ export class Converger {
       await this.save(key, st)
     }
     if (s.provisional && !Object.keys(s.provisional).length) delete s.provisional
-    if (s.alert) throw new Error(`digest: ${month}'s state holds a quota alert, which a Worker doesn't converge yet; converge it with the job`)
+    await this.convergeAlert(key, st, data, opTs, rc)
     await this.save(key, st)
     return st
   }
@@ -482,6 +491,38 @@ export class Converger {
       out.push({ what: day, ts: tsOf(have), body: u.body })
     }
     return out
+  }
+
+  /** The quota alert (`converge_slack`'s last step): one reply, also in the channel, while any quota is at or over
+   *  `alert_pct`. Slack can't take a reply back out of the channel, and a deleted one breaks every quote and forward of
+   *  it, so a resolved alert stays, struck through, with when it resolved (`resolvedAlert`); a later alert is a new
+   *  reply. A resolve that Slack refuses is retried by the next converge (its alert names its scan meanwhile). */
+  private async convergeAlert(key: string, st: Versioned<ThreadState>, data: QuotaRows, opTs: string, rc: ReplyCfg): Promise<void> {
+    const s = st.value
+    const text = alertBody(data, this.c.cfg, rc)
+    const have = s.alert
+    if (text === null && have) {
+      try {
+        await this.edit(have.ts, resolvedAlert(have.body, resolvedNote(data, rc)))
+      } catch (e) {
+        if (!(e instanceof SlackApiError) || e.code === 'ratelimited') throw e
+        this.d.log(`digest: WARN could not mark the quota alert resolved: ${e.code}`)
+        return
+      }
+      delete s.alert
+      await this.save(key, st)
+      this.d.log('digest: marked the quota alert resolved (every quota back under, or its month closed)')
+    } else if (text !== null && !have) {
+      const ts = await this.post(text, { threadTs: opTs, broadcast: true, sender: { username: `${this.c.title}: quota alert`, icon_emoji: ALERT_ICON } })
+      s.alert = { ts, body: text }
+      await this.save(key, st)
+      this.d.log(`digest: posted the quota alert -> ${ts}`)
+    } else if (text !== null && have && have.body !== text) {
+      await this.edit(have.ts, text)
+      have.body = text
+      await this.save(key, st)
+      this.d.log('digest: edited the quota alert')
+    }
   }
 
   // ---- the switch between styles (`digest_switch.converge_thread`) -----------------------------------------------

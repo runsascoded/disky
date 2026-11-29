@@ -502,5 +502,7 @@
    "icon_url": "https://icons.example.org/mark.png",
    "icon_emoji": null
   }
- ]
+ ],
+ "alert": null,
+ "resolved": ":white_check_mark: Resolved as of 11/5 06:01Z: the month closed; its next thread carries any alert."
 }

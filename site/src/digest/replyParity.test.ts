@@ -1,7 +1,7 @@
 /** The replies' goldens: each `cloud/tests/fixtures/digest/replies/*.json` holds what the job's preview bundle carries
  * and the replies the job renders from it (pinned by `cloud/tests/test_digest_reply_parity.py`). */
 import { describe, expect, it } from 'vitest'
-import { type QuotaRows, type DigestCfg, type RenderedReply, type ReplyCfg, replies } from './index'
+import { alertBody, type QuotaRows, type DigestCfg, type RenderedReply, type ReplyCfg, replies, resolvedNote } from './index'
 import { tokenize } from './mrkdwn'
 import { ARROW_MARKS } from './pools'
 
@@ -9,7 +9,7 @@ interface Fs { readdir(p: string): Promise<string[]>; readFile(p: string, enc: '
 const fsp = () => import(/* @vite-ignore */ 'node:fs/promises' as string) as Promise<Fs>
 const DIR = new URL('../../../cloud/tests/fixtures/digest/replies/', import.meta.url).pathname
 
-interface Fixture { cfg: DigestCfg; rows: QuotaRows; reply: ReplyCfg; variant: string; replies: RenderedReply[] }
+interface Fixture { cfg: DigestCfg; rows: QuotaRows; reply: ReplyCfg; variant: string; replies: RenderedReply[]; alert: string | null; resolved: string | null }
 
 const fixtures = async (): Promise<[string, Fixture][]> => {
   const fs = await fsp()
@@ -20,12 +20,18 @@ const fixtures = async (): Promise<[string, Fixture][]> => {
 describe('digest reply goldens', () => {
   it('covers every fixture', async () => {
     expect((await fixtures()).map(([n]) => n)).toEqual([
-      'circles-sender.json', 'classes-chip-sender.json', 'runway-closed-sender.json', 'runway-hue-sender.json', 'runway-sender.json', 'runway-total-sender.json',
+      'alert-circles-sender.json', 'circles-sender.json', 'classes-chip-sender.json', 'runway-closed-sender.json', 'runway-hue-sender.json', 'runway-sender.json', 'runway-total-sender.json',
       'runway-total-weekly.json', 'solo-sender.json', 'solo-weekly.json', 'warning-body.json', 'warning-sender.json', 'warning-weekly.json',
     ])
   })
   it('renders each fixture\'s replies byte for byte', async () => {
     for (const [n, f] of await fixtures()) expect([n, replies(f.rows, f.cfg, f.reply, f.variant)]).toEqual([n, f.replies])
+  })
+  it('renders each fixture\'s quota alert and its resolved note byte for byte', async () => {
+    for (const [n, f] of await fixtures()) {
+      const resolved = f.reply.alert_pct !== null || f.rows.closed ? resolvedNote(f.rows, f.reply) : null
+      expect([n, alertBody(f.rows, f.cfg, f.reply), resolved]).toEqual([n, f.alert, f.resolved])
+    }
   })
   it('a candidate overrides the marks and the headline, and every arrow mark tokenizes to something drawn', async () => {
     const f = Object.fromEntries(await fixtures())['runway-sender.json']
