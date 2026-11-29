@@ -20,7 +20,7 @@ use crate::cell::Cell;
 use crate::merge::{merge, Tree};
 use crate::pack::Pack;
 use crate::query::{Expr, OwnerSel, Query};
-use crate::shard::{Floor, ShardAnswer};
+use crate::shard::{Floor, SRoot, ShardAnswer};
 use crate::slim::SlimIndex;
 use crate::slim_scan::{compile, shard_pass, Touched};
 use crate::util::{err, Result};
@@ -658,12 +658,105 @@ impl Server {
         merge_obj(&mut b, &echo);
         say_capped(&mut b, &rq.cell, &tree);
         say_delta(&mut b, &tree);
+        let search = query.q.is_some();
+        if search {
+            say_matches(&mut b, &tree);
+        }
         if rq.flat {
-            b["answer"] = serde_json::to_value(tree.answer("")).unwrap();
+            b["answer"] = flat_answer(&tree);
         }
         b["tree"] = serde_json::to_value(&tree.root).unwrap();
         reply(200, b)
     }
+}
+
+/// The most match roots an answer lists beyond the ones its tree draws: the Worker's `MATCH_LIST_CAP` (`view.ts`).
+pub const MATCH_LIST_CAP: usize = 200;
+/// The most excluded paths an answer lists (the heaviest).
+pub const EXCLUDED_CAP: usize = 1000;
+
+/// Paths as JavaScript compares them (UTF-16 code units), so a list cut here is the Worker's.
+fn cmp_js(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// A search's lists (specs/vm-mode.md §4.2), as the index reader's filtered answers carry them (`view.ts` `matchLists`):
+/// - `match_count`: every match root's count and summed bytes and objects. A view's roots are those holding a live
+///   object at its scan (counted, or excluded by the negatives), each at its sums there; a diff's, those holding one on
+///   either side, each at its `to` sums where it holds one there, else its `from` ones (`view.ts` `buildDiff`'s list).
+/// - `matched`: every root the tree draws, then the heaviest others (bytes, then path) up to `MATCH_LIST_CAP`, heaviest
+///   first; `matches_capped` when that leaves some out. A diff's carry both sides and `on` (bit 1: listed at `from`, 2:
+///   at `to`).
+/// - `excluded` (a view's): the excluded paths holding a live object at its scan, in path order, at most
+///   `EXCLUDED_CAP` (the heaviest; `excluded_capped`).
+fn say_matches(b: &mut Value, tree: &Tree) {
+    let diff = tree.diff;
+    let on = |r: &SRoot| -> u8 { (r.a[1] + r.x[0] > 0) as u8 | (((r.b[1] + r.x[1] > 0) as u8) << 1) };
+    let mut roots: Vec<(&SRoot, bool, u8, [u64; 2])> = tree
+        .roots
+        .iter()
+        .filter_map(|(r, drawn)| {
+            let s = on(r);
+            let listed = if diff { s != 0 } else { s & 1 != 0 };
+            listed.then_some((r, *drawn, s, if diff && s & 2 != 0 { r.b } else { r.a }))
+        })
+        .collect();
+    let count = roots.len();
+    let bytes: u64 = roots.iter().map(|x| x.3[0]).sum();
+    let objects: u64 = roots.iter().map(|x| x.3[1]).sum();
+    roots.sort_by(|x, y| y.3[0].cmp(&x.3[0]).then_with(|| cmp_js(&x.0.path, &y.0.path)));
+    let capped = count > MATCH_LIST_CAP;
+    let mut room = MATCH_LIST_CAP;
+    let list: Vec<Value> = roots
+        .iter()
+        .filter(|x| {
+            if !capped || x.1 {
+                return true;
+            }
+            let keep = room > 0;
+            room = room.saturating_sub(1);
+            keep
+        })
+        .map(|(r, _, s, _)| {
+            if diff {
+                json!({"path": r.path, "bytes": r.a[0], "objects": r.a[1], "bytes_to": r.b[0], "objects_to": r.b[1], "on": s})
+            } else {
+                json!({"path": r.path, "bytes": r.a[0], "objects": r.a[1]})
+            }
+        })
+        .collect();
+    b["matched"] = json!(list);
+    b["match_count"] = json!({"count": count, "bytes": bytes, "objects": objects});
+    if capped {
+        b["matches_capped"] = json!(true);
+    }
+    if !diff {
+        let mut ex: Vec<&SRoot> = tree.excluded.iter().filter(|r| r.a[1] > 0).collect();
+        let cut = ex.len() > EXCLUDED_CAP;
+        if cut {
+            ex.sort_by(|x, y| y.a[0].cmp(&x.a[0]).then_with(|| cmp_js(&x.path, &y.path)));
+            ex.truncate(EXCLUDED_CAP);
+        }
+        ex.sort_by(|x, y| cmp_js(&x.path, &y.path));
+        b["excluded"] = json!(ex.iter().map(|r| r.path.as_str()).collect::<Vec<_>>());
+        if cut {
+            b["excluded_capped"] = json!(true);
+        }
+    }
+}
+
+/// The bench's flat answer (`Tree::answer`), and a search's every match root (`[path, bytes, objects, bytes_to,
+/// objects_to, excluded objects, excluded objects at to]`) and excluded path (`[path, bytes, objects, bytes_to,
+/// objects_to]`) in path order, when it has any: what the oracle checks.
+fn flat_answer(tree: &Tree) -> Value {
+    let mut a = serde_json::to_value(tree.answer("")).unwrap();
+    if !tree.roots.is_empty() {
+        a["roots"] = json!(tree.roots.iter().map(|(r, _)| json!([r.path, r.a[0], r.a[1], r.b[0], r.b[1], r.x[0], r.x[1]])).collect::<Vec<_>>());
+    }
+    if !tree.excluded.is_empty() {
+        a["excluded"] = json!(tree.excluded.iter().map(|r| json!([r.path, r.a[0], r.a[1], r.b[0], r.b[1]])).collect::<Vec<_>>());
+    }
+    a
 }
 
 /// A capped answer (`cell.max_nodes`, specs/vm-mode.md §2.2) says so: `capped: true`, and its `cell` the rule it was
@@ -693,6 +786,9 @@ pub struct MergeReq {
     pub diff: bool,
     #[serde(default)]
     pub flat: bool,
+    /// The view is a search: answer its lists (`say_matches`), as `/v1/view` does.
+    #[serde(default)]
+    pub search: bool,
 }
 
 /// The merge layer behind HTTP (specs/vm-mode.md §3.2): what a merging caller runs over its shards' answers. Needs no
@@ -712,8 +808,11 @@ fn merge_req(tenant: &str, body: &[u8]) -> Reply {
     let mut b = json!({"v": 1, "tenant": tenant, "path": path, "nodes": tree.nodes, "total": tree.total});
     say_capped(&mut b, &rq.cell, &tree);
     say_delta(&mut b, &tree);
+    if rq.search || !tree.roots.is_empty() {
+        say_matches(&mut b, &tree);
+    }
     if rq.flat {
-        b["answer"] = serde_json::to_value(tree.answer("")).unwrap();
+        b["answer"] = flat_answer(&tree);
     }
     b["tree"] = serde_json::to_value(&tree.root).unwrap();
     reply(200, b)
@@ -750,6 +849,34 @@ mod tests {
         assert_eq!(expr_of(&only_neg).ok().unwrap().unwrap(), Expr::Not(Box::new(Expr::Or(vec![Expr::T("a".into()), Expr::T("b".into())]))));
         let re = QueryAst { alts: vec![vec![Matcher { kind: "regex".into(), ..m("x") }]], neg: vec![] };
         assert!(matches!(expr_of(&re), Err(Unsupported(_))));
+    }
+
+    #[test]
+    fn match_lists_cap() {
+        use crate::cell::Cell;
+        // 205 roots of 1..=205 B, the tree drawing the three lightest; 1003 excluded paths, two of them not live.
+        let roots: Vec<SRoot> = (1..=205u64).map(|i| SRoot { path: format!("r{i:03}"), a: [i, 1], b: [0, 0], x: [0, 0] }).collect();
+        let excluded: Vec<SRoot> = (1..=1003u64).map(|i| SRoot { path: format!("x{i:04}"), a: [i, (i > 2) as u64], b: [0, 0], x: [0, 0] }).collect();
+        let s = ShardAnswer { total: [21115, 205, 0, 0], roots, excluded, ..Default::default() };
+        let mut t = merge(vec![s], &Cell { share_log2: Some(4), ..Cell::default() }.cut(0).unwrap(), "", false);
+        for (r, d) in t.roots.iter_mut() {
+            *d = r.a[0] <= 3;
+        }
+        let mut b = json!({});
+        say_matches(&mut b, &t);
+        let paths = |k: &str| -> Vec<String> { b[k].as_array().unwrap().iter().map(|m| m.get("path").unwrap_or(m).as_str().unwrap().to_string()).collect() };
+        // Every drawn root, then the 200 heaviest others (205 B down to 6 B), heaviest first; the count over all 205.
+        let want: Vec<String> = (6..=205u64).rev().chain([3, 2, 1]).map(|i| format!("r{i:03}")).collect();
+        assert_eq!((paths("matched"), &b["match_count"], &b["matches_capped"]), (want, &json!({"count": 205, "bytes": 21115, "objects": 205}), &json!(true)));
+        // The 1000 heaviest of the 1001 live excluded paths, in path order.
+        let want: Vec<String> = (4..=1003u64).map(|i| format!("x{i:04}")).collect();
+        assert_eq!((paths("excluded"), &b["excluded_capped"]), (want, &json!(true)));
+    }
+
+    #[test]
+    fn paths_compare_as_javascript() {
+        // U+FF5E sorts after U+1F600 in UTF-8 / code points, before it in UTF-16 (a surrogate pair, 0xD83D…).
+        assert_eq!((cmp_js("a\u{1F600}", "a\u{FF5E}"), "a\u{1F600}".cmp("a\u{FF5E}")), (std::cmp::Ordering::Less, std::cmp::Ordering::Greater));
     }
 
     #[test]

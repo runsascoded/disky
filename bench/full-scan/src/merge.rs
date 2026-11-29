@@ -15,13 +15,13 @@
 //! The cut is final only here: it needs the view's total, which no shard has alone.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use serde::Serialize;
 
 use crate::cell::Cut;
 use crate::scan::Answer;
-use crate::shard::{cmp_path, SNode, ShardAnswer};
+use crate::shard::{cmp_path, SNode, SRoot, ShardAnswer};
 
 /// A node of the answer's tree, in `/api/subtree`'s `ViewNode` shape (`site/functions/_lib/view.ts`); a diff's adds
 /// the `to` side.
@@ -65,6 +65,37 @@ pub struct Tree {
     /// A Δ map's total `G` (`delta_total`), when its cut has a share (a floor alone needs none).
     #[serde(skip)]
     pub delta_total: Option<u64>,
+    /// A search's match roots, summed over the shards, in path order, each with whether the tree draws it (a drawn
+    /// node at its path; the folder's root is the tree's own).
+    #[serde(skip)]
+    pub roots: Vec<(SRoot, bool)>,
+    /// …and its excluded paths.
+    #[serde(skip)]
+    pub excluded: Vec<SRoot>,
+}
+
+/// The shards' roots (or excluded paths), each path's pieces summed, in path order.
+fn sum_roots(lists: Vec<Vec<SRoot>>) -> Vec<SRoot> {
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<SRoot> = Vec::new();
+    for r in lists.into_iter().flatten() {
+        match at.get(&r.path) {
+            Some(&i) => {
+                let m = &mut out[i];
+                for k in 0..2 {
+                    m.a[k] += r.a[k];
+                    m.b[k] += r.b[k];
+                    m.x[k] += r.x[k];
+                }
+            }
+            None => {
+                at.insert(r.path.clone(), out.len());
+                out.push(r);
+            }
+        }
+    }
+    out.sort_by(|x, y| cmp_path(&x.path, &y.path));
+    out
 }
 
 /// The Δ map's total (specs/vm-mode.md §2.3), as the index reader's descent takes it: the folder's |Δ bytes|
@@ -152,7 +183,7 @@ fn tighten_by(cut: &Cut, count: impl Fn(&Cut) -> usize) -> u8 {
 }
 
 /// The view's tree from its shards' partial answers (`path`: the folder; `diff`: answer both sides).
-pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tree {
+pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tree {
     let mut total = [0u64; 4];
     let mut root_kids = 0u64;
     for a in &answers {
@@ -161,6 +192,8 @@ pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tr
         }
         root_kids += a.root_kids;
     }
+    let roots = sum_roots(answers.iter_mut().map(|a| std::mem::take(&mut a.roots)).collect());
+    let excluded = sum_roots(answers.iter_mut().map(|a| std::mem::take(&mut a.excluded)).collect());
     let mut nodes = kway(&answers);
     let at: HashMap<String, usize> = nodes.iter().enumerate().map(|(i, n)| (n.path.clone(), i)).collect();
     let nonzero = |n: &SNode| n.a != [0, 0] || n.b != [0, 0];
@@ -283,9 +316,18 @@ pub fn merge(answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -> Tr
         t
     }
     let name = path.rsplit('/').next().unwrap_or("").to_string();
-    let root = side([total[0], total[1]], [total[2], total[3]], name, "dir", false);
+    // The folder is drawn as the tree's root, marked when it is the search's one match root.
+    let root = side([total[0], total[1]], [total[2], total[3]], name, "dir", roots.iter().any(|r| r.path == path));
     let root = build(None, &nodes, &kids, &top, root, root_kids, cut.dp, maxd, &opens, &side);
-    Tree { path: path.to_string(), diff, total, nodes: count, root, capped: (tight > 0).then_some(*cut), delta_total: delta_g }
+    let at: HashSet<&str> = nodes.iter().zip(&drawn).filter(|(_, &d)| d).map(|(n, _)| n.path.as_str()).collect();
+    let roots = roots
+        .into_iter()
+        .map(|r| {
+            let d = at.contains(r.path.as_str());
+            (r, d)
+        })
+        .collect();
+    Tree { path: path.to_string(), diff, total, nodes: count, root, capped: (tight > 0).then_some(*cut), delta_total: delta_g, roots, excluded }
 }
 
 impl Tree {
@@ -325,8 +367,8 @@ mod tests {
     #[test]
     fn pieces_sum_and_count_once() {
         // `a` split across two shards (one child whole in the first), `a/y` split too.
-        let s1 = ShardAnswer { total: [60, 3, 0, 0], root_kids: 0, nodes: vec![n("a", [60, 2], 1, true), n("a/x", [40, 1], 0, false), n("a/y", [20, 1], 0, true)] };
-        let s2 = ShardAnswer { total: [40, 3, 0, 0], root_kids: 1, nodes: vec![n("a", [30, 1], 0, true), n("a/y", [20, 1], 0, true), n("b", [10, 2], 0, false)] };
+        let s1 = ShardAnswer { total: [60, 3, 0, 0], root_kids: 0, nodes: vec![n("a", [60, 2], 1, true), n("a/x", [40, 1], 0, false), n("a/y", [20, 1], 0, true)], ..Default::default() };
+        let s2 = ShardAnswer { total: [40, 3, 0, 0], root_kids: 1, nodes: vec![n("a", [30, 1], 0, true), n("a/y", [20, 1], 0, true), n("b", [10, 2], 0, false)], ..Default::default() };
         let cut = Cut::ppm(0, 2, 150_000);
         let t = merge(vec![s1, s2], &cut, "", false);
         // a = 90 (children: x whole, y counted once here); b (10) is under 15% of 100: the root's `(other)`.
@@ -343,7 +385,7 @@ mod tests {
     /// `q` 100), `c` 100 (`r` 100).
     fn shards() -> Vec<ShardAnswer> {
         vec![
-            ShardAnswer { total: [500, 5, 0, 0], root_kids: 0, nodes: vec![n("a", [500, 5], 2, true), n("a/x", [300, 3], 0, false), n("a/y", [200, 2], 0, false)] },
+            ShardAnswer { total: [500, 5, 0, 0], root_kids: 0, nodes: vec![n("a", [500, 5], 2, true), n("a/x", [300, 3], 0, false), n("a/y", [200, 2], 0, false)], ..Default::default() },
             ShardAnswer {
                 total: [500, 5, 0, 0],
                 root_kids: 2,
@@ -356,6 +398,7 @@ mod tests {
                     n("c", [100, 1], 1, false),
                     n("c/r", [100, 1], 0, false),
                 ],
+                ..Default::default()
             },
         ]
     }
@@ -442,6 +485,7 @@ mod tests {
                 total: [400, 4, 700, 7],
                 root_kids: 0,
                 nodes: vec![nd("a", [400, 4], [700, 7], 2, true), nd("a/x", [300, 3], [600, 6], 0, false), nd("a/z", [100, 1], [100, 1], 0, false)],
+                ..Default::default()
             },
             ShardAnswer {
                 total: [600, 6, 350, 4],
@@ -454,6 +498,7 @@ mod tests {
                     nd("b/q", [100, 1], [100, 1], 0, false),
                     f,
                 ],
+                ..Default::default()
             },
         ]
     }
@@ -500,10 +545,40 @@ mod tests {
         );
     }
 
+    fn root(path: &str, a: [u64; 2], x: [u64; 2]) -> SRoot {
+        SRoot { path: path.into(), a, b: [0, 0], x }
+    }
+
+    #[test]
+    fn match_roots_sum_across_shards() {
+        // `shards()` under a search: `a` is a match root split between the shards (its pieces 500 B / 5 and 100 B / 1,
+        // and 2 objects its negatives exclude in the second), `c/r` a root wholly in the second, `b/q` one in the first
+        // holding only excluded objects; `a/x/tmp` an excluded path split too.
+        let mut s = shards();
+        s[0].roots = vec![root("a", [500, 5], [0, 0]), root("b/q", [0, 0], [1, 0])];
+        s[1].roots = vec![root("a", [100, 1], [2, 0]), root("c/r", [100, 1], [0, 0])];
+        s[0].excluded = vec![root("a/x/tmp", [40, 1], [0, 0])];
+        s[1].excluded = vec![root("a/x/tmp", [10, 1], [0, 0]), root("b/q/tmp", [7, 1], [0, 0])];
+        let cell = Cell { share_log2: Some(3), depth: Some(2), ..Cell::default() };
+        let t = merge(s, &cell.cut(0).unwrap(), "", false);
+        // Drawn at 2^-3 (halving): `a`, `a/x`, `b` (≥ 125 B at depth 1, 250 at 2); `c/r` (100 B) isn't, nor `b/q`.
+        assert_eq!(
+            t.roots,
+            vec![(root("a", [600, 6], [2, 0]), true), (root("b/q", [0, 0], [1, 0]), false), (root("c/r", [100, 1], [0, 0]), false)]
+        );
+        assert_eq!(t.excluded, vec![root("a/x/tmp", [50, 2], [0, 0]), root("b/q/tmp", [7, 1], [0, 0])]);
+        assert!(!t.root.matched);
+        // The folder as the one root marks the tree's own root.
+        let mut s = shards();
+        s[1].roots = vec![root("", [1000, 10], [0, 0])];
+        let t = merge(s, &cell.cut(0).unwrap(), "", false);
+        assert_eq!((t.root.matched, t.roots.len(), t.roots[0].1), (true, 1, false));
+    }
+
     #[test]
     fn delta_map_unchanged_folder() {
         // `a` −50, `b` +50: the folder's sides are equal, so nothing opens and nothing is drawn; `G` is its |Δ|, 0.
-        let s = ShardAnswer { total: [200, 2, 200, 2], root_kids: 2, nodes: vec![nd("a", [100, 1], [50, 1], 0, false), nd("b", [100, 1], [150, 1], 0, false)] };
+        let s = ShardAnswer { total: [200, 2, 200, 2], root_kids: 2, nodes: vec![nd("a", [100, 1], [50, 1], 0, false), nd("b", [100, 1], [150, 1], 0, false)], ..Default::default() };
         let t = merge(vec![s], &Cell { share_log2: Some(3), measure: Measure::Delta, ..Cell::default() }.cut(0).unwrap(), "", true);
         assert_eq!((t.nodes, t.delta_total, t.root), (0, Some(0), side("", "dir", [200, 2], [200, 2], false, vec![])));
         assert_eq!(delta_total(&Cell { share_log2: Some(3), measure: Measure::Delta, ..Cell::default() }.cut(0).unwrap(), 0, [([100, 1], [50, 1]), ([100, 1], [150, 1])].into_iter()), 100);

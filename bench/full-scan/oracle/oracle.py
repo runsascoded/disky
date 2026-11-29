@@ -70,6 +70,18 @@ def search_sql(e: dict) -> str:
     return f"len(list_filter(segs, s -> {pred.format(lit(body))})) > 0"
 
 
+def pos_sql(e: dict) -> str:
+    """`search_sql` of the expression's positive part: every `not` term true (`query.rs` `Search::pos_lut`)."""
+    (k, v), = e.items()
+    if k == "and":
+        return "(" + " AND ".join(pos_sql(x) for x in v) + ")"
+    if k == "or":
+        return "(" + " OR ".join(pos_sql(x) for x in v) + ")"
+    if k == "not":
+        return "true"
+    return search_sql(e)
+
+
 def owner_cols(sel: dict) -> str:
     """Per live file: its owner slices (`''` → unnamed; a name → all bytes; JSON `j` → each entry, clamped at 0, plus
     the unnamed rest when positive): the selected ones' bytes, whether it holds one, and how many it has."""
@@ -132,7 +144,7 @@ def keep_sql(q: dict, x: str, total: int) -> str:
     return " AND ".join(conds)
 
 
-def answer(con, q: dict, scans: dict[str, int]) -> dict:
+def answer(con, q: dict, scans: dict[str, int], roots: bool = False) -> dict:
     p = q.get("path", "")
     dp = 0 if p == "" else p.count("/") + 1
     K = window(q)
@@ -169,8 +181,8 @@ def answer(con, q: dict, scans: dict[str, int]) -> dict:
         b = "size"
     srch = search_sql(q["q"]) if q.get("q") else "true"
     ctes.append(f"""m AS (
-        SELECT path, depth, la, lb, size, {own_cols}, {cls_sql} FROM live {join} WHERE {srch})""")
-    ctes.append(f"""sel AS (SELECT path, depth, la, lb, ({b})::BIGINT AS b FROM m WHERE own_pass AND cls_pass)""")
+        SELECT key, path, depth, la, lb, size, {own_cols}, {cls_sql} FROM live {join} WHERE {srch})""")
+    ctes.append(f"""sel AS (SELECT key, path, depth, la, lb, ({b})::BIGINT AS b FROM m WHERE own_pass AND cls_pass)""")
     base = "WITH " + ",\n".join(ctes)
     tot = con.execute(f"""{base}
         SELECT coalesce(sum(b) FILTER (WHERE la), 0), count(*) FILTER (WHERE la),
@@ -184,7 +196,48 @@ def answer(con, q: dict, scans: dict[str, int]) -> dict:
                coalesce(sum(b) FILTER (WHERE lb), 0), count(*) FILTER (WHERE lb)
         FROM nodes GROUP BY node, k
         HAVING {keep_sql(q, "greatest(coalesce(sum(b) FILTER (WHERE la), 0), coalesce(sum(b) FILTER (WHERE lb), 0))", max(tot[0], tot[2]))}""").fetchall()
-    return finish(q, tot, {r[0]: (r[1], [int(x) for x in r[2:]]) for r in rows})
+    out = finish(q, tot, {r[0]: (r[1], [int(x) for x in r[2:]]) for r in rows})
+    if roots and q.get("q"):
+        out.update(match_roots(con, base, q["q"], dp))
+    return out
+
+
+def match_roots(con, base: str, e: dict, dp: int) -> dict:
+    """A search's match roots and excluded paths, as `vmd`'s flat answer lists them (`serve.rs` `flat_answer`): per live
+    object, its path's prefixes from the folder down (`k`: how many segments); its root the first where the positive part
+    and the query hold, its sums there when it passes the query and the scopes (`sel`), else, failing the query, excluded
+    at the first prefix below its root where the query fails (its live objects counted there and toward the root, whatever
+    the scopes). Rows `[path, bytes, objects, bytes_to, objects_to, excluded, excluded_to]` and `[path, bytes, objects,
+    bytes_to, objects_to]` in path order, each key only when it has a row."""
+    pre = f"""{base},
+        pre AS (
+            SELECT key, k, string_split(array_to_string(string_split(lower(path), '/')[1:k], '/'), '/') AS segs,
+                array_to_string(string_split(lower(path), '/')[1:k], '/') AS lp
+            FROM live, range(0, 65) t(k) WHERE k BETWEEN {dp} AND depth),
+        pf AS (SELECT key, k, ({pos_sql(e)}) AND ({search_sql(e)}) AS rootable, ({search_sql(e)}) AS ok FROM pre),
+        r AS (SELECT key, min(k) FILTER (WHERE rootable) AS rk FROM pf GROUP BY key HAVING min(k) FILTER (WHERE rootable) IS NOT NULL),
+        e AS (SELECT pf.key, min(pf.k) FILTER (WHERE NOT pf.ok AND pf.k > r.rk) AS ek FROM pf JOIN r USING (key) GROUP BY pf.key),
+        x AS (SELECT live.key, live.path, live.size, live.la, live.lb, r.rk, e.ek,
+                array_to_string(string_split(live.path, '/')[1:r.rk], '/') AS rpath,
+                array_to_string(string_split(live.path, '/')[1:e.ek], '/') AS epath
+            FROM live JOIN r USING (key) JOIN e USING (key))"""
+    roots = con.execute(f"""{pre}
+        SELECT rpath, coalesce(sum(s.b) FILTER (WHERE s.la), 0), count(s.key) FILTER (WHERE s.la),
+               coalesce(sum(s.b) FILTER (WHERE s.lb), 0), count(s.key) FILTER (WHERE s.lb),
+               count(*) FILTER (WHERE x.ek IS NOT NULL AND x.la), count(*) FILTER (WHERE x.ek IS NOT NULL AND x.lb)
+        FROM x LEFT JOIN sel s USING (key) GROUP BY rpath
+        HAVING count(s.key) FILTER (WHERE s.la OR s.lb) + count(*) FILTER (WHERE x.ek IS NOT NULL) > 0""").fetchall()
+    excl = con.execute(f"""{pre}
+        SELECT epath, coalesce(sum(size) FILTER (WHERE la), 0), count(*) FILTER (WHERE la),
+               coalesce(sum(size) FILTER (WHERE lb), 0), count(*) FILTER (WHERE lb)
+        FROM x WHERE ek IS NOT NULL GROUP BY epath""").fetchall()
+    order = lambda rows: sorted(([r[0], *(int(v) for v in r[1:])] for r in rows), key=lambda r: r[0].split("/"))
+    out = {}
+    if roots:
+        out["roots"] = order(roots)
+    if excl:
+        out["excluded"] = order(excl)
+    return out
 
 
 def finish(q: dict, tot: list[int], kept: dict) -> dict:
@@ -250,12 +303,13 @@ def answer_dirs(con, q: dict, scans: dict[str, int], files: list[str]) -> dict:
 @click.option("-i", "--only", help="Comma-separated query ids to check")
 @click.option("-m", "--memory", default="48GB", help="DuckDB memory limit")
 @click.option("-o", "--out", help="Write the oracle's answers here (JSONL)")
+@click.option("-r", "--roots", is_flag=True, help="Also check a search's match roots and excluded paths (`vmd`'s flat answers carry them)")
 @click.option("-t", "--threads", default=16, type=int, help="DuckDB threads")
 @click.option("-T", "--tmp", default="tmp/duckdb", help="DuckDB spill dir")
 @click.argument("gen")
 @click.argument("queries")
 @click.argument("answers")
-def main(cache, only, memory, out, threads, tmp, gen, queries, answers):
+def main(cache, only, memory, out, roots, threads, tmp, gen, queries, answers):
     """Check the scanner's ANSWERS (JSONL) for QUERIES (JSONL) against SQL over generation GEN; exit 1 on any
     difference."""
     gen = Path(gen)
@@ -306,7 +360,7 @@ def main(cache, only, memory, out, threads, tmp, gen, queries, answers):
         if q.get("dirs"):
             want = answer_dirs(con, q, stamps, files)
         else:
-            want = answer(con, q, stamps)
+            want = answer(con, q, stamps, roots)
         have = got.get(q["id"])
         ok = have == want
         if outf:
@@ -317,11 +371,12 @@ def main(cache, only, memory, out, threads, tmp, gen, queries, answers):
             if have is None:
                 err("  no scanner answer")
             else:
-                for k in ("total", "nodes", "rest"):
-                    if have[k] != want[k]:
-                        a = {tuple(x) if isinstance(x, list) else x for x in (have[k] if k != "total" else [tuple(have[k])])}
-                        b = {tuple(x) if isinstance(x, list) else x for x in (want[k] if k != "total" else [tuple(want[k])])}
-                        err(f"  {k}: scanner-only {sorted(a - b)[:5]}, oracle-only {sorted(b - a)[:5]}")
+                for k in ("total", "nodes", "rest", "roots", "excluded"):
+                    if have.get(k) == want.get(k):
+                        continue
+                    a = {tuple(x) if isinstance(x, list) else x for x in (have.get(k, []) if k != "total" else [tuple(have[k])])}
+                    b = {tuple(x) if isinstance(x, list) else x for x in (want.get(k, []) if k != "total" else [tuple(want[k])])}
+                    err(f"  {k}: scanner-only {sorted(a - b)[:5]}, oracle-only {sorted(b - a)[:5]}")
     checked = len([q for q in qs if not ids or q["id"] in ids])
     print(json.dumps({"checked": checked, "equal": checked - len(bad), "different": bad}))
     sys.exit(1 if bad else 0)
