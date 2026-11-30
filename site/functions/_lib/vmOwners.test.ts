@@ -158,8 +158,8 @@ describe('the ledger as owner regions', () => {
     raw.exec(`${sql([[1, 'gs://bk/a/', 'bob', 1]])}
       INSERT INTO actions (id, actor, ts, scan, pattern, set_owner, owner) VALUES (2, 'ann@x', 2, 's', 'gs://bk/c/', 1, 'bob');
       INSERT INTO owner_prefixes (action_id, prefix, owner, ts) VALUES (2, 'gs://bk/c/', 'bob', 2);
-      CREATE TABLE IF NOT EXISTS user_emails (email TEXT PRIMARY KEY, user TEXT NOT NULL);
-      INSERT INTO user_emails (email, user) VALUES ('ann@x', 'ann');`)
+      CREATE TABLE IF NOT EXISTS user_emails (email TEXT PRIMARY KEY, user TEXT NOT NULL, who TEXT NOT NULL, ts INTEGER NOT NULL);
+      INSERT INTO user_emails (email, user, who, ts) VALUES ('ann@x', 'ann', 'admin@x', 2);`)
     const e2 = { DB: db2 } as Env
     expect(await vmOwnerScope(e2, { path: 'bk', lens: 'bob', by: 'ann' })).toEqual({ owners: { in: ['bob'] }, regions: [{ prefix: 'bk/c', owner: 'bob' }] })
     expect(await vmOwnerScope(e2, { path: 'bk', owner: 'owned', by: 'ann' })).toEqual({ owners: { not_in: [''] }, regions: [{ prefix: 'bk/a', owner: 'bob' }, { prefix: 'bk/c', owner: 'bob' }] })
