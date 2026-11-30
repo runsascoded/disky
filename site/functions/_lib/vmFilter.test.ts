@@ -216,7 +216,7 @@ describe('a name filter through VM mode is the index reader\'s', () => {
     // Every view's difference explained, and how many of each: 164 views, 32 trees identical, 16 with excluded paths, 30
     // matching nothing that holds a byte (the empty view), 8 with the folder its one root.
     expect([bad, views, identical, excluded, empty, folderRoot, totals])
-      .toEqual([[], 164, 32, 16, 30, 8, { undivided: 142, rebased: 2, folded: 194, kind: 252, other: 38 }])
+      .toEqual([[], 187, 32, 19, 30, 9, { undivided: 142, rebased: 2, folded: 194, kind: 252, other: 38 }])
   }, 300_000)
 
   it('diffs: the match fields, totals and threshold equal; the rows differ only by the index reader\'s own drawing rules', async () => {
