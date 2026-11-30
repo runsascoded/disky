@@ -813,7 +813,7 @@ fn fixtures_through_vmd() {
     // the pinned answers.
     assert_eq!(
         (checked, filtered, (diffs.len(), diff_nodes), series.len(), (owner_series.len(), owner_points)),
-        ((314, 1743), (94, 558), (48, 423), 44, (142, 426))
+        ((314, 1743), (94, 568), (48, 423), 44, (142, 426))
     );
     assert_eq!(pinned, Some(json!({"cases": golden, "diffs": diffs, "series": series, "owner_series": owner_series})), "{}: this tree's:\n{text}", golden_path().display());
 }

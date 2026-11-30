@@ -213,10 +213,11 @@ describe('a name filter through VM mode is the index reader\'s', () => {
       for (const k in r.n) totals[k] += r.n[k]
       if (r.bad.length) bad.push([c.gen, c.scan, c.path, c.q, w, r.bad.slice(0, 5)])
     }
-    // Every view's difference explained, and how many of each: 164 views, 32 trees identical, 16 with excluded paths, 30
-    // matching nothing that holds a byte (the empty view), 8 with the folder its one root.
+    // Every view's difference explained, and how many of each: 187 views (23 of them floor twins), 34 trees identical, 19
+    // with excluded paths, 30 matching nothing that holds a byte (the empty view), 9 with the folder its one root; and the
+    // nodes both draw deep in a root at a level only the rebased rule clears (`g2` `big`'s `bk/m/big/b/f0`, both scans).
     expect([bad, views, identical, excluded, empty, folderRoot, totals])
-      .toEqual([[], 187, 32, 19, 30, 9, { undivided: 142, rebased: 2, folded: 194, kind: 252, other: 38 }])
+      .toEqual([[], 187, 34, 19, 30, 9, { undivided: 225, rebased: 2, folded: 194, kind: 252, other: 49 }])
   }, 300_000)
 
   it('diffs: the match fields, totals and threshold equal; the rows differ only by the index reader\'s own drawing rules', async () => {
@@ -242,8 +243,9 @@ describe('a name filter through VM mode is the index reader\'s', () => {
       for (const k in r.n) totals[k] += r.n[k]
       if (r.bad.length) bad.push([c.gen, c.from, c.to, c.path, c.q, r.bad.slice(0, 5)])
     }
-    // Every diff's difference explained: 119 diffs, 49 with the same changed rows. The index reader decides a root's
-    // subdivision on each side (`undivided` where neither side it changed on subdivides it).
-    expect([bad, diffs, identical, totals]).toEqual([[], 119, 49, { undivided: 138, rebased: 1, folded: 97, kind: 0, other: 0 }])
+    // Every diff's difference explained: 119 diffs, 50 with the same changed rows. The index reader decides a root's
+    // subdivision on each side (`undivided` where neither side it changed on subdivides it). Both draw `g2` `big`'s
+    // `bk/m/big/b/f0`, at a level only the rebased rule clears (`rebased`).
+    expect([bad, diffs, identical, totals]).toEqual([[], 119, 50, { undivided: 138, rebased: 1, folded: 97, kind: 0, other: 0 }])
   }, 300_000)
 })
