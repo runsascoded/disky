@@ -1,6 +1,6 @@
 # VM egress attribution
 
-Status: 2026-11-30. Proposed. Phase 0's measurements are done (the gcs trial below); phases 1–4 are unbuilt.
+Status: 2026-11-30. Proposed. Phase 0 is partly measured (the gcs trial's first hours, below; what's left is under "Phase 0 remainder"); phases 1–4 are unbuilt.
 
 ## Why
 
