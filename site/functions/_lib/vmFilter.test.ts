@@ -209,10 +209,10 @@ describe('a name filter through VM mode is the index reader\'s', () => {
       for (const k in r.n) totals[k] += r.n[k]
       if (r.bad.length) bad.push([c.gen, c.scan, c.path, c.q, w, r.bad.slice(0, 5)])
     }
-    // Every view's difference explained, and how many of each: 164 views, 30 trees identical, 16 with excluded paths, 30
+    // Every view's difference explained, and how many of each: 164 views, 32 trees identical, 16 with excluded paths, 30
     // matching nothing that holds a byte (the empty view), 8 with the folder its one root.
     expect([bad, views, identical, excluded, empty, folderRoot, totals])
-      .toEqual([[], 164, 30, 16, 30, 8, { undivided: 142, rebased: 2, folded: 194, kind: 252, other: 57 }])
+      .toEqual([[], 164, 32, 16, 30, 8, { undivided: 142, rebased: 2, folded: 194, kind: 252, other: 38 }])
   }, 300_000)
 
   it('diffs: the match fields, totals and threshold equal; the rows differ only by the index reader\'s own drawing rules', async () => {
@@ -238,8 +238,8 @@ describe('a name filter through VM mode is the index reader\'s', () => {
       for (const k in r.n) totals[k] += r.n[k]
       if (r.bad.length) bad.push([c.gen, c.from, c.to, c.path, c.q, r.bad.slice(0, 5)])
     }
-    // Every diff's difference explained: 119 diffs, 46 with the same changed rows. The index reader decides a root's
+    // Every diff's difference explained: 119 diffs, 49 with the same changed rows. The index reader decides a root's
     // subdivision on each side (`undivided` where neither side it changed on subdivides it).
-    expect([bad, diffs, identical, totals]).toEqual([[], 119, 46, { undivided: 138, rebased: 1, folded: 97, kind: 0, other: 12 }])
+    expect([bad, diffs, identical, totals]).toEqual([[], 119, 49, { undivided: 138, rebased: 1, folded: 97, kind: 0, other: 0 }])
   }, 300_000)
 })

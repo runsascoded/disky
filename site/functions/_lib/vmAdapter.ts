@@ -214,7 +214,16 @@ export function vmRequest(o: VmViewOpts): VmViewRequest {
 
 /** An object's children in `vmd`'s tree are only its own bytes as an `(other)` (the merge's rest under every drawn node
  *  above the window's last level): no node of the index reader's, so dropped. */
-const kidsOf = (n: VmNode): VmNode[] => (n.kind === 'file' ? [] : n.children ?? [])
+/** A node's drawn children as the index reader draws them (`view.ts` `build`): none under a file (`vmd`'s `(other)`
+ *  there is the file's own bytes); none under a frontier folder all of whose children folded, a leaf cell (`vmd`'s lone
+ *  `(other)` is the whole folder, which drew as `<name>/(other)` on the map); the view's own folder keeps its lone
+ *  `(other)` (`folder`), as the index reader draws a flat folder of small objects. Every other rest stays, whatever
+ *  its size (specs/vm-mode.md §2.2, Ryan 2026-11-14), so a node's children sum to it. */
+const kidsOf = (n: VmNode, folder = false): VmNode[] => {
+  if (n.kind === 'file') return []
+  const kids = n.children ?? []
+  return !folder && kids.length === 1 && isOther(kids[0]) ? [] : kids
+}
 
 const isOther = (n: VmNode) => n.name === '(other)' && n.folded !== undefined
 
@@ -242,7 +251,7 @@ const viewNode = (n: VmNode, parent?: VmNode): ViewNode => ({
   objects: n.cl_objects ?? n.objects,
   ...ages(parent && isOther(n) ? parent : n),
   ...breakdown(n),
-  ...(kidsOf(n).length ? { children: kidsOf(n).map(c => viewNode(c, n)) } : {}),
+  ...(kidsOf(n, !parent).length ? { children: kidsOf(n, !parent).map(c => viewNode(c, n)) } : {}),
   ...(n.folded !== undefined ? { folded: n.folded } : {}),
   ...(n.matched ? { matched: true as const } : {}),
 })

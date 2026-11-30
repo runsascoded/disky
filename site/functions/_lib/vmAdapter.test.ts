@@ -80,6 +80,32 @@ describe('answers as the API bodies', () => {
     })
   })
 
+  it('subtree: a frontier folder whose children all folded is a leaf, as the index reader draws it; the view\'s folder keeps its lone `(other)`', () => {
+    const a: VmAnswer = {
+      ...answer(false),
+      tree: {
+        name: '', kind: 'dir', bytes: 160, objects: 6,
+        children: [
+          { name: 'train', kind: 'dir', bytes: 150, objects: 4, mtime: 1_781_000_000, children: [{ name: '(other)', kind: 'dir', bytes: 150, objects: 4, folded: 4 }] },
+          { name: '(other)', kind: 'dir', bytes: 10, objects: 2, folded: 1 },
+        ],
+      },
+    }
+    // `train`'s lone rest is the whole folder: dropped. The root keeps its rest beside a drawn child.
+    expect(subtreeBody(a, { date: 'a', w: 1280, h: 800, minArea: 12, atten: 2, rootLabel: 'all buckets' }).tree).toEqual({
+      name: 'all buckets', kind: 'dir', bytes: 160, objects: 6,
+      children: [
+        { name: 'train', kind: 'dir', bytes: 150, objects: 4, mtime: 1_781_000_000 },
+        { name: '(other)', kind: 'dir', bytes: 10, objects: 2, folded: 1 },
+      ],
+    })
+    // The view's own folder, every child folded: one `(other)`, as the index reader draws a flat folder.
+    const flat: VmAnswer = { ...answer(false), tree: { name: '', kind: 'dir', bytes: 160, objects: 6, children: [{ name: '(other)', kind: 'dir', bytes: 160, objects: 6, folded: 6 }] } }
+    expect(subtreeBody(flat, { date: 'a', w: 1280, h: 800, minArea: 12, atten: 2, rootLabel: 'all buckets' }).tree).toEqual({
+      name: 'all buckets', kind: 'dir', bytes: 160, objects: 6, children: [{ name: '(other)', kind: 'dir', bytes: 160, objects: 6, folded: 6 }],
+    })
+  })
+
   it('subtree: each node\'s ages as the index reader names them; an `(other)` its parent\'s', () => {
     // `vmd`'s ages: `mtime` epoch seconds (absent: none), `last_read` epoch days (absent: never read; day 0 is a day).
     const a: VmAnswer = {
