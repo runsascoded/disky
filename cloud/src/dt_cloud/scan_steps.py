@@ -2140,7 +2140,11 @@ def _vm_pack_check(p: ScanProfile) -> list[str]:
     from .vm_pack import batch_problems
 
     batch = p.opts("vm-pack").get("batch")
-    return primary_only("vm-pack", "a pack is the primary interval store's")(p) + ([] if batch is None else batch_problems(batch))
+    # Another store's pack lives beside its own interval store (its own `vm-pack/CURRENT.json`, a vmd tenant of its
+    # own); without its own store it would land on `R2_ARCHIVE`, the primary's, over the primary's pointer.
+    own = p.primary or p.opts("vm-pack").get("store") or p.opts("interval-store").get("store")
+    mine = [] if own else [f"store {p.store}: vm-pack needs its own store (options.vm-pack.store or options.interval-store.store; R2_ARCHIVE is the primary's)"]
+    return mine + ([] if batch is None else batch_problems(batch))
 
 
 @step("vm-pack", core=False, soft=True, options={"store": str, "keep": int, "batch": dict, "warm": bool},
