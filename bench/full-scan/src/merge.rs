@@ -654,6 +654,50 @@ mod tests {
     }
 
     #[test]
+    fn match_root_rebases_across_shards() {
+        // A search's match root `a/b/c` (800 B of the view's 1000) split between two shards: `x` (500 B) and its `y`
+        // (300 B) in the first, `z` (300 B) in the second. At 2^-3 halving per level from the folder, `x` and `z` would
+        // need 1000 B; inside the root the rule restarts there (specs/vm-mode.md §2.2): 125 B at its children, 250 B
+        // below. `a/e` (200 B), no root's, keeps the folder's 250 B.
+        let m = |n: SNode| SNode { matched: true, ..n };
+        let s1 = ShardAnswer {
+            total: [700, 3, 0, 0],
+            root_kids: 0,
+            nodes: vec![
+                n("a", [700, 3], 1, true),
+                n("a/b", [500, 2], 0, true),
+                m(n("a/b/c", [500, 2], 1, true)),
+                n("a/b/c/x", [500, 2], 1, false),
+                n("a/b/c/x/y", [300, 1], 0, false),
+                n("a/e", [200, 1], 0, false),
+            ],
+            ..Default::default()
+        };
+        let s2 = ShardAnswer {
+            total: [300, 1, 0, 0],
+            root_kids: 0,
+            nodes: vec![n("a", [300, 1], 0, true), n("a/b", [300, 1], 0, true), m(n("a/b/c", [300, 1], 1, true)), n("a/b/c/z", [300, 1], 0, false)],
+            ..Default::default()
+        };
+        let cut = Cell { share_log2: Some(3), depth: Some(5), ..Cell::default() }.cut(0).unwrap();
+        let a = merge(vec![s1, s2], &cut, "", false).answer("q");
+        assert_eq!(
+            (a.nodes, a.rest),
+            (
+                vec![
+                    ("a".into(), 1000, 4, 0, 0),
+                    ("a/b".into(), 800, 3, 0, 0),
+                    ("a/b/c".into(), 800, 3, 0, 0),
+                    ("a/b/c/x".into(), 500, 2, 0, 0),
+                    ("a/b/c/x/y".into(), 300, 1, 0, 0),
+                    ("a/b/c/z".into(), 300, 1, 0, 0),
+                ],
+                vec![("a".into(), 200, 1, 0, 0), ("a/b/c/x".into(), 200, 1, 0, 0), ("a/b/c/z".into(), 300, 1, 0, 0)],
+            )
+        );
+    }
+
+    #[test]
     fn delta_map_unchanged_folder() {
         // `a` −50, `b` +50: the folder's sides are equal, so nothing opens and nothing is drawn; `G` is its |Δ|, 0.
         let s = ShardAnswer { total: [200, 2, 200, 2], root_kids: 2, nodes: vec![nd("a", [100, 1], [50, 1], 0, false), nd("b", [100, 1], [150, 1], 0, false)], ..Default::default() };

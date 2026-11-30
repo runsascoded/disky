@@ -35,6 +35,18 @@ describe('vmRequest', () => {
     ])
   })
 
+  it('a union member\'s read under a name filter has twice the plain window: a match root\'s insides get their own', () => {
+    // 2^-16.3 halving per level: 18 levels from the folder, and as many again below a match root as deep as that
+    // (specs/vm-mode.md §2.2); a request's own cap is kept, and a share's window is `vmd`'s to find.
+    const q = { alts: [[{ kind: 'sub' as const, text: 'ckpt' }]], neg: [] }
+    const member = { pins, date: 'a', path: '', w: 1280, h: 768, minArea: 12, floorBytes: 999.5, query: q }
+    expect([vmRequest(member).cell, vmRequest({ ...member, maxDepth: 2 }).cell, vmRequest({ ...member, floorBytes: undefined }).cell]).toEqual([
+      { atten_log2: 1, floor_bytes: 1000, depth: 36 },
+      { atten_log2: 1, floor_bytes: 1000, depth: 2 },
+      { share: [12, 983_040], atten_log2: 1 },
+    ])
+  })
+
   it('a Δ map names its measure; its window is vmd\'s to find unless the request caps it', () => {
     const d = { pins, from: 'a', to: 'b', path: 'bk', w: 1280, h: 768, minArea: 12, maxNodes: 4096, delta: true }
     expect([

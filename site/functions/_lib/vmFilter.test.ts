@@ -19,17 +19,18 @@ import { vmDiffBody } from './vmServe'
 // over the store's objects), through the adapter (`subtreeBody`, `vmDiffBody`), against the index reader's for the same
 // requests on an indexed-only deployment (`FILTER_INDEXED_ONLY`, path terms on) whose static name index is a brute force
 // over the same store (each literal's first hits on every scan, `HitSource`). Canvases whose cell is an exact power of 2
-// of the view (`minArea / (w · h) = 2^-share_log2`), so both draw against the same threshold.
+// of the view (`minArea / (w · h) = 2^-share_log2`), so both draw against the same threshold; a view of the folder also
+// as a union member reads it (its floor twin: `floor_bytes`, the index reader's `threshold`).
 //
 // Equal, every case: the match fields (`q`, `matches`, `matched`, `matchCount`, `matchesCapped`, `excluded`; no
 // `partial` / `approximate`), `threshold`, `truncated`, a diff's totals; the tree's root; every node both draw (bytes,
-// objects, `matched`; `kind` but below). The trees differ only where the index reader's filter view draws by rules of its
-// own (view.ts `readView`'s phase 2), each difference asserted to be one of these and counted:
+// objects, `matched`; `kind` but below), among them those deep in a match root at a level only the rule attenuated from
+// the root's depth clears (both rebase there: the index reader's `rebasedThreshold`, `vmd`'s cell rule under a name
+// filter, specs/vm-mode.md §2.2), counted as `rebased`. The trees differ only where the index reader's filter view draws
+// by rules of its own (view.ts `readView`'s phase 2), each difference asserted to be one of these and counted:
 // - `undivided`: `vmd` draws inside a match root by its cell rule; the index reader subdivides only a drawn root holding
 //   more than one object, of at least `FILTER_SUBDIV_AREA` px² (one of the `REGION_READS` heaviest), to
 //   `FILTER_SUBDIV_LEVELS` below it: any other is one tile.
-// - `rebased`: inside a match root the index reader attenuates from the root's depth (`rebasedThreshold`), `vmd` from the
-//   folder's (its cell rule, specs/vm-mode.md §2.2): a node deep in a root at a level only the former clears.
 // - `folded`: past the canvas's tile budget (`tileBudget`) the index reader folds the lightest nodes into `(other)`;
 //   `vmd`'s cap is `VMD.maxNodes`.
 // - `kind`: a match root's kind comes from a lookup of its own row for the `ROOT_DETAILS` heaviest roots only; the rest
@@ -81,7 +82,10 @@ const full = (c: Case): VmAnswer => ({
   v: 1, tenant: 't1', pins: { gen: 'g', manifest: 'm' }, path: c.path, ...(c.scan ? { scan: c.scan } : { from: c.from, to: c.to }), ...c.answer,
   timing: { pass_ms: 0, merge_ms: 0, total_ms: 0, rows: 0, dirs: 0, shards: 1 },
 })
-const canvas = (c: Case): number => (c.answer.cell.share_log2 === 8 ? 64 : 256)
+/** The case's canvas side: 64 px at 2^-8 (and a floor twin's, drawn at that share's window), 256 px at 2^-12. */
+const canvas = (c: Case): number => (c.answer.cell.share_log2 === 12 ? 256 : 64)
+/** A floor twin's threshold, as a union member's read passes it to the index reader. */
+const floorOf = (c: Case): { threshold?: number } => (c.answer.cell.floor_bytes !== undefined ? { threshold: c.answer.cell.floor_bytes } : {})
 /** The listed keys of a body, `undefined`s dropped (as the route's JSON drops them). */
 const pick = (b: object, keys: readonly string[]) => JSON.parse(JSON.stringify(Object.fromEntries(keys.map(k => [k, (b as Record<string, unknown>)[k]]))))
 const FIELDS = ['q', 'matches', 'matched', 'matchCount', 'matchesCapped', 'excluded', 'rollup', 'interiors', 'partial', 'partialReason', 'approximate', 'approximateReason', 'dirsOnly', 'threshold', 'truncated'] as const
@@ -154,12 +158,12 @@ function classify(a: Drawn, b: Drawn, o: { roots: Set<string>; T: number; dP: nu
         if (o.roots.has(abs(p)) && x.kind === 'dir' && y.kind === 'file') n.kind++
         else bad.push(`kind: ${p}`)
       }
+      // Deep in a root, at a level the threshold attenuated from the root's depth clears and the folder's doesn't.
+      const R = rootOf(p), d = depthOf(abs(p))
+      if (R !== null && inside(p, R) && big(x) < o.T * 2 ** (d - o.dP - 1) && big(x) >= o.T * 2 ** (d - depthOf(R) - 1)) n.rebased++
       continue
     }
-    // Drawn by the index reader alone: deep in a root, at a level its rebased threshold clears and `vmd`'s doesn't.
-    const R = rootOf(p), d = depthOf(abs(p))
-    if (R !== null && inside(p, R) && big(x) < o.T * 2 ** (d - o.dP - 1) && big(x) >= o.T * 2 ** (d - depthOf(R) - 1)) n.rebased++
-    else bad.push(`idx only: ${p}`)
+    bad.push(`idx only: ${p}`)
   }
   for (const [p, y] of b.nodes) {
     if (a.nodes.has(p)) continue
@@ -194,7 +198,7 @@ describe('a name filter through VM mode is the index reader\'s', () => {
     let views = 0, identical = 0, excluded = 0, empty = 0, folderRoot = 0
     for (const c of cases.filter(c => c.scan)) {
       const w = canvas(c)
-      const v = await buildView(await envOf(c.gen), { date: c.scan!, path: c.path, w, h: w, minArea: 16, atten: 2, query: compileQuery(c.ast) })
+      const v = await buildView(await envOf(c.gen), { date: c.scan!, path: c.path, w, h: w, minArea: 16, atten: 2, query: compileQuery(c.ast), ...floorOf(c) })
       const idx = idxSubtree(v, c.q)
       const vm = subtreeBody(full(c), { date: c.scan!, w, h: w, minArea: 16, atten: 2, rootLabel: 'all buckets', query: { q: c.q, ast: c.ast } })
       expect([c.gen, c.scan, c.path, c.q, w, pick(vm, FIELDS)]).toEqual([c.gen, c.scan, c.path, c.q, w, pick(idx, FIELDS)])
@@ -203,7 +207,7 @@ describe('a name filter through VM mode is the index reader\'s', () => {
       if (idx.excluded?.length) excluded++
       if (!idx.tree.bytes) empty++
       if (idx.matches.length === 1 && idx.matches[0] === c.path) folderRoot++
-      if (JSON.stringify(vm.tree) === JSON.stringify(idx.tree)) { identical++; continue }
+      if (JSON.stringify(vm.tree) === JSON.stringify(idx.tree)) identical++
       const roots = new Set(idx.matches)
       const r = classify(drawnOf(idx.tree, c.path), drawnOf(vm.tree, c.path), { roots, T: v.threshold, dP: depthOf(c.path), folder: c.path, rel: false, capped: v.nodes >= tileBudget(w, w) })
       for (const k in r.n) totals[k] += r.n[k]
@@ -230,7 +234,7 @@ describe('a name filter through VM mode is the index reader\'s', () => {
       // Rows as both draw them: changed ones (the index reader's skeleton also lists unchanged ones), `expanded` aside.
       const changed = (rows: DiffRow[]) => rows.filter(r => r.status !== 'unchanged')
       const [ra, rb] = [rowsOf(changed(idx.rows)), rowsOf(changed(vm.rows))]
-      if (JSON.stringify([...ra.nodes]) === JSON.stringify([...rb.nodes]) && JSON.stringify([...ra.others]) === JSON.stringify([...rb.others])) { identical++; continue }
+      if (JSON.stringify([...ra.nodes]) === JSON.stringify([...rb.nodes]) && JSON.stringify([...ra.others]) === JSON.stringify([...rb.others])) identical++
       const roots = new Set(idx.matched!.map(m => m.path))
       const relOf = (R: string) => (R === c.path ? '' : c.path ? R.slice(c.path.length + 1) : R)
       const sides = (R: string): Sides | undefined => (R === c.path ? { bytes: vm.bytes_before, objects: vm.objects_before, bytes_to: vm.bytes_after, objects_to: vm.objects_after } : rb.nodes.get(relOf(R)))

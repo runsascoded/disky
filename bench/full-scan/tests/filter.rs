@@ -3,9 +3,12 @@
 //! - a hand-made generation, root for root (simple, anchored, path terms, AND, OR, NOT, negatives alone, a diff), over
 //!   one pack, 3 logical shards and 3 physical shard packs, in chunks of 64K rows and of one row: every layout's answer
 //!   equal;
+//! - a deep match root (`deep_match_root_rebases`): the rebased rule inside it (specs/vm-mode.md §2.2), node for node,
+//!   under every cell form, in a view, a diff and a capped view, over every layout and merged across HTTP;
 //! - the repo's interval-store fixtures (`g2`, `g7`): every case over every layout equal, its roots and excluded paths
 //!   (the flat answer's) equal to a brute force over the store's object rows (the query on each object's path prefixes),
-//!   its drawn roots marked; and the cases' answers pinned in `site/functions/_lib/fixtures/vm-filter/answers.json`,
+//!   its drawn roots marked (a view of the folder also as a union member's read: its floor twin); and the cases' answers
+//!   pinned in `site/functions/_lib/fixtures/vm-filter/answers.json`,
 //!   which the site's `vmFilter.test.ts` holds the index reader's filtered bodies to. `VM_FILTER_GOLDEN=write` rewrites
 //!   it; when it differs, each case's line is printed (`VM_FILTER_GOLDEN <line>`) before the test fails.
 
@@ -356,6 +359,130 @@ fn hand_made() {
     assert_eq!((s, b.get("matched"), b.get("match_count"), marked(&b["tree"], "")), (200, None, None, Vec::<String>::new()));
 }
 
+/// A tree's named nodes (the root's `path` among them), in path order.
+fn drawn_sorted(t: &Value, path: &str) -> Vec<String> {
+    let mut v: Vec<String> = drawn(t, path).into_iter().collect();
+    v.sort();
+    v
+}
+
+/// The rebased rule under a name filter (specs/vm-mode.md §2.2): inside a match root, a node is drawn against the
+/// threshold attenuated from the root's depth, as the index reader draws a filtered view (`view.ts` `rebasedThreshold`),
+/// and only under its drawn root; the roots and their ancestors keep the folder's. `bk/a/b/c/ckpt`, a root five levels
+/// down (2,100 B of the 8,000 the query holds on), holds `x` (1,100 B) and `y/q/r/2.bin` (1,000 B, 1,200 B at `s2`):
+/// under a share of 2^-6, halving per level, `x` needs 4,000 B attenuated from the folder and 125 B from its root, and
+/// `2.bin`, nine levels down, is past the folder's plain window (seven levels) but four below its root. Every cell form
+/// (`share_log2`, `share`, and `floor_bytes` with the window a union member's read sends), with a negative that holds
+/// nowhere (every frame under the roots undecided), a diff, a capped view, over one pack, logical and physical shards, in
+/// chunks of 64K rows and of one, and the physical shards merged across HTTP (`/v1/shard`, `/v1/merge`).
+#[test]
+fn deep_match_root_rebases() {
+    let d = scratch("rebase");
+    let gen = generation(
+        &d.join("gen"),
+        &[
+            ("bk/a/b/c/ckpt/x/1.bin", 100, OPEN, 1000),
+            ("bk/a/b/c/ckpt/x/small.bin", 100, OPEN, 100),
+            ("bk/a/b/c/ckpt/y/q/r/2.bin", 100, 200, 1000),
+            ("bk/a/b/c/ckpt/y/q/r/2.bin", 200, OPEN, 1200),
+            ("bk/a/other.bin", 100, OPEN, 50),
+            ("bk/ckpt/big.bin", 100, OPEN, 5900),
+            ("bk/data/z.bin", 100, OPEN, 100_000),
+        ],
+    );
+    let call = server(&d, tenants(&gen, &d, "t"));
+    // Every layout's answer to `rq`, equal; and the physical shards' merged across HTTP, the same tree.
+    let ask = |rq: Value| -> Value {
+        let mut got: Vec<Value> = Vec::new();
+        for chunk in ["65536", "1"] {
+            std::env::set_var("FSB_CHUNK_MIN", chunk);
+            for t in ["t", "t-l3", "t-p3"] {
+                let (s, b) = call(t, "/v1/view", rq.clone());
+                assert_eq!(s, 200, "{t} {rq}: {b}");
+                got.push(b);
+            }
+            let answers: Vec<Value> = (0..3)
+                .map(|i| {
+                    let mut sh = rq.clone();
+                    sh["shard"] = json!(i);
+                    sh["floor"] = json!("local");
+                    let (s, b) = call("t-p3", "/v1/shard", sh);
+                    assert_eq!(s, 200, "shard {i} {rq}: {b}");
+                    b["answer"].clone()
+                })
+                .collect();
+            let m = json!({"answers": answers, "path": rq["path"], "cell": rq["cell"], "diff": rq.get("from").is_some(), "search": rq.get("q").is_some()});
+            let (s, b) = call("t-p3", "/v1/merge", m);
+            assert_eq!((s, &b["tree"], &b["nodes"]), (200, &got[0]["tree"], &got[0]["nodes"]), "{rq}: merged across HTTP");
+        }
+        std::env::remove_var("FSB_CHUNK_MIN");
+        let strip = |b: &Value| json!({"tree": b["tree"], "nodes": b["nodes"], "total": b["total"], "cell": b["cell"], "capped": b["capped"], "q_rebased": b["q_rebased"]});
+        for b in &got[1..] {
+            assert_eq!(strip(b), strip(&got[0]), "{rq}: the layouts differ");
+        }
+        got.swap_remove(0)
+    };
+    let ckpt = ast(vec![vec![sub("ckpt")]], vec![]);
+    let ckpt_not_tmp = ast(vec![vec![sub("ckpt")]], vec![sub("tmp")]);
+    let rq = |scans: Value, path: &str, q: &Value, cell: Value| -> Value {
+        let mut r = json!({"pins": {}, "path": path, "q": q, "cell": cell});
+        for (k, v) in scans.as_object().unwrap() {
+            r[k.as_str()] = v.clone();
+        }
+        r
+    };
+    let deep: Vec<String> = [
+        "", "bk", "bk/a", "bk/a/b", "bk/a/b/c", "bk/a/b/c/ckpt", "bk/a/b/c/ckpt/x", "bk/a/b/c/ckpt/x/1.bin", "bk/a/b/c/ckpt/y",
+        "bk/a/b/c/ckpt/y/q", "bk/a/b/c/ckpt/y/q/r", "bk/a/b/c/ckpt/y/q/r/2.bin", "bk/ckpt", "bk/ckpt/big.bin",
+    ]
+    .map(String::from)
+    .to_vec();
+    let cells = [
+        json!({"share_log2": 6, "atten_log2": 1}),
+        json!({"share": [1, 64], "atten_log2": 1}),
+        // A union member's read: the composite's threshold as a floor, in the window the Worker sends with a name filter
+        // (`vmRequest`: twice the plain one, `2 · (1 + ⌈6 / 1⌉)`).
+        json!({"floor_bytes": 125, "atten_log2": 1, "depth": 14}),
+    ];
+    for q in [&ckpt, &ckpt_not_tmp] {
+        for cell in &cells {
+            for scans in [json!({"scan": "s1"}), json!({"from": "s1", "to": "s2"})] {
+                let b = ask(rq(scans.clone(), "", q, cell.clone()));
+                let total = if scans.get("scan").is_some() { json!({"bytes": 8000, "objects": 4}) } else { json!({"bytes": 8000, "objects": 4, "bytes_to": 8200, "objects_to": 4}) };
+                assert_eq!(
+                    (drawn_sorted(&b["tree"], ""), &b["nodes"], &b["total"], &b["q_rebased"]),
+                    (deep.clone(), &json!(deep.len() - 1), &total, &json!(true)),
+                    "{q} {cell} {scans}"
+                );
+            }
+        }
+    }
+    // The folder its one match root: both rules are the folder's (2,100 B, so `x/small.bin` clears its 66 B too).
+    let b = ask(rq(json!({"scan": "s1"}), "bk/a/b/c/ckpt", &ckpt, cells[0].clone()));
+    assert_eq!(
+        drawn_sorted(&b["tree"], "bk/a/b/c/ckpt"),
+        ["", "/x", "/x/1.bin", "/x/small.bin", "/y", "/y/q", "/y/q/r", "/y/q/r/2.bin"].map(|p| format!("bk/a/b/c/ckpt{p}")).to_vec()
+    );
+    // Past `max_nodes` (13 drawn at 2^-6) the share doubles: at 2^-5 the root (2,100 B) is under its level's 4,000 B, and
+    // nothing inside it is drawn.
+    let b = ask(rq(json!({"scan": "s1"}), "", &ckpt, json!({"share_log2": 6, "atten_log2": 1, "max_nodes": 10})));
+    assert_eq!(
+        (drawn_sorted(&b["tree"], ""), &b["nodes"], &b["capped"], &b["cell"]),
+        (
+            ["", "bk", "bk/a", "bk/a/b", "bk/a/b/c", "bk/ckpt", "bk/ckpt/big.bin"].map(String::from).to_vec(),
+            &json!(6),
+            &json!(true),
+            &json!({"share_log2": 5, "atten_log2": 1, "depth": 14, "max_nodes": 10})
+        )
+    );
+    // No search: no marker, and the folder's rule over every object (108,050 B: `bk/ckpt/big.bin` is under its 6,753 B).
+    let b = ask(json!({"pins": {}, "scan": "s1", "path": "", "cell": cells[0]}));
+    assert_eq!(
+        (drawn_sorted(&b["tree"], ""), b.get("q_rebased")),
+        (["", "bk", "bk/ckpt", "bk/data", "bk/data/z.bin"].map(String::from).to_vec(), None)
+    );
+}
+
 // --- the interval-store fixtures ----------------------------------------------------------------------------------
 
 fn fixtures() -> PathBuf {
@@ -527,12 +654,16 @@ fn fixtures_through_vmd() {
             for (scans, sides) in &asks {
                 for path in &paths {
                     for (text, q) in queries(g) {
-                        for s in SHARES {
-                            // Diffs at the coarser share only.
-                            if sides.len() == 2 && s != SHARES[0] {
-                                continue;
-                            }
-                            let cell = json!({"share_log2": s, "atten_log2": 1, "max_nodes": 4096});
+                        // Diffs at the coarser share only. A view of the folder at it has a floor twin after it.
+                        let mut cells: Vec<Value> = SHARES
+                            .iter()
+                            .filter(|&&s| sides.len() == 1 || s == SHARES[0])
+                            .map(|s| json!({"share_log2": s, "atten_log2": 1, "max_nodes": 4096}))
+                            .collect();
+                        let mut next = 0;
+                        while next < cells.len() {
+                            let cell = cells[next].clone();
+                            next += 1;
                             let mut rq = json!({"pins": {}, "path": path, "q": q, "cell": cell, "flat": true});
                             for (k, v) in scans.as_object().unwrap() {
                                 rq[k.as_str()] = v.clone();
@@ -575,6 +706,13 @@ fn fixtures_through_vmd() {
                                     c[k.as_str()] = v.clone();
                                 }
                                 golden.push(c);
+                            }
+                            // Its floor twin: a union member's read (a composite of twice its matched bytes, whose
+                            // threshold is the member's floor), in the window the Worker sends with a name filter
+                            // (`vmRequest`: twice the plain one, `2 · (1 + 8)`).
+                            let bytes = b["total"]["bytes"].as_u64().unwrap();
+                            if sides.len() == 1 && path.is_empty() && cell.get("share_log2") == Some(&json!(SHARES[0])) && bytes > 0 {
+                                cells.push(json!({"floor_bytes": (2 * bytes).div_ceil(1u64 << SHARES[0]), "atten_log2": 1, "depth": 2 * (1 + SHARES[0]), "max_nodes": 4096}));
                             }
                         }
                     }
