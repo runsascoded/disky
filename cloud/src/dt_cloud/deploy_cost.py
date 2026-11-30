@@ -98,7 +98,8 @@ PRICES = Prices(
         "ARCHIVE": 0.0012,
     },
     machines=_machine_prices(),
-    spot_factor=0.3,
+    # Spot billed ÷ list on-demand, measured from billing exports (2026-11): gcs N2 0.60, cw N2 0.593 (0.57–0.60 by day)
+    spot_factor=0.6,
 )
 
 
