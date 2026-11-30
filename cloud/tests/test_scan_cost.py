@@ -155,6 +155,56 @@ def test_upkeep_is_listed_apart_from_the_runs_total():
     ]
 
 
+def with_local_ssd(j):
+    j = deepcopy(j)
+    j["allocationPolicy"]["instances"][0]["policy"]["disks"] = [{"newDisk": {"type": "local-ssd", "sizeGb": "375"}}]
+    return j
+
+
+def test_disks_priced_over_observed_vm_time():
+    """With `disk_prices`, each job's boot and attached disks are priced at $/GB-month over its observed VM time (730 h a
+    month): 100 GB pd-balanced at $0.10 + 375 GB local SSD at $0.08 = $40/month, so $0.0548 for the hour; the run's
+    total adds them to its compute, and disks leave the exclusions."""
+    profile = Profile(prices={"n2-highmem-16": 1.0}, spot_factor=0.3, disk_prices={"pd-balanced": 0.10, "local-ssd": 0.08})
+    root = with_local_ssd(job())
+    got = job_estimate(profile, root, [hour_task()], NOW, "root")
+    assert (got["estimated_compute_usd"], got["estimated_disk_usd"], got["disks_per_vm"], got["warnings"]) == (
+        0.3, 0.0548, [{"type": "pd-balanced", "size_gb": 100}, {"type": "local-ssd", "size_gb": 375}], [])
+    doc = report(profile, root, "2026-10-13T1300", [(root, "root")], {"root-uid": [hour_task()]}, NOW)
+    assert (doc["estimated_compute_usd"], doc["estimated_disk_usd"], doc["estimated_total_usd"], doc["unpriced_disk_jobs"]) == (
+        0.3, 0.0548, 0.3548, [])
+    assert render_report(doc).splitlines() == [
+        "2026-10-13T1300 · root-uid", "Observed compute estimate (not billed cost):",
+        "  scan/-  SUCCEEDED  n2-highmem-16  1.000 VM-h  $0.3000 + disks $0.0548  root",
+        "Total priced observed compute: $0.3000",
+        "Total priced disks: $0.0548",
+        "Total: $0.3548",
+        "Rates: configured on-demand prices and Spot multiplier and list disk prices; not live regional billing rates.",
+        "Excluded: VM time before task assignment and after task completion.",
+        "Excluded: network transfers, storage operations, and persistent index storage.",
+        "Excluded: billing credits, negotiated discounts, and actual Spot prices.",
+    ]
+
+
+def test_unpriced_disk_type_warns_and_keeps_the_compute_estimate():
+    """A disk type the profile has no price for leaves that job's disks unknown (a warning, `unpriced_disk_jobs`), not its
+    compute, and not zero."""
+    profile = Profile(prices={"n2-highmem-16": 1.0}, spot_factor=0.3, disk_prices={"pd-balanced": 0.10})
+    root = with_local_ssd(job())
+    got = job_estimate(profile, root, [hour_task()], NOW, "root")
+    assert (got["estimated_compute_usd"], got["estimated_disk_usd"], got["warnings"]) == (
+        0.3, None, ["no configured price for disk local-ssd"])
+    doc = report(profile, root, "2026-10-13T1300", [(root, "root")], {"root-uid": [hour_task()]}, NOW)
+    assert (doc["estimated_disk_usd"], doc["estimated_total_usd"], doc["unpriced_disk_jobs"], doc["unpriced_jobs"]) == (0.0, 0.3, ["root"], [])
+    assert render_report(doc).splitlines()[2:7] == [
+        "  scan/-  SUCCEEDED  n2-highmem-16  1.000 VM-h  $0.3000 + disks unknown  root",
+        "    WARNING: no configured price for disk local-ssd",
+        "Total priced observed compute: $0.3000",
+        "Total priced disks: $0.0000",
+        "Total: $0.3000",
+    ]
+
+
 def test_api_pagination_and_tasks(monkeypatch):
     calls = []
     def get(url, **params):

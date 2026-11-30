@@ -392,6 +392,9 @@ class Profile:
     #: On-demand $/h by machine type; `spot_factor` scales it for SPOT VMs. A machine not here has no cost estimate.
     prices: Mapping[str, float] = field(default_factory=dict)
     spot_factor: float | None = None
+    #: List $/GB-month by Batch disk type (`pd-balanced`, `local-ssd`, …): the run-cost report prices each job's boot and
+    #: attached disks over its observed VM time (`scan_cost.HOURS_PER_MONTH`). Empty: disks unpriced (an exclusion).
+    disk_prices: Mapping[str, float] = field(default_factory=dict)
     #: How far back the backfill reads (Cloud Logging keeps 30 d by default; Batch keeps its jobs).
     log_days: int = 30
     #: The env vars `record` reads the run id from when `-r` isn't given; the first one set wins (the job's own id
