@@ -11,7 +11,9 @@ The semantics are `src/query.rs`'s doc comment. Versions are combined as the rea
 (`ages`) answers them too: each kept node's and the folder's newest write (the max `mtime` of the object versions it
 sums) and its own read day (its row's `last_read` at the scan; the root's, its depth-1 rows' max). Owner regions
 (`owner_regions`, the live ledger's bands, specs/vm-mode.md §2.1): a file under one is wholly the innermost one's owner's
-(a release, `null`: its own slices), and an owner selection picks files by that.
+(a release, `null`: its own slices), and an owner selection picks files by that. The objects a store keeps only in its
+directories' rows (a folder placeholder, an object whose key is also a folder's prefix: specs/vm-mode.md §6.1) are object
+versions too (`dir_objects`), each found scan by scan from a directory's row less its children's.
 """
 import json
 import re
@@ -42,6 +44,60 @@ def generation(gen: Path) -> tuple[list[dict], list[str]]:
         scans += [{"id": i, "ts": m["stamps"][i]} for i in m["scans"] if i not in have]
         files += [str(gen / r["key"] / "served/path.parquet") for r in m["runs"]]
     return scans, files
+
+
+#: The most objects a directory's row may hold at its own path in a scan (`load.rs`' `DIR_OBJECTS_MAX`).
+DIR_OBJECTS_MAX = 64
+
+
+def named_sql(us: str, size: str) -> str:
+    """A row's named owners as a list of `{u, b}`: `''` none; a name, all its bytes; JSON, each entry (at least 0)."""
+    return f"""CASE WHEN {us} = '' THEN []::STRUCT(u VARCHAR, b BIGINT)[]
+        WHEN NOT starts_with({us}, '[') THEN [{{'u': {us}, 'b': {size}}}]
+        ELSE list_transform(from_json({us}, '[["VARCHAR"]]'), e -> {{'u': e[1], 'b': greatest(e[2]::BIGINT, 0)}}) END"""
+
+
+def dir_objects(con, files: list[str], scans: list[dict], cls: dict[str, str], mt: str) -> None:
+    """The objects a store keeps only in its directories' rows (specs/vm-mode.md §6.1), added to `f`: at each scan holding
+    an object row, each live directory row whose bytes less its children's rows' (`B`) are at least 0 and whose `n_files`
+    less theirs (an object row's 1, `F`) is 1 to `DIR_OBJECTS_MAX` holds `F` objects at its path, live at that scan alone:
+    the first `B` bytes, under each owner the row names the bytes beyond its children's (where positive; the rest
+    unnamed), in each class column likewise, at the row's `mtime`; the others nothing, unnamed."""
+    src = "[" + ", ".join(lit(f) for f in files) + "]"
+    ts = sorted(s["ts"] for s in scans)
+    nxt = ts[1:] + [OPEN]
+    con.execute(f"""CREATE TEMP TABLE da AS SELECT depth, path, kind, vf, min(vt) AS vt, any_value(greatest(size, 0)) AS size,
+            any_value(greatest(n_files, 0)) AS n_files, any_value({mt}) AS mtime, any_value(greatest({cls['c2']}, 0)) AS c2,
+            any_value(greatest({cls['c3']}, 0)) AS c3, any_value(greatest({cls['c4']}, 0)) AS c4, any_value(us) AS us
+        FROM read_parquet({src}, union_by_name = true) GROUP BY depth, path, kind, vf""")
+    con.execute(f"CREATE TEMP TABLE ds AS SELECT * FROM (VALUES {', '.join(f'({a}, {b})' for a, b in zip(ts, nxt))}) t(ts, nx)")
+    con.execute("""CREATE TEMP TABLE dl AS SELECT row_number() OVER () AS rid, ds.ts, ds.nx, da.* FROM da JOIN ds ON da.vf <= ds.ts AND ds.ts < da.vt
+        WHERE ds.ts IN (SELECT ds.ts FROM da JOIN ds ON da.vf <= ds.ts AND ds.ts < da.vt WHERE da.kind = 'file')""")
+    con.execute(f"""CREATE TEMP TABLE dk AS SELECT ts, depth - 1 AS pd, regexp_replace(path, '/[^/]*$', '') AS pp, size,
+            CASE WHEN kind = 'dir' THEN n_files ELSE 1 END AS nf, c2, c3, c4, {named_sql('us', 'size')} AS named
+        FROM dl WHERE depth > 1""")
+    n = con.execute(f"""INSERT INTO f
+        WITH ks AS (SELECT ts, pd, pp, sum(size) AS b, sum(nf) AS nf, sum(c2) AS c2, sum(c3) AS c3, sum(c4) AS c4 FROM dk GROUP BY ALL),
+        ku AS (SELECT ts, pd, pp, x.u AS u, sum(x.b) AS b FROM (SELECT ts, pd, pp, unnest(named) AS x FROM dk) GROUP BY ALL),
+        res AS (
+            SELECT p.rid, p.ts, p.nx, p.depth, p.path, p.mtime, p.us, p.size AS dsize,
+                p.size - coalesce(k.b, 0) AS bb, p.n_files - coalesce(k.nf, 0) AS ff,
+                greatest(p.c2 - coalesce(k.c2, 0), 0) AS r2, greatest(p.c3 - coalesce(k.c3, 0), 0) AS r3, greatest(p.c4 - coalesce(k.c4, 0), 0) AS r4
+            FROM dl p LEFT JOIN ks k ON k.ts = p.ts AND k.pd = p.depth AND k.pp = p.path
+            WHERE p.kind = 'dir'),
+        ok AS (SELECT * FROM res WHERE bb >= 0 AND ff BETWEEN 1 AND {DIR_OBJECTS_MAX}),
+        own AS (
+            SELECT ok.rid, '[' || string_agg('[' || to_json(ok.x.u)::VARCHAR || ',' || (ok.x.b - coalesce(ku.b, 0))::VARCHAR || ']', ',' ORDER BY ok.x.u) || ']' AS us
+            FROM (SELECT rid, ts, depth, path, unnest({named_sql('us', 'dsize')}) AS x FROM ok) ok
+            LEFT JOIN ku ON ku.ts = ok.ts AND ku.pd = ok.depth AND ku.pp = ok.path AND ku.u = ok.x.u
+            WHERE ok.x.b - coalesce(ku.b, 0) > 0 GROUP BY ok.rid)
+        SELECT path, depth, ts AS vf, nx AS vt, CASE WHEN k = 0 THEN bb ELSE 0 END AS size, mtime,
+            CASE WHEN k = 0 THEN r2 ELSE 0 END AS c2, CASE WHEN k = 0 THEN r3 ELSE 0 END AS c3, CASE WHEN k = 0 THEN r4 ELSE 0 END AS c4,
+            CASE WHEN k = 0 THEN coalesce(own.us, '') ELSE '' END AS us
+        FROM (SELECT *, unnest(range(ff::BIGINT)) AS k FROM ok) LEFT JOIN own USING (rid)""").fetchone()[0]
+    con.execute("DROP TABLE da; DROP TABLE ds; DROP TABLE dl; DROP TABLE dk")
+    if n:
+        err(f"oracle: {n:,} objects kept in directories' rows")
 
 
 def lit(s: str) -> str:
@@ -391,6 +447,7 @@ def main(cache, only, memory, out, roots, threads, tmp, gen, queries, answers):
             FROM b LEFT JOIN r USING (depth, path, vf)
             UNION ALL SELECT r.path, r.depth, r.vf, r.vt, r.size, r.mtime, r.c2, r.c3, r.c4, r.us FROM r ANTI JOIN b USING (depth, path, vf)""")
         con.execute("DROP TABLE b; DROP TABLE r")
+        dir_objects(con, files, scans, cls, mt)
     # Every path's read days (objects' and directories'), each version once, when a query asks for ages.
     need_rd = any(q.get("ages") for q in qs if not ids or q["id"] in ids)
     have_rd = con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = 'rd'").fetchone()[0]

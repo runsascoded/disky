@@ -9,7 +9,7 @@ import { type ClassScope, classKey, type OwnerScope } from './scope'
 import { clearIsolate } from './shared'
 import { sqliteD1, withLedger } from './testD1'
 import { fixtureR2, readJson, withAttribution } from './testStore'
-import { fakeVmd, rollupOnly, VM_ENV } from './testVmd'
+import { fakeVmd, VM_ENV } from './testVmd'
 import { carriesOwners, hydrateProvenance, seriesPoints, subtreeBody, type VmAnswer, type VmNode, type VmOwners, type VmSeries } from './vmAdapter'
 import { effectiveBands, type VmRegion, viewRegions, vmOwnerScope } from './vmRegions'
 import { buildDiff, buildView, readRootAgg, type ViewNode } from './view'
@@ -56,12 +56,6 @@ const envs = new Map<string, Env>()
 const env = (gen: string) => envs.get(gen)!
 /** `g2`'s second scan (the per-scan fixture `v2-lens`). */
 const G2_S2 = '2026-09-30T0008'
-const twins = new Map<string, Promise<Set<string>>>()
-const twinsOf = (gen: string, date: string) => {
-  const k = `${gen}/${date}`
-  if (!twins.has(k)) twins.set(k, rollupOnly(env(gen), date))
-  return twins.get(k)!
-}
 
 beforeAll(async () => {
   ;(globalThis as unknown as { caches: unknown }).caches = { default: { match: async () => undefined, put: async () => {} } }
@@ -179,13 +173,9 @@ describe('owner scopes and breakdowns through VM mode are the index reader\'s', 
       const body = subtreeBody(full(c), { date: c.scan, w, h, minArea, atten: 2, rootLabel: 'all buckets' })
       const idx = await buildView(env(c.gen), { date: c.scan, path: c.path, w, h, minArea, atten: 2, ...sc })
       const [got, want] = [drawn(body.tree, c.path), drawn(idx.tree, c.path)]
-      const twin = await twinsOf(c.gen, c.scan)
       const tag = `${c.gen} ${c.scan} ${c.path || '/'} ${c.scope} 2^-${c.answer.cell.share_log2}`
       // Why the index reader's node `p` differs (`a`: vmd's, `b`: its), each a rule of the index reader's own:
       const classify = (p: string, a: Drawn | undefined, b: Drawn | undefined): string => {
-        // An object at a directory's own path that the store keeps in that directory's row alone (`g2`'s `bk/m/twin`,
-        // `testVmd.ts` `rollupOnly`): vmd, summing object versions, doesn't see it.
-        if (twin.has(p)) return 'twin'
         // `g2`'s second scan (`v2-lens`): its `bk` row names no owner over objects that do, so the index reader's
         // folder and `bk` have none, and a lens, reading that user's rows, draws `bk/nest` with no `bk` above it.
         if (c.gen === 'g2' && c.scan === G2_S2 && (p === '' || p === 'bk' || p.startsWith('bk/nest') || p.startsWith('nest'))) return 'unsliced'
@@ -230,16 +220,17 @@ describe('owner scopes and breakdowns through VM mode are the index reader\'s', 
       }
     }
     expect(unexplained).toEqual([])
-    // 314 views (846 regions asked), 1,727 nodes both draw (2,488 owners and 1,475 classes listed), 1,147 of them equal
-    // field for field, and 39 `(other)`s both draw. Every other one classified: under the ledger, 455 nodes and 10
+    // 314 views (846 regions asked), 1,727 nodes both draw (2,488 owners and 1,475 classes listed), 1,179 of them equal
+    // field for field, and 39 `(other)`s both draw. Every other one classified: under the ledger, 487 nodes and 18
     // `(other)`s whose owners or classes the index reader scales and vmd sums (their bytes and objects equal), 42 nodes
-    // and 3 `(other)`s with a class scope (and 4 nodes only vmd draws, under its smaller total), 3 lens values the index reader bounds; and the
-    // fixtures' 76 twins and 38 unsliced.
+    // and 3 `(other)`s with a class scope (and 4 nodes only vmd draws, under its smaller total), 3 lens values the index
+    // reader bounds; and the fixtures' 38 unsliced. (`g2`'s `bk/m/twin`, an object its folder's row alone holds, is the
+    // index reader's now that the pack carries it: specs/vm-mode.md §6.1.)
     expect({ counts, why }).toEqual({
-      counts: { cases: 314, nodes: 1727, others: 39, owners: 2488, classBytes: 1475, regions: 846, equal: 1147 },
+      counts: { cases: 314, nodes: 1727, others: 39, owners: 2488, classBytes: 1475, regions: 846, equal: 1179 },
       why: {
-        'node:ledger-mix': 455, 'other:ledger-mix': 10, 'node:ledger-classes': 42, 'other:ledger-classes': 3, 'vm-only:ledger-classes': 4,
-        'node:lens-unread': 3, 'node:twin': 64, 'other:twin': 12, 'node:unsliced': 16, 'vm-only:unsliced': 12, 'idx-only:unsliced': 10,
+        'node:ledger-mix': 487, 'other:ledger-mix': 18, 'node:ledger-classes': 42, 'other:ledger-classes': 3, 'vm-only:ledger-classes': 4,
+        'node:lens-unread': 3, 'node:unsliced': 16, 'vm-only:unsliced': 12, 'idx-only:unsliced': 10,
       },
     })
   }, 300_000)
@@ -257,7 +248,6 @@ describe('owner scopes and breakdowns through VM mode are the index reader\'s', 
       const a: VmAnswer = { v: 1, tenant: 't1', pins: { gen: c.gen, manifest: '' }, from: c.from, to: c.to, path: c.path, ...c.answer, timing: { pass_ms: 0, merge_ms: 0, total_ms: 0, rows: 0, dirs: 0, shards: 1 } }
       const vm = await vmDiffBody(a, { from: c.from, to: c.to, path: c.path, top: 10_000, summary: false })
       const idx = await buildDiff(env(c.gen), { from: c.from, to: c.to, path: c.path, w, h, minArea, atten: 2, top: 10_000, ...sc })
-      const twin = new Set([...await twinsOf(c.gen, c.from), ...await twinsOf(c.gen, c.to)])
       const tag = `${c.gen} ${c.from}→${c.to} ${c.path || '/'} ${c.scope}`
       const side = (r: { bytes_before: number; bytes_after: number; objects_before: number; objects_after: number }) => [r.bytes_before, r.bytes_after, r.objects_before, r.objects_after]
       // The folder's totals, then each row both list (by path; `(other)`s are each side's own rest).
@@ -271,17 +261,18 @@ describe('owner scopes and breakdowns through VM mode are the index reader\'s', 
       for (const [p, g, x] of pairs) {
         rows++
         if (JSON.stringify(g) === JSON.stringify(x)) continue
-        // `g2`'s `bk/m/twin` (an object kept only in its directory's row), as in the views; and `g2`'s second scan, whose
-        // `bk` row names no owner over objects that do (a lens reads no row for it, a pool reads it as unowned).
-        const k = twin.has(at(p)) ? 'twin' : c.gen === 'g2' && (c.from === G2_S2 || c.to === G2_S2) && (at(p) === '' || at(p) === 'bk') ? 'unsliced' : 'unexplained'
+        // `g2`'s second scan, whose `bk` row names no owner over objects that do (a lens reads no row for it, a pool reads
+        // it as unowned), as in the views.
+        const k = c.gen === 'g2' && (c.from === G2_S2 || c.to === G2_S2) && (at(p) === '' || at(p) === 'bk') ? 'unsliced' : 'unexplained'
         why[k] = (why[k] ?? 0) + 1
         if (k === 'unexplained') unexplained.push(`${tag} ${p || '/'}: ${JSON.stringify(g)} vs ${JSON.stringify(x)}`)
       }
     }
     expect(unexplained).toEqual([])
     // 48 diffs (each pair of consecutive scans, the root and `bk`, every lens and pool): 205 totals and rows both list,
-    // all equal but `g2`'s twin's 24.
-    expect([diffs.length, rows, why]).toEqual([48, 205, { twin: 24 }])
+    // all equal (`g2`'s `bk/m/twin` too: the pack carries the object its folder's row holds, specs/vm-mode.md §6.1) but
+    // 4 of `g2`'s unsliced second scan.
+    expect([diffs.length, rows, why]).toEqual([48, 205, { unsliced: 4 }])
   }, 300_000)
 
   it('a class-scoped series\' points are the index reader\'s: a path\'s, and a filter\'s match roots\' summed', async () => {

@@ -9,6 +9,8 @@
 //!   which the site's `vmFilter.test.ts` holds the index reader's filtered bodies to. `VM_FILTER_GOLDEN=write` rewrites
 //!   it; when it differs, each case's line is printed (`VM_FILTER_GOLDEN <line>`) before the test fails.
 
+mod common;
+
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -414,7 +416,8 @@ fn cases(gen: &str) -> (Vec<&'static str>, Vec<(&'static str, &'static str)>, Ve
 /// at 16 px²).
 const SHARES: [u8; 2] = [8, 12];
 
-/// A store's object versions `(path, vf, vt, size)` (its `path` sort's object rows) and its scans' stamps.
+/// A store's object versions `(path, vf, vt, size)` (its `path` sort's object rows, and the objects kept in its
+/// directories' rows) and its scans' stamps.
 fn objects(gen: &Path) -> (Vec<(String, i64, i64, u64)>, BTreeMap<String, i64>) {
     let f = File::open(gen.join("served/path.parquet")).unwrap();
     let mut out = Vec::new();
@@ -430,6 +433,8 @@ fn objects(gen: &Path) -> (Vec<(String, i64, i64, u64)>, BTreeMap<String, i64>) 
             }
         }
     }
+    // And the objects the store keeps only in its directories' rows (`common::dir_objects`).
+    out.extend(common::dir_objects(gen).into_iter().map(|o| (o.path, o.vf, o.vt, o.size)));
     let scans: Value = serde_json::from_str(&std::fs::read_to_string(gen.join("scans.json")).unwrap()).unwrap();
     let stamps = scans["scans"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["ts"].as_i64().unwrap())).collect();
     (out, stamps)

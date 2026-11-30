@@ -11,6 +11,8 @@
 //! filtered series and name summary to. `VM_SERIES_GOLDEN=write` rewrites it; when it differs, each case's line is
 //! printed (`VM_SERIES_GOLDEN <line>`) before the test fails.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -556,7 +558,8 @@ fn golden_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/functions/_lib/fixtures/vm-series/answers.json")
 }
 
-/// A store's object versions `(path, vf, vt, size)` (its `path` sort's object rows) and its scans' stamps, in order.
+/// A store's object versions `(path, vf, vt, size)` (its `path` sort's object rows, and the objects kept in its
+/// directories' rows) and its scans' stamps, in order.
 fn objects(gen: &Path) -> (Vec<(String, i64, i64, u64)>, Vec<(String, i64)>) {
     let f = File::open(gen.join("served/path.parquet")).unwrap();
     let mut out = Vec::new();
@@ -572,6 +575,8 @@ fn objects(gen: &Path) -> (Vec<(String, i64, i64, u64)>, Vec<(String, i64)>) {
             }
         }
     }
+    // And the objects the store keeps only in its directories' rows (`common::dir_objects`).
+    out.extend(common::dir_objects(gen).into_iter().map(|o| (o.path, o.vf, o.vt, o.size)));
     let scans: Value = serde_json::from_str(&std::fs::read_to_string(gen.join("scans.json")).unwrap()).unwrap();
     let stamps = scans["scans"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["ts"].as_i64().unwrap())).collect();
     (out, stamps)

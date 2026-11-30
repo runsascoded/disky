@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import type { Env } from './auth'
 import { sqliteD1 } from './testD1'
 import { fixtureR2, readJson } from './testStore'
-import { deltaAnswer, rollupOnly, type Sides, sidesAt } from './testVmd'
+import { deltaAnswer, type Sides, sidesAt } from './testVmd'
 import { exactShare, shareLog2, type VmAnswer, type VmCell } from './vmAdapter'
 import { vmDiffBody } from './vmServe'
 import { buildDiff, type Diff } from './view'
@@ -14,12 +14,9 @@ import { buildDiff, type Diff } from './view'
 // the descent's floor on any canvas, which the last cases check on canvases that aren't. `fixtures/vm-delta/answers.json` holds `vmd`'s own answers (written by
 // `bench/full-scan/tests/delta.rs`, which holds `vmd` to them): those, and this file's reference of the same rule
 // (`deltaAnswer`) at a finer share, through the adapter (`vmDiffBody`), must give the descent's body (never handing
-// off), row for row, at a `top` the descent stops at and one it doesn't.
-//
-// Except under `bk/m/twin` in `g2` and `g5` (`fixtures/gen.py`: an object at a directory's own path), at the scans that
-// hold it (the first and third): the store keeps that object in the directory's row alone, which the descent reads and
-// `vmd` (summing object versions) can't see, so every folder above it differs by its 50 KiB on any view, plain ones
-// too. Those folders (`rollupOnly`) are compared with nothing but the reference.
+// off), row for row, at a `top` the descent stops at and one it doesn't. Every folder, those above `bk/m/twin` in `g2`
+// and `g5` (`fixtures/gen.py`: an object at a directory's own path, which the store keeps in that directory's row alone)
+// too: the pack carries that object (specs/vm-mode.md §6.1), as the reference's sides do (`sidesAt`).
 
 const DATES = ['2026-09-30T0007', '2026-09-30T0008', '2026-09-30T0009']
 const PATHS = ['', 'bk', 'bk/flat', 'bk/m', 'bk/nest', 'bk/s', 'bk/small', 'bk/w']
@@ -30,21 +27,11 @@ type Case = { gen: string; from: string; to: string; path: string; answer: Pick<
 
 let db: D1Database
 const sides = new Map<string, Sides>()
-const held = new Map<string, Set<string>>()
 const at = (gen: string): Env => ({ DB: db, ROOT_LABEL: 'all buckets', PATH_STORE: 'intervals', INTERVAL_STORE_GEN: gen, INDEX_R2: fixtureR2('iv') }) as Env
 const sidesOf = async (gen: string, date: string): Promise<Sides> => {
   const k = `${gen}/${date}`
   if (!sides.has(k)) sides.set(k, await sidesAt(at(gen), date))
   return sides.get(k)!
-}
-/** Whether `path` holds an object only a directory's row carries, at either scan (see above). */
-const rollupOnlyAt = async (gen: string, from: string, to: string, path: string): Promise<boolean> => {
-  for (const d of [from, to]) {
-    const k = `${gen}/${d}`
-    if (!held.has(k)) held.set(k, await rollupOnly(at(gen), d))
-    if (held.get(k)!.has(path)) return true
-  }
-  return false
 }
 
 beforeAll(async () => {
@@ -76,7 +63,6 @@ describe('the Δ map through VM mode is the descent\'s', () => {
   it('vmd\'s answers (`fixtures/vm-delta/answers.json`): this file\'s reference draws them, and the adapter the descent\'s rows', async () => {
     const { cases } = await readJson<{ cases: Case[] }>('vm-delta/answers.json')
     const seen = new Set<string>()
-    const unseen = new Set<string>()
     let compared = 0, cut = 0
     for (const c of cases) {
       const [A, B] = await Promise.all([sidesOf(c.gen, c.from), sidesOf(c.gen, c.to)])
@@ -84,10 +70,6 @@ describe('the Δ map through VM mode is the descent\'s', () => {
       const drawn = { cell: ref.cell, total: ref.total, ...(ref.delta_total !== undefined ? { delta_total: ref.delta_total } : {}), nodes: ref.nodes, tree: ref.tree }
       expect([c.gen, c.from, c.to, c.path, c.answer]).toEqual([c.gen, c.from, c.to, c.path, drawn])
       seen.add(`${c.answer.cell.share_log2}/${c.answer.cell.depth ?? ''}`)
-      if (await rollupOnlyAt(c.gen, c.from, c.to, c.path)) {
-        unseen.add(`${c.gen} ${c.path}`)
-        continue
-      }
       for (const top of [500, 3]) {
         const { descent, vm } = await both(c.gen, c.from, c.to, c.path, full(c), top)
         expect([c.gen, c.from, c.to, c.path, c.answer.cell, top, vm]).toEqual([c.gen, c.from, c.to, c.path, c.answer.cell, top, descent])
@@ -95,10 +77,9 @@ describe('the Δ map through VM mode is the descent\'s', () => {
         if (vm.truncated) cut++
       }
     }
-    // Both pinned shares, with and without the first paint's one level; `top` 3 stopping some descents; the folders
-    // above `bk/m/twin` left out.
-    expect([cases.length, compared, cut, [...seen].sort(), [...unseen].sort()])
-      .toEqual([228, 312, 34, ['2/', '2/1', '8/', '8/1'], ['g2 ', 'g2 bk', 'g2 bk/m', 'g5 ', 'g5 bk', 'g5 bk/m']])
+    // Both pinned shares, with and without the first paint's one level; `top` 3 stopping some descents.
+    expect([cases.length, compared, cut, [...seen].sort()])
+      .toEqual([228, 456, 50, ['2/', '2/1', '8/', '8/1']])
   }, 180_000)
 
   it('the reference at a finer share (2^-12, up to ~1,500 nodes a view)', async () => {
@@ -108,7 +89,7 @@ describe('the Δ map through VM mode is the descent\'s', () => {
     for (const gen of ['g2', 'g5', 'g7']) for (let i = 0; i < DATES.length; i++) for (let j = i + 1; j < DATES.length; j++) for (const path of PATHS) {
       const [from, to] = [DATES[i], DATES[j]]
       const [A, B] = await Promise.all([sidesOf(gen, from), sidesOf(gen, to)])
-      if ((path !== '' && !A.has(path) && !B.has(path)) || await rollupOnlyAt(gen, from, to, path)) continue
+      if (path !== '' && !A.has(path) && !B.has(path)) continue
       const a = deltaAnswer(A, B, { path, cell, from, to })
       for (const top of [500, 3]) {
         const { descent, vm } = await both(gen, from, to, path, a, top)
@@ -117,8 +98,8 @@ describe('the Δ map through VM mode is the descent\'s', () => {
         if (vm.truncated) cut++
       }
     }
-    // 39 folders a pair holds (`g2`'s and `g5`'s above the twin left out), at both `top`s, 38 answers cut.
-    expect([compared, cut]).toEqual([78, 38])
+    // 57 folders a pair holds, at both `top`s, 54 answers cut.
+    expect([compared, cut]).toEqual([114, 54])
   }, 180_000)
 
   it('the exact share draws the descent\'s rows on canvases that aren\'t a power of 2 of the view', async () => {
@@ -137,16 +118,16 @@ describe('the Δ map through VM mode is the descent\'s', () => {
         }
       }
     }
-    // The 39 folders, both `top`s, three canvases.
-    expect(compared).toEqual(234)
+    // The 57 folders, both `top`s, three canvases.
+    expect(compared).toEqual(342)
   }, 300_000)
 
-  /** Every folder a pair holds (not one the twin's), in `g2`, `g5` and `g7`. */
+  /** Every folder a pair holds, in `g2`, `g5` and `g7`. */
   async function* folders() {
     for (const gen of ['g2', 'g5', 'g7']) for (let i = 0; i < DATES.length; i++) for (let j = i + 1; j < DATES.length; j++) for (const path of PATHS) {
       const [from, to] = [DATES[i], DATES[j]]
       const [A, B] = await Promise.all([sidesOf(gen, from), sidesOf(gen, to)])
-      if ((path !== '' && !A.has(path) && !B.has(path)) || await rollupOnlyAt(gen, from, to, path)) continue
+      if (path !== '' && !A.has(path) && !B.has(path)) continue
       yield { gen, from, to, path, A, B }
     }
   }
@@ -164,8 +145,8 @@ describe('the Δ map through VM mode is the descent\'s', () => {
         compared++
       }
     }
-    // 39 folders × 3 floors × 2 `top`s.
-    expect(compared).toBe(234)
+    // 57 folders × 3 floors × 2 `top`s.
+    expect(compared).toBe(342)
   }, 180_000)
 
   // Where the index reader's descent declines (its planner, its time or row budget: `HandOff`), the as-of walk answers
@@ -205,9 +186,9 @@ describe('the Δ map through VM mode is the descent\'s', () => {
         if (q === '' || !wp?.expanded || dp?.expanded || (wp.status !== 'unchanged' && d >= level)) bad.push(only.at(-1)!)
       }
     }
-    // 14 diffs handed off; 6 rows the walk alone draws, each under a parent that doesn't open (none otherwise); none
+    // 42 diffs handed off; 6 rows the walk alone draws, each under a parent that doesn't open (none otherwise); none
     // the descent alone draws.
     expect([handed, only.length, only[0], bad, descentOnly])
-      .toEqual([14, 6, 'g7 2026-09-30T0007→2026-09-30T0008 / 8388608: bk/flat under bk (|Δ| 7890747 < 16777216)', [], []])
+      .toEqual([42, 6, 'g7 2026-09-30T0007→2026-09-30T0008 / 8388608: bk/flat under bk (|Δ| 7890747 < 16777216)', [], []])
   }, 180_000)
 })

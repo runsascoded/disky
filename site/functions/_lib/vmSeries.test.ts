@@ -53,27 +53,6 @@ async function rows(gen: string): Promise<Map<string, Row[]>> {
   return rowsOf.get(gen)!
 }
 
-/** Per scan, the paths that are an object and a folder at once, and the object's own bytes and objects: a `dir` row's
- *  less its children's rows' (a folder's rows are its objects' sums otherwise). */
-async function twinsAt(gen: string): Promise<Map<string, Map<string, [number, number]>>> {
-  const out = new Map<string, Map<string, [number, number]>>()
-  for (const [d, rs] of await rows(gen)) {
-    const kids = new Map<string, [number, number]>()
-    for (const r of rs) {
-      const k = kids.get(parentOf(r.path)) ?? [0, 0]
-      kids.set(parentOf(r.path), [k[0] + r.size, k[1] + r.n_files])
-    }
-    const own = new Map<string, [number, number]>()
-    for (const r of rs) {
-      if (r.kind !== 'dir') continue
-      const k = kids.get(r.path) ?? [0, 0]
-      if (r.size > k[0] || r.n_files > k[1]) own.set(r.path, [r.size - k[0], r.n_files - k[1]])
-    }
-    out.set(d, own)
-  }
-  return out
-}
-
 /** `gen`'s env with VM mode on and a static name index of its own: each literal's first hits (its name holds the key,
  *  its parent's path doesn't) under a path, every version of every row of every scan, from the store's own rows. */
 async function envOf(gen: string): Promise<Env> {
@@ -157,30 +136,13 @@ describe('a filtered series through VM mode is the index reader\'s', () => {
     const text = async (r: Response) => ({ status: r.status, ...beOfResponse(r), text: await r.text() })
     type Body = { points: { date: string; bytes: number; objects: number }[] }
     const bad: unknown[] = []
-    const n = { plain: 0, filtered: 0, paths: 0, folder: 0, zeros: 0, gaps: 0, twin: 0 }
+    const n = { plain: 0, filtered: 0, paths: 0, folder: 0, zeros: 0, gaps: 0 }
     for (const c of cases.filter(c => !c.roots)) {
       current = c.gen
       const env = await envOf(c.gen)
       const idx = await text(await series({ request: new Request(url(c)), env }))
       const vm = await text(await series({ request: new Request(url(c), { headers: { cookie: 'disky_be=vm' } }), env }))
       const ok = idx.status === 200 && vm.status === 200 && vm.be === 'vm'
-      if (ok && vm.text !== idx.text) {
-        // `twin`: a path that is an object and a folder at one scan (g2's `bk/m/twin`): the interval store keeps one
-        // `dir` row holding both, with no object row for the object's own version, so the pack (built from object rows)
-        // lacks it. Each point then differs by exactly the twins' own bytes and objects under the case's folders.
-        const [bi, bv] = [JSON.parse(idx.text) as Body, JSON.parse(vm.text) as Body]
-        const tw = await twinsAt(c.gen)
-        const folders = c.paths ?? [c.path]
-        const dates = [...new Set([...bi.points, ...bv.points].map(p => p.date))]
-        // How many of the case's folders hold a path (match roots are summed per root).
-        const within = (p: string) => folders.filter(f => f === '' || p === f || p.startsWith(`${f}/`)).length
-        const explained = !c.q && dates.every(d => {
-          const [x, y] = [bi.points.find(p => p.date === d), bv.points.find(p => p.date === d)]
-          const want = [...(tw.get(d) ?? [])].reduce((s, [p, [b, o]]) => [s[0] + b * within(p), s[1] + o * within(p)], [0, 0])
-          return (x?.bytes ?? 0) - (y?.bytes ?? 0) === want[0] && (x?.objects ?? 0) - (y?.objects ?? 0) === want[1]
-        })
-        if (explained) { n.twin++; continue }
-      }
       if (!ok || vm.text !== idx.text) {
         bad.push([c.gen, c.path, c.q ?? c.paths, idx.status, vm.status, vm.be, vm.note, idx.text.slice(0, 300), vm.text.slice(0, 300)])
         continue
@@ -193,7 +155,9 @@ describe('a filtered series through VM mode is the index reader\'s', () => {
       if (c.q && b.points.some(p => p.objects === 0)) n.zeros++
       if (b.points.length < c.answer.scans.length) n.gaps++
     }
-    expect([bad, n]).toEqual([[], { plain: 4, filtered: 71, paths: 6, folder: 4, zeros: 63, gaps: 9, twin: 5 }])
+    // Every case's body the index reader's, `g2`'s `bk/m/twin` (an object kept only in its folder's row, which the pack
+    // carries: specs/vm-mode.md §6.1) among them.
+    expect([bad, n]).toEqual([[], { plain: 7, filtered: 71, paths: 8, folder: 4, zeros: 63, gaps: 11 }])
     // `vmd` was asked each case once (the index reader's answer never reads a `vm` entry), with the query the route
     // keys its answer by: none where it holds on the folder and has no negative, the folder's plain series, so the one
     // such case (`tmp` at `bk/tmp`) is the `vm` entry its folder's plain case kept, and `vmd` isn't asked again.

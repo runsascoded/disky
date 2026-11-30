@@ -6,7 +6,7 @@
 //!   matrix (plain, each lens and owner pool with the case ledger's regions, class scopes, a pool with a class scope) over
 //!   one pack, 3 logical and 3 physical shards, all equal, and every drawn node's bytes, objects, `owners`,
 //!   `class_bytes` and (a class scope) `cl_objects`, and each `(other)`'s, those of the store's object rows read
-//!   directly (`Reference`);
+//!   directly (`Rows`, with the objects a directory's row holds at its own path: `common::dir_objects`);
 //! - breakdowns under a search (with and without a negative) and a staged scope, plain and in a pool, each drawn node's
 //!   against the files they keep;
 //! - diffs under each lens and pool with the regions (consecutive scans), both sides of every drawn node the rows';
@@ -15,6 +15,8 @@
 //! The cases' answers (and the regions each was asked with) are pinned in
 //! `site/functions/_lib/fixtures/vm-owners/answers.json`, which the site's `vmOwners.test.ts` holds the index reader and
 //! the Worker's own ledger fold to: `VM_OWNERS_GOLDEN=write` rewrites it.
+
+mod common;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -183,7 +185,10 @@ impl Rows {
                 }
             }
         }
-        Rows { rows: by.into_iter().map(|((_, p, vf), (vt, z, us, c))| (p, vf, vt, z, us, c)).collect() }
+        let mut rows: Vec<_> = by.into_iter().map(|((_, p, vf), (vt, z, us, c))| (p, vf, vt, z, us, c)).collect();
+        // And the objects the store keeps only in its directories' rows (`common::dir_objects`).
+        rows.extend(common::dir_objects(gen).into_iter().map(|o| (o.path, o.vf, o.vt, o.size, o.us, o.cls)));
+        Rows { rows }
     }
 }
 

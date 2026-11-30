@@ -72,6 +72,9 @@ pub struct LoadStats {
     pub dir_rows: u64,
     /// Directory versions kept (for the directory-total view), after combining.
     pub dir_versions: u64,
+    /// Object versions at directories' own paths that the store kept only in those directories' rows (`load::residuals`:
+    /// folder placeholders, objects whose keys are also folders' prefixes).
+    pub dir_objects: u64,
     pub complex_rows: u64,
     /// Ages past their column's range, clamped (an object's `mtime` past 2106 to `u32::MAX`; a read day past 2149 to
     /// `READ_MAX`): what the pack can't say exactly.

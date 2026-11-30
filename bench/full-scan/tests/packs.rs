@@ -9,7 +9,10 @@
 //! ages: the header's version, `mtime`, `last_read` and the directories' read days, `slim.rs`), with the tenth fixture
 //! (`g10`, `fixtures/iv/gen.py`): every pack's bytes moved there, and each pair of fixtures that held the same pack still
 //! does (`g1`, `g3`, `g4`, `g6`; `g2`, `g5`). The eleventh (`g11`: owners × classes, specs/vm-mode.md §7.2) pinned
-//! beside them, the others' unchanged.
+//! beside them, the others' unchanged. Re-pinned for the objects a store keeps only in a directory's row (`load`'s
+//! `residuals`, specs/vm-mode.md §6.1): the packs of the fixtures holding such rows moved (`g2`, `g5`: `bk/m/twin`'s
+//! object; `g1`, `g3`, `g4`, `g6`: directory rows of theirs that don't add up), still one pack per pair; the others'
+//! are unchanged.
 
 use std::collections::BTreeMap;
 use std::fs::File;

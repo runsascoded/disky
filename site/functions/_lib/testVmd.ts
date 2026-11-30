@@ -121,19 +121,34 @@ export type Sides = Map<string, { b: number; o: number; kind: 'file' | 'dir' }>
 
 const ancestors = (p: string): string[] => p.split('/').slice(0, -1).map((_, i, s) => s.slice(0, i + 1).join('/'))
 
-/** Every path's sides at `date` in `env`'s `path` sort as `vmd`'s pass sums them: from object rows alone, each counted
- *  at its path and every directory above it (a directory is one when an object is under it). */
+/** Every path's sides at `date` in `env`'s `path` sort as `vmd`'s pass sums them: from its object rows and the objects
+ *  its directories' rows hold at their own paths (specs/vm-mode.md §6.1: where the scan holds an object row, a
+ *  directory row's bytes less its children's rows', if at least 0, and its `n_files` less theirs, an object row's 1, if 1
+ *  to 64), each counted at its path and every directory above it (a directory is one when an object is under it). */
 export async function sidesAt(env: Env, date: string): Promise<Sides> {
   const h = await openIndex(env, date, 'path')
+  const rows = await readRows(h, 1, 64, '', '￿')
   const out: Sides = new Map()
-  const add = (p: string, b: number, kind: 'file' | 'dir') => {
+  const add = (p: string, b: number, o: number, kind: 'file' | 'dir') => {
     const s = out.get(p)
-    out.set(p, { b: (s?.b ?? 0) + b, o: (s?.o ?? 0) + 1, kind: s?.kind === 'dir' ? 'dir' : kind })
+    out.set(p, { b: (s?.b ?? 0) + b, o: (s?.o ?? 0) + o, kind: s?.kind === 'dir' ? 'dir' : kind })
   }
-  for (const r of await readRows(h, 1, 64, '', '￿')) {
-    if (r.kind !== 'file') continue
-    add(r.path, r.size, 'file')
-    for (const q of ancestors(r.path)) add(q, r.size, 'dir')
+  const kids = new Map<string, [number, number]>()
+  for (const r of rows) {
+    if (r.depth < 2) continue
+    const k = kids.get(parentOf(r.path)) ?? [0, 0]
+    kids.set(parentOf(r.path), [k[0] + Math.max(0, r.size), k[1] + (r.kind === 'dir' ? Math.max(0, r.n_files) : 1)])
+  }
+  const objects = rows.some(r => r.kind === 'file')
+  for (const r of rows) {
+    let [b, o] = [r.size, 1]
+    if (r.kind === 'dir') {
+      const k = kids.get(r.path) ?? [0, 0]
+      ;[b, o] = [Math.max(0, r.size) - k[0], Math.max(0, r.n_files) - k[1]]
+      if (!objects || b < 0 || o < 1 || o > 64) continue
+    }
+    add(r.path, b, o, r.kind)
+    for (const q of ancestors(r.path)) add(q, b, o, 'dir')
   }
   return out
 }
@@ -159,20 +174,6 @@ export async function agesAt(env: Env, date: string): Promise<Ages> {
     if (r.depth === 1) at('').a = max(at('').a, r.last_read)
     if (r.kind !== 'file' || !r.mtime) continue
     for (const q of ['', ...ancestors(r.path), r.path]) at(q).m = Math.max(at(q).m, r.mtime)
-  }
-  return out
-}
-
-/** The directories at `date` whose rows hold bytes or objects their object rows don't (and every directory above
- *  them): an object at a directory's own path (`fixtures/gen.py`'s `m/twin`), which the store keeps in that directory's
- *  row alone, so `vmd`, summing object versions, doesn't see it. */
-export async function rollupOnly(env: Env, date: string): Promise<Set<string>> {
-  const h = await openIndex(env, date, 'path')
-  const sums = await sidesAt(env, date)
-  const out = new Set<string>()
-  for (const r of await readRows(h, 1, 64, '', '￿')) {
-    const s = sums.get(r.path)
-    if (r.kind === 'dir' && (r.size !== (s?.b ?? 0) || r.n_files !== (s?.o ?? 0))) for (const q of ['', ...ancestors(r.path), r.path]) out.add(q)
   }
   return out
 }
