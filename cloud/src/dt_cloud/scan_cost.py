@@ -4,6 +4,8 @@ Root Batch identity plus propagated scan_run labels links downstream work,
 including work which outlives the root. Legacy inference is explicitly opt-in.
 Task status events identify VM assignments: union their intervals per VM so
 packed tasks do not double-count a machine, and retain failed/retried attempts.
+A profile's `disk_prices` price each job's disks over that VM time; its `egress_prices` the bytes each job sent out
+(its task log's egress events, `publish.log_egress`: one per copy to R2).
 """
 from __future__ import annotations
 
@@ -12,30 +14,48 @@ import os
 import re
 import sys
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
 from click import argument, command, option
 
+from .publish import EGRESS_EVENT
 from .scan_id import check_scan_id
 from .scan_runs import PROFILE_ENV, Profile, load_profile
 
 INSTANCE = re.compile(r"zones/[^/\s]+/instances/(\d+)")
 TERMINAL = {"SUCCEEDED", "FAILED", "DELETION_IN_PROGRESS"}
+DISKS = "boot disks and local SSDs"
+NETWORK = "network transfers, storage operations, and persistent index storage"
 EXCLUSIONS = [
     "VM time before task assignment and after task completion",
-    "boot disks and local SSDs",
-    "network transfers, storage operations, and persistent index storage",
+    DISKS,
+    NETWORK,
     "billing credits, negotiated discounts, and actual Spot prices",
 ]
 #: The billing month a disk's $/GB-month list price is spread over.
 HOURS_PER_MONTH = 730
+GiB = 1 << 30
+#: The egress events (`egress_of`) one task-log query reads at most: more is an error, never an undercount.
+EGRESS_LIMIT = 10_000
+#: The jobs one task-log query names (`job_egress`; each ~50 characters of its filter).
+EGRESS_QUERY_JOBS = 100
+#: An egress event's line as text (a log that keeps it a `textPayload`), quoted for a task-log query.
+EGRESS_TEXT = json.dumps(json.dumps({"event": EGRESS_EVENT})[1:-1])
 
 
 def exclusions(profile: Profile) -> list[str]:
-    """What the estimate leaves out: disks only while the profile prices none (`disk_prices`)."""
-    return [x for x in EXCLUSIONS if not (profile.disk_prices and x == "boot disks and local SSDs")]
+    """What the estimate leaves out: disks only while the profile prices none (`disk_prices`), and every network transfer
+    but the egress it prices (`egress_prices`)."""
+    out = []
+    for x in EXCLUSIONS:
+        if x == DISKS and profile.disk_prices:
+            continue
+        if x == NETWORK and profile.egress_prices:
+            x = f"network transfers other than copies to {', '.join(sorted(profile.egress_prices))}, storage operations, and persistent index storage"
+        out.append(x)
+    return out
 
 
 def disk_estimate(profile: Profile, disks: Sequence[Mapping], vm_seconds: float) -> tuple[float | None, list[str]]:
@@ -47,6 +67,60 @@ def disk_estimate(profile: Profile, disks: Sequence[Mapping], vm_seconds: float)
         return None, [f"no configured price for disk {t}" for t in missing]
     monthly = sum(profile.disk_prices[d["type"]] * d["size_gb"] for d in disks)
     return round(monthly / HOURS_PER_MONTH * vm_seconds / 3600, 4), []
+
+
+def egress_estimate(profile: Profile, sent: Mapping[str, int]) -> tuple[float | None, list[str]]:
+    """A job's bytes sent out (`sent`, by destination: `egress_of`) at the profile's $/GiB: None (and a warning per
+    unpriced destination) unless every one has a price; None and no warning when the profile prices no egress."""
+    if not profile.egress_prices:
+        return None, []
+    if missing := sorted(set(sent) - set(profile.egress_prices)):
+        return None, [f"no configured price for egress to {d}" for d in missing]
+    return round(sum((profile.egress_prices[d] * n / GiB for d, n in sent.items()), 0.0), 4), []
+
+
+def egress_filter(uids: Sequence[str], since: str) -> str:
+    """The task-log query for the egress events (`publish.log_egress`) of the jobs `uids` since `since` (the root's
+    `createTime`): structured (`jsonPayload`), or the same JSON line as text."""
+    if bad := [u for u in uids if not JOB_UID.fullmatch(u)]:
+        raise ValueError(f"not a Batch job uid: {bad[0]!r}")
+    jobs = " OR ".join(f'labels.job_uid="{u}"' for u in sorted(uids))
+    return (f'log_id("batch_task_logs") timestamp>="{since}" ({jobs}) '
+            f'(jsonPayload.event="{EGRESS_EVENT}" OR textPayload:{EGRESS_TEXT})')
+
+
+def egress_of(entries: Iterable[Mapping]) -> dict[str, dict[str, int]]:
+    """The bytes each job sent out, by destination (`{job uid: {dest: bytes}}`), summed over its task-log egress events
+    (`egress_filter`'s entries)."""
+    out: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for e in entries:
+        payload = e.get("jsonPayload")
+        if payload is None:
+            text = e["textPayload"]
+            payload = json.loads(text[text.index("{"):])
+        if payload.get("event") != EGRESS_EVENT:
+            raise ValueError(f"not an egress event: {payload}")
+        out[e["labels"]["job_uid"]][payload["dest"]] += int(payload["bytes"])
+    return {uid: dict(sorted(d.items())) for uid, d in sorted(out.items())}
+
+
+def job_egress(profile: Profile, root: Mapping, jobs: Sequence[Mapping]) -> dict[str, dict[str, int]] | None:
+    """The bytes each of `jobs` sent out (`egress_of`), read from their task logs; None (nothing read) when the profile
+    prices no egress."""
+    if not profile.egress_prices:
+        return None
+    from .gcp import log_entries, task_log_resource
+
+    uids = [j["uid"] for j in jobs]
+    entries: list[dict] = []
+    # a query names at most `EGRESS_QUERY_JOBS` jobs: Cloud Logging refuses a filter past 20,000 characters
+    for i in range(0, len(uids), EGRESS_QUERY_JOBS):
+        got = log_entries(egress_filter(uids[i:i + EGRESS_QUERY_JOBS], root["createTime"]), profile.project, limit=EGRESS_LIMIT,
+                          asc=True, resource=task_log_resource(profile.project))
+        if len(got) >= EGRESS_LIMIT:
+            raise ValueError(f"{len(got)} egress events: a query reads at most {EGRESS_LIMIT} (`EGRESS_LIMIT`), and the report prices no partial count")
+        entries += got
+    return egress_of(entries)
 
 
 def timestamp(value: str) -> float:
@@ -177,7 +251,9 @@ def job_estimate(
     tasks: Sequence[Mapping],
     now: float,
     association: str,
+    egress: Mapping[str, int] | None = None,
 ) -> dict:
+    """`egress`: the bytes the job sent out, by destination (`job_egress`; none: it sent nothing)."""
     labels = labels_of(job)
     policies = [x.get("policy", {}) for x in job.get("allocationPolicy", {}).get("instances", [])]
     shapes = {(p.get("machineType"), p.get("provisioningModel", "STANDARD")) for p in policies}
@@ -205,6 +281,8 @@ def job_estimate(
     disks = [{"type": d.get("type"), "size_gb": int(d.get("sizeGb", 0))}
              for p in policies for d in [p.get("bootDisk", {}), *(v.get("newDisk", {}) for v in p.get("disks", []))] if d]
     disk_usd, disk_warnings = disk_estimate(profile, disks, usage["observed_vm_seconds"])
+    sent = dict(sorted((egress or {}).items()))
+    egress_usd, egress_warnings = egress_estimate(profile, sent)
     return {
         "job": job["name"].rsplit("/", 1)[-1],
         "uid": job["uid"],
@@ -227,7 +305,9 @@ def job_estimate(
         "disks_per_vm": disks,
         # its disks over the same VM time (`disk_estimate`); absent while the profile prices no disks
         **({"estimated_disk_usd": disk_usd} if profile.disk_prices else {}),
-        "warnings": warnings + disk_warnings,
+        # the bytes it sent out by destination, and their price (`egress_estimate`); absent while the profile prices no egress
+        **({"egress_bytes": sent, "estimated_egress_usd": egress_usd} if profile.egress_prices else {}),
+        "warnings": warnings + disk_warnings + egress_warnings,
     }
 
 
@@ -238,8 +318,11 @@ def report(
     jobs: Sequence[tuple[Mapping, str]],
     tasks: Mapping[str, Sequence[Mapping]],
     now: float,
+    egress: Mapping[str, Mapping[str, int]] | None = None,
 ) -> dict:
-    rows = [job_estimate(profile, job, tasks[job["uid"]], now, association) for job, association in jobs]
+    """`egress`: the bytes each job sent out, by its uid (`job_egress`)."""
+    egress = egress or {}
+    rows = [job_estimate(profile, job, tasks[job["uid"]], now, association, egress.get(job["uid"])) for job, association in jobs]
     components: dict[str, float] = defaultdict(float)
     upkeep: dict[str, float] = defaultdict(float)
     for row in rows:
@@ -249,13 +332,16 @@ def report(
             else:
                 components[row["component"]] += row["estimated_compute_usd"]
     compute = round(sum(components.values()), 4)
-    disks = {}
-    if profile.disk_prices:
-        own = [r for r in rows if not r["upkeep"]]
-        disk = round(sum(r["estimated_disk_usd"] or 0 for r in own), 4)
-        # the run's own jobs' disks, and the figure to hold against `billed_usd` (which bills each VM's disks with it)
-        disks = {"estimated_disk_usd": disk, "estimated_total_usd": round(compute + disk, 4),
-                 "unpriced_disk_jobs": [r["job"] for r in own if r["estimated_disk_usd"] is None]}
+    own = [r for r in rows if not r["upkeep"]]
+    priced: dict = {}
+    # the run's own jobs' disks and egress, each while the profile prices it
+    for kind, on in (("disk", profile.disk_prices), ("egress", profile.egress_prices)):
+        if on:
+            priced[f"estimated_{kind}_usd"] = round(sum(r[f"estimated_{kind}_usd"] or 0 for r in own), 4)
+            priced[f"unpriced_{kind}_jobs"] = [r["job"] for r in own if r[f"estimated_{kind}_usd"] is None]
+    if priced:
+        # the figure to hold against `billed_usd` (which bills each VM's disks and network with it)
+        priced["estimated_total_usd"] = round(compute + priced.get("estimated_disk_usd", 0) + priced.get("estimated_egress_usd", 0), 4)
     return {
         "scan": scan,
         "scan_run": labels_of(root).get("scan_run") or root["uid"],
@@ -267,7 +353,7 @@ def report(
         "ongoing_jobs": [r["job"] for r in rows if r["state"] not in TERMINAL],
         "unpriced_jobs": [r["job"] for r in rows if r["estimated_compute_usd"] is None],
         "estimated_compute_usd": compute,
-        **disks,
+        **priced,
         "components": {k: round(v, 4) for k, v in sorted(components.items())},
         # carries and folds the run submitted: the generation's, not in the run's total (specs/scan-cost-by-stage.md)
         "upkeep_usd": {k: round(v, 4) for k, v in sorted(upkeep.items())},
@@ -282,11 +368,17 @@ def render_report(doc: Mapping) -> str:
         amount = "unknown" if row["estimated_compute_usd"] is None else f"${row['estimated_compute_usd']:.4f}"
         if "estimated_disk_usd" in row:
             amount += " + disks " + ("unknown" if row["estimated_disk_usd"] is None else f"${row['estimated_disk_usd']:.4f}")
+        if row.get("egress_bytes"):
+            amount += (" + egress " + ("unknown" if row["estimated_egress_usd"] is None else f"${row['estimated_egress_usd']:.4f}")
+                       + f" ({sum(row['egress_bytes'].values()) / GiB:.2f} GiB)")
         lines.append(f"  {row['component']}/{row['stage'] or '-'}{f' ({row["upkeep"]}, not in the total)' if row['upkeep'] else ''}  {row['state']}  {row['machine']}  {row['observed_vm_seconds'] / 3600:.3f} VM-h  {amount}  {row['job']}")
         lines.extend(f"    WARNING: {w}" for w in row["warnings"])
     lines.append(f"Total priced observed compute: ${doc['estimated_compute_usd']:.4f}")
     if "estimated_disk_usd" in doc:
         lines.append(f"Total priced disks: ${doc['estimated_disk_usd']:.4f}")
+    if "estimated_egress_usd" in doc:
+        lines.append(f"Total priced egress: ${doc['estimated_egress_usd']:.4f}")
+    if "estimated_total_usd" in doc:
         lines.append(f"Total: ${doc['estimated_total_usd']:.4f}")
     if doc["legacy_inference"]:
         lines.append("WARNING: legacy children inferred by exact scan ID + dispatch window; overlapping retries cannot be attributed reliably.")
@@ -296,8 +388,11 @@ def render_report(doc: Mapping) -> str:
         lines.append("PARTIAL: " + ", ".join(doc["unpriced_jobs"]))
     if doc.get("unpriced_disk_jobs"):
         lines.append("PARTIAL disks: " + ", ".join(doc["unpriced_disk_jobs"]))
-    lines.append("Rates: configured on-demand prices and Spot multiplier" + (" and list disk prices" if "estimated_disk_usd" in doc else "")
-                 + "; not live regional billing rates.")
+    if doc.get("unpriced_egress_jobs"):
+        lines.append("PARTIAL egress: " + ", ".join(doc["unpriced_egress_jobs"]))
+    rates = ["configured on-demand prices and Spot multiplier", *(["list disk prices"] if "estimated_disk_usd" in doc else []),
+             *(["per-GiB egress prices"] if "estimated_egress_usd" in doc else [])]
+    lines.append(f"Rates: {' and '.join(rates)}; not live regional billing rates.")
     lines.extend(f"Excluded: {x}." for x in doc["exclusions"])
     return "\n".join(lines) + "\n"
 
@@ -308,7 +403,8 @@ def _now() -> float:
 
 def build_report(profile: Profile, jobs: Sequence[Mapping], run_id: str, scan: str, *, legacy: bool = False,
                  now: float | None = None) -> dict:
-    """RUN_ID's (a root job's uid, name or short name, among `jobs`) report (`report`), its tasks fetched."""
+    """RUN_ID's (a root job's uid, name or short name, among `jobs`) report (`report`), its tasks fetched, and with
+    `egress_prices` its jobs' egress (`job_egress`)."""
     from .gcp import batch_tasks
 
     roots = [j for j in jobs if run_id in (j["uid"], j["name"], j["name"].rsplit("/", 1)[-1])]
@@ -317,7 +413,8 @@ def build_report(profile: Profile, jobs: Sequence[Mapping], run_id: str, scan: s
     root = roots[0]
     selected = select_jobs(jobs, root, scan, legacy=legacy)
     tasks = {j["uid"]: batch_tasks(j) for j, _ in selected}
-    return report(profile, root, scan, selected, tasks, _now() if now is None else now)
+    egress = job_egress(profile, root, [j for j, _ in selected])
+    return report(profile, root, scan, selected, tasks, _now() if now is None else now, egress)
 
 
 #: A Batch job uid as the billing export's `batch-job-uid` label carries it (its `batch-job-id` is the job's name).
@@ -426,6 +523,7 @@ def cost_cmd(
 
     Includes detached jobs carrying the root label. Rates are deployment config,
     not an invoice. Save JSON to retain the evidence before Batch expires jobs.
+    With the profile's `egress_prices`, the jobs' task logs give each one's egress.
     """
     from .blobstore import Store
     from .gcp import batch_jobs

@@ -6,7 +6,7 @@ from click.testing import CliRunner
 
 from dt_cloud import gcp
 from dt_cloud.cli import main
-from dt_cloud.scan_cost import job_estimate, render_report, report, select_jobs, task_usage, timestamp
+from dt_cloud.scan_cost import GiB, egress_filter, egress_of, job_egress, job_estimate, render_report, report, select_jobs, task_usage, timestamp
 from dt_cloud.scan_runs import Profile
 
 NOW = timestamp("2026-10-13T15:00:00Z")
@@ -203,6 +203,163 @@ def test_unpriced_disk_type_warns_and_keeps_the_compute_estimate():
         "Total priced disks: $0.0000",
         "Total: $0.3000",
     ]
+
+
+#: An example $/GiB to R2 (the profile's to set: whatever its cloud bills that route), and 7.5 GiB sent there: $0.30.
+EGRESS = Profile(prices={"n2-highmem-16": 1.0}, spot_factor=0.3, egress_prices={"r2": 0.04})
+SENT = 15 * GiB // 2
+
+
+def r2_job(labels=None):
+    return job("sn-r2", "r2-uid", {"scan_run": "root-uid", "component": "static-names", "stage": "r2", **(labels or {})})
+
+
+def test_egress_priced_per_job_and_in_the_total():
+    """With `egress_prices`, each job's bytes sent out (its egress events, by destination) at $/GiB: 7.5 GiB to R2 at
+    $0.04 is $0.30, on its row and in the run's total; a job that sent nothing costs nothing there; copies to a priced
+    destination leave the exclusions, other transfers don't."""
+    root, r2 = job(), r2_job()
+    doc = report(EGRESS, root, "2026-10-13T1300", [(root, "root"), (r2, "scan_run_label")],
+                 {"root-uid": [hour_task()], "r2-uid": [hour_task()]}, NOW, {"r2-uid": {"r2": SENT}})
+    assert [(j["job"], j["egress_bytes"], j["estimated_egress_usd"], j["warnings"]) for j in doc["jobs"]] == [
+        ("root", {}, 0.0, []), ("sn-r2", {"r2": SENT}, 0.3, []),
+    ]
+    assert sorted(doc) == ["as_of", "billing_filter", "components", "estimate_basis", "estimated_compute_usd", "estimated_egress_usd",
+                           "estimated_total_usd", "exclusions", "jobs", "legacy_inference", "ongoing_jobs", "root_uid", "scan", "scan_run",
+                           "unpriced_egress_jobs", "unpriced_jobs", "upkeep_usd"]
+    assert (doc["estimated_compute_usd"], doc["estimated_egress_usd"], doc["estimated_total_usd"], doc["unpriced_egress_jobs"]) == (0.6, 0.3, 0.9, [])
+    assert render_report(doc).splitlines() == [
+        "2026-10-13T1300 · root-uid", "Observed compute estimate (not billed cost):",
+        "  scan/-  SUCCEEDED  n2-highmem-16  1.000 VM-h  $0.3000  root",
+        "  static-names/r2  SUCCEEDED  n2-highmem-16  1.000 VM-h  $0.3000 + egress $0.3000 (7.50 GiB)  sn-r2",
+        "Total priced observed compute: $0.6000",
+        "Total priced egress: $0.3000",
+        "Total: $0.9000",
+        "Rates: configured on-demand prices and Spot multiplier and per-GiB egress prices; not live regional billing rates.",
+        "Excluded: VM time before task assignment and after task completion.",
+        "Excluded: boot disks and local SSDs.",
+        "Excluded: network transfers other than copies to r2, storage operations, and persistent index storage.",
+        "Excluded: billing credits, negotiated discounts, and actual Spot prices.",
+    ]
+
+
+def test_disks_and_egress_both_in_the_total():
+    profile = Profile(prices={"n2-highmem-16": 1.0}, spot_factor=0.3, disk_prices={"pd-balanced": 0.10, "local-ssd": 0.08},
+                      egress_prices={"r2": 0.04})
+    root = with_local_ssd(job())
+    doc = report(profile, root, "2026-10-13T1300", [(root, "root")], {"root-uid": [hour_task()]}, NOW, {"root-uid": {"r2": SENT}})
+    assert (doc["estimated_compute_usd"], doc["estimated_disk_usd"], doc["estimated_egress_usd"], doc["estimated_total_usd"]) == (
+        0.3, 0.0548, 0.3, 0.6548)
+    assert render_report(doc).splitlines()[2:] == [
+        "  scan/-  SUCCEEDED  n2-highmem-16  1.000 VM-h  $0.3000 + disks $0.0548 + egress $0.3000 (7.50 GiB)  root",
+        "Total priced observed compute: $0.3000",
+        "Total priced disks: $0.0548",
+        "Total priced egress: $0.3000",
+        "Total: $0.6548",
+        "Rates: configured on-demand prices and Spot multiplier and list disk prices and per-GiB egress prices; not live regional billing rates.",
+        "Excluded: VM time before task assignment and after task completion.",
+        "Excluded: network transfers other than copies to r2, storage operations, and persistent index storage.",
+        "Excluded: billing credits, negotiated discounts, and actual Spot prices.",
+    ]
+
+
+def test_unpriced_egress_destination_warns_and_upkeep_egress_stays_out_of_the_total():
+    """Bytes to a destination the profile has no price for leave that job's egress unknown (a warning,
+    `unpriced_egress_jobs`), not zero; a fold's egress is on its row, not in the run's total (as its compute)."""
+    root, r2 = job(), r2_job()
+    fold = job("sn-compact", "fold-uid", {"scan_run": "root-uid", "component": "static-names", "stage": "compact", "upkeep": "fold"})
+    doc = report(EGRESS, root, "2026-10-13T1300", [(root, "root"), (r2, "scan_run_label"), (fold, "scan_run_label")],
+                 {"root-uid": [hour_task()], "r2-uid": [hour_task()], "fold-uid": [hour_task()]}, NOW,
+                 {"r2-uid": {"s3": GiB, "r2": SENT}, "fold-uid": {"r2": SENT}})
+    assert [(j["job"], j["egress_bytes"], j["estimated_egress_usd"], j["warnings"]) for j in doc["jobs"]] == [
+        ("root", {}, 0.0, []), ("sn-r2", {"r2": SENT, "s3": GiB}, None, ["no configured price for egress to s3"]), ("sn-compact", {"r2": SENT}, 0.3, []),
+    ]
+    assert (doc["estimated_compute_usd"], doc["estimated_egress_usd"], doc["estimated_total_usd"], doc["unpriced_egress_jobs"], doc["upkeep_usd"]) == (
+        0.6, 0.0, 0.6, ["sn-r2"], {"fold": 0.3})
+    assert render_report(doc).splitlines()[3:10] == [
+        "  static-names/r2  SUCCEEDED  n2-highmem-16  1.000 VM-h  $0.3000 + egress unknown (8.50 GiB)  sn-r2",
+        "    WARNING: no configured price for egress to s3",
+        "  static-names/compact (fold, not in the total)  SUCCEEDED  n2-highmem-16  1.000 VM-h  $0.3000 + egress $0.3000 (7.50 GiB)  sn-compact",
+        "Total priced observed compute: $0.6000",
+        "Total priced egress: $0.0000",
+        "Total: $0.6000",
+        "PARTIAL egress: sn-r2",
+    ]
+
+
+def test_egress_of_sums_each_jobs_events_by_destination():
+    """A structured event (`jsonPayload`, whose numbers come back as doubles) and the same JSON line kept as text (behind a
+    prefix) both count; each job's bytes summed by destination."""
+    line = json.dumps({"severity": "INFO", "event": "egress", "dest": "r2", "bytes": GiB // 2, "objects": 1, "message": "egress r2"})
+    entries = [
+        {"labels": {"job_uid": "b"}, "jsonPayload": {"event": "egress", "dest": "r2", "bytes": float(3 * GiB), "objects": 2.0}},
+        {"labels": {"job_uid": "a"}, "jsonPayload": {"event": "egress", "dest": "r2", "bytes": 10.0}},
+        {"labels": {"job_uid": "b"}, "textPayload": f"[publish-r2] {line}"},
+        {"labels": {"job_uid": "a"}, "jsonPayload": {"event": "egress", "dest": "s3", "bytes": 5.0}},
+    ]
+    assert egress_of(entries) == {"a": {"r2": 10, "s3": 5}, "b": {"r2": 3 * GiB + GiB // 2}}
+    with pytest.raises(ValueError) as e:
+        egress_of([{"labels": {"job_uid": "a"}, "jsonPayload": {"event": "sweep_progress"}}])
+    assert str(e.value) == "not an egress event: {'event': 'sweep_progress'}"
+
+
+def test_egress_filter_names_each_job_and_refuses_anything_else():
+    assert egress_filter(["r2-uid", "root-uid"], "2026-10-13T12:00:00Z") == (
+        'log_id("batch_task_logs") timestamp>="2026-10-13T12:00:00Z" (labels.job_uid="r2-uid" OR labels.job_uid="root-uid") '
+        '(jsonPayload.event="egress" OR textPayload:"\\"event\\": \\"egress\\"")')
+    with pytest.raises(ValueError) as e:
+        egress_filter(['x" OR labels.job_uid:"'], "2026-10-13T12:00:00Z")
+    assert str(e.value) == "not a Batch job uid: 'x\" OR labels.job_uid:\"'"
+
+
+def test_job_egress_reads_task_logs_only_when_priced_in_bounded_queries(monkeypatch):
+    """No `egress_prices`: no task-log read at all. With them: one query per `EGRESS_QUERY_JOBS` jobs, from the root's
+    creation, through the deployment's task-log view; a query at `EGRESS_LIMIT` events is an error, not a partial count."""
+    from dt_cloud import scan_cost
+
+    def no_read(*a, **kw):
+        raise AssertionError("read task logs")
+    monkeypatch.setattr(gcp, "log_entries", no_read)
+    root, jobs = job(), [job(name=n, uid=n) for n in ("a", "b", "c")]
+    assert job_egress(PRICES, root, jobs) is None
+
+    monkeypatch.setenv(gcp.TASK_LOG_VIEW_ENV, "projects/p/locations/global/buckets/logs/views/v")
+    monkeypatch.setattr(scan_cost, "EGRESS_QUERY_JOBS", 2)
+    asked = []
+    ab, c = egress_filter(["a", "b"], "2026-10-13T12:00:00Z"), egress_filter(["c"], "2026-10-13T12:00:00Z")
+
+    def read(filter_, project, limit, asc, resource):
+        asked.append((filter_, project, limit, asc, resource))
+        return [{"labels": {"job_uid": "c"}, "jsonPayload": {"event": "egress", "dest": "r2", "bytes": 7.0}}] if filter_ == c else []
+    monkeypatch.setattr(gcp, "log_entries", read)
+    view = "projects/p/locations/global/buckets/logs/views/v"
+    assert job_egress(Profile(project="p", egress_prices={"r2": 0.04}), root, jobs) == {"c": {"r2": 7}}
+    assert asked == [(ab, "p", 10_000, True, view), (c, "p", 10_000, True, view)]
+
+    monkeypatch.setattr(scan_cost, "EGRESS_LIMIT", 1)
+    with pytest.raises(ValueError) as e:
+        job_egress(Profile(project="p", egress_prices={"r2": 0.04}), root, jobs)
+    assert str(e.value) == "1 egress events: a query reads at most 1 (`EGRESS_LIMIT`), and the report prices no partial count"
+
+
+def test_cli_prices_the_runs_egress_from_its_task_logs(tmp_path, monkeypatch):
+    """A profile's `egress_prices` (JSON): the saved report prices each job's egress events, read from its task logs."""
+    from dt_cloud import scan_cost
+
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps({"project": "p", "regions": ["us-east1"], "prices": {"n2-highmem-16": 1}, "spot_factor": .3,
+                                   "egress_prices": {"r2": 0.04}}))
+    monkeypatch.setattr(gcp, "batch_jobs", lambda project, region: [job()])
+    monkeypatch.setattr(gcp, "batch_tasks", lambda j: [hour_task()])
+    monkeypatch.setattr(gcp, "log_entries", lambda filter_, project, limit, asc, resource: [
+        {"labels": {"job_uid": "root-uid"}, "jsonPayload": {"event": "egress", "dest": "r2", "bytes": float(7 * GiB // 2)}}])
+    monkeypatch.setattr(scan_cost, "_now", lambda: NOW)
+    out = tmp_path / "cost.json"
+    result = CliRunner().invoke(main, ["scan-run", "cost", "-c", str(profile), "-s", "2026-10-13T1300", "-j", "-o", str(out), "root-uid"])
+    assert (result.exit_code, result.output) == (0, "")
+    saved = json.loads(out.read_text())
+    assert ([(j["egress_bytes"], j["estimated_egress_usd"]) for j in saved["jobs"]], saved["estimated_egress_usd"], saved["estimated_total_usd"]) == (
+        [({"r2": 7 * GiB // 2}, 0.14)], 0.14, 0.44)
 
 
 def test_api_pagination_and_tasks(monkeypatch):
