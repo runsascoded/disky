@@ -58,14 +58,33 @@ def exclusions(profile: Profile) -> list[str]:
     return out
 
 
-def disk_estimate(profile: Profile, disks: Sequence[Mapping], vm_seconds: float) -> tuple[float | None, list[str]]:
-    """A job's disks (`disks_per_vm`, each VM's) over its observed VM seconds at the profile's $/GB-month: None (and a
-    warning per unpriced type) unless every type has a price; None and no warning when the profile prices no disks."""
+#: The boot disk Batch gives a VM whose instance policy names none (Nextflow's task jobs): 30 GB pd-balanced, as billed
+#: for cw's `nf-*` jobs (2026-11-28T1203)
+BATCH_DEFAULT_BOOT_DISK = {"type": "pd-balanced", "size_gb": 30}
+
+
+def disk_price_key(profile: Profile, disk_type: str, spot: bool) -> str:
+    """The `disk_prices` key for a disk: on a Spot VM, `<type>-spot` when the profile prices it (GCP bills a Spot VM's
+    local SSD at its own SKU, "SSD backed Local Storage attached to Spot Preemptible VMs": cw measured 0.6× list), else
+    the type's list price (persistent disks have no Spot rate)."""
+    return f"{disk_type}-spot" if spot and f"{disk_type}-spot" in profile.disk_prices else disk_type
+
+
+def disk_estimate(
+    profile: Profile,
+    disks: Sequence[Mapping],
+    vm_seconds: float,
+    spot: bool = False,
+) -> tuple[float | None, list[str]]:
+    """A job's disks (`disks_per_vm`, each VM's) over its observed VM seconds at the profile's $/GB-month (a Spot job's at
+    `disk_price_key`'s): None (and a warning per unpriced type) unless every type has a price; None and no warning when
+    the profile prices no disks."""
     if not profile.disk_prices:
         return None, []
-    if missing := sorted({d["type"] for d in disks if d["type"] not in profile.disk_prices}):
+    keys = [disk_price_key(profile, d["type"], spot) for d in disks]
+    if missing := sorted({k for k in keys if k not in profile.disk_prices}):
         return None, [f"no configured price for disk {t}" for t in missing]
-    monthly = sum(profile.disk_prices[d["type"]] * d["size_gb"] for d in disks)
+    monthly = sum(profile.disk_prices[k] * d["size_gb"] for k, d in zip(keys, disks))
     return round(monthly / HOURS_PER_MONTH * vm_seconds / 3600, 4), []
 
 
@@ -278,9 +297,15 @@ def job_estimate(
     usage = task_usage(tasks, now)
     warnings += usage.pop("warnings")
     compute = round(rate * usage["observed_vm_seconds"] / 3600, 4) if rate is not None and not warnings else None
-    disks = [{"type": d.get("type"), "size_gb": int(d.get("sizeGb", 0))}
-             for p in policies for d in [p.get("bootDisk", {}), *(v.get("newDisk", {}) for v in p.get("disks", []))] if d]
-    disk_usd, disk_warnings = disk_estimate(profile, disks, usage["observed_vm_seconds"])
+    # each policy's boot disk (Batch's default when it names none) and attached disks; a policy-less instance (a template)
+    # tells nothing
+    disks = [
+        *({"type": d.get("type"), "size_gb": int(d.get("sizeGb", 0))} if d else dict(BATCH_DEFAULT_BOOT_DISK)
+          for p in policies if p for d in [p.get("bootDisk")]),
+        *({"type": d.get("type"), "size_gb": int(d.get("sizeGb", 0))}
+          for p in policies for d in (v.get("newDisk", {}) for v in p.get("disks", [])) if d),
+    ]
+    disk_usd, disk_warnings = disk_estimate(profile, disks, usage["observed_vm_seconds"], spot=model == "SPOT")
     sent = dict(sorted((egress or {}).items()))
     egress_usd, egress_warnings = egress_estimate(profile, sent)
     return {

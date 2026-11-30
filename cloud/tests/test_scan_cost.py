@@ -205,6 +205,31 @@ def test_unpriced_disk_type_warns_and_keeps_the_compute_estimate():
     ]
 
 
+def test_spot_disks_at_their_spot_key_when_priced():
+    """A Spot job's disk is priced at `<type>-spot` when the profile has it (GCP's Spot local-SSD SKU), else at list:
+    100 GB pd-balanced at $0.10 + 375 GB local SSD at the Spot $0.048 = $28/month ($0.0384 for the hour); the same job
+    on STANDARD VMs pays list for both ($40/month, $0.0548)."""
+    profile = Profile(prices={"n2-highmem-16": 1.0}, spot_factor=0.3,
+                      disk_prices={"pd-balanced": 0.10, "local-ssd": 0.08, "local-ssd-spot": 0.048})
+    spot = with_local_ssd(job())
+    standard = deepcopy(spot)
+    standard["allocationPolicy"]["instances"][0]["policy"]["provisioningModel"] = "STANDARD"
+    assert [(g["provisioning_model"], g["estimated_disk_usd"], g["warnings"])
+            for g in (job_estimate(profile, j, [hour_task()], NOW, "root") for j in (spot, standard))] == [
+        ("SPOT", 0.0384, []), ("STANDARD", 0.0548, [])]
+
+
+def test_no_boot_disk_named_is_batchs_default():
+    """A policy naming no boot disk (Nextflow's task jobs) still bills Batch's default one, 30 GB pd-balanced: $3/month,
+    $0.0041 for the hour."""
+    profile = Profile(prices={"n2-highmem-16": 1.0}, spot_factor=0.3, disk_prices={"pd-balanced": 0.10})
+    j = job()
+    del j["allocationPolicy"]["instances"][0]["policy"]["bootDisk"]
+    got = job_estimate(profile, j, [hour_task()], NOW, "root")
+    assert (got["disks_per_vm"], got["estimated_disk_usd"], got["warnings"]) == (
+        [{"type": "pd-balanced", "size_gb": 30}], 0.0041, [])
+
+
 #: An example $/GiB to R2 (the profile's to set: whatever its cloud bills that route), and 7.5 GiB sent there: $0.30.
 EGRESS = Profile(prices={"n2-highmem-16": 1.0}, spot_factor=0.3, egress_prices={"r2": 0.04})
 SENT = 15 * GiB // 2

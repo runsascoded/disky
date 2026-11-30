@@ -393,7 +393,8 @@ class Profile:
     prices: Mapping[str, float] = field(default_factory=dict)
     spot_factor: float | None = None
     #: List $/GB-month by Batch disk type (`pd-balanced`, `local-ssd`, …): the run-cost report prices each job's boot and
-    #: attached disks over its observed VM time (`scan_cost.HOURS_PER_MONTH`). Empty: disks unpriced (an exclusion).
+    #: attached disks over its observed VM time (`scan_cost.HOURS_PER_MONTH`); a Spot job's at `<type>-spot` where given
+    #: (`local-ssd-spot`: GCP's Spot local-SSD SKU). Empty: disks unpriced (an exclusion).
     disk_prices: Mapping[str, float] = field(default_factory=dict)
     #: $/GiB by egress destination (`r2`): the run-cost report prices the bytes each job sent there, from its task log's
     #: egress events (`publish.log_egress`, one per copy to R2), at what the deployment's cloud bills that route (e.g. a
