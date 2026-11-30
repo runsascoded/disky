@@ -29,6 +29,24 @@ EXCLUSIONS = [
     "network transfers, storage operations, and persistent index storage",
     "billing credits, negotiated discounts, and actual Spot prices",
 ]
+#: The billing month a disk's $/GB-month list price is spread over.
+HOURS_PER_MONTH = 730
+
+
+def exclusions(profile: Profile) -> list[str]:
+    """What the estimate leaves out: disks only while the profile prices none (`disk_prices`)."""
+    return [x for x in EXCLUSIONS if not (profile.disk_prices and x == "boot disks and local SSDs")]
+
+
+def disk_estimate(profile: Profile, disks: Sequence[Mapping], vm_seconds: float) -> tuple[float | None, list[str]]:
+    """A job's disks (`disks_per_vm`, each VM's) over its observed VM seconds at the profile's $/GB-month: None (and a
+    warning per unpriced type) unless every type has a price; None and no warning when the profile prices no disks."""
+    if not profile.disk_prices:
+        return None, []
+    if missing := sorted({d["type"] for d in disks if d["type"] not in profile.disk_prices}):
+        return None, [f"no configured price for disk {t}" for t in missing]
+    monthly = sum(profile.disk_prices[d["type"]] * d["size_gb"] for d in disks)
+    return round(monthly / HOURS_PER_MONTH * vm_seconds / 3600, 4), []
 
 
 def timestamp(value: str) -> float:
@@ -183,6 +201,10 @@ def job_estimate(
         warnings.append(f"task coverage incomplete: {len(tasks)}/{expected}")
     usage = task_usage(tasks, now)
     warnings += usage.pop("warnings")
+    compute = round(rate * usage["observed_vm_seconds"] / 3600, 4) if rate is not None and not warnings else None
+    disks = [{"type": d.get("type"), "size_gb": int(d.get("sizeGb", 0))}
+             for p in policies for d in [p.get("bootDisk", {}), *(v.get("newDisk", {}) for v in p.get("disks", []))] if d]
+    disk_usd, disk_warnings = disk_estimate(profile, disks, usage["observed_vm_seconds"])
     return {
         "job": job["name"].rsplit("/", 1)[-1],
         "uid": job["uid"],
@@ -201,10 +223,11 @@ def job_estimate(
         "tasks": expected,
         **usage,
         "configured_hourly_usd": rate,
-        "estimated_compute_usd": round(rate * usage["observed_vm_seconds"] / 3600, 4) if rate is not None and not warnings else None,
-        "disks_per_vm": [{"type": d.get("type"), "size_gb": int(d.get("sizeGb", 0))}
-                         for p in policies for d in [p.get("bootDisk", {}), *(v.get("newDisk", {}) for v in p.get("disks", []))] if d],
-        "warnings": warnings,
+        "estimated_compute_usd": compute,
+        "disks_per_vm": disks,
+        # its disks over the same VM time (`disk_estimate`); absent while the profile prices no disks
+        **({"estimated_disk_usd": disk_usd} if profile.disk_prices else {}),
+        "warnings": warnings + disk_warnings,
     }
 
 
@@ -225,17 +248,26 @@ def report(
                 upkeep[row["upkeep"]] += row["estimated_compute_usd"]
             else:
                 components[row["component"]] += row["estimated_compute_usd"]
+    compute = round(sum(components.values()), 4)
+    disks = {}
+    if profile.disk_prices:
+        own = [r for r in rows if not r["upkeep"]]
+        disk = round(sum(r["estimated_disk_usd"] or 0 for r in own), 4)
+        # the run's own jobs' disks, and the figure to hold against `billed_usd` (which bills each VM's disks with it)
+        disks = {"estimated_disk_usd": disk, "estimated_total_usd": round(compute + disk, 4),
+                 "unpriced_disk_jobs": [r["job"] for r in own if r["estimated_disk_usd"] is None]}
     return {
         "scan": scan,
         "scan_run": labels_of(root).get("scan_run") or root["uid"],
         "root_uid": root["uid"],
         "as_of": datetime.fromtimestamp(now, timezone.utc).isoformat(),
         "estimate_basis": "union of observed task assignment intervals per VM, at configured profile rates",
-        "exclusions": EXCLUSIONS,
+        "exclusions": exclusions(profile),
         "legacy_inference": any(a == "legacy_scan_and_window" for _, a in jobs),
         "ongoing_jobs": [r["job"] for r in rows if r["state"] not in TERMINAL],
         "unpriced_jobs": [r["job"] for r in rows if r["estimated_compute_usd"] is None],
-        "estimated_compute_usd": round(sum(components.values()), 4),
+        "estimated_compute_usd": compute,
+        **disks,
         "components": {k: round(v, 4) for k, v in sorted(components.items())},
         # carries and folds the run submitted: the generation's, not in the run's total (specs/scan-cost-by-stage.md)
         "upkeep_usd": {k: round(v, 4) for k, v in sorted(upkeep.items())},
@@ -248,16 +280,24 @@ def render_report(doc: Mapping) -> str:
     lines = [f"{doc['scan']} · {doc['scan_run']}", "Observed compute estimate (not billed cost):"]
     for row in doc["jobs"]:
         amount = "unknown" if row["estimated_compute_usd"] is None else f"${row['estimated_compute_usd']:.4f}"
+        if "estimated_disk_usd" in row:
+            amount += " + disks " + ("unknown" if row["estimated_disk_usd"] is None else f"${row['estimated_disk_usd']:.4f}")
         lines.append(f"  {row['component']}/{row['stage'] or '-'}{f' ({row["upkeep"]}, not in the total)' if row['upkeep'] else ''}  {row['state']}  {row['machine']}  {row['observed_vm_seconds'] / 3600:.3f} VM-h  {amount}  {row['job']}")
         lines.extend(f"    WARNING: {w}" for w in row["warnings"])
     lines.append(f"Total priced observed compute: ${doc['estimated_compute_usd']:.4f}")
+    if "estimated_disk_usd" in doc:
+        lines.append(f"Total priced disks: ${doc['estimated_disk_usd']:.4f}")
+        lines.append(f"Total: ${doc['estimated_total_usd']:.4f}")
     if doc["legacy_inference"]:
         lines.append("WARNING: legacy children inferred by exact scan ID + dispatch window; overlapping retries cannot be attributed reliably.")
     if doc["ongoing_jobs"]:
         lines.append("ONGOING: " + ", ".join(doc["ongoing_jobs"]))
     if doc["unpriced_jobs"]:
         lines.append("PARTIAL: " + ", ".join(doc["unpriced_jobs"]))
-    lines.append("Rates: configured on-demand prices and Spot multiplier; not live regional billing rates.")
+    if doc.get("unpriced_disk_jobs"):
+        lines.append("PARTIAL disks: " + ", ".join(doc["unpriced_disk_jobs"]))
+    lines.append("Rates: configured on-demand prices and Spot multiplier" + (" and list disk prices" if "estimated_disk_usd" in doc else "")
+                 + "; not live regional billing rates.")
     lines.extend(f"Excluded: {x}." for x in doc["exclusions"])
     return "\n".join(lines) + "\n"
 
@@ -417,7 +457,7 @@ def cost_cmd(
             for st in stores:
                 st.write_bytes(report_key(s_, uid), data)
             billed = f", billed ${d['billed_usd']:.2f}" if d.get("billed_usd") is not None else ""
-            print(f"cost: {s_} {uid}: ${d['estimated_compute_usd']:.2f} (+ upkeep ${sum(d.get('upkeep_usd', {}).values()):.2f}){billed}"
+            print(f"cost: {s_} {uid}: ${d.get('estimated_total_usd', d['estimated_compute_usd']):.2f} (+ upkeep ${sum(d.get('upkeep_usd', {}).values()):.2f}){billed}"
                   + (f", still running: {', '.join(d['ongoing_jobs'])}" if d["ongoing_jobs"] else ""), file=sys.stderr)
         return
     text = json.dumps(doc, indent=2, sort_keys=True) + "\n" if as_json else render_report(doc)
