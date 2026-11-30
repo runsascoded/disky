@@ -498,7 +498,7 @@
    "key": "2026-11-04",
    "scan": "2026-11-04T1801",
    "username": "S3 usage",
-   "body": ":arrow_deg40: [11/4](https://cw.example.org/?d=26110418-1d12h#over-time) — **772 TiB (+10.0, 1.3%)** · [main](https://cw.example.org/main-data?d=26110418-1d12h#over-time): 84.9% of 1P (137.5 Ti free) · :warning: [hot](https://cw.example.org/hot-data?d=26110418-1d12h#over-time): 99.4% of 100Ti (0.6 Ti free) · [zb](https://cw.example.org/z-b?d=26110418-1d12h#over-time): 46.5% of 100Ti (53.5 Ti free) · [new-data](https://cw.example.org/new-data?d=26110418-1d12h#over-time): 4 Ti\n_as of 11/4 18:01Z_",
+   "body": ":arrow_deg40: [11/4](https://cw.example.org/?d=26110418-1d12h#over-time) — **772 TiB (+10.0, 1.3%)** · [main](https://cw.example.org/main-data?d=26110418-1d12h#over-time): 84.9% of 1P (137.5 Ti free) · :warning: [hot](https://cw.example.org/hot-data?d=26110418-1d12h#over-time): 99.4% of 100Ti (0.6 Ti free) · [zb](https://cw.example.org/z-b?d=26110418-1d12h#over-time): 46.5% of 100Ti (53.5 Ti free) · [new-data](https://cw.example.org/new-data?d=26110418-1d12h#over-time): 4 Ti",
    "icon_url": "https://icons.example.org/mark.png",
    "icon_emoji": null
   },
@@ -506,7 +506,7 @@
    "key": "2026-11-03",
    "scan": "2026-11-03T0601",
    "username": "S3 usage",
-   "body": ":arrow_deg50: [11/3](https://cw.example.org/?d=26110306-12h#over-time) — **762 TiB (+5.0, 0.7%)** · [main](https://cw.example.org/main-data?d=26110306-12h#over-time): 83.8% of 1P (147.5 Ti free) · :warning: [hot](https://cw.example.org/hot-data?d=26110306-12h#over-time): 99.9% of 100Ti (0.1 Ti free) · [za](https://cw.example.org/z-a?d=26110306-12h#over-time) 4 + [zb](https://cw.example.org/z-b?d=26110306-12h#over-time) 40 Ti: 44.3% of 100Ti (55.7 Ti free)\n_as of 11/3 06:01Z_",
+   "body": ":arrow_deg50: [11/3](https://cw.example.org/?d=26110306-12h#over-time) — **762 TiB (+5.0, 0.7%)** · [main](https://cw.example.org/main-data?d=26110306-12h#over-time): 83.8% of 1P (147.5 Ti free) · :warning: [hot](https://cw.example.org/hot-data?d=26110306-12h#over-time): 99.9% of 100Ti (0.1 Ti free) · [za](https://cw.example.org/z-a?d=26110306-12h#over-time) 4 + [zb](https://cw.example.org/z-b?d=26110306-12h#over-time) 40 Ti: 44.3% of 100Ti (55.7 Ti free)",
    "icon_url": "https://icons.example.org/mark.png",
    "icon_emoji": null
   },
@@ -514,7 +514,7 @@
    "key": "2026-11-02",
    "scan": "2026-11-02T1801",
    "username": "S3 usage",
-   "body": ":arrow_deg50: [11/2](https://cw.example.org/?d=26110218-1d#over-time) — **758 TiB (+10.0, 1.3%)** · [main](https://cw.example.org/main-data?d=26110218-1d#over-time): 83.2% of 1P (152.5 Ti free) · :warning: [hot](https://cw.example.org/hot-data?d=26110218-1d#over-time): 99.7% of 100Ti (0.3 Ti free) · [za](https://cw.example.org/z-a?d=26110218-1d#over-time) 8 + [zb](https://cw.example.org/z-b?d=26110218-1d#over-time) 38 Ti: 45.7% of 100Ti (54.3 Ti free)\n_as of 11/2 18:01Z_",
+   "body": ":arrow_deg50: [11/2](https://cw.example.org/?d=26110218-1d#over-time) — **758 TiB (+10.0, 1.3%)** · [main](https://cw.example.org/main-data?d=26110218-1d#over-time): 83.2% of 1P (152.5 Ti free) · :warning: [hot](https://cw.example.org/hot-data?d=26110218-1d#over-time): 99.7% of 100Ti (0.3 Ti free) · [za](https://cw.example.org/z-a?d=26110218-1d#over-time) 8 + [zb](https://cw.example.org/z-b?d=26110218-1d#over-time) 38 Ti: 45.7% of 100Ti (54.3 Ti free)",
    "icon_url": "https://icons.example.org/mark.png",
    "icon_emoji": null
   },
@@ -522,7 +522,7 @@
    "key": "2026-11-01",
    "scan": "2026-11-01T1801",
    "username": "S3 usage",
-   "body": ":arrow_deg50: [11/1](https://cw.example.org/?d=26110118-1d#over-time) — **748 TiB (+10.0, 1.4%)** · [main](https://cw.example.org/main-data?d=26110118-1d#over-time): 82.1% of 1P (162.5 Ti free) · :warning: [hot](https://cw.example.org/hot-data?d=26110118-1d#over-time): 99.3% of 100Ti (0.7 Ti free) · [za](https://cw.example.org/z-a?d=26110118-1d#over-time) 17 + [zb](https://cw.example.org/z-b?d=26110118-1d#over-time) 32 Ti: 48.7% of 100Ti (51.3 Ti free)\n_as of 11/1 18:01Z_",
+   "body": ":arrow_deg50: [11/1](https://cw.example.org/?d=26110118-1d#over-time) — **748 TiB (+10.0, 1.4%)** · [main](https://cw.example.org/main-data?d=26110118-1d#over-time): 82.1% of 1P (162.5 Ti free) · :warning: [hot](https://cw.example.org/hot-data?d=26110118-1d#over-time): 99.3% of 100Ti (0.7 Ti free) · [za](https://cw.example.org/z-a?d=26110118-1d#over-time) 17 + [zb](https://cw.example.org/z-b?d=26110118-1d#over-time) 32 Ti: 48.7% of 100Ti (51.3 Ti free)",
    "icon_url": "https://icons.example.org/mark.png",
    "icon_emoji": null
   }

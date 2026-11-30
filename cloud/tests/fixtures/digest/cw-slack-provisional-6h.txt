@@ -6,13 +6,14 @@
 {"op": "edit", "ts": "m1", "content": "<site OP: quota 2026-09, 2 scans to 2026-09-29T1801, params ->\n\n![S3 usage — September 2026](https://cw.icons.example.org/plot-<id>.png?v=<ts>)"}
 {"op": "-- lands", "scan": "2026-09-30T0001"}
 {"op": "edit", "ts": "m1", "content": "<site OP: quota 2026-09, 3 scans to 2026-09-30T0001, params ->\n\n![S3 usage — September 2026](https://cw.icons.example.org/plot-<id>.png?v=<ts>)"}
+{"op": "edit", "ts": "m2", "content": "[main](https://cw.example.org/main-data?d=26092912#over-time): 87.9% of 1P (110.0 Ti free) · [hot](https://cw.example.org/hot-data?d=26092912#over-time): 40.0% of 100Ti (60.0 Ti free)"}
 {"op": "post", "content": ":arrow_deg40: **804 TiB (+3.5, 0.4%)** · [as of 00:01Z](https://cw.example.org/?d=260930-12h#over-time) · [main](https://cw.example.org/main-data?d=260930-12h#over-time): 88.3% of 1P (106.5 Ti free) · [hot](https://cw.example.org/hot-data?d=260930-12h#over-time): 40.5% of 100Ti (59.5 Ti free)", "thread_id": "m1", "username": "9/30 · so far", "icon_url": null, "icon_emoji": ":hourglass_flowing_sand:"}
 {"op": "-- lands", "scan": "2026-09-30T0601"}
 {"op": "edit", "ts": "m1", "content": "<site OP: quota 2026-09, 4 scans to 2026-09-30T0601, params ->\n\n![S3 usage — September 2026](https://cw.icons.example.org/plot-<id>.png?v=<ts>)"}
 {"op": "edit", "ts": "m3", "content": ":arrow_deg40: **805 TiB (+5.0, 0.6%)** · [as of 06:01Z](https://cw.example.org/?d=26093006-18h#over-time) · [main](https://cw.example.org/main-data?d=26093006-18h#over-time): 88.5% of 1P (105.0 Ti free) · [hot](https://cw.example.org/hot-data?d=26093006-18h#over-time): 41.0% of 100Ti (59.0 Ti free)"}
 {"op": "-- lands", "scan": "2026-10-01T0001"}
 {"op": "edit", "ts": "m1", "content": "<site OP: quota 2026-09, 4 scans to 2026-09-30T0601, params ->\n\n![S3 usage — September 2026](https://cw.icons.example.org/plot-<id>.png?v=<ts>)"}
-{"op": "post", "content": "[main](https://cw.example.org/main-data?d=26093006-18h#over-time): 88.5% of 1P (105.0 Ti free) · [hot](https://cw.example.org/hot-data?d=26093006-18h#over-time): 41.0% of 100Ti (59.0 Ti free)\n_as of 9/30 06:01Z_", "thread_id": "m1", "username": "9/30 — 805 TiB (+5.0, 0.6%)", "icon_url": "https://icons.example.org/arrows/av_deg40.png?v=4", "icon_emoji": null}
+{"op": "post", "content": "[main](https://cw.example.org/main-data?d=26093006-18h#over-time): 88.5% of 1P (105.0 Ti free) · [hot](https://cw.example.org/hot-data?d=26093006-18h#over-time): 41.0% of 100Ti (59.0 Ti free)", "thread_id": "m1", "username": "9/30 — 805 TiB (+5.0, 0.6%)", "icon_url": "https://icons.example.org/arrows/av_deg40.png?v=4", "icon_emoji": null}
 {"op": "delete", "ts": "m3", "orphans_ok": true}
 {"op": "post", "content": "<site OP: quota 2026-10, 1 scans to 2026-10-01T0001, params ->\n\n[← September](https://slack.example.org/archives/C1/pm1)\n\n![S3 usage — October 2026](https://cw.icons.example.org/plot-<id>.png?v=<ts>)", "thread_id": null, "username": "S3 usage — October 2026", "icon_url": null, "icon_emoji": ":calendar:"}
 {"op": "pins.add", "channel": "C1", "timestamp": "m5"}
@@ -29,6 +30,7 @@
 {"op": "edit", "ts": "m5", "content": "<site OP: quota 2026-10, 4 scans to 2026-10-01T1801, params ->\n\n[← September](https://slack.example.org/archives/C1/pm1)\n\n![S3 usage — October 2026](https://cw.icons.example.org/plot-<id>.png?v=<ts>)"}
 {"op": "-- lands", "scan": "2026-10-02T0001"}
 {"op": "edit", "ts": "m5", "content": "<site OP: quota 2026-10, 5 scans to 2026-10-02T0001, params ->\n\n[← September](https://slack.example.org/archives/C1/pm1)\n\n![S3 usage — October 2026](https://cw.icons.example.org/plot-<id>.png?v=<ts>)"}
+{"op": "edit", "ts": "m7", "content": "[main](https://cw.example.org/main-data?d=26100112-1d6h#over-time): 87.4% of 1P (115.0 Ti free) · [hot](https://cw.example.org/hot-data?d=26100112-1d6h#over-time): 42.0% of 100Ti (58.0 Ti free)"}
 {"op": "post", "content": ":arrow_deg70: **820 TiB (+25.0, 3.1%)** · [as of 00:01Z](https://cw.example.org/?d=261002-12h#over-time) · [main](https://cw.example.org/main-data?d=261002-12h#over-time): 90.1% of 1P (90.0 Ti free) · [hot](https://cw.example.org/hot-data?d=261002-12h#over-time): 43.0% of 100Ti (57.0 Ti free)", "thread_id": "m5", "username": "10/2 · so far", "icon_url": null, "icon_emoji": ":hourglass_flowing_sand:"}
 {"op": "-- lands", "scan": "2026-10-02T0601"}
 {"op": "edit", "ts": "m5", "content": "<site OP: quota 2026-10, 6 scans to 2026-10-02T0601, params ->\n\n[← September](https://slack.example.org/archives/C1/pm1)\n\n![S3 usage — October 2026](https://cw.icons.example.org/plot-<id>.png?v=<ts>)"}
@@ -71,6 +73,7 @@
     "ts": "m9"
    }
   },
+  "stamped": "2026-10-02",
   "variant": "sender"
  }
 }

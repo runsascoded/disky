@@ -642,7 +642,10 @@ class Template(Protocol):
     ``edited_variants`` re-edit a day's reply when a later scan of it lands;
     ``track_scan`` stores each posted reply as ``{ts, scan}`` (else the bare
     ts — the cost template's existing state format). ``provisional`` is the
-    still-open unit's stand-in reply (``cfg.provisional``), or None."""
+    still-open unit's stand-in reply (``cfg.provisional``), or None.
+    ``stamp_key`` is the one reply that carries its scan's time (`_as of …_`):
+    the current day's, while its day is the newest a scan has reached and the
+    month is open (Ryan, 2026-11-30); None: none does."""
 
     cfg: DigestConfig
     variants: tuple[str, ...]
@@ -659,6 +662,7 @@ class Template(Protocol):
     def reply_json(self, data: Any) -> dict | None: ...
     def units(self, data: Any, variant: str, platform: str = "slack") -> list[Unit]: ...
     def provisional(self, data: Any, variant: str) -> Unit | None: ...
+    def stamp_key(self, data: Any, variant: str) -> str | None: ...
     def alert(self, data: Any) -> str | None: ...
     def alert_resolved(self, data: Any) -> str: ...
     def render_plot(self, data: Any, month: dt.date, out: Path, root: str | None = None) -> None: ...
@@ -1409,7 +1413,10 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
 
     posted = state.setdefault("posted", {})
     new = 0
-    for u in tpl.units(data, variant):
+    units = tpl.units(data, variant)
+    stamp = tpl.stamp_key(data, variant)
+    old, edited = state.get("stamped"), set()
+    for u in units:
         r = u.reply
         have = posted.get(u.key)
         if have is None:
@@ -1417,6 +1424,8 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
                 time.sleep(reply_delay)
             rm = client.post(r.body, thread_id=op_ts, username=r.username, icon_url=r.icon_url, icon_emoji=r.icon_emoji)
             posted[u.key] = _record(tpl, rm.id, u.scan, variant)
+            if u.key == stamp:
+                state["stamped"] = u.key
             new += 1
             save_state(path, state)   # persist after each → a spaced backfill is resumable
             _err(f"digest: reply {u.key} ({u.scan}) -> {rm.id}")
@@ -1424,8 +1433,21 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
             client.edit(_ts(have), r.body)
             if isinstance(have, dict):
                 have["scan"] = u.scan
+            if u.key == stamp:
+                state["stamped"] = u.key
+            edited.add(u.key)
             save_state(path, state)
             _err(f"digest: edited reply {u.key} -> {u.scan}")
+    # the reply that carried the stamp, once a later day is the current one (or the month closed): its time dropped,
+    # unless this run already rewrote it
+    if old is not None and old != stamp:
+        u = next((u for u in units if u.key == old), None)
+        if u is not None and old in posted and old not in edited:
+            client.edit(_ts(posted[old]), u.reply.body)
+            _err(f"digest: unstamped reply {old}")
+        if state.get("stamped") == old:
+            del state["stamped"]
+        save_state(path, state)
 
     open_ = tpl.provisional(data, variant) if cfg.provisional else None
     provs = state.setdefault("provisional", {})

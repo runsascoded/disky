@@ -1000,12 +1000,12 @@ def test_post_digest_sender_variant(tmp_path: Path):
     assert state["posted"] == {"2026-09-01": {"ts": "m2", "scan": "2026-09-01T1200"}}
     assert json.loads((tmp_path / "digest" / "cw" / "C1" / "sender" / "2026-09.json").read_text()) == state
 
-    # 9/2 00:00 lands: only the OP is refreshed — no reply, no edit
+    # 9/2 00:00 lands: the OP refreshed, no reply; 9/1's done, so its reply loses its scan's time (`stamp_key`)
     _publish(root, SEPT[2:3])
     fake.calls.clear()
     state = post_digest(str(root), SEP, "xoxb", "C1", "sender", client=fake)
-    assert [_post(c) for c in fake.calls] == [("edit", "m1")]
-    assert state["posted"] == {"2026-09-01": {"ts": "m2", "scan": "2026-09-01T1200"}}
+    assert [_post(c) for c in fake.calls] == [("edit", "m1"), ("edit", "m2")]
+    assert (state["posted"], "stamped" in state) == ({"2026-09-01": {"ts": "m2", "scan": "2026-09-01T1200"}}, False)
 
     # 9/2 12:00 lands: the new day's reply
     _publish(root, SEPT[3:4])
@@ -1028,7 +1028,7 @@ def test_post_digest_edit_replies(tmp_path: Path):
     assert E.converge_slack(_tpl(), str(root), SEP, fake, "C1", "sender", edit_replies=True) == state
     u = lambda d: f"{SITE}/main-data?d={d}#over-time"  # noqa: E731
     assert fake.calls[1:] == [
-        ("edit", "m2", f"[main]({u('26090112-1d')}): 78.4% of 1P (197.0 Ti free)\n_as of 9/1 12:00Z_"),
+        ("edit", "m2", f"[main]({u('26090112-1d')}): 78.4% of 1P (197.0 Ti free)"),
         ("edit", "m3", f"[main]({u('26090212-1d')}): 78.6% of 1P (195.0 Ti free)\n_as of 9/2 12:00Z_"),
     ]
     fake.calls.clear()
@@ -1046,7 +1046,7 @@ def test_apply_slack_reapplies_only_the_selected_messages(tmp_path: Path):
     state = post_digest(str(root), SEP, "xoxb", "C1", "sender", client=fake)
     assert (state["op_ts"], state["posted"]) == ("m1", {"2026-09-01": {"ts": "m2", "scan": "2026-09-01T1200"}, "2026-09-02": {"ts": "m3", "scan": "2026-09-02T1200"}})
     u = lambda d: f"{SITE}/main-data?d={d}#over-time"  # noqa: E731
-    sep1 = E.Change("2026-09-01", "m2", f"[main]({u('26090112-1d')}): 78.4% of 1P (197.0 Ti free)\n_as of 9/1 12:00Z_")
+    sep1 = E.Change("2026-09-01", "m2", f"[main]({u('26090112-1d')}): 78.4% of 1P (197.0 Ti free)")
     sep2 = E.Change("2026-09-02", "m3", f"[main]({u('26090212-1d')}): 78.6% of 1P (195.0 Ti free)\n_as of 9/2 12:00Z_")
 
     fake.calls.clear()
@@ -1207,7 +1207,6 @@ def test_digest_cli_reply_selector_dry_run(tmp_path: Path, monkeypatch):
         "digest 2026-09 in C1 (sender): 2 to edit; dry-run, nothing edited",
         "  2026-09-01  ts=m2",
         f"    [main]({u('26090112-1d')}): 78.4% of 1P (197.0 Ti free)",
-        "    _as of 9/1 12:00Z_",
         "  2026-09-02  ts=m3",
         f"    [main]({u('26090212-1d')}): 78.6% of 1P (195.0 Ti free)",
         "    _as of 9/2 12:00Z_",
@@ -1251,7 +1250,7 @@ def test_digest_cli_plan(tmp_path: Path, monkeypatch):
     assert ([(c._client, tss) for c, tss in read], fake.calls) == ([(fake, ["m2", "m3"])], [])
     u = lambda d: f"{SITE}/main-data?d={d}#over-time"  # noqa: E731
     assert [(a.kind.value, a.ts, a.new.text) for a in Plan.load(out).actions] == [
-        ("edit", "m2", f"<{u('26090112-1d')}|main>: 78.4% of 1P (197.0 Ti free)\n_as of 9/1 12:00Z_"),
+        ("edit", "m2", f"<{u('26090112-1d')}|main>: 78.4% of 1P (197.0 Ti free)"),
         ("edit", "m3", f"<{u('26090212-1d')}|main>: 78.6% of 1P (195.0 Ti free)\n_as of 9/2 12:00Z_"),
     ]
     bad = CliRunner().invoke(cli.main, [*base, "-j", str(out)])
@@ -1288,6 +1287,46 @@ def test_live_settings_override_the_file(monkeypatch):
     assert str(e.value) == "digest settings quota_marks: 'squares' is not one of ('warning', 'circles', 'runway', 'runway-hue', 'arrow-chip')"
 
 
+def test_only_the_current_days_reply_carries_its_scans_time(tmp_path: Path):
+    """Ryan, 2026-11-30: the `_as of …_` stamp says which scan a day still under way reads, so it rides on that day's reply
+    alone (`stamp_key`): the next day's first scan edits it off (once), and the next reply carries it. A closed month's
+    replies and a weekly reply's day lines carry none."""
+    tpl = E.template(CFG)
+    root = tmp_path / "snapshots" / "cw"
+    u = lambda d: f"{SITE}/main-data?d={d}#over-time"  # noqa: E731
+    sep1 = f"[main]({u('26090112-1d')}): 78.4% of 1P (197.0 Ti free)"
+    fake = _FakeSlack()
+
+    def step(scans):
+        _publish(root, scans)
+        fake.calls.clear()
+        return E.converge_slack(tpl, str(root), SEP, fake, "C1", "sender")
+
+    state = step(LEAD + SEPT[:2])
+    assert (state["posted"]["2026-09-01"], state["stamped"]) == ({"ts": "m2", "scan": "2026-09-01T1200"}, "2026-09-01")
+    assert [c[1] for c in fake.calls if c[0] == "post" and c[2] == "m1"] == [f"{sep1}\n_as of 9/1 12:00Z_"]
+
+    # 9/2's first scan: 9/1 is done, its reply edited once to drop the stamp; 9/2's reply waits for its 12:00 scan
+    state = step(SEPT[2:3])
+    assert ([c for c in fake.calls if c[:2] == ("edit", "m2")], "stamped" in state) == ([("edit", "m2", sep1)], False)
+
+    state = step(SEPT[3:4])
+    assert [c[1] for c in fake.calls if c[0] == "post" and c[2] == "m1" and c[1].startswith("[main]")] == [
+        f"[main]({u('26090212-1d')}): 78.6% of 1P (195.0 Ti free)\n_as of 9/2 12:00Z_"]
+    assert ([c for c in fake.calls if c[:2] == ("edit", "m2")], state["stamped"]) == ([], "2026-09-02")
+
+    month = D.load_month(str(root), SEP, P)
+    assert [tpl.stamp_key(month, "sender"), tpl.stamp_key(month, "weekly"), tpl.stamp_key(replace(month, closed=True), "sender")] == [
+        "2026-09-02", None, None]
+
+    # a run that posts the next day's reply drops the last one's stamp in the same run
+    root, fake = tmp_path / "again" / "snapshots" / "cw", _FakeSlack()
+    step(LEAD + SEPT[:2])
+    state = step(SEPT[2:])
+    assert ([c[:2] for c in fake.calls if c[0] in ("post", "edit") and c[1] != "m1"], state["stamped"]) == (
+        [("post", f"[main]({u('26090212-1d')}): 78.6% of 1P (195.0 Ti free)\n_as of 9/2 12:00Z_"), ("edit", "m2")], "2026-09-02")
+
+
 def test_quota_alert_is_broadcast_while_over_and_struck_through_once_under(tmp_path: Path):
     """`alert_pct`: a quota at or over it marks the day's clause `:warning:`, and the thread gets one alert reply also
     sent to the channel (`broadcast`); once every quota is back under it is struck through with when it resolved (Slack
@@ -1320,8 +1359,11 @@ def test_quota_alert_is_broadcast_while_over_and_struck_through_once_under(tmp_p
     assert state["alert"] == {"ts": "m3", "body": over}
 
     state, calls = step(SEPT[2:3])
-    # resolved: the alert stays (a quote or forward of it still opens), struck through, with the scan it resolved at
-    assert (calls[1:], "alert" in state) == ([("edit", "m3", f"~{over}~\n:white_check_mark: Resolved: every quota is back under 78.3% · _as of 9/2 00:00Z_")], False)
+    # 9/1's reply loses its scan's time (9/2's first scan), and the alert, resolved, stays (a quote or forward of it
+    # still opens), struck through, with the scan it resolved at
+    assert (calls[1:], "alert" in state) == ([
+        ("edit", "m2", f":warning: [main]({u('26090112-1d')}): 78.4% of 1P (197.0 Ti free)"),
+        ("edit", "m3", f"~{over}~\n:white_check_mark: Resolved: every quota is back under 78.3% · _as of 9/2 00:00Z_")], False)
 
     state, calls = step(SEPT[3:4])
     over = alert("26090212", "78.6% of 1P (195.0 Ti free)", "9/2 12:00")

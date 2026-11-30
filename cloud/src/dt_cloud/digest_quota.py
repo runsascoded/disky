@@ -821,7 +821,14 @@ class QuotaTemplate:
             # date a change by), each rendered as the `body` variant's line
             days = day_rows(month, "sender", self.cfg.reply_hour)
             return weekly_units([day_line(d, self.cfg) for d in days], lambda i, j: week_summary(days[i:j + 1], self.cfg), self.cfg.op_sender())
-        return [Unit(day.date, day.scan, reply(day, variant, self.cfg)) for day in day_rows(month, variant, self.cfg.reply_hour)]
+        stamp = self.stamp_key(month, variant) if platform == "slack" else None
+        return [Unit(day.date, day.scan, reply(day, variant, self.cfg, stamp=day.date == stamp)) for day in day_rows(month, variant, self.cfg.reply_hour)]
+
+    def stamp_key(self, month: Month, variant: str) -> str | None:
+        """The one day reply that ends with its scan's time (`as_of`): the newest scan's day's, while the month is open
+        (Ryan, 2026-11-30: the stamp says which scan a day still under way reads; a later day's first scan, or the
+        month's close, takes it off). A weekly reply's day lines never carry it."""
+        return None if variant == "weekly" or month.closed or not month.rows else month.rows[-1].date
 
     def alert(self, month: Month) -> str | None:
         return alert_body(month, self.cfg)

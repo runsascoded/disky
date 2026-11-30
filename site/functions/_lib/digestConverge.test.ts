@@ -241,6 +241,23 @@ describe('the Workers digest converge', () => {
     ])
   })
 
+  it("stamps only the current day's reply with its scan's time, and edits it off once a later day's scan lands", async () => {
+    // Ryan, 2026-11-30: the stamp says which scan a day still under way reads (`stampDay`, as `QuotaTemplate.stamp_key`)
+    const S: ConvergeConfig = { ...CFG, variant: 'sender' }
+    const SK = stateKey(S, 'C1', 'sender', '2026-12')
+    const store = memStore()
+    const stamps = (slack: ReturnType<typeof fakeSlack>) => slack.calls.filter(c => c.method === 'chat.postMessage' || c.method === 'chat.update')
+      .map(c => [c.method, c.body['ts'] ?? c.body['thread_ts'] ?? null, /\n_as of \d+\/\d+ \d\d:\d\dZ_$/.test(String(c.body['text'] ?? ''))])
+    let slack = fakeSlack()
+    await new Converger(S, deps(store, slack)).converge('2026-12', 'sender', false, rows(1))
+    expect([stamps(slack), (store.objects.get(SK)!.value as ThreadState).stamped]).toEqual([
+      [['chat.postMessage', null, false], ['chat.postMessage', '100.000001', true]], '2026-12-01'])
+    slack = fakeSlack(undefined, 2)
+    await new Converger(S, deps(store, slack)).converge('2026-12', 'sender', false, rows(2))
+    expect([stamps(slack), (store.objects.get(SK)!.value as ThreadState).stamped]).toEqual([
+      [['chat.update', '100.000001', false], ['chat.postMessage', '100.000001', true], ['chat.update', '100.000002', false]], '2026-12-02'])
+  })
+
   it('a step out of budget resumes where it stopped, posting nothing twice', async () => {
     const store = memStore()
     const memo = {}

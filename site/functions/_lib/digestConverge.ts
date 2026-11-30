@@ -16,7 +16,7 @@
  */
 import { apply, findIds, plan, type SlackClient, SlackApiError } from '@open-athena/thrds'
 import { fallback, type Have } from '@disk-tree/pages-kit/emoji'
-import { alertBody, type DigestCfg, type DigestRows, monthLinks, monthOf, opText, imageRequest, provisionalReply, type RenderedReply, type ReplyCfg, replies, resolvedNote, type QuotaRows } from '../../src/digest/index.js'
+import { alertBody, type DigestCfg, type DigestRows, monthLinks, monthOf, opText, imageRequest, provisionalReply, type RenderedReply, type ReplyCfg, replies, resolvedNote, stampDay, type QuotaRows } from '../../src/digest/index.js'
 import { costReplies } from '../../src/digest/cost.js'
 import { discordify } from '@disk-tree/pages-kit/emoji'
 import type { DiscordBot, DiscordWebhook } from './discord.js'
@@ -82,6 +82,8 @@ export interface ThreadState {
   split_reply?: string
   provisional?: Record<string, { ts: string; scan: string }>
   alert?: { ts: string; body: string }
+  /** The posted reply that carries its scan's time (`stampDay`), until a later day's scan or the month's close takes it off. */
+  stamped?: string
   retired_for?: string
   retired_at?: string
   switching_from?: string
@@ -193,7 +195,7 @@ async function fetchBytes(url: string): Promise<Uint8Array> {
 }
 
 /** A state's replies: deleted by a switch (the OP, its split reply and the quota alert carry over). */
-export const REPLY_KEYS = ['posted', 'extra', 'stale', 'provisional']
+export const REPLY_KEYS = ['posted', 'extra', 'stale', 'provisional', 'stamped']
 /** A state's own bookkeeping, never carried to the style a thread switches to. */
 export const SWITCH_KEYS = ['variant', 'retired_for', 'retired_at', 'switching_from']
 
@@ -453,19 +455,36 @@ export class Converger {
 
     const posted = (s.posted ??= {})
     const record = (ts: string, scan: string): Posted => (c.track_scan || c.edited_variants.includes(variant) ? { ts, scan } : ts)
+    const stamp = data.template === 'quota' ? stampDay(data, variant) : null
+    const old = s.stamped
+    const edited = new Set<string>()
     for (const u of units) {
       const have = posted[u.key]
       if (have === undefined) {
         const ts = await this.post(u.body, { threadTs: opTs, sender: { username: u.username, icon_url: u.icon_url, icon_emoji: u.icon_emoji } })
         posted[u.key] = record(ts, u.scan)
+        if (u.key === stamp) s.stamped = u.key
         await this.save(key, st)
         this.d.log(`digest: reply ${u.key} (${u.scan}) -> ${ts}`)
       } else if (c.edited_variants.includes(variant) && scanOf(have) !== u.scan) {
         await this.edit(tsOf(have), u.body)
         if (typeof have !== 'string') have.scan = u.scan
+        if (u.key === stamp) s.stamped = u.key
+        edited.add(u.key)
         await this.save(key, st)
         this.d.log(`digest: edited reply ${u.key} -> ${u.scan}`)
       }
+    }
+    // the reply that carried the stamp, once a later day is the current one (or the month closed): its time dropped,
+    // unless this run already rewrote it
+    if (old !== undefined && old !== stamp) {
+      const u = units.find(x => x.key === old)
+      if (u && posted[old] !== undefined && !edited.has(old)) {
+        await this.edit(tsOf(posted[old]), u.body)
+        this.d.log(`digest: unstamped reply ${old}`)
+      }
+      if (s.stamped === old) delete s.stamped
+      await this.save(key, st)
     }
     await this.convergeProvisional(key, st, open, opTs)
     if (data.template === 'quota') await this.convergeAlert(key, st, data, opTs, rc)
@@ -492,7 +511,7 @@ export class Converger {
    *  apart. */
   dayReplies(data: DigestRows, rc: ReplyCfg, variant: string, platform: 'slack' | 'discord' = 'slack'): RenderedReply[] {
     return data.template === 'quota'
-      ? replies(data, this.c.cfg, { ...rc, provisional: false }, variant)
+      ? replies(data, this.c.cfg, { ...rc, provisional: false }, variant, platform === 'discord' ? { stamp: false } : {})
       : costReplies(data, this.c.cfg, variant, { avatarRev: rc.avatar_rev, opSender: this.c.op_sender, platform })
   }
 

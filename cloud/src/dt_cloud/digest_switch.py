@@ -29,7 +29,7 @@ PLAN_VERSION = 1
 #: A state's own bookkeeping, never carried to the variant a thread switches to.
 SWITCH_KEYS = ("variant", "retired_for", "retired_at", "switching_from")
 #: A state's replies: deleted by a switch (the OP, its split reply and the quota alert carry over).
-REPLY_KEYS = ("posted", "extra", "stale", "provisional")
+REPLY_KEYS = ("posted", "extra", "stale", "provisional", "stamped")
 
 
 class SwitchRefused(RuntimeError):

@@ -2,7 +2,7 @@
  * month's per-day rows (the job sends them: `CostTemplate.rows_json`; goldens: `./parity.test.ts`). Pure; DOM-free. */
 import { encodeScan, scanTime } from '../scanSlug'
 import { deg, diffUrl, type DigestCfg, type DigestParams, type OpLinks, monthLinks, pct, span, tb, usd, weekOf, windowLabel, windowStart } from './common'
-import { addDays, dayOf, grouped, hhmm, iso, md, mon3, monthYear, pyRound } from './pyfmt'
+import { addDays, dayOf, grouped, iso, md, mon3, monthYear, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 import { LINK_ARROW, type RenderedReply } from './quotaReply'
 
@@ -138,7 +138,7 @@ const dollars = (v: number): string => `$${grouped(v, 0)}`
 export interface CostReplyOpts { avatarRev: number; opSender: { icon_url?: string | null; icon_emoji?: string | null }; platform?: 'slack' | 'discord' }
 
 /** One day's reply over its sender scan (`digest_cost.reply`): the size headline as its sender, the $/mo and a link to
- *  the day's diff as its body, then its scan's time (none for a scan id with no time), its trend arrow as its avatar. */
+ *  the day's diff as its body, its trend arrow as its avatar. */
 function costReply(r: CostRow, cfg: DigestCfg, o: CostReplyOpts): RenderedReply {
   const dtb = r.dtb ?? 0
   const url = diffAt(r, cfg)
@@ -146,7 +146,7 @@ function costReply(r: CostRow, cfg: DigestCfg, o: CostReplyOpts): RenderedReply 
   return {
     key: r.date.slice(0, 10), scan: r.date,
     username: `${md(day(r))} — ${grouped(r.tb, 0)} TiB (${tb(dtb)}, ${pct(dtb, r.tb)}%)`,
-    body: `${dollars(r.cost)}/mo (${usd(r.dcost ?? 0)}) ${link}${r.date.includes('T') ? `\n_as of ${md(day(r))} ${hhmm(scanTime(r.date))}Z_` : ''}`,
+    body: `${dollars(r.cost)}/mo (${usd(r.dcost ?? 0)}) ${link}`,
     icon_url: `${cfg.icons_base}/arrows/av_deg${rowDeg(r)}.png?v=${o.avatarRev}`, icon_emoji: null,
   }
 }

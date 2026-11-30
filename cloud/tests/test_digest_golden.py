@@ -447,7 +447,8 @@ def test_cw_provisional_delete_retried(monkeypatch, tmp_path: Path):
     n = len(log)
     state = run("2026-09-30T1201")
     assert [(c["op"], c.get("ts")) for c in log[n:]] == [("edit", "m1"), ("delete", "m3")]
-    assert sorted(state) == ["op_ts", "plot_name", "posted", "variant"]
+    # 9/30's reply, the newest scan's day's, carries its scan's time (`stamp_key`)
+    assert (sorted(state), state["stamped"]) == (["op_ts", "plot_name", "posted", "stamped", "variant"], "2026-09-30")
 
 
 DIFF = {"from": "2026-09-01T0800", "to": "2026-09-02T0800", "path": "", "title": "what changed"}
