@@ -148,11 +148,22 @@ def _bucket_clause(bucket: str, tb: float, scan: str, since: dt.datetime | None,
 
 def _zone_clause(members: list[tuple[str, float]], scan: str, since: dt.datetime | None, cfg: DigestConfig, slug: str | None = None) -> str:
     """Buckets sharing a zone quota as one clause: `[<a>](…) 82 + [<b>](…) 3 Ti:
-    NN.N% of <quota> (<free> Ti free)` — the free figure is the zone's."""
+    NN.N% of <quota> (<free> Ti free)` — the free figure is the zone's. A member that rounds to 0 isn't listed
+    (`shown_members`); with one listed (or none), the clause reads as that bucket's (its link, the zone's numbers)."""
     q = cfg.buckets[members[0][0]].quota
-    parts = " + ".join(f"{_bucket_link(b, scan, since, cfg, slug)} {tb:,.0f}" for b, tb in members)
     total = sum(tb for _, tb in members)
+    shown = shown_members(members)
+    if len(shown) <= 1:
+        link = _bucket_link((shown or members)[0][0], scan, since, cfg, slug)
+        return f"{link}: " + (_quota_clause(total, q, cfg.unit, cfg.quota_marks in BRIEF_MARKS) if q else f"{total:,.0f} {cfg.unit.short}")
+    parts = " + ".join(f"{_bucket_link(b, scan, since, cfg, slug)} {tb:,.0f}" for b, tb in shown)
     return f"{parts} {cfg.unit.short}" + (f": {_quota_clause(total, q, cfg.unit, cfg.quota_marks in BRIEF_MARKS)}" if q else "")
+
+
+def shown_members(members: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """A zone's members a line lists: those holding at least what rounds to 1 of the unit (Ryan, 2026-11-30: cw's
+    `marinfold 0` beside `rno2a 54`). One that grows past it is listed again."""
+    return [(b, tb) for b, tb in members if f"{tb:,.0f}" not in ("0", "-0")]
 
 
 def _tail_sep(cfg: DigestConfig) -> str:

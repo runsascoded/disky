@@ -3,7 +3,7 @@ import { compactQuietLines } from './compact'
  * (the job sends them: `QuotaTemplate.rows_json`; goldens: `./parity.test.ts`). The replies: `./quotaReply.ts`. Pure; DOM-free. */
 import { encodeScan, scanTime } from '../scanSlug'
 import { type BucketCfg, deg, diffUrl, type DigestCfg, type DigestParams, monthLinks, type OpLinks, type Quota, tb, weekOf, windowLabel, windowStart } from './common'
-import { type Pool, poolRows, pools, quotaLine, QUIET_PCT, used } from './pools'
+import { type Pool, poolRows, pools, quotaLine, QUIET_PCT, shownMembers, used } from './pools'
 import { addDays, dayOf, fixed, grouped, hhmm, iso, md, mon3, monthYear, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 
@@ -131,9 +131,20 @@ function poolsText(m: QuotaRows, month: number, cfg: DigestCfg, p: DigestParams,
     mtd: `**${tb(mdtb)} ${u.name}** [month-to-date](${diffUrl(last.scan, dlink(last), mtdSince, site)}) · `,
     window: back !== b0 ? `**${tb(moved(all, back, last, cfg))} ${u.name}** [${windowLabel(start, back.scan, p.windowDays)}](${diffUrl(last.scan, dlink(last), back !== last ? ts(back) : null, site)}) · ` : '',
   }
-  const members = (pl: Pool): string =>
-    pl.buckets.length > 1 ? `: ${pl.buckets.filter(b => sizeOf(b, last, cfg) !== undefined).map(b => `${bucketLink(b, last, mtdSince, cfg)} ${grouped(sizeOf(b, last, cfg)!, 0)}`).join(', ')}` : ''
-  const name = (pl: Pool): string => poolLink(pl, last, mtdSince, cfg)
+  // a zone's members as the replies list them (`shownMembers`: none that round to 0); one left reads as that bucket
+  const shown = (pl: Pool): [string, number][] =>
+    shownMembers(pl.buckets.filter(b => sizeOf(b, last, cfg) !== undefined).map(b => [b, sizeOf(b, last, cfg)!] as [string, number]))
+  const members = (pl: Pool): string => {
+    const ms = pl.buckets.length > 1 ? shown(pl) : []
+    return ms.length > 1 ? `: ${ms.map(([b, v]) => `${bucketLink(b, last, mtdSince, cfg)} ${grouped(v, 0)}`).join(', ')}` : ''
+  }
+  const name = (pl: Pool): string => {
+    const ms = pl.buckets.length > 1 ? shown(pl) : []
+    return ms.length === 1 ? bucketLink(ms[0][0], last, mtdSince, cfg) : poolLink(pl, last, mtdSince, cfg)
+  }
+  // a quota of exactly 100 of the unit, shown so (`of 100Ti`): its share already says the size (Ryan, 2026-11-30)
+  const size = (pl: Pool, v: number): string =>
+    (pl.quota.bytes === 100 * u.bytes && (pl.quota.short ?? pl.quota.name) === `100${u.short}` ? '' : ` ${grouped(v, 0)} ${u.short}`)
   const rows = p.quotas === 'off'
     ? poolRows(last, cfg, p.alertAt, 'runway', seen).map(r => ({ ...r, mark: '' }))
     : poolRows(last, cfg, p.alertAt, p.quotas, seen)
@@ -149,11 +160,11 @@ function poolsText(m: QuotaRows, month: number, cfg: DigestCfg, p: DigestParams,
     ...(p.quotas === 'arrow-chip' ? [CHIP_KEY] : []),
     ...compactQuietLines([
       ...rows.map(({ p: pl, v, mark, text, pct, tail }) => ({
-        text: `${mark}${name(pl)} ${grouped(v, 0)} ${u.name}${poolChange(pl)}${members(pl)} · ${text}`,
+        text: `${mark}${name(pl)}${size(pl, v)}${poolChange(pl)}${members(pl)}${size(pl, v) || members(pl) ? ' · ' : ': '}${text}`,
         quiet: !poolChange(pl) && pct < QUIET_PCT && !tail,
       })),
       ...Object.keys(last.extra).filter(b => !inPool.has(b)).map(b => ({
-        text: `${bucketLink(b, last, mtdSince, cfg)} ${grouped(last.extra[b], 0)} ${u.name}${change([b])}`,
+        text: `${bucketLink(b, last, mtdSince, cfg)} ${grouped(last.extra[b], 0)} ${u.short}${change([b])}`,
         quiet: !change([b]),
       })),
     ]),

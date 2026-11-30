@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PARAMS, type DigestCfg, type DigestParams, type DigestRows, imageRequest, opText } from './index'
 import type { QuotaRows, QuotaScan } from './quota'
-import { growth, mark, quotaLine, runway, runwayHue, runwayMark, runwayText, shownDays } from './pools'
+import { growth, mark, pools, quotaLine, runway, runwayHue, runwayMark, runwayText, shownDays } from './pools'
 
 interface Fs { readFile(p: string, enc: 'utf8'): Promise<string> }
 const fsp = () => import(/* @vite-ignore */ 'node:fs/promises' as string) as Promise<Fs>
@@ -45,8 +45,11 @@ describe('quota pressure', () => {
       },
     }
     // z = main 790 + more 2.4 of 910; cold isn't in the scan (no clause)
-    expect(quotaLine(last, zoned, 90)).toBe('*Quotas:* :red_circle: hot 101.0% of 100Ti (1.0 Ti over) · :large_orange_circle: z zone 87.1% of 1P (117.6 Ti free)')
-    expect(quotaLine({ ...last, tb: 100 }, zoned, 90)).toBe('*Quotas:* :red_circle: hot 101.0% of 100Ti (1.0 Ti over) · :large_green_circle: z zone 11% of 1P')
+    expect(quotaLine(last, zoned, 90)).toBe('*Quotas:* :red_circle: hot 101.0% of 100Ti (1.0 Ti over) · :large_orange_circle: z 87.1% of 1P (117.6 Ti free)')
+    expect(quotaLine({ ...last, tb: 100 }, zoned, 90)).toBe('*Quotas:* :red_circle: hot 101.0% of 100Ti (1.0 Ti over) · :large_green_circle: z 11% of 1P')
+    // a zone goes by its bare name (`z`), unless a bucket's own pool already does (`z zone`)
+    const clash: DigestCfg = { ...zoned, buckets: { ...zoned.buckets, 'cold-data': { ...zoned.buckets['cold-data'], label: 'z' } } }
+    expect(pools(clash).map(p => p.name)).toEqual(pools(zoned).map(p => (p.name === 'z' ? 'z zone' : p.name === 'cold' ? 'z' : p.name)))
   })
 
   it('runway: the fastest fill over 1, 3 and 7 days; marks by runway, ≥ 95% never calmer than orange (digest_quota)', async () => {

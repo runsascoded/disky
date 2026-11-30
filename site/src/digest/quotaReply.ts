@@ -5,7 +5,7 @@ import { compactQuietLines } from './compact'
 import { scanTime } from '../scanSlug'
 import { type DigestCfg, deg, diffUrl, pct, tb as signed, type Quota, weekOf } from './common'
 import { bucketLink, type QuotaRows, type QuotaScan, dextra, dlink, scoped } from './quota'
-import { growth, hueStep, mark, poolMark, type PoolMark, poolUrl, QUIET_PCT, runway, type Runway, RUNWAY_WINDOWS_D, runwayText, shownDays, weeklyDeg } from './pools'
+import { growth, hueStep, mark, poolMark, type PoolMark, poolUrl, QUIET_PCT, runway, type Runway, RUNWAY_WINDOWS_D, runwayText, shownDays, shownMembers, weeklyDeg } from './pools'
 import { dayOf, fixed, grouped, hhmm, iso, md, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 
@@ -180,8 +180,13 @@ function clause(g: Member[], day: DayRow, cfg: DigestCfg, marks: ReplyMarks): st
     return `${link}: ${qs.map(q => quotaClause(scoped(v, classes, q), q, cfg, brief)).join(', ')}`
   }
   const q = cfg.buckets[g[0][0]].quotas[0]
-  const parts = g.map(([b, v]) => `${bucketLink(b, day.s, day.since, cfg)} ${grouped(v, 0)}`).join(' + ')
   const total = g.reduce((a, [, v]) => a + v, 0)
+  const shown = shownMembers(g)
+  if (shown.length <= 1) {
+    const link = bucketLink((shown.length ? shown : g)[0][0], day.s, day.since, cfg)
+    return `${link}: ${q ? quotaClause(total, q, cfg, brief) : `${grouped(total, 0)} ${u.short}`}`
+  }
+  const parts = shown.map(([b, v]) => `${bucketLink(b, day.s, day.since, cfg)} ${grouped(v, 0)}`).join(' + ')
   return `${parts} ${u.short}` + (q ? `: ${quotaClause(total, q, cfg, brief)}` : '')
 }
 

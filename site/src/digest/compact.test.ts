@@ -35,8 +35,8 @@ describe('low-info digest entries', () => {
     const lines = opText(rows, '2026-09', cfg, { plotUrl: null, prevUrl: null }, { ...DEFAULT_PARAMS, layout: 'pools', quotas: 'off' }).split('\n')
     const start = lines.indexOf('*Buckets* (Δ month-to-date)') + 1
     expect(lines.slice(start, start+3)).toEqual([
-      '[main](https://x.test/main?d=2609231201#over-time) 50 TiB · 50.0% of 100Ti (50.0 Ti free)',
-      '[04a](https://x.test/west?d=2609231201#over-time) 0 TiB · 0% of 100Ti · [01a](https://x.test/east?d=2609231201#over-time) 0 TiB',
+      '[main](https://x.test/main?d=2609231201#over-time): 50.0% of 100Ti (50.0 Ti free)',
+      '[04a](https://x.test/west?d=2609231201#over-time): 0% of 100Ti · [01a](https://x.test/east?d=2609231201#over-time) 0 Ti',
       '',
     ])
   })

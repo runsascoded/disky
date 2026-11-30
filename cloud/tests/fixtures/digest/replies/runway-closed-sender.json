@@ -490,7 +490,7 @@
    "key": "2026-11-05",
    "scan": "2026-11-05T0601",
    "username": "11/5 — 778 TiB (+7.5, 1.0%)",
-   "body": ":large_orange_circle: [main](https://cw.example.org/main-data?d=26110506-18h#over-time): 85.4% of 1P (132.5 Ti free), +10.0 Ti/d [over 1d](https://cw.example.org/main-data?d=26110506-1d#over-time), ≈13d to full · :red_circle: [hot](https://cw.example.org/hot-data?d=26110506-18h#over-time): 99.6% of 100Ti (0.4 Ti free), +0.4 Ti/d [over 1d](https://cw.example.org/hot-data?d=26110506-1d#over-time), ≈1d to full · :large_orange_circle: [za](https://cw.example.org/z-a?d=26110506-18h#over-time) 0 + [zb](https://cw.example.org/z-b?d=26110506-18h#over-time) 50 Ti: 49.5% of 100Ti (50.5 Ti free), +6.0 Ti/d [over 1d](https://cw.example.org/?d=26110506-1d&g=z8#over-time), ≈8d to full · [new-data](https://cw.example.org/new-data?d=26110506-18h#over-time): 4 Ti\n_as of 11/5 06:01Z_",
+   "body": ":large_orange_circle: [main](https://cw.example.org/main-data?d=26110506-18h#over-time): 85.4% of 1P (132.5 Ti free), +10.0 Ti/d [over 1d](https://cw.example.org/main-data?d=26110506-1d#over-time), ≈13d to full · :red_circle: [hot](https://cw.example.org/hot-data?d=26110506-18h#over-time): 99.6% of 100Ti (0.4 Ti free), +0.4 Ti/d [over 1d](https://cw.example.org/hot-data?d=26110506-1d#over-time), ≈1d to full · :large_orange_circle: [zb](https://cw.example.org/z-b?d=26110506-18h#over-time): 49.5% of 100Ti (50.5 Ti free), +6.0 Ti/d [over 1d](https://cw.example.org/?d=26110506-1d&g=z8#over-time), ≈8d to full · [new-data](https://cw.example.org/new-data?d=26110506-18h#over-time): 4 Ti\n_as of 11/5 06:01Z_",
    "icon_url": "https://icons.example.org/arrows/av_deg50.png?v=4",
    "icon_emoji": null
   },
@@ -498,7 +498,7 @@
    "key": "2026-11-04",
    "scan": "2026-11-04T1201",
    "username": "11/4 — 770 TiB (+7.5, 1.0%)",
-   "body": ":large_yellow_circle: [main](https://cw.example.org/main-data?d=26110412-1d6h#over-time): 84.6% of 1P (140.0 Ti free), +9.3 Ti/d [over 7d](https://cw.example.org/main-data?d=26110412-7d#over-time), ≈15d to full · :large_orange_circle: [hot](https://cw.example.org/hot-data?d=26110412-1d6h#over-time): 99.3% of 100Ti (0.7 Ti free), +0.0 Ti/d [over 3d](https://cw.example.org/hot-data?d=26110412-3d#over-time), ≈21d to full · :large_green_circle: [za](https://cw.example.org/z-a?d=26110412-1d6h#over-time) 0 + [zb](https://cw.example.org/z-b?d=26110412-1d6h#over-time) 45 Ti: 45.0% of 100Ti (55.0 Ti free) · [new-data](https://cw.example.org/new-data?d=26110412-1d6h#over-time): 4 Ti\n_as of 11/4 12:01Z_",
+   "body": ":large_yellow_circle: [main](https://cw.example.org/main-data?d=26110412-1d6h#over-time): 84.6% of 1P (140.0 Ti free), +9.3 Ti/d [over 7d](https://cw.example.org/main-data?d=26110412-7d#over-time), ≈15d to full · :large_orange_circle: [hot](https://cw.example.org/hot-data?d=26110412-1d6h#over-time): 99.3% of 100Ti (0.7 Ti free), +0.0 Ti/d [over 3d](https://cw.example.org/hot-data?d=26110412-3d#over-time), ≈21d to full · :large_green_circle: [zb](https://cw.example.org/z-b?d=26110412-1d6h#over-time): 45.0% of 100Ti (55.0 Ti free) · [new-data](https://cw.example.org/new-data?d=26110412-1d6h#over-time): 4 Ti\n_as of 11/4 12:01Z_",
    "icon_url": "https://icons.example.org/arrows/av_deg40.png?v=4",
    "icon_emoji": null
   },

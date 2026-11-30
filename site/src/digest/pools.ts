@@ -4,7 +4,7 @@
 import type { QuotaScan } from './quota'
 import { deg, diffUrl, type DigestCfg, type Quota, type Shape } from './common'
 import { encodeScan, scanTime } from '../scanSlug'
-import { fixed, pyRound } from './pyfmt'
+import { fixed, grouped, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 
 export interface Pool {
@@ -17,7 +17,8 @@ export interface Pool {
   shape: Shape
 }
 
-/** The config's pools: one per quota of each bucket without a zone, one per zone (its first member's quotas and shape). */
+/** The config's pools: one per quota of each bucket without a zone, one per zone (its first member's quotas and shape),
+ *  named by the zone (`08a`; `08a zone` only where a bucket's pool already goes by the bare name). */
 export function pools(cfg: DigestCfg): Pool[] {
   const out: Pool[] = []
   const zones = new Map<string, string[]>()
@@ -26,8 +27,15 @@ export function pools(cfg: DigestCfg): Pool[] {
     if (c.zone) zones.set(c.zone, [...(zones.get(c.zone) ?? []), b])
     else for (const q of c.quotas) out.push({ name: c.quotas.length > 1 ? `${c.label || b} (${q.short ?? q.name})` : c.label || b, buckets: [b], quota: q, shape: c.shape ?? 'circle' })
   }
-  for (const [z, bs] of zones) for (const q of cfg.buckets[bs[0]].quotas) out.push({ name: bs.length > 1 ? `${z} zone` : cfg.buckets[bs[0]].label || bs[0], buckets: bs, quota: q, shape: cfg.buckets[bs[0]].shape ?? 'circle' })
+  const solo = new Set(out.map(p => p.name))
+  for (const [z, bs] of zones) for (const q of cfg.buckets[bs[0]].quotas) out.push({ name: bs.length > 1 ? (solo.has(z) ? `${z} zone` : z) : cfg.buckets[bs[0]].label || bs[0], buckets: bs, quota: q, shape: cfg.buckets[bs[0]].shape ?? 'circle' })
   return out
+}
+
+/** A zone's members a line lists: those holding what rounds to at least 1 of the unit (`digest_quota.shown_members`;
+ *  Ryan, 2026-11-30: cw's `marinfold 0` beside `rno2a 54`). One that grows past it is listed again. */
+export function shownMembers<T extends [string, number]>(g: T[]): T[] {
+  return g.filter(([, v]) => grouped(v, 0) !== '0' && grouped(v, 0) !== '-0')
 }
 
 /** A pool's used size at a scan, in the config's unit: the primary's size under the quota's classes, the others'

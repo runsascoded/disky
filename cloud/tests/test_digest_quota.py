@@ -208,6 +208,22 @@ def test_tail_zone_shared_quota():
     )
 
 
+def test_a_zones_empty_members_go_unlisted():
+    """A zone member holding what rounds to 0 isn't listed (Ryan, 2026-11-30: cw's `marinfold 0 + rno2a 54 Ti`); with
+    one member left the clause reads as that bucket's (its link, the zone's share), and one that grows past it is
+    listed again."""
+    z8 = E.Quota(100 * TIB, "100 TiB", "100Ti")
+    cfg = replace(CFG, buckets={**CFG.buckets, "hot-data": E.Bucket("hot", z8, "z8"), "side-data": E.Bucket("side", z8, "z8")})
+    u = lambda b: f"{SITE}/{b}?d=2609231201#over-time"  # noqa: E731
+    clause = lambda side: D._zone_clause([("hot-data", 82.0), ("side-data", side)], "2026-09-23T1201", None, cfg)  # noqa: E731
+    assert [clause(0.4), clause(0.6), clause(3.0)] == [
+        f"[hot]({u('hot-data')}): 82.4% of 100Ti (17.6 Ti free)",
+        f"[hot]({u('hot-data')}) 82 + [side]({u('side-data')}) 1 Ti: 82.6% of 100Ti (17.4 Ti free)",
+        f"[hot]({u('hot-data')}) 82 + [side]({u('side-data')}) 3 Ti: 85.0% of 100Ti (15.0 Ti free)",
+    ]
+    assert D.shown_members([("a", 0.0), ("b", 0.49), ("c", 0.51)]) == [("c", 0.51)]
+
+
 def test_total_headline_sums_every_bucket():
     """`total_headline`: the sender name's size and change are every bucket's; a bucket with no earlier scan adds to
     the size, not the change. The default stays the primary's."""
