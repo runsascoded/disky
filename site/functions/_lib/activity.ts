@@ -94,12 +94,15 @@ export const RESUME_S = 7 * 86400
 
 /** The actor's burst for an event at `ts` on `origin` (a burst is one server's, so its post says which): their latest
  *  there, if within `BATCH_GAP_S`; else, given the event's session `sid`, the newest burst (within `RESUME_S`) that session
- *  was already in, so one tab keeps one thread (`resumed` is the gap, in seconds); else a new one. */
+ *  was already in, so one tab keeps one thread (`resumed` is the gap, in seconds); else a new one. An agent's tabs
+ *  (`via = 'agent'`) and the person's own are apart: neither joins the other's burst. */
 export async function burstFor(
   db: D1Database, actor: string, via: string, origin: string, ts: number, gapS: number = BATCH_GAP_S, sid?: string,
 ): Promise<{ id: number; resumed?: number }> {
-  const latest = await db.prepare('SELECT id, last_ts FROM activity_bursts WHERE actor = ? AND origin = ? ORDER BY last_ts DESC LIMIT 1')
-    .bind(actor, origin).first<{ id: number; last_ts: number }>()
+  const agent = via === 'agent' ? 1 : 0
+  const latest = await db.prepare(
+    "SELECT id, last_ts FROM activity_bursts WHERE actor = ? AND origin = ? AND (via = 'agent') = ? ORDER BY last_ts DESC LIMIT 1",
+  ).bind(actor, origin, agent).first<{ id: number; last_ts: number }>()
   const extend = (id: number) => db.prepare('UPDATE activity_bursts SET first_ts = MIN(first_ts, ?1), last_ts = MAX(last_ts, ?1), via = ?2 WHERE id = ?3')
     .bind(ts, via, id).run()
   if (latest && joins(latest, ts, gapS)) {
@@ -108,9 +111,9 @@ export async function burstFor(
   }
   if (sid) {
     const prior = await db.prepare(
-      `SELECT id, last_ts FROM activity_bursts WHERE actor = ? AND origin = ? AND last_ts >= ? AND last_ts <= ?
+      `SELECT id, last_ts FROM activity_bursts WHERE actor = ? AND origin = ? AND (via = 'agent') = ? AND last_ts >= ? AND last_ts <= ?
        AND EXISTS (SELECT 1 FROM json_each(sids) WHERE value = ?) ORDER BY last_ts DESC LIMIT 1`,
-    ).bind(actor, origin, ts - RESUME_S, ts, sid).first<{ id: number; last_ts: number }>()
+    ).bind(actor, origin, agent, ts - RESUME_S, ts, sid).first<{ id: number; last_ts: number }>()
     if (prior) {
       await extend(prior.id)
       const gap = ts - prior.last_ts
@@ -312,6 +315,9 @@ export async function actorGrant(db: D1Database, b: Pick<Burst, 'actor' | 'via'>
   ).bind(b.actor.slice('grant:'.length)).first<ActorGrant>()
 }
 
+/** Whether a burst's actor signed in as a person: their own session, or an agent's tab in it (`via = 'agent'`). */
+const signedIn = (via: string): boolean => via === 'session' || via === 'agent'
+
 /** Who a burst's posts are sent as: a signed-in actor's profile name and face, a grant's holder name (else its label,
  *  else `grant <id prefix>`) and face; without a face, a generated identicon (seeded by `SESSION_SECRET`), never the
  *  bot's own icon. A service link (`grants.service`) says so (`<name> (service)`), and its fallback face is the fixed
@@ -331,7 +337,7 @@ export async function senderOf(env: ActivityEnv, b: Pick<Burst, 'actor' | 'via' 
       face = subject.avatar ?? null
       service = !!g.service
     }
-  } else if (b.via === 'session') {
+  } else if (signedIn(b.via)) {
     const p = await db.prepare('SELECT name, avatar FROM profiles WHERE email = ?').bind(b.actor).first<{ name: string | null; avatar: string | null }>()
     name = senderName(b.actor, p?.name)
     face = p?.avatar ?? null
@@ -354,7 +360,7 @@ export async function senderOf(env: ActivityEnv, b: Pick<Burst, 'actor' | 'via' 
 /** Slack's own workspace photo takes precedence for an authenticated person's Slack posts. Grants retain their
  *  explicit subject face: a grant label is not evidence that its holder owns a Slack account. */
 export async function slackSenderOf(env: ActivityEnv, b: Pick<Burst, 'actor' | 'via'>, fallback: Sender): Promise<Sender> {
-  if (b.via !== 'session') return fallback
+  if (!signedIn(b.via)) return fallback
   const person = (await slackPeople(env, [b.actor]))[b.actor.toLowerCase()]
   const image = person?.image
   if (!image) return fallback
@@ -390,11 +396,12 @@ async function render(env: ActivityEnv, b: StoredBurst, conf: KindsConf, now: nu
   const s = sinks(env)
   const who = s.slack || s.discord ? await senderOf(env, b, now) : { name: '', icon: null }
   const name = reasons ? plainName(who.name) : who.name
-  // A post made as a person carries the `activity` badge over the face it would show (the plain face when the badge
-  // can't be made); a service link's keeps its fixed service face. Made only when a post is created (an edit can't
-  // change the sender).
+  // A post made as a person carries the `activity` badge over the face it would show (`agent` for an agent's tab; the
+  // plain face when the badge can't be made); a service link's keeps its fixed service face. Made only when a post is
+  // created (an edit can't change the sender).
+  const badge = b.via === 'agent' ? 'agent' : 'activity'
   const faceOf = async (icon: string | null): Promise<string | null> =>
-    grant?.service || !icon ? icon : (await badgedAvatarUrl(env, db, b.origin, { email: b.actor, image: icon }, 'activity')) ?? icon
+    grant?.service || !icon ? icon : (await badgedAvatarUrl(env, db, b.origin, { email: b.actor, image: icon }, badge)) ?? icon
   if (s.slack && notices?.slack !== null) {
     const notice = notices?.slack ?? undefined
     const channel = env.SLACK_ADMIN_CHANNEL!

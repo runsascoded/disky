@@ -11,6 +11,7 @@ import { UnitsProvider } from './units'
 import { withoutOg, withoutSso } from './sharePreview'
 import { migrateSection } from './homeSections'
 import { bootSessionLog } from './sessionLogBoot'
+import { markAgentTab } from './agentTab'
 import { forwardPs } from './pathStoreParam'
 import { forwardBe } from './backend'
 import { describeUrlParams } from './urlParams'
@@ -32,6 +33,9 @@ if (clean != null) history.replaceState(history.state, '', clean)
 // The silent sign-in's `?sso=` marker likewise: what it had to stop, it stopped on the way here.
 const unmarked = withoutSso(location.href)
 if (unmarked != null) history.replaceState(history.state, '', unmarked)
+// An agent's tab (`?via=agent`, kept for the tab): marked, the param dropped, its `/api/` requests and session log
+// saying so (`agentTab.ts`).
+const agent = markAgentTab(window)
 // A link from before `?v=` names its section `?section=over-time`: rewritten in place, before the scroll-spy reads it.
 const migrated = migrateSection(location.search)
 if (migrated != null) history.replaceState(history.state, '', `${location.pathname}${migrated}${location.hash}`)
@@ -45,7 +49,7 @@ forwardBe(window)
 describeUrlParams()
 
 // The session log (specs/session-log.md): off unless the deployment's window is open; never awaited.
-void bootSessionLog()
+void bootSessionLog(agent)
 
 async function start() {
   // Redeem and strip a share link's `key=` before BrowserRouter snapshots the

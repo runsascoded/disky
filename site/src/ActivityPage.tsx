@@ -16,7 +16,7 @@ import { StickyTable } from './stickyHead'
 
 const fmtTime = (s: number): string => new Date(s * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 const fmtClock = (s: number): string => new Date(s * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })
-const via = (v: string): string => v === 'grant' ? 'token / link' : v === 'public' ? 'signed out' : 'browser'
+const via = (v: string): string => v === 'grant' ? 'token / link' : v === 'agent' ? 'agent' : v === 'public' ? 'signed out' : 'browser'
 
 export function ActivityPage() {
   useDocTitle('Activity', 'Admin')

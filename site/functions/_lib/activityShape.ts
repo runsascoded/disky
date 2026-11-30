@@ -406,7 +406,8 @@ export function hostTag(origin: string, env: HostTagEnv, fmt: Fmt, emoji?: strin
   return `${emoji ? `${emoji} ` : ''}[${ref}]`
 }
 
-const via = (v: string): string => v === 'grant' ? 'agent token / share link' : v === 'service' ? 'service' : v === 'public' ? 'signed out' : 'browser'
+const via = (v: string): string =>
+  v === 'grant' ? 'agent token / share link' : v === 'agent' ? 'agent' : v === 'service' ? 'service' : v === 'public' ? 'signed out' : 'browser'
 
 const spanText = (b: Pick<Burst, 'first_ts' | 'last_ts'>): string =>
   `${day(b.first_ts)} ${b.first_ts === b.last_ts ? hm(b.first_ts) : `${hm(b.first_ts)}–${hm(b.last_ts)}`}Z`
@@ -424,8 +425,8 @@ export function renderSummary(b: Burst, o: SummaryOpts): string {
 }
 
 /** A burst's Slack post, one line: the counts, when, the activity link. Sent as its actor (`asUser`: their name and
- *  face as the sender) the line leaves out who, keeping how for a grant (`agent token / share link`); otherwise it
- *  leads with who and how. */
+ *  face as the sender) the line leaves out who, keeping how for a grant (`agent token / share link`) or an agent's tab
+ *  (`agent`); otherwise it leads with who and how. */
 export function renderHeadline(b: Burst, o: Pick<SummaryOpts, 'fmt' | 'conf' | 'name' | 'notice' | 'tag'>, asUser: boolean): string {
   const { fmt, conf } = o
   const who = asUser ? (b.via === 'session' ? [] : [via(b.via)]) : [`${fmt.bold(o.name ?? actorName(b.actor))} (${via(b.via)})`]

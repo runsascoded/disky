@@ -5,7 +5,7 @@ import { d1SessionLogStore } from '@open-athena/auth/session-log/d1'
 import { type Ctx, type Env as AuthEnv, json, requireAdmin, requireViewer } from '../../_lib/auth.js'
 import { feedClient, purgeActivity, readKinds } from '../../_lib/activity.js'
 import { keptEvents } from '../../_lib/activityShape.js'
-import { noteActivity } from '../../_lib/activityHook.js'
+import { noteActivity, viaOf } from '../../_lib/activityHook.js'
 import { latency } from '../../_lib/sessionLatency.js'
 
 type Env = AuthEnv & { SESSION_LOG_RETAIN_DAYS?: string }
@@ -38,8 +38,9 @@ function routes(db: D1Database, days: number) {
       identify: async req => {
         const id = await requireViewer(context(req))
         if (id instanceof Response) return null
+        // An agent's tab logs as `agent` (`viaOf`): its session row says so, and its batches feed the agent's bursts.
         return {
-          email: id.email, via: id.via,
+          email: id.email, via: viaOf(req, id.via),
           ...(id.grantId ? { grantId: id.grantId } : {}),
           ...(id.subject?.name ? { subjectName: id.subject.name } : {}),
         }

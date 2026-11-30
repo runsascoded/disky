@@ -15,7 +15,7 @@ import {
   hostTag, renderDetails, renderDiscord, renderHeadline, renderLines, renderSummary, senderName, type ServerEvent, serverKind, serviceReasons, sessionLinks, SLACK,
   tallyClient, uaFamily,
 } from './activityShape'
-import { captureWrite, noteActivity } from './activityHook'
+import { captureWrite, noteActivity, viaOf } from './activityHook'
 import { d1SessionLogStore } from '@open-athena/auth/session-log/d1'
 import type { SessionLogWho, SlogBatch } from '@open-athena/auth/session-log'
 const ingest = (db: D1Database, who: SessionLogWho, ua: string | null, batch: SlogBatch, now: number) => d1SessionLogStore(db).ingest(who, ua, batch, now)
@@ -239,6 +239,17 @@ describe('rendering', () => {
     expect([renderHeadline(burst, o, true), renderSummary(burst, { ...o, fmt: DISCORD }).split('\n')[0]]).toEqual([
       `🚧 dev · 3 assignments · 4 page loads · 9 URL changes · 2026-10-21 14:20–15:00Z · <${ORIGIN}/admin/activity?burst=7|activity>`,
       '🚧 dev · **ann** (browser) · 2026-10-21 14:20–15:00Z',
+    ])
+  })
+
+  it("an agent's tab says so: `agent` leads the line sent as the person, and stands beside who otherwise", () => {
+    const o = { fmt: SLACK, conf, highlights: highlights(events) }
+    const act = `<${ORIGIN}/admin/activity?burst=7|activity>`
+    const agent = { ...burst, via: 'agent' }
+    expect([renderHeadline(agent, o, true), renderHeadline(agent, o, false), renderSummary(agent, { ...o, fmt: DISCORD }).split('\n')[0]]).toEqual([
+      `agent · 3 assignments · 4 page loads · 9 URL changes · 2026-10-21 14:20–15:00Z · ${act}`,
+      `*ann* (agent) · 3 assignments · 4 page loads · 9 URL changes · 2026-10-21 14:20–15:00Z · ${act}`,
+      '**ann** (agent) · 2026-10-21 14:20–15:00Z',
     ])
   })
 
@@ -482,6 +493,26 @@ describe('D1 and sinks', () => {
     ]])
   })
 
+  it("an agent's tab is its own burst beside the person's, its writes too, posted under their photo badged `agent`", async () => {
+    const photo = 'https://avatars.slack-edge.com/ann.png'
+    const calls = stubFetch(false, 'chat:write,chat:write.customize', photo)
+    const { db, env, wait } = await setup({ SLACK_BOT_TOKEN: 'xoxb', SLACK_ADMIN_CHANNEL: 'C1' })
+    const agent = { ...who, via: 'agent' }
+    const page = [{ t: NOW, k: 'start', u: '/' }] as SlogEvent[]
+    const mine = await feed(env, wait, 'sid-person', page, NOW)
+    const batch = { sid: 'sid-agent1', pid: 'p1', seq: 0, build: '', events: page }
+    await ingest(db, { email: who.actor, via: 'agent' }, null, batch, S)
+    const theirs = await feedClient(env, agent, batch, wait, NOW)
+    const write = await recordServer(env, agent, [{ ...assign(S + 60, 'gs://b/x/'), via: 'agent' }], wait, NOW + 60_000)
+    const mineAgain = await recordServer(env, who, [assign(S + 120, 'gs://b/y/')], wait, NOW + 120_000)
+    const [activity, robot] = await Promise.all((['activity', 'agent'] as const).map(b => badgedAvatarUrl(env, db, ORIGIN, { email: who.actor, image: photo }, b)))
+    expect([mine, theirs, write, mineAgain, (await loadBurst(db, 1))!.via, (await loadBurst(db, 2))!.via]).toEqual([1, 2, 2, 1, 'session', 'agent'])
+    expect(calls.filter(c => c.url.endsWith('chat.postMessage') && !c.body.thread_ts).map(c => [String(c.body.text).split(' · ')[0], c.body.username, c.body.icon_url])).toEqual([
+      ['1 page load', 'ann', activity],
+      ['agent', 'ann', robot],
+    ])
+  })
+
   it('a face the badge can\'t be drawn over leaves the plain one', async () => {
     const photo = 'https://avatars.slack-edge.com/ann.png'
     const calls = stubFetch(false, 'chat:write,chat:write.customize', photo, false)
@@ -596,6 +627,19 @@ describe('D1 and sinks', () => {
     expect((await listBursts(db, { actor: 'DEE' })).map(b => b.counts)).toEqual([{ view: 2 }])
     await purgeActivity(db, S - 30 * 86400)
     expect((await listBursts(db, {})).map(b => b.actor)).toEqual(['dee@example.test', 'cy@example.test'])
+  })
+
+  it("a signed-in session's request is an agent's by its header, its `?via=agent` or a `disky-agent` user agent; a grant's never", () => {
+    const req = (url: string, headers: Record<string, string> = {}) => new Request(`${ORIGIN}${url}`, { headers })
+    expect([
+      viaOf(req('/api/actions'), 'session'),
+      viaOf(req('/api/actions', { 'x-disky-via': 'agent' }), 'session'),
+      viaOf(req('/api/session-log?via=agent'), 'session'),
+      viaOf(req('/api/subtree', { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/131.0.0.0 Safari/537.36 disky-agent/1' }), 'session'),
+      viaOf(req('/api/actions', { 'x-disky-via': 'person' }), 'session'),
+      viaOf(req('/api/subtree', { 'user-agent': 'not-disky-agentish/1' }), 'session'),
+      viaOf(req('/api/actions', { 'x-disky-via': 'agent' }), 'grant'),
+    ]).toEqual(['session', 'agent', 'agent', 'agent', 'session', 'session', 'grant'])
   })
 
   it('captureWrite: a route\'s noted details, else a generic line with the body summary', async () => {

@@ -14,7 +14,7 @@ function Viewer({ session }: { session: SessionRow }) {
   const viewer = viewerOf(session, useUserEmails(true), useRegistry())
   return <span className="session-who">
     {viewer.kind === 'user'
-      ? <><UserChip who={viewer.id} extra={<div className="uc-sub">{viewer.email}</div>} />{viewer.guest && ' · guest link'}</>
+      ? <><UserChip who={viewer.id} extra={<div className="uc-sub">{viewer.email}</div>} />{viewer.guest && ' · guest link'}{session.via === 'agent' && ' · agent'}</>
       : <DefaultViewer s={session} />}
   </span>
 }

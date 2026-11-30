@@ -517,6 +517,11 @@ export const URL_PARAMS: Record<string, UrlParamDoc> = {
     description: 'The section the page is scrolled to, written as the reader scrolls (unless the scroll-spy is turned off) and scrolled to on load. On the map: `map`, `table`, `time` (size over time), `diff`, `mtime` (bytes by modification date). On `/staged`: a batch (`batch-12`) or `runs`; an older `#batch-12` link is rewritten to it, and also opens that batch. The one-letter codes briefly written on 2026-11-11 (`v=o`, `v=b12`) are read too. When absent, the page opens at its top.',
     examples: ['d', 'o', 'b12', 'r'],
   },
+  via: {
+    label: 'Agent tab',
+    description: '`agent` marks this tab as an agent\'s (an agent checking the site in someone\'s browser): the tab keeps the mark until it closes, and its visits are logged and posted to the admin channel as the agent\'s, apart from the person\'s own. Any other value clears the mark. It is removed from the address bar on load.',
+    examples: ['agent'],
+  },
   w: {
     label: 'Run window',
     description: 'Lists only the scan runs that started in this UTC window, written as `START~END` stamps (`YYYY-MM-DDTHHMM`) and set by dragging on the duration chart. Esc clears it, and Back undoes it. When absent, every run is listed.',
