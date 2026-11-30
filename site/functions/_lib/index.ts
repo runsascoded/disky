@@ -4126,3 +4126,18 @@ export async function readPoint(h: IndexHandle, depth: number, path: string, col
   })
   return perGroup.flat()
 }
+
+/** Raw rows for every path at `depth` (`readPoint`'s read over the whole depth): the over-time index's store roots,
+ *  every bucket's line from one pruned read per group (`readOverTimeRoots`). */
+export async function readDepth(h: IndexHandle, depth: number, columns?: string[]): Promise<Record<string, unknown>[]> {
+  const ask: Ask = { depth, under: '' }
+  const spans = (await selectSpans(h, [askRect(ask)])).filter(s => groupMayHold(s, ask))
+  if (spans.length > 60) throw new Error(`depth ${depth} too wide: ${spans.length} row groups`)
+  const jsons = await fetchGroupJson(h, spans.map(s => s.rg))
+  const perGroup = await mapLimit(spans, GROUP_READS, async s => {
+    const j = jsons.get(s.rg)
+    if (!j) return []
+    return (await readGroupRaw(h, j, columns)).filter(r => Number(r.depth) === depth)
+  })
+  return perGroup.flat()
+}

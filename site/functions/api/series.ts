@@ -31,7 +31,7 @@ import { indexedOnly, pathTerms, reject, rejectBody, rejectQuery, rejectScope } 
 import { poolLensFor, readPathHistory, readRootAgg, readRootRows } from '../_lib/view.js'
 import type { FoldedLens } from '../_lib/owners.js'
 import { type Hit, scanAt } from '../_lib/staticNames.js'
-import { type OverTime, overTimePoint, readOverTime } from '../_lib/overTime.js'
+import { type OverTime, overTimePoint, readOverTime, readOverTimeRoots } from '../_lib/overTime.js'
 import { parsePaths } from '../_lib/filter.js'
 import { SERIES_CHUNK, SERIES_MAX_PATHS } from '../_lib/seriesLimits.js'
 import { metaRoots, type Pt, rootPoints, type RootRow, type SeriesPoint, type SeriesTrace, wirePoint, wireTraces } from '../_lib/series.js'
@@ -433,8 +433,8 @@ async function seriesAt(ctx: SeriesCtx, gate: (ctx: SeriesCtx) => Promise<Identi
   // Read only on a cache miss (it used to precede the check: ~1.2 s per hit).
   // `point()` below takes any scan the groups cover from here (absent there =
   // absent, the groups are floor-free); only the unsealed tip falls through to
-  // the per-scan read. Lens / owner / class scopes and `split` aren't in the
-  // index. Any line unreadable → all per-scan.
+  // the per-scan read. Lens / owner / class scopes aren't in the index; `split`
+  // reads every root's line (`readOverTimeRoots`). Any line unreadable → all per-scan.
   // The static filter's match roots under `path`, or its rollup there (a heavy literal under a heavy
   // directory: the per-child running totals give every scan's total). Null: not a static literal, declined,
   // or a rollup under an owner pool (rollups carry no owners).
@@ -458,6 +458,9 @@ async function seriesAt(ctx: SeriesCtx, gate: (ctx: SeriesCtx) => Promise<Identi
   const indexable = !split && !lens && !owner && !classes && !shits && !(sbool && !sbool.whole)
   const lines = indexable ? await st.time('overtime', Promise.all((paths.length ? paths : [path]).map(p => readOverTime(env, p)))) : []
   const ot: OverTime[] | null = lines.length && lines.every(Boolean) ? lines as OverTime[] : null
+  // `split=roots`: every root's line from the over-time groups (one read a group), the scans they cover answered there,
+  // the unsealed tip per scan.
+  const rootLines = split ? await st.time('overtime', readOverTimeRoots(env)) : null
   let ownerHistory: Awaited<ReturnType<typeof readPathHistory>> = null
   if (chunked && !classes && (owner && !lens || lens && !path)) {
     try {
@@ -504,6 +507,12 @@ async function seriesAt(ctx: SeriesCtx, gate: (ctx: SeriesCtx) => Promise<Identi
       }
       const covered = ot ? overTimePoint(ot, date) : undefined
       if (covered !== undefined) return covered && { date, ...covered }
+      if (split && rootLines && [...rootLines.values()].some(l => l.covered.has(date))) {
+        const rows = [...rootLines].flatMap(([p, l]) => { const pt = l.points.get(date); return pt ? [{ path: p, ...pt }] : [] })
+        if (!rows.length) return null
+        rootsByDate.set(date, rows)
+        return { date, b: rows.reduce((n, r) => n + r.b, 0), o: rows.reduce((n, r) => n + r.o, 0) }
+      }
       if (split) {
         const rows = await ivRetry(() => readRootRows(env, date))
         if (!rows) return null
