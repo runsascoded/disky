@@ -12,7 +12,9 @@
  *   composite of its members' (`beOf`).
  * - **The `vmd` client** (`vmReady`, `vmView`, `vmSeries`): signed both ways (§4.3 of specs/vm-mode.md); `/v1/status` cached per
  *   isolate (`VMD.statusTtlMs`, a failure `VMD.downTtlMs`), so a down box costs one timeout per isolate per window,
- *   not one per request; a `409 pins` (a new pack swapped in) retried once at the pins `vmd` holds.
+ *   not one per request; a `409 pins` (a new pack swapped in) retried once at the pins `vmd` holds. A pack holding no
+ *   scan as new as a request's asks `vmd` for the tenant's pack sync (`vmSync`: `POST /v1/sync`, fire and forget, at
+ *   most once a `VMD.syncEveryMs` per tenant per isolate), so the box pulls a fresh pack without waiting for its timer.
  * - **Caching** (`vmServe`): a `vm` answer is kept under the index reader's key plus `&be=vm` and the pack's pins
  *   (`vmKey`), so an `idx` session never reads one, and a new pack never serves an old pack's answer. */
 import type { Env } from './auth.js'
@@ -54,6 +56,8 @@ export const VMD = {
   statusTtlMs: 30_000,
   downTtlMs: 10_000,
   statusTimeoutMs: 3_000,
+  /** A stale pack's `POST /v1/sync` is sent at most this often per tenant from one isolate (`vmd` records one a minute). */
+  syncEveryMs: 60_000,
   /** A view's fetch is given up after this; `vmd` itself is told `deadlineMs` (it answers `504`, never partial). */
   viewTimeoutMs: 8_000,
   deadlineMs: 6_000,
@@ -255,8 +259,14 @@ type Known = { at: number; ttl: number; status?: VmdStatus; down?: string }
 const known = new IsoMap<string, Known>('vmd-status')
 const knownKey = (env: VmEnv): string => `${env.VMD_URL}|${env.VM_TENANT}`
 
-/** Tests: forget every cached status. */
-export const resetVmd = (): void => known.clear()
+/** Each tenant's last `POST /v1/sync` from this isolate (`vmSync`). */
+const synced = new IsoMap<string, number>('vmd-sync')
+
+/** Tests: forget every cached status, and every sync asked for. */
+export const resetVmd = (): void => {
+  known.clear()
+  synced.clear()
+}
 
 const errText = (text: string): string => {
   try {
@@ -280,10 +290,12 @@ const wireBytes = (res: Response): number | undefined => {
 
 /** One signed call: its status, body, whether the reply's signature is the tenant key's, and its bytes on the wire. */
 async function call(env: VmEnv, method: 'GET' | 'POST', path: string, body: string, timeoutMs: number): Promise<{ status: number; text: string; signed: boolean; bytes?: number }> {
+  // Read before the first `await`: a call nobody awaits (`vmSync`) goes where `VMD.fetch` pointed when it was made.
+  const fetchVmd = VMD.fetch
   const key = env.VM_KEY!
   const tenant = env.VM_TENANT!.trim()
   const h = await signRequest(key, tenant, method, path, body)
-  const res = await VMD.fetch(new Request(`${env.VMD_URL!.trim().replace(/\/+$/, '')}${path}`, {
+  const res = await fetchVmd(new Request(`${env.VMD_URL!.trim().replace(/\/+$/, '')}${path}`, {
     method,
     headers: { ...h, ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) },
     ...(method === 'POST' ? { body } : {}),
@@ -336,16 +348,36 @@ export async function vmdStatus(env: VmEnv, now: number = Date.now(), origin?: s
   }
 }
 
-/** The pins to ask `vmd` at, when it can answer `scans` now: hot, with a pack holding them. */
-export async function vmReady(env: VmEnv, scans: readonly string[], origin?: string): Promise<{ pins: VmPins } | { why: string }> {
-  const s = await vmdStatus(env, Date.now(), origin)
+/** The pins to ask `vmd` at, when it can answer `scans` now: hot, with a pack holding them. A pack holding no scan as
+ *  new as one asked also asks `vmd` for the tenant's pack sync (`vmSync`, through `waitUntil` when given); no other
+ *  reason does. */
+export async function vmReady(env: VmEnv, scans: readonly string[], origin?: string, waitUntil?: (p: Promise<unknown>) => void): Promise<{ pins: VmPins } | { why: string }> {
+  const now = Date.now()
+  const s = await vmdStatus(env, now, origin)
   if ('why' in s) return s
   const { state, current, error } = s.status
   if (state === 'loading' && !current) return { why: 'vmd is loading the tenant\'s pack' }
   if (!current) return { why: `vmd has no pack for the tenant${error ? `: ${error}` : ''}` }
   const newer = current.newest ? scans.filter(x => x > current.newest!) : []
-  if (newer.length) return { why: `scan ${newer[0]} is newer than vmd's pack (newest ${current.newest})` }
+  if (newer.length) {
+    vmSync(env, newer.reduce((a, b) => (b > a ? b : a)), now, waitUntil)
+    return { why: `scan ${newer[0]} is newer than vmd's pack (newest ${current.newest})` }
+  }
   return { pins: current.pins }
+}
+
+/** Ask `vmd` for the tenant's pack sync now (`POST /v1/sync {scan}`, `scan` the newest asked; specs/vm-pilot.md "The
+ *  box"): `vmd` records it and the box's pack sync pulls that tenant's pack at once, instead of within its 10-minute
+ *  timer. At most once a `VMD.syncEveryMs` per tenant from this isolate (`vmd` records at most one a minute itself).
+ *  Fire and forget: kept alive by `waitUntil` when the caller has it, else unawaited; every failure is swallowed (a
+ *  `vmd` that predates the route answers `404`, and nothing changes). */
+function vmSync(env: VmEnv, scan: string, now: number, waitUntil?: (p: Promise<unknown>) => void): void {
+  const k = knownKey(env)
+  const last = synced.get(k)
+  if (last !== undefined && now - last < VMD.syncEveryMs) return
+  synced.set(k, now)
+  const p = call(env, 'POST', '/v1/sync', JSON.stringify({ scan }), VMD.statusTimeoutMs).then(() => undefined, () => undefined)
+  waitUntil?.(p)
 }
 
 /** One view from `vmd` at `pins` (and its reply's bytes on the wire, when it says). */
@@ -399,8 +431,8 @@ export const VMD_NO_FILTER = 'vmd predates filtered series (its answer echoes no
 
 /** A name summary's bucket totals at `days` from `vmd` (its literal's series at the root by bucket, specs/vm-mode.md
  *  §4.5), and the pack that answered; `{ why }` when `vmd` can't answer now. */
-export async function vmNameTotals(env: VmEnv, key: string, days: readonly string[], origin?: string): Promise<{ totals: Record<string, Record<string, [bigint, bigint]>>; pins: VmPins; tenant: string; ms: number } | { why: string }> {
-  const ready = await vmReady(env, days, origin)
+export async function vmNameTotals(env: VmEnv, key: string, days: readonly string[], origin?: string, waitUntil?: (p: Promise<unknown>) => void): Promise<{ totals: Record<string, Record<string, [bigint, bigint]>>; pins: VmPins; tenant: string; ms: number } | { why: string }> {
+  const ready = await vmReady(env, days, origin, waitUntil)
   if ('why' in ready) return ready
   const r = await vmSeries(env, { path: '', scans: days, roots: true, query: { alts: [[{ kind: 'sub', text: key }]], neg: [] } }, ready.pins)
   if ('why' in r) return r
@@ -523,7 +555,7 @@ export async function vmServeWith<A extends { pins: VmPins; timing: { pass_ms: n
   st: ReturnType<typeof serverTiming>,
   o: { scans: readonly string[]; idxKey: Request; ask: (pins: VmPins) => Promise<{ answer: A; bytes?: number } | { why: string }>; body: (a: A) => unknown },
 ): Promise<Response | { why: string }> {
-  const ready = await st.time('vm-status', vmReady(ctx.env, o.scans, new URL(o.idxKey.url).origin))
+  const ready = await st.time('vm-status', vmReady(ctx.env, o.scans, new URL(o.idxKey.url).origin, ctx.waitUntil?.bind(ctx)))
   if ('why' in ready) return ready
   const key = vmKey(o.idxKey, ready.pins)
   const hit = await st.time('match', cacheMatch(ctx.env, key))

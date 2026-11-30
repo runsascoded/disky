@@ -125,6 +125,7 @@ The boundary is what a fan-out over big serverless functions would use ([serverl
 | `POST /v1/merge` | a merging caller | shards' partial answers (`answers`, from any machines) merged and cut: the view's answer (no pack needed) |
 | `POST /v1/series` | the Worker | a path's bytes and objects at each asked scan, and the store root's per top-level child (§ 4.5) |
 | `GET /v1/status` | the Worker, the waker, ops | per tenant: `state`, `gen`, `manifest`, `scans`, `classes` (the class ids a request may name, § 6.1), `loaded_at`, `pack_bytes`, `shards` |
+| `POST /v1/sync` | the Worker | a request that the tenant's pack be pulled now (`{"scan"}`, optional), recorded for the host's pack sync (§ 5): `202 {tenant, triggered, at}` |
 | `GET /healthz` | the load balancer | `ok` (unsigned, no tenant data) |
 
 Every `/v1/*` call is signed (§ 4.3) for one tenant (`x-disky-tenant`); `status` lists only that tenant.
@@ -260,7 +261,7 @@ Every array is aligned with `scans`. `roots` (only when asked) lists, by name, e
 
 ## 5. Multi-tenant layout
 
-`vmd -c vmd.json`:
+`vmd -c vmd.json [-s DIR]`:
 
 ```json
 {
@@ -275,6 +276,7 @@ Every array is aligned with `scans`. `roots` (only when asked) lists, by name, e
 ```
 
 - One process, one thread pool for every tenant's passes (a request uses all threads; concurrent requests share them). Each tenant's pack is memory-mapped; the page cache holds the pages its queries touch (gcs: 24 GB of its 30.3 GB; [full-scan-serving-bench.md] § Page-cache serving).
+- **Sync on demand:** `vmd` never pulls a pack; the host's pack sync writes it (on the VM pilot's box, `disky-pack-sync`: every 10 minutes). `POST /v1/sync`, which the Worker sends when a tenant's pack holds no scan as new as a request's, records the request as `DIR/<tenant>` (`vmd -s DIR`: `{"tenant", "at", "scan"}`), at most one per tenant a minute (`SYNC_EVERY_S`; a later one is a `202` with `triggered: false`); the host's pack sync watches `DIR` and pulls that tenant's pack at once (specs/vm-pilot.md "The box"). Without `-s`, the route is a `404`.
 - **Hot swap:** a watcher re-reads the config and stats each tenant's pack file(s) every `watch_s` (default 5 s). A tenant whose pack file changed (length, mtime: a new pack is written beside the old and renamed over it, or the config names a new file) is mapped anew (header + columns, ~1 ms) and prefaulted on a background thread; its state is `loading` until then, while the old pack keeps answering requests pinned to it. The swap is an `Arc` exchange; the old map is dropped when its last request finishes. Added tenants load; removed tenants stop answering (`404`). A deployment moves onto or off the shared VM by editing the config: no restart, no other tenant disturbed.
 - **Memory:** gcs 32.4 GB (slim pack + `dever`, 138 scans, 720M object versions). cw's is about 4–5 GB, estimated, not measured: its bucket `marin-us-east-02a` holds 92.8M objects / 960 TB ([cw adaptive-listing]) and its store 93.2M coalesced versions ([cw-static-names]), roughly 1/8 of gcs's versions (its longer paths, mean 172 characters to gcs's 119, cost a little more per version); cw has no owner axis (every `usr` empty), and does have staging. hf / r2 / the r2 demo / m3 each well under 1 GB. Two gcs-sized tenants and the small ones: 69 GB of pages measured (§ 11.3), a worst case for a second large deployment; an n2-highmem-16 (128 GB) holds every tenant's pages hot with room for page-cache churn, and the slim pack's measured 32 GB-per-tenant working set means even two gcs-sized tenants' searches stay resident (§ 11). A process or container per deployment on the same VM is equally supported (one tenant per config); the shared process is the default because one thread pool uses the cores better than two pools fighting.
 - **Status object:** `vmd` writes `GET /v1/status`'s content per tenant; the serving deployment's publisher (out of scope) copies it to the store the Worker reads ([serverless-tiers.md] §5.2: `{state, generation, manifest, loaded_at}`).

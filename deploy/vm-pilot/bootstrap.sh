@@ -204,15 +204,18 @@ put "$HERE/ops-agent.yaml" /etc/google-cloud-ops-agent/config.yaml 0644 && syste
 printf 'net.ipv4.tcp_slow_start_after_idle = 0\n' | put_text /etc/sysctl.d/60-disky.conf 0644 \
   && sysctl -q -p /etc/sysctl.d/60-disky.conf
 units_changed=0 tunnel_changed=0
-for u in vmd.service disky-pack-sync.service disky-pack-sync.timer; do
+for u in vmd.service disky-pack-sync.service disky-pack-sync.timer disky-pack-sync.path; do
   put "$HERE/$u" "$UNITS/$u" 0644 && units_changed=1
 done
 put "$HERE/disky-tunnel.service" "$UNITS/disky-tunnel.service" 0644 && tunnel_changed=1
 [ "$units_changed$tunnel_changed" = 00 ] || systemctl daemon-reload
-systemctl enable -q vmd.service disky-tunnel.service disky-pack-sync.timer
+systemctl enable -q vmd.service disky-tunnel.service disky-pack-sync.timer disky-pack-sync.path
 # The packs before vmd's first start (vmd maps what vmd.json lists; a failed sync is retried by the timer)
 systemctl start disky-pack-sync.service || log "pack sync failed (the timer retries): journalctl -u disky-pack-sync"
 if [ "$vmd_changed" = 1 ] || [ "$units_changed" = 1 ]; then systemctl restart vmd.service; else systemctl start vmd.service; fi
 if [ "$tunnel_changed" = 1 ]; then systemctl restart disky-tunnel.service; else systemctl start disky-tunnel.service; fi
 systemctl start disky-pack-sync.timer
-log "done: $SHA; vmd $(systemctl is-active vmd), tunnel $(systemctl is-active disky-tunnel)"
+# A tenant's `POST /v1/sync` to vmd starts a pass at once (only the tenants that asked); restarted on a change, so it
+# watches the path its file now names.
+if [ "$units_changed" = 1 ]; then systemctl restart disky-pack-sync.path; else systemctl start disky-pack-sync.path; fi
+log "done: $SHA; vmd $(systemctl is-active vmd), tunnel $(systemctl is-active disky-tunnel), pack sync on demand $(systemctl is-active disky-pack-sync.path)"

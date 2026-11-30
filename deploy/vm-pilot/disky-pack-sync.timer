@@ -1,4 +1,5 @@
-# The pack sync every 10 minutes: a scan's `vm-pack` step publishes a new pack; the box serves it within a sync.
+# The pack sync every 10 minutes: a scan's `vm-pack` step publishes a new pack; the box serves it within a sync. A tenant's
+# request through vmd (disky-pack-sync.path) pulls it sooner; this pass is the fallback, and pulls every tenant.
 [Unit]
 Description=disky VM pilot: pack sync, every 10 minutes
 

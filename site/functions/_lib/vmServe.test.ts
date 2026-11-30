@@ -231,16 +231,23 @@ const VIEW = { date: '2026-11-01T0000', path: '', w: 128, h: 128, minArea: 16 }
 
 describe('the vmd client', () => {
   const real = VMD.fetch
+  const syncEveryMs = VMD.syncEveryMs
   beforeEach(() => resetVmd())
-  afterEach(() => { VMD.fetch = real })
+  afterEach(() => {
+    VMD.fetch = real
+    VMD.syncEveryMs = syncEveryMs
+  })
 
   it('reads the status once per window; a loading box, a newer scan or a down box is a reason', async () => {
     const { calls } = fakeVmd({ status: () => hot() })
-    expect([await vmReady(ON, ['2026-11-01T0000']), await vmReady(ON, ['2026-11-01T0000', '2026-11-03T0000'])]).toEqual([
+    const later: Promise<unknown>[] = []
+    expect([await vmReady(ON, ['2026-11-01T0000']), await vmReady(ON, ['2026-11-01T0000', '2026-11-03T0000'], undefined, p => { later.push(p) })]).toEqual([
       { pins: PINS },
       { why: 'scan 2026-11-03T0000 is newer than vmd\'s pack (newest 2026-11-02T0000)' },
     ])
-    expect(calls).toEqual(['GET /v1/status'])
+    await Promise.all(later)
+    // One status read; the newer scan's pack sync (below).
+    expect(calls).toEqual(['GET /v1/status', 'POST /v1/sync'])
     resetVmd()
     fakeVmd({ status: () => ({ tenant: 't1', state: 'loading', current: null }) })
     expect(await vmReady(ON, [])).toEqual({ why: 'vmd is loading the tenant\'s pack' })
@@ -255,6 +262,48 @@ describe('the vmd client', () => {
     resetVmd()
     fakeVmd({ status: () => hot(), unsigned: true })
     expect(await vmReady(ON, [])).toEqual({ why: 'vmd status: the reply\'s signature isn\'t the tenant key\'s' })
+  })
+
+  it('a pack holding no scan as new as one asked asks vmd for its pack sync, once a window per isolate; no other reason does', async () => {
+    const later: Promise<unknown>[] = []
+    // `vmReady` with the background work it handed `waitUntil` settled.
+    const ready = async (scans: string[]) => {
+      const r = await vmReady(ON, scans, undefined, p => { later.push(p) })
+      await Promise.all(later.splice(0))
+      return r
+    }
+    let status: VmdStatus | Response = hot()
+    let sync = { status: 202, body: { tenant: 't1', triggered: true, at: 1 } as unknown }
+    const { calls, syncs } = fakeVmd({ status: () => status, sync: () => sync })
+    const stale = (scan: string) => ({ why: `scan ${scan} is newer than vmd's pack (newest 2026-11-02T0000)` })
+    // A current pack asks nothing; a stale one once, naming the newest scan asked; again within the window, nothing.
+    expect([
+      await ready(['2026-11-01T0000', '2026-11-02T0000']),
+      await ready(['2026-11-01T0000', '2026-11-03T0000', '2026-11-04T0000']),
+      await ready(['2026-11-03T0000']),
+    ]).toEqual([{ pins: PINS }, stale('2026-11-03T0000'), stale('2026-11-03T0000')])
+    expect([calls.splice(0), syncs.splice(0)]).toEqual([['GET /v1/status', 'POST /v1/sync'], [{ scan: '2026-11-04T0000' }]])
+    // Past the window, asked again; a `vmd` that predates the route (`404`) changes nothing.
+    VMD.syncEveryMs = 0
+    sync = { status: 404, body: { error: 'not-found', message: '/v1/sync' } }
+    expect(await ready(['2026-11-03T0000'])).toEqual(stale('2026-11-03T0000'))
+    expect([calls.splice(0), syncs.splice(0)]).toEqual([['POST /v1/sync'], [{ scan: '2026-11-03T0000' }]])
+    // Without `waitUntil`, sent all the same (unawaited).
+    let arrived: (b: Record<string, unknown>) => void = () => {}
+    const sent = new Promise<Record<string, unknown>>(resolve => { arrived = resolve })
+    fakeVmd({ status: () => status, sync: b => { arrived(b); return { status: 202, body: {} } } })
+    expect(await vmReady(ON, ['2026-11-03T0000'])).toEqual(stale('2026-11-03T0000'))
+    expect(await sent).toEqual({ scan: '2026-11-03T0000' })
+    // Every other reason asks nothing, outside any window: a loading box, no pack for the tenant, a status error.
+    const { calls: asked, syncs: none } = fakeVmd({ status: () => status })
+    const whys = []
+    for (const s of [{ tenant: 't1', state: 'loading', current: null }, { tenant: 't1', state: 'error', current: null, error: 'no pack' }, new Response('{"error":"down"}', { status: 502 })] as (VmdStatus | Response)[]) {
+      resetVmd()
+      status = s
+      whys.push(await ready(['2026-11-03T0000']))
+    }
+    expect(whys).toEqual([{ why: 'vmd is loading the tenant\'s pack' }, { why: 'vmd has no pack for the tenant: no pack' }, { why: 'vmd status 502: down' }])
+    expect([asked, none]).toEqual([['GET /v1/status', 'GET /v1/status', 'GET /v1/status'], []])
   })
 
   it('a cold isolate reads a hot status from the colo, not vmd; a down or loading one is never kept there', async () => {

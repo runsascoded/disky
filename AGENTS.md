@@ -212,8 +212,9 @@ dt-cloud vm-pack build -o STORE [-w WORK] [-f FSB] [-k N] [-C K=COL,…]  # VM m
                           # resubmit is a no-op), `component=vm-pack`, not waited on. Scan step `vm-pack` (opt-in): with
                           # `options.vm-pack.batch` (its keys = submit's options) it submits; without, builds in the task. `fsb`
                           # in the image: `job/Dockerfile` build arg `FSB=build` (default `none`). The
-                          # server is `bench/full-scan`'s `vmd -c CONF` (tenants' packs mapped; `/v1/view`, `/v1/shard`, `/v1/merge`,
-                          # `/v1/series`, `/v1/status`, HMAC per tenant); `fsb shard PACK -n N` cuts physical shard packs. CI's `full-scan`
+                          # server is `bench/full-scan`'s `vmd -c CONF [-s DIR]` (tenants' packs mapped; `/v1/view`, `/v1/shard`, `/v1/merge`,
+                          # `/v1/series`, `/v1/status`, `/v1/sync`: a tenant's pack sync asked for, recorded as `DIR/<tenant>` at most once
+                          # a minute, which the VM pilot's `disky-pack-sync.path` acts on; HMAC per tenant); `fsb shard PACK -n N` cuts physical shard packs. CI's `full-scan`
                           # job runs the crate's `cargo test` and the release `fsb` / `vmd` build (the Dockerfile's Rust).
                           # Pack format 2 (`fsb pack-format`; the pointer's `format`): the ages, each object version's `mtime`
                           # (+ `last_read`) and each directory's read days, so a view asking `ages` dates its nodes as the index

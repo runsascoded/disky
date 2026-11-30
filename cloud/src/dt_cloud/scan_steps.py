@@ -2170,8 +2170,10 @@ def vm_pack(ctx: Ctx, arg: str | None) -> None:
     when the job runs this task's image; without it the step is skipped, said in its note.
 
     A pack built here is then warmed (`options.vm-pack.warm`, default on, with the job's `SITE_TOKEN`): phase `warm-vm`,
-    `warm-cache -b vm -v VM_WARM_WAIT_S`, which waits for the site to answer the scan from `vmd` (the VM's pack sync
-    pulls it within ~10 min), then replays the page's requests with `be=vm`; a site without VM mode says so at once."""
+    `warm-cache -b vm -v VM_WARM_WAIT_S`, which waits for the site to answer the scan from `vmd` (its waiting requests,
+    answered from the indexes, ask `vmd` for the pack sync: the VM pulls it within about a minute, or within its 10-minute
+    timer for a `vmd` without `/v1/sync`), then replays the page's requests with `be=vm`; a site without VM mode says so
+    at once."""
     if ctx.reproc:
         err("REPROC: not writing a VM pack")
         return
@@ -2202,7 +2204,8 @@ def vm_pack(ctx: Ctx, arg: str | None) -> None:
                    fatal=False, warn=f"VM views not warmed for {ctx.scan} (their first viewer pays)")
 
 
-#: How long `vm-pack`'s warm-up waits for the VM to serve the new pack (its pack sync pulls every 10 min).
+#: How long `vm-pack`'s warm-up waits for the VM to serve the new pack (its pack sync pulls on the site's request, else
+#: every 10 min).
 VM_WARM_WAIT_S = 1200
 
 

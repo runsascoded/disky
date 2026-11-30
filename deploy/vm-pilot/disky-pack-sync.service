@@ -1,5 +1,6 @@
-# One pass of the VM pilot's pack sync (pack-sync): each tenant's current pack pulled from its store, vmd's config
-# rewritten. In scan.slice: a download never takes CPU or disk from serving.
+# One pass of the VM pilot's pack sync (pack-sync): each tenant's current pack pulled from its store (started by
+# disky-pack-sync.path: only the tenants that asked through vmd), vmd's config rewritten. In scan.slice: a download never
+# takes CPU or disk from serving.
 [Unit]
 Description=disky VM pilot: pull each tenant's current vmd pack
 Wants=network-online.target

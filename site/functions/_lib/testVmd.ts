@@ -1,7 +1,8 @@
 /** A fake `vmd` for tests (specs/vm-mode.md §4): swapped in as `VMD.fetch`, it checks each request's tenant and
  * signature as `vmd` does, answers `GET /v1/status`, `POST /v1/view` and `POST /v1/series` from the test's callbacks,
- * and signs its replies (unless `unsigned`); and `vmd`'s Δ map over a store's rows (`deltaAnswer`), the reference its
- * parity tests use. Nothing outside `*.test.ts` imports this file. */
+ * `POST /v1/sync` from its callback or as `vmd` records one (`202`, triggered), and signs its replies (unless
+ * `unsigned`); and `vmd`'s Δ map over a store's rows (`deltaAnswer`), the reference its parity tests use. Nothing
+ * outside `*.test.ts` imports this file. */
 import type { Env } from './auth.js'
 import { parentOf } from './descend.js'
 import { openIndex, readRows } from './index.js'
@@ -18,6 +19,8 @@ export interface FakeVmd {
   views: Record<string, unknown>[]
   /** Each series request's body, parsed. */
   series: Record<string, unknown>[]
+  /** Each sync request's body, parsed. */
+  syncs: Record<string, unknown>[]
   /** `VMD.fetch` as it was. */
   restore: () => void
 }
@@ -26,6 +29,8 @@ export function fakeVmd(o: {
   status?: () => VmdStatus | Response
   view?: (body: Record<string, unknown>) => { status: number; body: unknown }
   series?: (body: Record<string, unknown>) => { status: number; body: unknown }
+  /** `POST /v1/sync`'s answer (unset: `202`, triggered). */
+  sync?: (body: Record<string, unknown>) => { status: number; body: unknown }
   unsigned?: boolean
   /** Each reply's `content-length`, as a gzipped reply's encoded length (unset: none). */
   wireBytes?: number
@@ -36,6 +41,7 @@ export function fakeVmd(o: {
   const calls: string[] = []
   const views: Record<string, unknown>[] = []
   const series: Record<string, unknown>[] = []
+  const syncs: Record<string, unknown>[] = []
   VMD.fetch = async (r: Request) => {
     const path = new URL(r.url).pathname
     const body = await r.text()
@@ -59,6 +65,10 @@ export function fakeVmd(o: {
       const parsed = JSON.parse(body) as Record<string, unknown>
       series.push(parsed)
       ;({ status, body: out } = o.series(parsed))
+    } else if (path === '/v1/sync') {
+      const parsed = JSON.parse(body) as Record<string, unknown>
+      syncs.push(parsed)
+      ;({ status, body: out } = o.sync ? o.sync(parsed) : { status: 202, body: { tenant: VM_ENV.VM_TENANT, triggered: true, at: Number(ts) } })
     } else {
       return new Response(JSON.stringify({ error: 'not-found', message: path }), { status: 404 })
     }
@@ -72,7 +82,7 @@ export function fakeVmd(o: {
       },
     })
   }
-  return { calls, views, series, restore: () => { VMD.fetch = real } }
+  return { calls, views, series, syncs, restore: () => { VMD.fetch = real } }
 }
 
 /** Whether a `sub` matcher holds on a path (`vmd`'s search, specs/vm-mode.md §4.4): its lowercase text anywhere in the

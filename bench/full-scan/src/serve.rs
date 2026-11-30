@@ -1,6 +1,7 @@
 //! `vmd`, VM mode's query server (specs/vm-mode.md §4–5): every tenant's slim pack mapped, each view answered whole
 //! (`POST /v1/view`: its shards' partial answers merged) or as one shard's partial answer (`POST /v1/shard`), every
-//! call signed under the tenant's own key.
+//! call signed under the tenant's own key. `POST /v1/sync` records a tenant's request for a pack sync (`vmd -s DIR`), which
+//! the host's pack sync acts on: `vmd` never pulls a pack itself.
 //!
 //! Tenants hot-swap: a watcher re-reads the config and each tenant's pack file(s) every few seconds; a changed pack is
 //! mapped and faulted in beside the old one, then swapped in, while the old one keeps answering requests pinned to it.
@@ -8,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
@@ -29,6 +30,10 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// A request's signature may be this many seconds from the server's clock.
 pub const SKEW_S: i64 = 60;
+
+/// A tenant's pack sync is recorded (`POST /v1/sync`) at most once in this many seconds: a request within it of the last
+/// recorded one records nothing.
+pub const SYNC_EVERY_S: i64 = 60;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct TenantConf {
@@ -204,6 +209,11 @@ pub struct Server {
     pub tenants: RwLock<HashMap<String, TenantState>>,
     pub pool: rayon::ThreadPool,
     pub threads: usize,
+    /// Where `POST /v1/sync` records a tenant's request for a pack sync (`vmd -s`): a file named for the tenant, which
+    /// the host's pack sync watches (the VM pilot's `disky-pack-sync.path`). None: the route answers `404`.
+    pub sync_dir: Option<PathBuf>,
+    /// Held over one request's check and write of its tenant's file, so two at once record one.
+    sync_lock: Mutex<()>,
 }
 
 /// A matcher of the Worker's `QueryAst` (`site/functions/_lib/queryAst.ts`).
@@ -439,17 +449,33 @@ fn verify(key: &[u8], s: &str, sig_hex: &str) -> bool {
     m.verify_slice(&sig).is_ok()
 }
 
+/// Whether a tenant's name is safe as a file name: ASCII letters, digits, `-`, `_` and `.`, not leading with `.`.
+fn file_name(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('.') && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+}
+
 fn key_of(t: &TenantConf) -> Option<Vec<u8>> {
     std::env::var(&t.key_env).ok().filter(|k| !k.is_empty()).map(|k| k.into_bytes())
 }
 
 impl Server {
     pub fn new(conf_path: PathBuf) -> Result<Arc<Server>> {
+        Server::with_sync(conf_path, None)
+    }
+
+    /// `new`, recording `POST /v1/sync` requests under `sync_dir` (created now when missing: a failure is logged, never
+    /// fatal, and each request tries again).
+    pub fn with_sync(conf_path: PathBuf, sync_dir: Option<PathBuf>) -> Result<Arc<Server>> {
         let conf = Conf::read(&conf_path)?;
         let threads = conf.threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build()?;
+        if let Some(d) = &sync_dir {
+            if let Err(e) = std::fs::create_dir_all(d) {
+                eprintln!("vmd: sync dir {}: {e}", d.display());
+            }
+        }
         // Tenants load once the server listens (`run`): each `loading` (503) until its pack is mapped and faulted in.
-        Ok(Arc::new(Server { conf_path, tenants: RwLock::new(HashMap::new()), pool, threads }))
+        Ok(Arc::new(Server { conf_path, tenants: RwLock::new(HashMap::new()), pool, threads, sync_dir, sync_lock: Mutex::new(()) }))
     }
 
     /// Map tenant `t`'s pack(s) and swap them in; errors are kept for `status`.
@@ -516,6 +542,9 @@ impl Server {
         let conf = Conf::read(&self.conf_path)?;
         let http = Arc::new(tiny_http::Server::http(&conf.listen).map_err(|e| e.to_string())?);
         eprintln!("vmd: listening on {} ({} threads)", conf.listen, self.threads);
+        if let Some(d) = &self.sync_dir {
+            eprintln!("vmd: recording pack sync requests under {}", d.display());
+        }
         self.watch_once();
         {
             let me = self.clone();
@@ -584,9 +613,35 @@ impl Server {
             ("POST", "/v1/view") | ("POST", "/v1/shard") => self.view(tenant, body, path == "/v1/shard"),
             ("POST", "/v1/merge") => merge_req(tenant, body),
             ("POST", "/v1/series") => crate::series::serve(self, tenant, body),
+            ("POST", "/v1/sync") => self.sync(tenant, body, now()),
             _ => error(404, "not-found", path),
         };
         (r, Some(key))
+    }
+
+    /// `POST /v1/sync`: a request that the tenant's pack be pulled now (the Worker's, when a request names a scan newer than
+    /// the tenant's pack), recorded as `<sync_dir>/<tenant>` (`{"tenant", "at", "scan"}`: `scan` the body's, when it names
+    /// one) for the host's pack sync to act on. At most one is recorded in `SYNC_EVERY_S` per tenant: a later request
+    /// within it records nothing (a record from the future, the clock having gone back, doesn't hold one off). `202`
+    /// either way, saying whether this one was recorded (`triggered`) and when the one in effect was (`at`).
+    pub fn sync(&self, tenant: &str, body: &[u8], now: i64) -> Reply {
+        let Some(dir) = &self.sync_dir else { return error(404, "no-sync", "this vmd records no pack sync requests (vmd -s DIR)") };
+        if !file_name(tenant) {
+            return error(400, "bad-request", format!("tenant {tenant:?}: not a file name"));
+        }
+        let scan = serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("scan").and_then(Value::as_str).map(String::from));
+        let f = dir.join(tenant);
+        let _held = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let last = std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["at"].as_i64());
+        if let Some(at) = last.filter(|&at| (0..SYNC_EVERY_S).contains(&(now - at))) {
+            return reply(202, json!({"tenant": tenant, "triggered": false, "at": at}));
+        }
+        let rec = json!({"tenant": tenant, "at": now, "scan": scan});
+        if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&f, rec.to_string())) {
+            return error(500, "sync", format!("{}: {e}", f.display()));
+        }
+        eprintln!("vmd: {tenant}: pack sync requested{}", scan.map_or(String::new(), |s| format!(" (scan {s})")));
+        reply(202, json!({"tenant": tenant, "triggered": true, "at": now}))
     }
 
     fn status(&self, tenant: &str) -> Reply {

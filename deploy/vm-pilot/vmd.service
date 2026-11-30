@@ -1,7 +1,9 @@
 # VM mode's query server (specs/vm-mode.md) on the VM pilot's box, in serve.slice. Its tenants and packs are
 # /etc/disky/vmd.json's (pack-sync writes it; vmd re-reads it every few seconds); each tenant's HMAC key comes from Secret
 # Manager into this process's environment at start (`vmd.secrets`: `VMD_KEY_<TENANT>=<secret>` names), so a new tenant's
-# key needs a restart. Listens on loopback only: the tunnel (disky-tunnel.service) is the one way in.
+# key needs a restart. Listens on loopback only: the tunnel (disky-tunnel.service) is the one way in. A tenant's
+# `POST /v1/sync` is recorded under its state directory (`-s`: /var/lib/disky-vmd/sync/<tenant>, at most one a minute),
+# which disky-pack-sync.path watches: a new pack is pulled on demand, not only every 10 minutes.
 [Unit]
 Description=disky vmd (VM mode's query server)
 Wants=network-online.target
@@ -11,8 +13,10 @@ After=network-online.target
 Slice=serve.slice
 DynamicUser=yes
 RuntimeDirectory=disky-vmd
+# Persistent (unlike the runtime directory, removed at every stop), so the watched path appears once, not at each restart.
+StateDirectory=disky-vmd
 Environment=CLOUDSDK_CONFIG=%t/disky-vmd/gcloud
-ExecStart=/usr/local/lib/disky/with-secrets -f /etc/disky/vmd.secrets -- /usr/local/bin/vmd -c /etc/disky/vmd.json
+ExecStart=/usr/local/lib/disky/with-secrets -f /etc/disky/vmd.secrets -- /usr/local/bin/vmd -c /etc/disky/vmd.json -s /var/lib/disky-vmd/sync
 Restart=always
 RestartSec=5
 # The packs may be locked in memory (specs/vm-pilot.md "The box"); serve.slice's MemoryMin protects them meanwhile.

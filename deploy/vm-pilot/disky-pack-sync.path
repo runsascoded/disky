@@ -1,0 +1,17 @@
+# The pack sync on demand: vmd records a tenant's `POST /v1/sync` (the Worker's, when a request names a scan newer than
+# the tenant's pack) as /var/lib/disky-vmd/sync/<tenant> (vmd.service's `-s`, at most one per tenant a minute); a change
+# there starts one pass of disky-pack-sync.service, which then pulls only the tenants that asked (`pack-sync`:
+# `$TRIGGER_UNIT`). disky-pack-sync.timer stays the fallback.
+#
+# The directory needn't exist: until vmd makes it, systemd watches its nearest existing parent, and its appearing starts
+# one pass (which, no tenant having asked, pulls nothing). The oneshot never overlaps itself, and systemd stops watching
+# while it runs: a request recorded meanwhile is pulled by the next pass (the timer's, or the next request's).
+[Unit]
+Description=disky VM pilot: pack sync when vmd records a tenant's request
+
+[Path]
+PathChanged=/var/lib/disky-vmd/sync
+Unit=disky-pack-sync.service
+
+[Install]
+WantedBy=paths.target

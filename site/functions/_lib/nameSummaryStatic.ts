@@ -151,7 +151,7 @@ export const VM_NAMES_DIRS = 'name summary: a dir-only (v1) scan\'s totals are i
  *  `vm` (`vmServe.ts`): the request resolved, refused and shaped exactly as here, its totals `vmd`'s (the literal's
  *  series at the root by bucket), unless the hex-run rule changes the literal or a scan is dir-only, or `vmd` can't
  *  answer now (then the index's, `vm.be` saying why). */
-export async function staticSummary(env: StaticNameEnv & VmEnv, params: URLSearchParams, s?: Store, vm?: { be: BeTrack; origin?: string }): Promise<Response> {
+export async function staticSummary(env: StaticNameEnv & VmEnv, params: URLSearchParams, s?: Store, vm?: { be: BeTrack; origin?: string; waitUntil?: (p: Promise<unknown>) => void }): Promise<Response> {
   const t0 = Date.now()
   try {
     const gen = staticGen(env)
@@ -193,7 +193,7 @@ export async function staticSummary(env: StaticNameEnv & VmEnv, params: URLSearc
     const v = !vm || vm.be.pin !== 'vm' ? null
       : hex.hexRuns ? { why: VM_NAMES_HEX }
       : dirsOnly.length ? { why: VM_NAMES_DIRS }
-      : await vmNameTotals(env, key, days, vm.origin)
+      : await vmNameTotals(env, key, days, vm.origin, vm.waitUntil)
     if (v && 'why' in v) vm!.be.fallback(v.why)
     const fromVm = v && !('why' in v) ? v : null
     const { plan, answers, io, scans } = fromVm

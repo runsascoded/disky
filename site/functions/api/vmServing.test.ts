@@ -60,8 +60,8 @@ const envOf = (vm: boolean): Env => ({
   CACHE_KV: { get: async (k: string) => kv.get(k) ?? null, put: async (k: string, body: string) => { kv.set(k, body) } } as unknown as KVNamespace,
   ...(vm ? VM_ENV : {}),
 })
-const get = (route: typeof subtree, qs: string, o: { vm?: boolean; cookie?: string } = {}) =>
-  route({ request: new Request(`http://localhost/api/x?${qs}`, o.cookie ? { headers: { cookie: o.cookie } } : {}), env: envOf(o.vm ?? true) })
+const get = (route: typeof subtree, qs: string, o: { vm?: boolean; cookie?: string; waitUntil?: (p: Promise<unknown>) => void } = {}) =>
+  route({ request: new Request(`http://localhost/api/x?${qs}`, o.cookie ? { headers: { cookie: o.cookie } } : {}), env: envOf(o.vm ?? true), ...(o.waitUntil ? { waitUntil: o.waitUntil } : {}) })
 const read = async (r: Response) => ({ status: r.status, ...beOfResponse(r), body: await r.json() as Record<string, unknown> })
 
 const MAP = `date=${A}&path=&w=1280&h=768`
@@ -106,7 +106,11 @@ describe('/api/subtree', () => {
     expect(await read(await get(subtree, MAP, { cookie: 'disky_be=vm' }))).toEqual({ ...plain, be: 'idx-fallback', note: 'vmd unreachable: connect refused' })
     resetVmd()
     vmd = fakeVmd({ status: () => ({ ...HOT, current: { ...HOT.current!, newest: '2026-09-01T0000' } }) })
-    expect(await read(await get(subtree, MAP, { cookie: 'disky_be=vm' }))).toEqual({ ...plain, be: 'idx-fallback', note: `scan ${A} is newer than vmd's pack (newest 2026-09-01T0000)` })
+    const later: Promise<unknown>[] = []
+    expect(await read(await get(subtree, MAP, { cookie: 'disky_be=vm', waitUntil: p => { later.push(p) } }))).toEqual({ ...plain, be: 'idx-fallback', note: `scan ${A} is newer than vmd's pack (newest 2026-09-01T0000)` })
+    // A pack older than the scan asked also asks vmd for the tenant's pack sync, in the background.
+    await Promise.all(later)
+    expect([vmd.calls, vmd.syncs]).toEqual([['GET /v1/status', 'POST /v1/sync'], [{ scan: A }]])
   })
 
   it('VM mode off: `?be=vm` is ignored with a note, and no backend is named', async () => {

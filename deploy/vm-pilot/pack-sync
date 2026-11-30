@@ -1,22 +1,40 @@
 #!/usr/bin/env bash
-# The VM pilot's pack sync (`disky-pack-sync.timer`): each tenant's current pack mirrored from its store
+# The VM pilot's pack sync (`disky-pack-sync.timer`, `disky-pack-sync.path`): each tenant's current pack mirrored from its store
 # (`dt-cloud vm-pack pull`, with the tenant's store credentials from Secret Manager, read as its job account), then vmd's config rewritten to
 # list every tenant whose pack is on disk. vmd re-reads both on its own (specs/vm-mode.md §5, "Hot swap"): a pack renamed
 # over `current.fsb` is mapped anew, a tenant added to the config loads. A tenant whose pull fails keeps its last pack,
 # as does one whose store's pack is of another format than this box's vmd reads (`vm-pack pull` asks `fsb pack-format`).
+#
+# Started by `disky-pack-sync.path` (systemd sets `$TRIGGER_UNIT`): only the tenants that asked through vmd since their
+# last pull (`POST /v1/sync`, recorded as `$SYNC/<tenant>`: a file newer than its stamp `$STAMPS/<tenant>`, touched as each
+# pull starts), each pull costing ~5 s of impersonation, secret reads and Python start whether or not a pack changed. By
+# the timer, the bootstrap or a hand: every tenant.
 set -uo pipefail
 { set +x; } 2>/dev/null
 
 TENANTS=${TENANTS:-/etc/disky/tenants.json}
 PACKS=${PACKS:-/var/lib/disky/packs}
 CONF=${CONF:-/etc/disky/vmd.json}
+SYNC=${SYNC:-/var/lib/disky-vmd/sync}
+STAMPS=${STAMPS:-/var/lib/disky-pack-sync/pulled}
 LIB=$(dirname "$(readlink -f "$0")")
+
+asked_only=0
+[ "${TRIGGER_UNIT:-}" = disky-pack-sync.path ] && asked_only=1
+mkdir -p "$STAMPS"
 
 rc=0
 have=()
+asked=()
 n=$(jq length "$TENANTS")
 for ((i = 0; i < n; i++)); do
   t=$(jq -r ".[$i].name" "$TENANTS")
+  if [ "$asked_only" = 1 ] && ! [ "$SYNC/$t" -nt "$STAMPS/$t" ]; then
+    [ -s "$PACKS/$t/current.fsb" ] && have+=("$t")
+    continue
+  fi
+  [ "$asked_only" = 1 ] && asked+=("$t")
+  touch "$STAMPS/$t"
   store=$(jq -r ".[$i].store" "$TENANTS")
   account=$(jq -r ".[$i].job_account" "$TENANTS")
   mapfile -t env < <(jq -r ".[$i].pack_env // {} | to_entries[] | \"\(.key)=\(.value)\"" "$TENANTS")
@@ -30,6 +48,7 @@ for ((i = 0; i < n; i++)); do
   fi
   [ -s "$PACKS/$t/current.fsb" ] && have+=("$t")
 done
+[ "$asked_only" = 0 ] || echo "pack-sync: asked through vmd: ${asked[*]:-(none since their last pull)}"
 
 # vmd's config: the tenants with a pack, each keyed by `VMD_KEY_<NAME>` (vmd.service's environment, `vmd.secrets`),
 # plus the tenant's own `vmd` options from the stack config (`TenantConf`: e.g. `hex_runs`).
