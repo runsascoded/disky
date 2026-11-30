@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import mimetypes
 import re
 import os
@@ -207,6 +208,21 @@ class Report:
     def summary(self, scan: str, dry_run: bool) -> str:
         verb = "would copy" if dry_run else "copied"
         return f"publish-r2 {scan}: {verb} {len(self.copied)} ({self.bytes:,} B), skipped {len(self.skipped)} up to date"
+
+
+#: The task-log event a copy to R2 ends with (`log_egress`): what it sent out of the cloud the job runs in, which the
+#: run-cost report prices per job (`scan_cost.egress_of`, a scan-run profile's `egress_prices`).
+EGRESS_EVENT = "egress"
+#: Its destination: where the bytes went (R2), never how a cloud bills that route; the profile prices it.
+EGRESS_R2 = "r2"
+
+
+def log_egress(nbytes: int, objects: int, dest: str = EGRESS_R2) -> None:
+    """One structured stderr line (a Batch task log's `jsonPayload`): `nbytes` sent to `dest` in `objects` copies.
+    Nothing when none was: a job without one sent nothing there."""
+    if nbytes:
+        print(json.dumps({"severity": "INFO", "event": EGRESS_EVENT, "dest": dest, "bytes": nbytes, "objects": objects,
+                          "message": f"egress {dest}: {nbytes:,} B in {objects} objects"}), file=sys.stderr, flush=True)
 
 
 #: The R2 client's connection pool (`r2_client`).
@@ -402,10 +418,14 @@ def publish(
         err(f"  → {obj.key} ({obj.size:,} B)")
         return obj
 
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        for obj in ex.map(do_copy, todo):
-            report.copied.append(obj.key)
-            report.bytes += obj.size
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for obj in ex.map(do_copy, todo):
+                report.copied.append(obj.key)
+                report.bytes += obj.size
+    finally:
+        # what reached R2 (the run-cost report's egress), a failed copy's partial run too
+        log_egress(report.bytes, len(report.copied))
     # Required artifacts are the visibility barrier: a successful upload or a
     # same-size skip alone is not proof that their contents can be served.
     def verified(key: str) -> bool:

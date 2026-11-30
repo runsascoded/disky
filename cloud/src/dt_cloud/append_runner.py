@@ -1876,7 +1876,7 @@ def r2_copy(bucket: str, objs: list, *, workers: int = 8, dry_run: bool = False,
     total = sum(o.size for o in todo)
     if dry_run:
         return {"objects": len(objs), "copied": 0, "bytes": total, "s": 0, "keys": [o.key for o in todo]}
-    t0, done = monotonic(), 0
+    t0, done, n = monotonic(), 0, 0
 
     def one(o):
         source = bucket
@@ -1888,10 +1888,14 @@ def r2_copy(bucket: str, objs: list, *, workers: int = 8, dry_run: bool = False,
         pub.copy_retrying(source, s3, r2, o, log=log)
         return o
 
-    with ThreadPoolExecutor(workers) as ex:
-        for o in ex.map(one, todo):
-            done += o.size
-            log(f"  → {o.key} ({o.size:,} B; {done / total:.1%}, {done / max(monotonic() - t0, 1e-9) / 1e6:.0f} MB/s)")
+    try:
+        with ThreadPoolExecutor(workers) as ex:
+            for o in ex.map(one, todo):
+                done, n = done + o.size, n + 1
+                log(f"  → {o.key} ({o.size:,} B; {done / total:.1%}, {done / max(monotonic() - t0, 1e-9) / 1e6:.0f} MB/s)")
+    finally:
+        # what reached R2 (the run-cost report's egress), a failed copy's partial run too
+        pub.log_egress(done, n)
     return {"objects": len(objs), "copied": len(todo), "bytes": total, "s": round(monotonic() - t0, 1)}
 
 

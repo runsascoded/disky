@@ -115,6 +115,32 @@ def test_r2_copy_raises_past_its_attempts_or_on_any_other_error(monkeypatch, msg
     assert (str(e.value), len(tries)) == (msg, attempts)
 
 
+def test_r2_copy_logs_what_reached_r2_even_when_a_copy_fails(monkeypatch):
+    """Each copy ends with `log_egress` of the bytes it sent (what R2 already held isn't), a failed one's too: the
+    objects copied before it went out all the same."""
+    r2 = R2(["a/b", "a/c", "a/d"])
+    r2.patch(monkeypatch, {"runs": []})
+    r2.r2 = ["a/b"]
+    events: list[tuple[int, int]] = []
+    monkeypatch.setattr(pub, "log_egress", lambda nbytes, objects: events.append((nbytes, objects)))
+    doc = ar.r2_copy("data", list(r2.gcs.values()), workers=1, log=lambda m: None)
+    assert (doc["copied"], doc["bytes"], events) == (2, 20, [(20, 2)])
+
+    r2 = R2(["a/b", "a/c"])
+    r2.patch(monkeypatch, {"runs": []})
+
+    denied = "An error occurred (AccessDenied) when calling the PutObject operation"
+
+    def copy(bucket, s3, dst, o):
+        if o.key == "a/c":
+            raise RuntimeError(denied)
+        r2.r2.append(o.key)
+    monkeypatch.setattr(pub, "copy_one", copy)
+    with pytest.raises(RuntimeError) as e:
+        ar.r2_copy("data", list(r2.gcs.values()), workers=1, log=lambda m: None)
+    assert (str(e.value), r2.r2, events) == (denied, ["a/b"], [(20, 2), (10, 1)])
+
+
 def test_batch_runner_polls_at_most_every_30s(monkeypatch):
     from dt_cloud import batch, gcp
 
