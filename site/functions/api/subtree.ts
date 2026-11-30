@@ -235,7 +235,7 @@ async function subtreeGated(
     // A `vm` session: `vmd` answers what it can (its cache key is this one's plus the backend and the pack's pins);
     // anything else, or `vmd` down or loading, falls through to the index reader, and the response says why.
     if (be.pin === 'vm') {
-      const not = vmWhyNot({ primary: isPrimary(ctx.env), store: storeKey(ctx.env), query, lens, owner, by, restricted: !!restriction })
+      const not = vmWhyNot({ primary: isPrimary(ctx.env), store: storeKey(ctx.env), tenant: ctx.env.VM_TENANT, query, lens, owner, by, restricted: !!restriction })
       if (not?.outside) be.outside(not.why)
       else if (not) be.fallback(not.why)
       else {

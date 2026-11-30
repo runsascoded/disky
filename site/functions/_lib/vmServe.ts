@@ -60,7 +60,10 @@ export const VMD = {
   maxNodes: 50_000,
 }
 
-export const vmOn = (env: VmEnv): boolean => !!(env.VMD_URL?.trim() && env.VM_TENANT?.trim() && env.VM_KEY)
+/** Whether the deployment serves VM mode: a box (`VMD_URL`), its key, and the primary's tenant. A secondary store's env
+ *  (`STORE_KEY`) has VM mode on whenever the deployment does, its own tenant or not: one without (`storeEnv` clears the
+ *  primary's) is then refused by `vmWhyNot`, said in the answer, rather than looking like VM mode off. */
+export const vmOn = (env: VmEnv): boolean => !!(env.VMD_URL?.trim() && env.VM_KEY && (env.VM_TENANT?.trim() || (env as { STORE_KEY?: string }).STORE_KEY))
 
 const asBackend = (v: string | null | undefined): Backend | null => (v === 'vm' || v === 'idx' ? v : null)
 
@@ -188,8 +191,10 @@ export function beOf(request: Request, env: VmEnv, reads: readonly Response[]): 
  *  (substrings, anchored or not, `/` terms, AND / OR / NOT: specs/vm-mode.md §4.4) and the hex-run rule changes none of
  *  its matches; what the index reader refuses outright (`rejectQuery`, `rejectScope`) is refused before either. An
  *  owner scope (`lens`, `o`, `by`) goes with the live ledger's regions under the view (`vmRegions.ts`, §2.1). */
-export function vmWhyNot(o: { primary: boolean; store?: string; query?: { ast?: QueryAst; hexRuns?: HexRule | null }; owner?: unknown; lens?: unknown; by?: string; restricted?: boolean }): { why: string; outside?: true } | null {
-  if (!o.primary) return { why: `store '${o.store}' has no vmd tenant`, outside: true }
+export function vmWhyNot(o: { primary: boolean; store?: string; tenant?: string; query?: { ast?: QueryAst; hexRuns?: HexRule | null }; owner?: unknown; lens?: unknown; by?: string; restricted?: boolean }): { why: string; outside?: true } | null {
+  // A secondary store is `vmd`'s only under a tenant of its own (`STORES_JSON` vars `VM_TENANT`; `storeEnv` clears the
+  // primary's): its own pack, never the primary's.
+  if (!o.primary && !o.tenant?.trim()) return { why: `store '${o.store}' has no vmd tenant`, outside: true }
   if (o.restricted) return { why: 'path-restricted link: never sent to vmd' }
   if (o.query) {
     const ast = o.query.ast

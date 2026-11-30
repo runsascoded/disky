@@ -67,6 +67,12 @@ describe('secondaryStores', () => {
     const overlay = storeEnv(env, 'logs', secondaryStores(env).logs)
     expect([overlay.STORE_SCOPE, overlay.STORE_SERIES_SCOPE, storeEnv(env, 'logs', { scope: 'admin' }).STORE_SERIES_SCOPE]).toEqual(['admin', 'totals', undefined])
   })
+  it('`VM_TENANT`: a store names its own vmd tenant, or has none (never the primary\'s)', () => {
+    const env = { VM_TENANT: 'oa-r2', VMD_URL: 'https://vmd.example', STORES_JSON: JSON.stringify({ meta: { vars: { VM_TENANT: 'oa-r2-meta' } }, logs: {} }) } as Env
+    const s = secondaryStores(env)
+    const [meta, logs] = [storeEnv(env, 'meta', s.meta), storeEnv(env, 'logs', s.logs)]
+    expect([meta.VM_TENANT, logs.VM_TENANT, meta.VMD_URL, logs.VMD_URL]).toEqual(['oa-r2-meta', undefined, 'https://vmd.example', 'https://vmd.example'])
+  })
   it('`path`: the store\'s page path, a trailing `/` dropped; stores without one have no page path', () => {
     const env = { STORES_JSON: JSON.stringify({ meta: { ...META, path: '/meta/' }, nas: { path: '/nas/tv', vars: { STORE_ROOT: 'mnt/user' } }, scratch: {} }) } as Env
     expect([secondaryStores(env), storePaths(env)]).toEqual([

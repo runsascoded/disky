@@ -206,7 +206,7 @@ async function diffGated(
     // A `vm` session: `vmd` answers what it can (as `/api/subtree`'s), else the index reader, saying why. Where the
     // index reader's answer is the descent's, `vmd`'s is its Δ map (`delta`, specs/vm-mode.md §2.3).
     if (be.pin === 'vm') {
-      const not = vmWhyNot({ primary: isPrimary(ctx.env), store: storeKey(ctx.env), query, lens, owner, restricted: !!restriction })
+      const not = vmWhyNot({ primary: isPrimary(ctx.env), store: storeKey(ctx.env), tenant: ctx.env.VM_TENANT, query, lens, owner, restricted: !!restriction })
       if (not?.outside) be.outside(not.why)
       else if (not) be.fallback(not.why)
       else {

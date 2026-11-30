@@ -122,6 +122,8 @@ describe('what answered', () => {
     expect([
       vmWhyNot({ primary: true }),
       vmWhyNot({ primary: false, store: 'meta' }),
+      // A secondary store under a tenant of its own (`STORES_JSON` vars `VM_TENANT`).
+      vmWhyNot({ primary: false, store: 'meta', tenant: 'oa-r2-meta' }),
       vmWhyNot({ primary: true, restricted: true }),
       // A name filter in `vmd`'s language: under a hex-run rule too, where it changes none of its matches.
       vmWhyNot({ primary: true, query: { ast: q('ckpt') } }),
@@ -136,6 +138,7 @@ describe('what answered', () => {
     ]).toEqual([
       null,
       { why: 'store \'meta\' has no vmd tenant', outside: true },
+      null,
       { why: 'path-restricted link: never sent to vmd' },
       null,
       null,

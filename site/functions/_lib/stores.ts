@@ -121,6 +121,9 @@ export const STORE_VARS = [
   'AGE_STORE_PREFIX',
   'FILTER_STATIC_HEAVY',
   'FILTER_STATIC_ANCHORS',
+  // VM mode's tenant for this store (its own pack on the deployment's box, the same `VMD_URL` and `VM_KEY`): a
+  // secondary store without one isn't sent to `vmd` (`vmWhyNot`), never to the primary's tenant.
+  'VM_TENANT',
   ...INHERITED_VARS,
 ] as const
 export type StoreVar = typeof STORE_VARS[number]

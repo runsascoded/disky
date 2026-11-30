@@ -393,7 +393,7 @@ async function seriesAt(ctx: SeriesCtx, gate: (ctx: SeriesCtx) => Promise<Identi
   // pack's pins; a scope it doesn't take, or `vmd` unable to answer (down, loading, a scan its pack lacks), falls through
   // to the index reader, and the response says why.
   if (be.pin === 'vm') {
-    const not = vmSeriesWhyNot({ primary: isPrimary(env), store: storeKey(env), restricted: !!restriction, query: qp.query, lens, owner, classes, filtered: !!keyed, paths: paths.length > 0 })
+    const not = vmSeriesWhyNot({ primary: isPrimary(env), store: storeKey(env), tenant: env.VM_TENANT, restricted: !!restriction, query: qp.query, lens, owner, classes, filtered: !!keyed, paths: paths.length > 0 })
     if (not?.outside) be.outside(not.why)
     else if (not) be.fallback(not.why)
     else {
