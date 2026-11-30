@@ -17,32 +17,30 @@ it('each verb carries its badge; a dispatch that isn\'t real is a dry run; other
 })
 
 describe('badgedSvg', () => {
-  /** The layout every badge shares: the face cropped round in the upper left, cut away around the corner disc. */
+  /** The layout every badge shares: the face over the whole square, the corner disc ringed in white. */
   const face = (href: string) =>
-    '<defs><clipPath id="face"><circle cx="41" cy="41" r="41"/></clipPath>' +
-    '<mask id="cut"><rect width="100" height="100" fill="#fff"/><circle cx="73" cy="73" r="31" fill="#000"/></mask></defs>' +
-    `<g mask="url(#cut)"><image href="${href}" width="82" height="82" preserveAspectRatio="xMidYMid slice" clip-path="url(#face)"/></g>`
+    `<image href="${href}" width="100" height="100" preserveAspectRatio="xMidYMid slice"/><circle cx="72" cy="72" r="28.5" fill="#fff"/>`
   const STROKE = 'fill="none" stroke="#fff" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"'
-  const glyph = (d: string, attrs: string) => `<g transform="translate(55.5 55.5) scale(1.4583333333333333)"><path d="${d}" ${attrs}/></g>`
+  const glyph = (d: string, attrs: string) => `<g transform="translate(55.5 55.5) scale(1.375)"><path d="${d}" ${attrs}/></g>`
 
-  it('the face round, a disc in the corner in the badge\'s color, its glyph (white) on it', () => {
+  it('the face full-bleed, a white-ringed disc in the corner in the badge\'s color, its glyph (white) on it', () => {
     expect(badgedSvg('data:image/png;base64,AA', 'finished')).toBe(
       '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 100 100">' + face('data:image/png;base64,AA') +
-      `<circle cx="73" cy="73" r="27" fill="#2e9e62"/>${glyph('M5 12.5l4.5 4.5L19 7', STROKE)}</svg>`,
+      `<circle cx="72" cy="72" r="25" fill="#2e9e62"/>${glyph('M5 12.5l4.5 4.5L19 7', STROKE)}</svg>`,
     )
   })
   it('a filled glyph, at another size', () => {
     expect(badgedSvg('data:image/png;base64,AA', 'dispatched', 128)).toBe(
       '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 100 100">' + face('data:image/png;base64,AA') +
-      `<circle cx="73" cy="73" r="27" fill="#ec6a1f"/>${glyph('M13.5 2.5L5.5 13.5h6l-1 8 8-11h-6z', 'fill="#fff" stroke="none"')}</svg>`,
+      `<circle cx="72" cy="72" r="25" fill="#ec6a1f"/>${glyph('M13.5 2.5L5.5 13.5h6l-1 8 8-11h-6z', 'fill="#fff" stroke="none"')}</svg>`,
     )
   })
   it('activity: a person\'s activity post, an eye on blue; agent: one from an agent\'s tab, a robot on orange', () => {
     expect(['activity', 'agent'].map(b => badgedSvg('data:image/png;base64,AA', b as 'activity' | 'agent'))).toEqual([
       '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 100 100">' + face('data:image/png;base64,AA') +
-      `<circle cx="73" cy="73" r="27" fill="#2f7fd6"/>${glyph('M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12zM12 9.25a2.75 2.75 0 1 0 0 5.5 2.75 2.75 0 1 0 0-5.5z', STROKE)}</svg>`,
+      `<circle cx="72" cy="72" r="25" fill="#2f7fd6"/>${glyph('M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12zM12 9.25a2.75 2.75 0 1 0 0 5.5 2.75 2.75 0 1 0 0-5.5z', STROKE)}</svg>`,
       '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 100 100">' + face('data:image/png;base64,AA') +
-      `<circle cx="73" cy="73" r="27" fill="#c2410c"/>${glyph('M7 9h10a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-4a3 3 0 0 1 3-3zM12 4.5V9M9.5 13.5v1.5M14.5 13.5v1.5', STROKE)}</svg>`,
+      `<circle cx="72" cy="72" r="25" fill="#c2410c"/>${glyph('M7 9h10a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-4a3 3 0 0 1 3-3zM12 4.5V9M9.5 13.5v1.5M14.5 13.5v1.5', STROKE)}</svg>`,
     ])
   })
 })

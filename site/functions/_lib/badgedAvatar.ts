@@ -42,22 +42,22 @@ export function badgeOf(verb: string, mode?: string | null): Badge | null {
   }
 }
 
-/** The layout, on a 100-unit square: the face a circle in the upper left, the badge a disc in the lower-right corner it
- *  leaves, cut out of the face with a `GAP`, its glyph `GLYPH` units wide (about 13pt at Slack's 36pt avatar). */
-const FACE_R = 41, DISC_C = 73, DISC_R = 27, GAP = 4, GLYPH = 35
+/** The layout, on a 100-unit square: the face fills it (Slack crops a sender face to its own rounded square, and
+ *  flattens any transparency to white, so nothing here is left transparent), the badge a disc in the lower-right corner
+ *  ringed in white `RING` units wide, its glyph `GLYPH` units wide (about 12pt at Slack's 36pt avatar). */
+const DISC_C = 72, DISC_R = 25, RING = 3.5, GLYPH = 33
 
-/** The badged face as SVG: `face` (a raster data URI) cropped round, the badge's disc in the corner, its glyph white on
- *  it; outside both, transparent (the post's background). Self-contained (no fonts, no external refs), so any SVG
- *  rasterizer draws it: resvg here, `sharp` in Node. */
+/** The badged face as SVG: `face` (a raster data URI) over the whole square, the badge's white-ringed disc in the corner,
+ *  its glyph white on it. Opaque wherever the face is. Self-contained (no fonts, no external refs), so any SVG rasterizer
+ *  draws it: resvg here, `sharp` in Node. */
 export function badgedSvg(face: string, badge: Badge, px = 256): string {
   const b = BADGES[badge]
   const at = DISC_C - GLYPH / 2
   const glyph = `<g transform="translate(${at} ${at}) scale(${GLYPH / 24})"><path d="${b.glyph}" ${
     b.fill ? 'fill="#fff" stroke="none"' : 'fill="none" stroke="#fff" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"'}/></g>`
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 100 100">` +
-    `<defs><clipPath id="face"><circle cx="${FACE_R}" cy="${FACE_R}" r="${FACE_R}"/></clipPath>` +
-    `<mask id="cut"><rect width="100" height="100" fill="#fff"/><circle cx="${DISC_C}" cy="${DISC_C}" r="${DISC_R + GAP}" fill="#000"/></mask></defs>` +
-    `<g mask="url(#cut)"><image href="${face}" width="${2 * FACE_R}" height="${2 * FACE_R}" preserveAspectRatio="xMidYMid slice" clip-path="url(#face)"/></g>` +
+    `<image href="${face}" width="100" height="100" preserveAspectRatio="xMidYMid slice"/>` +
+    `<circle cx="${DISC_C}" cy="${DISC_C}" r="${DISC_R + RING}" fill="#fff"/>` +
     `<circle cx="${DISC_C}" cy="${DISC_C}" r="${DISC_R}" fill="${b.color}"/>${glyph}</svg>`
 }
 
