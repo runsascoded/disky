@@ -1660,19 +1660,88 @@ def week_sender(cfg: Config, week: str) -> dict[str, str] | None:
 DETAIL = '↳ '
 
 
+#: A clean run's detail line's mark (a step's warning that recorded no phase issue): a note, not a warning
+NOTE = V.stock('run.note')
+#: What `same_line` compares: a line's links, then its numbers (scan ids, counts, exit codes) left out
+_LINKS = re.compile(r" · \[[^\]\n]*\]\([^()\s]*\)")
+_NUMBERS = re.compile(r"\d+(?:\.\d+)?")
+
+
+def started(row: dict) -> datetime:
+    return datetime.fromtimestamp(row['run']['started_ts'], timezone.utc)
+
+
+def line_key(row: dict) -> tuple | None:
+    """Runs sharing a line in a week's reply (`week_text`): finished runs in a row on one UTC day with the same outcome,
+    trigger, starter and reason (`short`; a clean run's `deferred`). A live run has a line of its own (None)."""
+    if live(row):
+        return None
+    return started(row).date(), grade(row), *starter(row), deferred(row) if clean(row) else short(row)
+
+
+def same_line(line: str) -> str:
+    """A detail line as `week_text` dedupes it: what runs failing the same way share (`_LINKS`, `_NUMBERS` left out)."""
+    return _NUMBERS.sub('#', _LINKS.sub('', line))
+
+
+def tagged(line: str, at: str) -> str:
+    """A detail line marked as from the run at `at` (before its links)."""
+    m = _LINKS.search(line)
+    i = m.start() if m else len(line)
+    return f"{line[:i]} ({at}){line[i:]}"
+
+
+def week_line(cfg: Config, rows: list[dict], details: Mapping[str, list[str]], replies: Mapping[str, str],
+              after: dict | None) -> str:
+    """One line of a week's reply (`week_text`): `rows` (a `line_key` group, oldest first) as their outcome's emoji, the
+    trigger, each run's time (its date on the first) linked to its record with its duration, who started them, then a
+    clean line's `deferred` and, after an unclean run (`after`: the counted run before them), `cleared`; an unclean
+    line's reason (`describe`, the first run's error). Each run's detail lines go under it once (`same_line`), a later
+    run's marked with its time, a clean line's as notes (`NOTE`); a later failed run's own error, when it differs, too."""
+    first = rows[0]
+    if live(first):
+        return running(cfg, first)
+    emoji, by = starter(first)
+    ok = clean(first)
+    times = ' · '.join(f"[{stamp(r) if r is first else f'{started(r):%H:%MZ}'}]({cfg.link(r['run'])}) {took(r)}"
+                       + (f" ([reply]({replies[r['run']['run_id']]}))" if r['run']['run_id'] in replies else '') for r in rows)
+    tail = (deferred(first) + (' · cleared' if after is not None and not clean(after) else '')) if ok else f" · {describe(first)}"
+    seen: set[str] = set()
+    lines: list[str] = []
+    for r in rows:
+        own = details.get(r['run']['run_id'], [])
+        if r is not first and same_line(detail(r)) != same_line(detail(first)):
+            own = [f"failed: {detail(r)}", *own]
+        for line in own:
+            if (k := same_line(line)) not in seen:
+                seen.add(k)
+                lines.append(line if r is first else tagged(line, f"{started(r):%H:%MZ}"))
+    note = f"{NOTE} " if ok else ''
+    return (f"{cfg.mark(grade(first))} {emoji} {times}" + (f" · {by}" if by else '') + tail
+            + ''.join(f"\n{DETAIL}{note}{line}" for line in lines))
+
+
 def week_text(cfg: Config, week: str, runs: list[dict], details: Mapping[str, list[str]],
-              replies: Mapping[str, str] | None = None) -> str:
-    """A week's rolling runs reply: each run's line in `trail`'s format (`reply`; a live run's `running`), oldest first,
-    a run's detail lines (`details`: its folded alerts' lines, each step's message and task logs) under it, a
-    run with an old failure reply still standing (`replies`, without `Config.cleanup`) linking it. With senders off,
-    headed by the week, which the sender says. Past a `section`'s 3,000 characters the message splits between lines
-    (`Slack.post_sections`)."""
+              replies: Mapping[str, str] | None = None, before: dict | None = None) -> str:
+    """A week's rolling runs reply, oldest first: a line per run of runs alike (`line_key`: a day's same outcome and
+    reason, so a repeated issue reads once; `week_line`), a live run's its own (`running`), each run's detail lines
+    (`details`: its folded alerts' lines, each step's message and task logs) under its line, a run with an old failure
+    reply still standing (`replies`, without `Config.cleanup`) linking it. A clean line after an unclean run says
+    `cleared` (`before`: the counted run before the week's first). With senders off, headed by the week, which the
+    sender says. Past a `section`'s 3,000 characters the message splits between lines (`Slack.post_sections`)."""
     head = [] if cfg.senders else [f"**{week_label(week)} · runs**"]
-    replies = replies or {}
-    return '\n'.join(head + [(running(cfg, r) if live(r) else reply(cfg, r))
-                             + (f" · [reply]({replies[r['run']['run_id']]})" if r['run']['run_id'] in replies else '')
-                             + ''.join(f"\n{DETAIL}{line}" for line in details.get(r['run']['run_id'], []))
-                             for r in runs])
+    groups: list[list[dict]] = []
+    for r in runs:
+        k = line_key(r)
+        if k is not None and groups and line_key(groups[-1][0]) == k:
+            groups[-1].append(r)
+        else:
+            groups.append([r])
+    out, after = [], before
+    for g in groups:
+        out.append(week_line(cfg, g, details, replies or {}, after))
+        after = next((r for r in reversed(g) if counted(r)), after)
+    return '\n'.join(head + out)
 
 
 def relink_op(text: str, month: str, prev_url: str | None, next_url: str | None) -> str:
@@ -1870,13 +1939,15 @@ def converge_monthly(
                 unfolded[rid] = [{'ts': a['ts'], 'replies': a['replies'], 'title': alert_lines(a)[0], 'lines': alert_lines(a)[1]} for a in alerts]
             persist()
     posted: dict[str, str] = {}
+    at = {r['run']['run_id']: i for i, r in enumerate(chrono)}
     for m in todo:
         ms, runs = months[m], by_month.get(m, [])
         weeks: dict[str, list[dict]] = {}
         for r in runs:
             weeks.setdefault(week_of(r), []).append(r)
         for wk, wruns in weeks.items():
-            text = week_text(cfg, wk, wruns, ms['details'], ms.get('failure_urls'))
+            before = next((r for r in reversed(chrono[:at[wruns[0]['run']['run_id']]]) if counted(r)), None)
+            text = week_text(cfg, wk, wruns, ms['details'], ms.get('failure_urls'), before)
             if wk not in ms['weeks']:
                 send(f'week:{m}:{wk}', text, ms['op_ts'], lambda op: slack.post_sections(text, ms['op_ts'], op, week_sender(cfg, wk)))
             elif ms['week_bodies'].get(wk) != text:

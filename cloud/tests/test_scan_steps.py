@@ -364,7 +364,28 @@ def test_the_probe_checks_the_lag_when_the_deployment_skips_static_names(tmp_pat
                                "catch-up appends them")]
 
 
-UNMERGED_ALERT = ("warn", f"static name index: 37 unmerged runs above its base (levels 4 4{' 0' * 35}), more than the binary counter "
+def test_the_lag_alert_names_a_recorded_skip_by_its_kind(tmp_path, env):
+    """A lag after this run's static-names step was skipped names the skip once, by its kind: the skip's own alert carries
+    its reason (cw 2026-11-27: `(static-names skipped: static-names skipped (busy): …)` repeated the whole of it)."""
+    import json
+
+    lag = {"gen": "g", "scan": "2026-10-16T1200", "newest": "2026-10-15T1200", "behind": ["2026-10-15T1800", "2026-10-16T1200"],
+           "s": 18 * 3600, "lagging": True, "episode": "start"}
+    c = ctx(tmp_path, env, runner=Runner(tmp_path, stdout={"dt-cloud static-names runs": json.dumps(lag)}))
+    c.env["STATIC_NAMES_PROFILE"] = "sn.json"
+    c.run.phases = lambda: [{"phase": "static-names", "status": "done", "seq": 3,
+                             "note": "skipped (busy): another coordinator holds the static-names store's lease; search comes later"}]
+    posted = []
+    c.run.alert = lambda level, msg: posted.append((level, msg))
+    S.static_lag(c)
+    assert posted == [("warn", "static name index lags: its newest scan is 2026-10-15T1200, 2 published scans behind (2026-10-15T1800 … "
+                               "2026-10-16T1200, 18.0 h) (static-names skipped: busy); search refuses them until the catch-up "
+                               "appends them")]
+    assert [S.skip_kind(s) for s in ("static-names skipped (busy): a: b", "static-names skipped: no profile")] == [
+        "static-names skipped: busy", "static-names skipped"]
+
+
+UNMERGED_ALERT = ("warn",f"static name index: 37 unmerged runs above its base (levels 4 4{' 0' * 35}), more than the binary counter "
                           "leaves: its carries aren't running, and search declines most literals over that many tiers; run "
                           "`dt-cloud static-names runs merge`")
 

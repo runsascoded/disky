@@ -24,7 +24,7 @@ def test_families_and_the_pack():
     fams: dict[str, int] = {}
     for k in V.KEYS.values():
         fams[k.family] = fams.get(k.family, 0) + 1
-    assert fams == {"trend": 17, "runway": 40, "pool": 136, "run": 15, "trigger": 3, "deploy": 6}
+    assert fams == {"trend": 17, "runway": 40, "pool": 136, "run": 16, "trigger": 3, "deploy": 6}
     assert [len(V.selected(f)) for f in (["trend"], ["runway"], ["pool"], [])] == [17, 40, 96, 153]
     assert len(V.selected(everything=True)) == 193
     assert [k.custom for k in V.selected(["runway.star", "pool.3.-80"])] == [

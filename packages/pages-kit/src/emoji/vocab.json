@@ -197,6 +197,7 @@
   "run.failed": {"stock": "❌", "code": ":x:"},
   "run.running": {"stock": "⏳", "code": ":hourglass_flowing_sand:"},
   "run.cancelled": {"stock": "🚫", "code": ":no_entry_sign:"},
+  "run.note": {"stock": "ℹ️", "code": ":information_source:"},
   "trigger.schedule": {"stock": "⏰", "code": ":alarm_clock:"},
   "trigger.manual": {"stock": "👤", "code": ":bust_in_silhouette:"},
   "trigger.unknown": {"stock": "❔", "code": ":grey_question:"},

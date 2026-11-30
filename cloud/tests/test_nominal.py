@@ -1639,6 +1639,12 @@ def week(monday):
     return {'username': f'wk of {monday} · runs'}
 
 
+#: `history(2)`'s clean runs in their week's reply (`week_text`; `TRAIL` in a status thread): a line a day, the first
+#: after r0's failure saying so
+WEEK_TRAIL = ('✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s · cleared\n'
+              '✅ :alarm_clock: [11/03 08:00Z](https://site.test/scans/r2) 1m 00s')
+
+
 class Site:
     """The site's `POST /api/scan-runs/month-op` over the ledger `rows` as of `now`, as `MonthOp`: a status line (an open
     month's only), the month's run count and runs going, the months either side linked as the route's `linkLine`
@@ -1723,7 +1729,7 @@ def test_a_month_thread_opens_on_its_first_run_and_keeps_a_reply_a_week_and_a_fa
     assert m.site.calls == [('2026-11', None, None), ('2026-11', None, None)]
     m.run([row(0)], T0 + 120)
     assert thread(m.slack) == [
-        ('edit', '2.0', '✅ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) · 1m 00s'),
+        ('edit', '2.0', '✅ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) 1m 00s'),
         ('edit', '1.0', 'status\nThis month: 1 runs' + card_line(CARD1, '11/01 08:00Z')),
     ]
     m.run([row(1, 'running', finished_ts=None), row(0)], T0 + 86400 + 10)
@@ -1739,7 +1745,7 @@ def test_a_month_thread_opens_on_its_first_run_and_keeps_a_reply_a_week_and_a_fa
              '[details](https://slack.test/p3.0)')
     op = '❌ Open: [index](https://slack.test/p4.0) failed: boom · since 11/02 08:00Z (1 run)\n\nstatus\nThis month: 2 runs'
     assert thread(m.slack) == [
-        ('edit', '3.0', '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · failed in index: boom'),
+        ('edit', '3.0', '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s · failed in index: boom'),
         ('post', '4.0', None, {'username': 'Test scans · failing', 'icon_emoji': ':x:'}, issue, False),
         ('edit', '1.0', op + card_line(CARD1, '11/02 08:00Z')),
     ]
@@ -1749,8 +1755,8 @@ def test_a_month_thread_opens_on_its_first_run_and_keeps_a_reply_a_week_and_a_fa
             'op_ts': '1.0', 'op_url': 'https://slack.test/p1.0', 'op_text': op, 'op_card': True,
             'prev_url': None, 'next_url': None,
             'weeks': {'2026-W44': '2.0', '2026-W45': '3.0'},
-            'week_bodies': {'2026-W44': '✅ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) · 1m 00s',
-                            '2026-W45': '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · failed in index: boom'},
+            'week_bodies': {'2026-W44': '✅ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) 1m 00s',
+                            '2026-W45': '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s · failed in index: boom'},
             'week_urls': {'2026-W45': 'https://slack.test/p3.0'}, 'details': {'r0': [], 'r1': []},
         }},
         'issues': {'index': {'ts': '4.0', 'body': issue, 'url': 'https://slack.test/p4.0'}}, 'unfolded': {},
@@ -1773,8 +1779,8 @@ def test_an_issue_is_one_channel_message_edited_as_runs_repeat_it_and_deleted_on
     thread(m.slack)
     f2 = row(2, 'failed', failed_phase='index', error='boom again')
     m.run([f2, F1, row(0)], T0 + 2 * 86400 + 120)
-    lines = ['❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · failed in index: boom',
-             '❌ :alarm_clock: [11/03 08:00Z](https://site.test/scans/r2) · 1m 00s · failed in index: boom again']
+    lines = ['❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s · failed in index: boom',
+             '❌ :alarm_clock: [11/03 08:00Z](https://site.test/scans/r2) 1m 00s · failed in index: boom again']
     assert thread(m.slack) == [
         ('edit', '3.0', '\n'.join(lines)),
         ('edit', '4.0', '❌ **Test scans: index** failed: boom again · since [11/02 08:00Z](https://site.test/scans/r1) · 2 runs, latest '
@@ -1784,7 +1790,7 @@ def test_an_issue_is_one_channel_message_edited_as_runs_repeat_it_and_deleted_on
     ]
     f3 = row(3, issues=[{'phase': 'probe', 'outcome': 'failed', 'detail': '4 failed'}])
     m.run([f3, f2, F1, row(0)], T0 + 3 * 86400 + 120)
-    lines.append('⚠️ :alarm_clock: [11/04 08:00Z](https://site.test/scans/r3) · 1m 00s · phase issues: probe')
+    lines.append('⚠️ :alarm_clock: [11/04 08:00Z](https://site.test/scans/r3) 1m 00s · phase issues: probe')
     assert thread(m.slack) == [
         ('edit', '3.0', '\n'.join(lines)),
         ('post', '5.0', None, {'username': 'Test scans · phase issues', 'icon_emoji': ':warning:'},
@@ -1794,7 +1800,7 @@ def test_an_issue_is_one_channel_message_edited_as_runs_repeat_it_and_deleted_on
                         + card_line(CARD1, '11/04 08:00Z')),
     ]
     m.run([row(4), f3, f2, F1, row(0)], T0 + 4 * 86400 + 120)
-    lines.append('✅ :alarm_clock: [11/05 08:00Z](https://site.test/scans/r4) · 1m 00s')
+    lines.append('✅ :alarm_clock: [11/05 08:00Z](https://site.test/scans/r4) 1m 00s · cleared')
     assert thread(m.slack) == [
         ('edit', '3.0', '\n'.join(lines)),
         ('delete', '5.0', None),
@@ -1820,7 +1826,7 @@ def test_an_issue_opens_on_its_runs_own_alert_and_its_lines_go_under_its_line():
     m.run([r1, row(0)], T0 + 86400 + 120)
     probe_line = 'probe failed (exit 1): 4 failed · [task logs](https://logs.test/u1)'
     digest_line = 'digest failed (exit 1): msg_too_long · [task logs](https://logs.test/u2)'
-    head = '⚠️ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · phase issues: digest, probe'
+    head = '⚠️ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s · phase issues: digest, probe'
     since = 'since [11/02 08:00Z](https://site.test/scans/r1) · 1 run · [details](https://slack.test/p5.0)'
     assert thread(m.slack) == [
         ('post', '5.0', '1.0', week('11/02'), f'{head}\n↳ {probe_line}\n↳ {digest_line}', False),
@@ -1876,7 +1882,7 @@ def test_a_clean_runs_warning_goes_under_its_line_and_leaves_the_channel(replies
     m.run([row(1), row(0)], T0 + 86400 + 120)
     line = 'static name index: 9 unmerged runs · [task logs](https://logs.test/u1)'
     assert thread(m.slack) == [
-        ('post', '4.0', '1.0', week('11/02'), f'✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s\n↳ {line}', False),
+        ('post', '4.0', '1.0', week('11/02'), f'✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s\n↳ {line}', False),
         last,
         ('edit', '1.0', 'status\nThis month: 2 runs' + card_line(CARD1, '11/02 08:00Z')),
     ]
@@ -1897,7 +1903,7 @@ def test_a_clean_runs_warning_from_before_clean_since_is_the_migrations(cleanup)
     thread(m.slack)
     m.cfg = replace(MONTHLY, cleanup=cleanup)
     m.run([row(1), row(0)], T0 + 86400 + 300)
-    head = '✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s'
+    head = '✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s'
     assert (thread(m.slack), m.saved['clean_since'], m.saved['months']['2026-11']['details']) == ((
         [('edit', '3.0', f'{head}\n↳ static name index: 9 unmerged runs'), ('delete', warn, None)],
         T0 + 86400 + 300, {'r0': [], 'r1': ['static name index: 9 unmerged runs']}) if cleanup else (
@@ -1915,7 +1921,7 @@ def test_a_dry_run_reads_the_channel_and_lists_the_writes_it_would_make():
     before, dry = deepcopy(m.saved), N.DryRun(m.slack)
     m.site.rows, m.site.now = [row(1), row(0)], T0 + 86400 + 120
     N.converge_monthly(m.cfg, [row(1), row(0)], deepcopy(m.saved), dry, lambda _: None, lambda: None, m.site, now=lambda: T0 + 86400 + 120)
-    head = '✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s'
+    head = '✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s'
     assert (thread(m.slack), m.saved) == ([], before)
     assert N.dry_text(before, dry.writes).split('\n') == [
         'nominal (dry run): 3 writes (1 post, 1 delete, 1 edit)',
@@ -1937,8 +1943,8 @@ def old_thread():
         'months': {'2026-11': {
             'op_ts': '1.0', 'op_url': 'https://slack.test/p1.0', 'op_text': 'status\nThis month: 2 runs', 'op_card': True,
             'prev_url': None, 'next_url': None, 'weeks': {'2026-W44': '2.0', '2026-W45': '3.0'},
-            'week_bodies': {'2026-W44': '✅ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) · 1m 00s',
-                            '2026-W45': '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · failed in index: boom · [reply](https://slack.test/p4.0)'},
+            'week_bodies': {'2026-W44': '✅ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) 1m 00s',
+                            '2026-W45': '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s ([reply](https://slack.test/p4.0)) · failed in index: boom'},
             'failures': {'r1': '4.0'}, 'failure_urls': {'r1': 'https://slack.test/p4.0'}}},
         'loud': {'r1': {'ts': '4.0', 'line': ':alarm_clock: [record](https://site.test/scans/r1) · failed in index: boom', 'started': T0 + 86400}},
     }
@@ -1966,7 +1972,7 @@ def test_the_old_failure_replies_are_read_into_their_weeks_then_deleted_and_the_
     m.run([F1, row(0)], T0 + 86400 + 120)
     line = 'index failed (exit 1): boom · [task logs](https://logs.test/u1)'
     assert thread(m.slack) == [
-        ('edit', '3.0', f'❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · failed in index: boom\n↳ {line}'),
+        ('edit', '3.0', f'❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s · failed in index: boom\n↳ {line}'),
         ('delete', '4.0', None),
         ('post', '7.0', None, {'username': 'Test scans · failing', 'icon_emoji': ':x:'},
          '❌ **Test scans: index** failed: boom · since [11/02 08:00Z](https://site.test/scans/r1) · 1 run · '
@@ -1992,7 +1998,7 @@ def test_without_cleanup_the_old_thread_stays_each_old_reply_still_linked():
     # the week's reply already reads as rendered (its line linking the old reply): not edited
     assert [c[:2] for c in thread(m.slack)] == [('post', '7.0'), ('edit', '1.0')]
     assert m.saved['months']['2026-11']['week_bodies']['2026-W45'] == (
-        '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · failed in index: boom · [reply](https://slack.test/p4.0)')
+        '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s ([reply](https://slack.test/p4.0)) · failed in index: boom')
     assert (m.saved['months']['2026-11']['failures'], m.saved['posted'], 'folded_swept' in m.saved) == ({'r1': '4.0'}, {'r0': '2.0', 'r1': '4.0'}, False)
     with pytest.raises(ValueError, match='nominal.cleanup: true or false'):
         replace(MONTHLY, cleanup='yes')
@@ -2058,27 +2064,75 @@ def test_a_section_messages_text_fallback_is_its_first_lines_under_chat_updates_
 
 
 def test_a_weeks_runs_reply_past_a_sections_limit_is_one_message_of_several_sections():
-    """cw's 4 runs a day pass a `section`'s 3,000 characters within a week: one reply of lines, which thrds'
-    `section_blocks(lines=True)` splits between lines into several sections of the one message."""
-    runs = [row(1, run_id=f'h{k:02d}', started_ts=T0 + 86400 + 3600 * k, finished_ts=T0 + 86400 + 3600 * k + 60) for k in range(48)]
-    lines = [N.reply(MONTHLY, r) for r in runs]
-    # hourly from 11/02 08:00Z; 68 characters a line
-    assert (lines[0], {len(line) for line in lines}) == ('✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/h00) · 1m 00s', {68})
+    """A week's reply past a `section`'s 3,000 characters is one reply of lines, which thrds' `section_blocks(lines=True)`
+    splits between lines into several sections of the one message."""
+    # hourly from 11/02 08:00Z, every other one a deferred append: no two in a row alike (`line_key`), so a line each,
+    # 66 and 93 characters
+    runs = [row(1, run_id=f'h{k:02d}', started_ts=T0 + 86400 + 3600 * k, finished_ts=T0 + 86400 + 3600 * k + 60,
+                issues=[{'phase': 'interval-store', 'outcome': 'deferred'}] if k % 2 else None) for k in range(48)]
+    lines = [N.week_line(MONTHLY, [r], {}, {}, None) for r in runs]
+    assert (lines[:2], sorted({len(line) for line in lines})) == ([
+        '✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/h00) 1m 00s',
+        '✅ :alarm_clock: [11/02 09:00Z](https://site.test/scans/h01) 1m 00s · deferred: interval-store',
+    ], [66, 93])
     m = Monthly()
-    # 30 lines (2,069 characters): one section
+    # 30 lines (2,414 characters): one section
     m.run(runs[29::-1], T0 + 86400 + 3600 * 29 + 120)
     assert [(c[0], c[1]) for c in m.slack.calls] == [('post', '1.0'), ('post', '2.0')]
     assert m.slack.messages_by_id['2.0']['sections'] == ['\n'.join(lines[:30])]
     m.slack.calls.clear()
-    # 48 (3,311): still lines; 43 fit a section (43 × 68 + 42 = 2,966), the other 5 start another
+    # 48 (3,863): still lines; 37 fit a section (19 × 66 + 18 × 93 + 36 = 2,964), the other 11 start another
     m.run(runs[::-1], T0 + 86400 + 3600 * 47 + 120)
     assert thread(m.slack) == [
         ('edit', '2.0', '\n'.join(lines)),
         ('edit', '1.0', 'status\nThis month: 48 runs' + card_line(CARD1, '11/04 07:00Z')),
     ]
-    assert m.slack.messages_by_id['2.0']['sections'] == ['\n'.join(lines[:43]), '\n'.join(lines[43:])]
+    assert m.slack.messages_by_id['2.0']['sections'] == ['\n'.join(lines[:37]), '\n'.join(lines[37:])]
     m.run(runs[::-1], T0 + 86400 + 3600 * 47 + 120)
     assert thread(m.slack) == []
+
+
+def test_a_weeks_reply_reads_a_repeated_issue_once_and_says_when_it_cleared():
+    """Ryan, 2026-11-30 (cw's week of 11/23: 13 ⚠️ lines for 4 issues): a day's runs in a row alike (same outcome,
+    trigger and reason) share a line, each run's time linked with its duration; a detail line its runs repeat (numbers and
+    links aside) reads once, a later run's own marked with its time; the clean line after them says `cleared`, and a
+    clean run's notes are notes (ℹ️), not warnings. A run going has its own line; another day starts another line."""
+    def at(day, hour, i, **kw):
+        t = T0 + 86400 * day + 3600 * (hour - 8)
+        return row(i, **{'run_id': f'w{i}', 'started_ts': t, 'finished_ts': t + 60, **kw})
+
+    skip = [{'phase': 'static-names', 'outcome': 'failed'}]
+    runs = [at(0, 12, 0, issues=skip), at(0, 18, 1, issues=skip), at(1, 0, 2, issues=skip), at(1, 6, 3), at(1, 12, 4),
+            at(1, 18, 5, status='running', finished_ts=None)]
+    logs = ' · [task logs](https://logs.test/{})'.format
+    details = {
+        'w0': ['static-names skipped (busy): a compaction holds the lock' + logs('u0')],
+        'w1': ['static-names skipped (busy): a compaction holds the lock' + logs('u1'),
+               'static name index lags: 2 published scans behind' + logs('u1')],
+        'w2': ['static-names skipped (busy): a compaction holds the lock' + logs('u2')],
+        'w4': ['static name index: 9 unmerged runs' + logs('u4')],
+    }
+    link = 'https://site.test/scans/w{}'.format
+    assert N.week_text(MONTHLY, '2026-W44', runs, details, before=row(9, 'failed')).split('\n') == [
+        f'⚠️ :alarm_clock: [11/01 12:00Z]({link(0)}) 1m 00s · [18:00Z]({link(1)}) 1m 00s · phase issues: static-names',
+        '↳ static-names skipped (busy): a compaction holds the lock · [task logs](https://logs.test/u0)',
+        '↳ static name index lags: 2 published scans behind (18:00Z) · [task logs](https://logs.test/u1)',
+        f'⚠️ :alarm_clock: [11/02 00:00Z]({link(2)}) 1m 00s · phase issues: static-names',
+        '↳ static-names skipped (busy): a compaction holds the lock · [task logs](https://logs.test/u2)',
+        f'✅ :alarm_clock: [11/02 06:00Z]({link(3)}) 1m 00s · [12:00Z]({link(4)}) 1m 00s · cleared',
+        '↳ ℹ️ static name index: 9 unmerged runs (12:00Z) · [task logs](https://logs.test/u4)',
+        f'⏳ :alarm_clock: [11/02 18:00Z]({link(5)}) · running',
+    ]
+    # the week's first line after a clean run: nothing to clear
+    assert N.week_text(MONTHLY, '2026-W44', runs[3:5], details, before=row(9)).split('\n')[0] == (
+        f'✅ :alarm_clock: [11/02 06:00Z]({link(3)}) 1m 00s · [12:00Z]({link(4)}) 1m 00s')
+    # a failed run's own error under its line when it differs from the first's
+    f = [at(0, 0, 0, status='failed', failed_phase='index', error='boom 1'), at(0, 6, 1, status='failed', failed_phase='index', error='boom 2'),
+         at(0, 12, 2, status='failed', failed_phase='index', error='disk full')]
+    assert N.week_text(MONTHLY, '2026-W44', f, {}).split('\n') == [
+        f'❌ :alarm_clock: [11/01 00:00Z]({link(0)}) 1m 00s · [06:00Z]({link(1)}) 1m 00s · [12:00Z]({link(2)}) 1m 00s · failed in index: boom 1',
+        '↳ failed: disk full (12:00Z)',
+    ]
 
 
 def test_the_next_months_first_report_opens_it_closes_the_last_and_links_both_ways():
@@ -2101,7 +2155,7 @@ def test_the_next_months_first_report_opens_it_closes_the_last_and_links_both_wa
     assert m.saved['months']['2026-11'] == {
         'op_ts': '1.0', 'op_url': 'https://slack.test/p1.0', 'op_text': 'November: 1 runs\n[December →](https://slack.test/p3.0)', 'op_card': False,
         'prev_url': None, 'next_url': 'https://slack.test/p3.0', 'closed': True,
-        'weeks': {'2026-W44': '2.0'}, 'week_bodies': {'2026-W44': '✅ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) · 1m 00s'},
+        'weeks': {'2026-W44': '2.0'}, 'week_bodies': {'2026-W44': '✅ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) 1m 00s'},
         'details': {'r0': []},
     }
     assert m.saved['posted'] == {'r0': '2.0', 'r30': '4.0'}
@@ -2127,7 +2181,7 @@ def test_a_month_closes_once_its_last_run_ends_and_is_relinked_when_the_next_ope
     done = row(29, finished_ts=END + 2400)
     m.run([done], END + 2410)
     assert thread(m.slack) == [
-        ('edit', '2.0', '✅ :alarm_clock: [11/30 08:00Z](https://site.test/scans/r29) · 1m 00s'),
+        ('edit', '2.0', '✅ :alarm_clock: [11/30 08:00Z](https://site.test/scans/r29) 1m 00s'),
         ('edit', '1.0', 'November: 1 runs'),
     ]
     assert m.saved['months']['2026-11']['closed'] is True
@@ -2166,8 +2220,8 @@ def test_the_cutover_from_a_quiet_thread_links_it_seeds_the_month_and_repoints_i
         ('post', '3.0', None, RUNS, 'status\nThis month: 4 runs · 1 running' + card_line(CARD1, '11/04 08:00Z'), False),
         ('edit', '1.0', head + '\n\nRuns now report in the monthly thread: [November 2026](https://slack.test/p3.0).'),
         ('edit', '2.0', TRAIL),
-        ('post', '4.0', '3.0', week('10/26'), '❌ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) · 1m 00s · failed', False),
-        ('post', '5.0', '3.0', week('11/02'), f'{TRAIL}\n{R3_RUNNING}', False),
+        ('post', '4.0', '3.0', week('10/26'), '❌ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) 1m 00s · failed', False),
+        ('post', '5.0', '3.0', week('11/02'), f'{WEEK_TRAIL}\n{R3_RUNNING}', False),
     ]
     assert (sorted(m.saved), m.saved['status_thread'], m.saved['posted'], m.saved['issues']) == (
         ['clean_since', 'issues', 'linked', 'months', 'namespace', 'pinned', 'posted', 'since', 'status_thread', 'unfolded'], '1.0',
@@ -2193,15 +2247,15 @@ def test_the_cutover_from_a_failure_thread_finishes_it_and_a_new_failure_opens_i
     w.slack.calls.clear()
     m = Monthly(slack=w.slack, saved=w.saved)
     m.run([row(4, 'running', finished_ts=None), F3, *history(2)], T0 + 4 * 86400 + 10)
-    f3 = '❌ :ada: [11/04 08:00Z](https://site.test/scans/r3) · 1m 00s · failed in index: boom'
-    r0 = '❌ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) · 1m 00s · failed'
+    f3 = '❌ :ada: [11/04 08:00Z](https://site.test/scans/r3) 1m 00s · failed in index: boom'
+    r0 = '❌ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) 1m 00s · failed'
     r4 = '⏳ :alarm_clock: [11/05 08:00Z](https://site.test/scans/r4) · running'
     assert thread(m.slack) == [
         ('post', '6.0', None, RUNS, 'status\nThis month: 5 runs · 1 running' + card_line(CARD1, '11/05 08:00Z'), False),
         ('edit', '3.0', head + '\n\nRuns now report in the monthly thread: [November 2026](https://slack.test/p6.0).'),
         ('delete', '5.0', None),
         ('post', '7.0', '6.0', week('10/26'), r0, False),
-        ('post', '8.0', '6.0', week('11/02'), f'{TRAIL}\n{f3}\n{r4}', False),
+        ('post', '8.0', '6.0', week('11/02'), f'{WEEK_TRAIL}\n{f3}\n{r4}', False),
     ]
     assert (sorted(m.saved), m.saved['status_thread'], m.saved['posted']) == (
         ['clean_since', 'issues', 'months', 'namespace', 'posted', 'since', 'status_thread', 'unfolded'], '3.0',
@@ -2213,7 +2267,7 @@ def test_the_cutover_from_a_failure_thread_finishes_it_and_a_new_failure_opens_i
     m.run([r4, F3, *history(2)], T0 + 4 * 86400 + 120)
     line = 'probe failed (exit 1): 4 failed · [task logs](https://logs.test/u2)'
     assert thread(m.slack) == [
-        ('edit', '8.0', f'{TRAIL}\n{f3}\n⚠️ :alarm_clock: [11/05 08:00Z](https://site.test/scans/r4) · 1m 00s · phase issues: probe\n↳ {line}'),
+        ('edit', '8.0', f'{WEEK_TRAIL}\n{f3}\n⚠️ :alarm_clock: [11/05 08:00Z](https://site.test/scans/r4) 1m 00s · phase issues: probe\n↳ {line}'),
         ('edit', '9.0', '⚠️ **Test scans: probe** failed: 4 failed · since [11/05 08:00Z](https://site.test/scans/r4) · 1 run · '
                         f'[details](https://slack.test/p8.0)\n{line}'),
         ('edit', '6.0', '⚠️ Open: [probe](https://slack.test/p9.0) failed: 4 failed · since 11/05 08:00Z (1 run)\n\nstatus\nThis month: 5 runs'
@@ -2261,8 +2315,8 @@ def test_a_monthly_preview_shows_what_the_month_would_post_and_a_report_converge
     monkeypatch.setattr(N, 'Slack', lambda *args: slack)
     assert N.run(asdict(cfg), {'SITE_TOKEN': 'viewer'}, 'project') == '\n\n+++\n\n'.join([
         '[Test scans · runs]\nstatus\nThis month: 2 runs' + card_line(CARD1, '11/02 08:00Z'),
-        '[wk of 10/26 · runs]\n✅ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) · 1m 00s',
-        '[wk of 11/02 · runs]\n❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) · 1m 00s · failed in index: boom',
+        '[wk of 10/26 · runs]\n✅ :alarm_clock: [11/01 08:00Z](https://site.test/scans/r0) 1m 00s',
+        '[wk of 11/02 · runs]\n❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s · failed in index: boom',
     ])
     assert (sorted(tmp_path.iterdir()), slack.calls) == ([], [])
     env = {'SITE_TOKEN': 'viewer', 'SLACK_BOT_TOKEN': 'bot'}

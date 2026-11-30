@@ -123,6 +123,7 @@ def _keys() -> Iterable[Key]:
                       f"pool_chip_{n}_{_signed(d)}", _chip_reachable(n, d))
     for o, (s, c) in _RUN.items():
         yield Key(f"run.{o}", f"scan run {o}", s, c)
+    yield Key("run.note", "a note under a clean run (a step's warning that recorded no phase issue)", "ℹ️", ":information_source:")
     for t, (s, c) in _TRIGGER.items():
         yield Key(f"trigger.{t}", f"run trigger: {t}", s, c)
     for o, (s, c) in _RUN.items():
