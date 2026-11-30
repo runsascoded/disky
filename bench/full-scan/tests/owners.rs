@@ -58,11 +58,17 @@ fn golden_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/functions/_lib/fixtures/vm-owners/answers.json")
 }
 
-/// `gen`'s class columns (between `wb` and `us`), numbered from 2.
-fn fixture_classes(gen: &Path) -> ClassCols {
+/// `gen`'s class columns (between `wb` and `us`), whatever the branch's fixtures call them: cloud's `c2`..`c4`, hf's
+/// `private_bytes`, `git_bytes`.
+fn class_names(gen: &Path) -> Vec<String> {
     let f = File::open(gen.join("served/path.parquet")).unwrap();
     let names: Vec<String> = ParquetRecordBatchReaderBuilder::try_new(f).unwrap().schema().fields().iter().map(|f| f.name().clone()).collect();
-    classes::region(&names).unwrap().into_iter().enumerate().map(|(i, c)| (i as u8 + 2, c)).collect()
+    classes::region(&names).unwrap()
+}
+
+/// `gen`'s class columns, numbered from 2.
+fn fixture_classes(gen: &Path) -> ClassCols {
+    class_names(gen).into_iter().enumerate().map(|(i, c)| (i as u8 + 2, c)).collect()
 }
 
 /// `gen`'s slim index, written to `out`.
@@ -161,8 +167,8 @@ fn regions_for(bands: &[(&str, Option<&str>)], path: &str) -> Vec<Value> {
     out
 }
 
-/// A store's object rows, read directly: each version's `(path, vf, vt, size, us, [c2, c3, c4])`, each `(depth, path,
-/// vf)` once (its smallest `vt`).
+/// A store's object rows, read directly: each version's `(path, vf, vt, size, us, [its bytes in each class column, in
+/// `fixture_classes`' order; 0 past the store's last])`, each `(depth, path, vf)` once (its smallest `vt`).
 struct Rows {
     rows: Vec<(String, i64, i64, u64, String, [u64; 3])>,
 }
@@ -172,18 +178,21 @@ impl Rows {
         let g = store::open(gen).unwrap();
         let mut by: HashMap<(i64, String, i64), (i64, u64, String, [u64; 3])> = HashMap::new();
         for f in &g.files {
-            for b in ParquetRecordBatchReaderBuilder::try_new(File::open(f).unwrap()).unwrap().build().unwrap() {
+            let r = ParquetRecordBatchReaderBuilder::try_new(File::open(f).unwrap()).unwrap();
+            let names: Vec<String> = r.schema().fields().iter().map(|f| f.name().clone()).collect();
+            let cols = classes::region(&names).unwrap();
+            for b in r.build().unwrap() {
                 let b = b.unwrap();
                 let col = |n: &str| b.column(b.schema().index_of(n).unwrap()).clone();
                 let (depth, vf, vt, size) = (ints(&col("depth")).unwrap(), ints(&col("vf")).unwrap(), ints(&col("vt")).unwrap(), ints(&col("size")).unwrap());
-                let cs: Vec<Vec<i64>> = ["c2", "c3", "c4"].iter().map(|c| ints(&col(c)).unwrap()).collect();
+                let cs: Vec<Vec<i64>> = cols.iter().map(|c| ints(&col(c)).unwrap()).collect();
                 let (path, kind, us) = (col("path"), col("kind"), col("us"));
                 let (path, kind, us) = (Strs::of(&path).unwrap(), Strs::of(&kind).unwrap(), Strs::of(&us).unwrap());
                 for i in 0..depth.len() {
                     if kind.get(i) != "file" {
                         continue;
                     }
-                    let v = (vt[i], size[i].max(0) as u64, us.get(i).to_string(), [0, 1, 2].map(|k| cs[k][i].max(0) as u64));
+                    let v = (vt[i], size[i].max(0) as u64, us.get(i).to_string(), [0, 1, 2].map(|k| cs.get(k).map_or(0, |c| c[i].max(0) as u64)));
                     by.entry((depth[i], path.get(i).to_string(), vf[i])).and_modify(|x| x.0 = x.0.min(vt[i])).or_insert(v);
                 }
             }
@@ -780,6 +789,12 @@ fn fixtures_through_vmd() {
         }
         let (st, b) = call("g11", "/v1/series", rq.clone());
         assert_eq!((st, &b["error"]), (400, &json!("bad-request")), "{rq}: {b}");
+    }
+    // The pins are of cloud's fixtures (class columns `c2`..`c4`). A branch whose fixtures carry its own classes (hf:
+    // `private_bytes`, `git_bytes`) has every answer above held to its store's rows, and none to the pins.
+    if let Some(gen) = cases.iter().map(|c| c.0).find(|g| class_names(&fixtures().join(g)) != ["c2", "c3", "c4"]) {
+        eprintln!("{gen}: class columns {:?}, not cloud's (`c2`..`c4`): the pinned answers and counts are of cloud's, unchecked here", class_names(&fixtures().join(gen)));
+        return;
     }
     let text = format!(
         "{{\"cases\": [\n{}\n],\n\"diffs\": [\n{}\n],\n\"series\": [\n{}\n],\n\"owner_series\": [\n{}\n]}}\n",

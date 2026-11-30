@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { onRequestGet as series } from '../api/series'
 import type { Env } from './auth'
 import { extrasFor } from './extras'
-import { asOfScans } from './index'
+import { asOfScans, IV_CLASS_COLS } from './index'
 import { loadLedger } from './ledger'
 import { foldLatest } from './ownerBands'
 import { type ClassScope, classKey, type OwnerScope } from './scope'
@@ -29,6 +29,13 @@ vi.mock('@rdub/file-tree/stores/s3', async () => ({ S3Store: (await import('./te
 // diff's totals and rows its (`buildDiff`); and the series' points its (`readRootAgg`), through `/api/series` too. Where
 // they differ the index reader estimates and `vmd` doesn't, or the fixtures hold a quirk of their own, each difference is
 // classified and counted below.
+
+/** A storage class id as this deployment's `ClassScope` holds them. */
+type ClassId = ClassScope extends ReadonlySet<infer K> ? K : never
+
+/** The pinned answers are of cloud's classes 1–4 (`g11`'s columns `c2`..`c4`): a deployment whose classes are others
+ *  (hf: 5, 6) skips the cases pinned on them (`owners.rs` holds them to its store's rows there). */
+const CLOUD_CLASSES = Object.keys(IV_CLASS_COLS).join(',') === '2,3,4'
 
 /** `[w, h, minArea]` by share: each canvas's cell an exact power of 2 of the view. */
 const CANVAS: Record<number, [number, number, number]> = { 2: [8, 8, 16], 8: [64, 64, 16] }
@@ -73,7 +80,7 @@ beforeAll(async () => {
 function scopeOf(c: Pick<Case, 'scope'>): { lens?: { key: string }; owner?: OwnerScope; classes?: ClassScope } {
   const [who, cl] = c.scope.split('+')
   const out: { lens?: { key: string }; owner?: OwnerScope; classes?: ClassScope } = {}
-  const letters: Record<string, '1' | '2' | '3' | '4'> = { s: '1', n: '2', c: '3', a: '4' }
+  const letters = { s: '1', n: '2', c: '3', a: '4' } as Record<string, string> as Record<string, ClassId>
   for (const part of [who, cl].filter(Boolean)) {
     if (part.startsWith('lens:')) out.lens = { key: part.slice(5) }
     else if (part === 'owned' || part === 'unowned') out.owner = part
@@ -159,7 +166,7 @@ describe('the ledger as owner regions', () => {
   })
 })
 
-describe('owner scopes and breakdowns through VM mode are the index reader\'s', () => {
+describe.skipIf(!CLOUD_CLASSES)('owner scopes and breakdowns through VM mode are the index reader\'s', () => {
   it('vmd\'s answers (`fixtures/vm-owners/answers.json`): the regions the Worker sends, and every node both draw', async () => {
     const { cases } = await readJson<{ cases: Case[] }>('vm-owners/answers.json')
     const counts = { cases: 0, nodes: 0, others: 0, owners: 0, classBytes: 0, regions: 0, equal: 0 }
