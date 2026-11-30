@@ -264,15 +264,20 @@ describe('a name filter\'s fields, as the index reader\'s', () => {
 
 describe('series', () => {
   const sp = { gen: 'g', manifest: 'm.json' }
-  it('the request: the path without a trailing `/`, the scans as asked, `roots` only when asked', () => {
+  it('the request: the path without a trailing `/`, the scans as asked, `roots` only when asked, an owner scope with its regions', () => {
+    const regions = [{ prefix: 'bk/a', owner: 'bob' }]
     expect([
       vmSeriesRequest({ pins: sp, path: 'bk/a/', scans: ['s2', 's1'], deadlineMs: 6000 }),
       vmSeriesRequest({ pins: sp, path: '', scans: [], roots: true }),
       vmSeriesRequest({ pins: sp, path: 'bk', scans: ['s1'], classes: new Set(['4', '2']) }),
+      vmSeriesRequest({ pins: sp, path: 'bk', scans: ['s1'], owners: { in: ['bob'] }, regions }),
+      vmSeriesRequest({ pins: sp, path: 'bk', scans: ['s1'], owners: { not_in: [''] }, regions: [] }),
     ]).toEqual([
       { pins: sp, path: 'bk/a', scans: ['s2', 's1'], deadline_ms: 6000 },
       { pins: sp, path: '', scans: [], roots: true },
       { pins: sp, path: 'bk', scans: ['s1'], classes: [2, 4] },
+      { pins: sp, path: 'bk', scans: ['s1'], owners: { in: ['bob'] }, owner_regions: regions },
+      { pins: sp, path: 'bk', scans: ['s1'], owners: { not_in: [''] } },
     ])
   })
 
@@ -290,6 +295,14 @@ describe('series', () => {
     // file there, none in the classes (a point of 0, not a gap).
     const cl: VmSeries = { ...a, roots: undefined, bytes: [0, 30, 0], objects: [0, 3, 0], cl_objects: [0, 2, 0], live: [0, 4, 1] }
     expect(seriesPoints(cl, false)).toEqual({ points: [{ date: 's2', b: 30, o: 2 }, { date: 's3', b: 0, o: 0 }], roots: new Map() })
+  })
+  it('an owner scope\'s: a pool\'s point wherever the path holds a file of any owner; a lens\'s at every scan', () => {
+    // `s1`: nothing there; `s2`: 30 B the pool keeps of 4 files; `s3`: a file there, none the pool's (a point of 0).
+    const o: VmSeries = { ...a, roots: undefined, bytes: [0, 30, 0], objects: [0, 3, 0], owners: { not_in: [''] }, live: [0, 4, 1] }
+    expect(seriesPoints(o, false)).toEqual({ points: [{ date: 's2', b: 30, o: 3 }, { date: 's3', b: 0, o: 0 }], roots: new Map() })
+    expect(seriesPoints({ ...o, owners: { in: ['bob'] } }, false, false, true).points).toEqual([{ date: 's1', b: 0, o: 0 }, { date: 's2', b: 30, o: 3 }, { date: 's3', b: 0, o: 0 }])
+    // Under a name filter (a pool's): a point at every scan, as a filter's, whatever its files of any owner.
+    expect(seriesPoints(o, false, true).points).toEqual([{ date: 's1', b: 0, o: 0 }, { date: 's2', b: 30, o: 3 }, { date: 's3', b: 0, o: 0 }])
   })
   it('`split`: every scan a point, its roots those holding an object then', () => {
     expect(seriesPoints(a, true)).toEqual({

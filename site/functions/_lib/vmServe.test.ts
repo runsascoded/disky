@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeVmd, VM_ENV as ON } from './testVmd'
 import type { VmAnswer, VmPins, VmSeries } from './vmAdapter'
 import {
-  beOf, beOfResponse, BeTrack, pinCookie, pinOf, resetVmd, stampBe, stampKind, VM_OFF_NOTE, VM_RESPONSE_V, vmDiffBody, VMD, VMD_NO_BREAKDOWN, VMD_NO_CLASS_SERIES, VMD_NO_FILTER, VMD_NO_SHARE, type VmdStatus,
+  beOf, beOfResponse, BeTrack, pinCookie, pinOf, resetVmd, stampBe, stampKind, VM_OFF_NOTE, VM_RESPONSE_V, vmDiffBody, VMD, VMD_NO_BREAKDOWN, VMD_NO_CLASS_SERIES, VMD_NO_FILTER, VMD_NO_OWNER_SERIES, VMD_NO_SHARE, type VmdStatus,
   vmKey, vmReady, vmSeries, vmSeriesWhyNot, vmShare, vmView, vmWhyNot,
 } from './vmServe'
 
@@ -151,7 +151,7 @@ describe('what answered', () => {
     ])
   })
 
-  it('which series `vmd` takes: a path\'s, under a name filter in its language, a filter\'s match roots, a class scope alone or over match roots; not an owner scope, nor a class scope over a filter with no match roots', () => {
+  it('which series `vmd` takes: a path\'s, under a name filter in its language, a filter\'s match roots, a class or owner scope alone or over match roots, a pool under a name filter; not a class scope or a lens over a filter with no match roots', () => {
     const hex = { min: 16, tail: 8 }
     const q = (text: string) => ({ alts: [[{ kind: 'sub' as const, text }]], neg: [] })
     const cl = new Set(['1'])
@@ -169,8 +169,13 @@ describe('what answered', () => {
       vmSeriesWhyNot({ primary: true, query: { ast: q('ckpt') }, filtered: true, classes: cl }),
       // The query holding on the view root itself (nothing keyed by it): the folder's plain class-scoped series.
       vmSeriesWhyNot({ primary: true, query: { ast: q('ckpt') }, classes: cl }),
+      // Owner scopes: a lens or a pool, alone, in a class scope, over match roots; a pool under a name filter (the static
+      // name index holds the owners' slices), a lens only over its match roots.
       vmSeriesWhyNot({ primary: true, owner: 'owned' }),
       vmSeriesWhyNot({ primary: true, lens: 'u1', classes: cl }),
+      vmSeriesWhyNot({ primary: true, lens: 'u1', query: { ast: q('ckpt') }, filtered: true, paths: true }),
+      vmSeriesWhyNot({ primary: true, owner: 'unowned', query: { ast: q('ckpt') }, filtered: true }),
+      vmSeriesWhyNot({ primary: true, lens: 'u1', query: { ast: q('ckpt') }, filtered: true }),
     ]).toEqual([
       null,
       { why: 'store \'meta\' has no vmd tenant', outside: true },
@@ -183,8 +188,11 @@ describe('what answered', () => {
       null,
       { why: 'class scope under a name filter (cl= with q=): a filter\'s class-scoped series is its match roots\' (paths=), and none were sent' },
       null,
-      { why: 'owner scope (lens, o): vmd has no owner-scoped series yet (specs/vm-mode.md 4.5)' },
-      { why: 'owner scope (lens, o): vmd has no owner-scoped series yet (specs/vm-mode.md 4.5)' },
+      null,
+      null,
+      null,
+      null,
+      { why: 'user lens under a name filter (lens= with q=): a filter\'s lens series is its match roots\' (paths=), and none were sent' },
     ])
   })
 
@@ -388,6 +396,27 @@ describe('the vmd client', () => {
     reply = { ...scoped, path: '', paths: roots.paths }
     expect(await vmSeries(ON, roots, PINS)).toEqual({ answer: reply })
     expect(asked.slice(2)).toEqual([0, 1, 2].map(() => ({ pins: PINS, path: '', scans, paths: ['bk/a', 'bk/b'], classes: [2, 3], deadline_ms: VMD.deadlineMs })))
+  })
+
+  it('an owner-scoped series asks its owners and the ledger\'s regions; an answer echoing no owners (a vmd built before them) is a reason', async () => {
+    const scans = ['2026-11-01T0000', '2026-11-02T0000']
+    const plain: VmSeries = { v: 1, tenant: 't1', pins: PINS, path: 'bk', scans, bytes: [10, 10], objects: [1, 1], timing: { pass_ms: 1, total_ms: 1.2, rows: 2, shards: 1 } }
+    const scoped: VmSeries = { ...plain, owners: { not_in: [''] }, live: [2, 1] }
+    let reply = scoped
+    const { series: asked } = fakeVmd({ series: () => ({ status: 200, body: reply }) })
+    const regions = [{ prefix: 'bk/a', owner: 'bob' }, { prefix: 'bk/a/x', owner: null }]
+    const o = { path: 'bk', scans, owners: { not_in: [''] }, regions }
+    expect(await vmSeries(ON, o, PINS)).toEqual({ answer: scoped })
+    reply = plain
+    expect(await vmSeries(ON, o, PINS)).toEqual({ why: VMD_NO_OWNER_SERIES })
+    // No regions (no ledger, or nothing assigned): the owners alone.
+    reply = scoped
+    expect(await vmSeries(ON, { ...o, regions: [] }, PINS)).toEqual({ answer: scoped })
+    expect(asked).toEqual([
+      { pins: PINS, path: 'bk', scans, owners: { not_in: [''] }, owner_regions: regions, deadline_ms: VMD.deadlineMs },
+      { pins: PINS, path: 'bk', scans, owners: { not_in: [''] }, owner_regions: regions, deadline_ms: VMD.deadlineMs },
+      { pins: PINS, path: 'bk', scans, owners: { not_in: [''] }, deadline_ms: VMD.deadlineMs },
+    ])
   })
 
   it('a member read asks under the composite\'s floor', async () => {

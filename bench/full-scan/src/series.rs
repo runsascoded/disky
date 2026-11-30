@@ -12,7 +12,8 @@
 //! series (the static name index's per-scan roots). One walk of the directories under the path finds those rows as
 //! spans (a directory whose matched atoms decide the expression for every descendant is one span, or none), then the same
 //! difference-array pass sums the spans. A filter's match roots (`paths`) are each summed whole and added. A class scope
-//! (`classes`, with `paths` or none) is `brk::class_series`'.
+//! (`classes`, with `paths` or none) and an owner scope (`owners` with the ledger's `owner_regions`, over a path, a filter's
+//! match roots or a name filter) are `brk::scoped_series`' (`scoped`).
 //!
 //! Physical shard packs (`slim::Edge`) each sum their own rows and the sums add, children by name; logical shards
 //! don't enter (the pass is already parallel over the rows).
@@ -26,7 +27,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::dict::Dict;
-use crate::query::{compile_search, Expr, Search};
+use crate::brk::{path_groups, scoped_series, ScopedSeries};
+use crate::query::{compile_search, Expr, OwnerSel, Region, Search};
 use crate::serve::{error, expr_of, Loaded, Pins, QueryAst, Reply, Server, Unsupported};
 use crate::slim::SlimIndex;
 use crate::slim_scan::{decided, NO, YES};
@@ -559,12 +561,47 @@ pub struct SeriesReq {
     #[serde(default)]
     pub paths: Option<Vec<String>>,
     /// A class scope (class ids the pack holds): the path's (or each of `paths`') bytes in them, and its objects as the
-    /// index reader counts them there (`brk::class_series`). Not with `roots` or `q`, which the index reader doesn't
+    /// index reader counts them there (`brk::scoped_series`). Not with `roots` or `q`, which the index reader doesn't
     /// scope by class either (a filter's class-scoped series is its match roots', `paths`).
     #[serde(default)]
     pub classes: Option<Vec<u8>>,
+    /// An owner scope (`/v1/view`'s `owners`): the bytes and files of the owners it keeps, a file under one of
+    /// `owner_regions` (the live ledger's bands, specs/vm-mode.md §2.1) wholly that region's owner's. With a path, a
+    /// filter's match roots (`paths`) or a name filter (`q`, not with `classes`); not with `roots`.
+    #[serde(default)]
+    pub owners: Option<OwnerSel>,
+    #[serde(default)]
+    pub owner_regions: Option<Vec<Region>>,
     #[serde(default)]
     pub deadline_ms: Option<u64>,
+}
+
+/// A class- or owner-scoped series (`brk::scoped_series`) of `path`, a filter's match roots (`Scope::Paths`: each one's
+/// rows a group) or, under an owner scope alone, the object versions a name filter holds on (`Scope::Q`); with a filter
+/// that holds on the folder itself, the folder's objects at each scan whatever the scope (`folder_objects`: whether the
+/// folder is in the scan, as `series` gives them).
+pub fn scoped(
+    parts: &[SlimIndex],
+    path: &str,
+    scans: Option<&[String]>,
+    scope: Scope,
+    classes: Option<&[u8]>,
+    owners: Option<(&OwnerSel, &[Region])>,
+    pool: &rayon::ThreadPool,
+) -> Result<(ScopedSeries, Option<Vec<u64>>)> {
+    let groups = |ix: &SlimIndex| -> Result<crate::brk::Groups> {
+        Ok(match scope {
+            Scope::All => path_groups(ix, &[path]),
+            Scope::Paths(ps) => path_groups(ix, &ps.iter().map(|p| p.trim_end_matches('/')).collect::<Vec<_>>()),
+            Scope::Q(e) => Walk::new(ix, e, pool)?.spans(path, pool).map(|s| vec![((0, String::new()), s)]).unwrap_or_default(),
+        })
+    };
+    let s = scoped_series(parts, &groups, scans, classes, owners, pool)?;
+    let folder = match scope {
+        Scope::Q(e) if folder_matches(e, path)? => Some(series(parts, path, scans, false, Scope::All, pool)?.objects),
+        _ => None,
+    };
+    Ok((s, folder))
 }
 
 /// The tenant's loaded pack when its pins are the request's; else what `/v1/view` answers: `503 loading` (not loaded
@@ -615,15 +652,20 @@ pub fn serve(srv: &Server, tenant: &str, body: &[u8]) -> Reply {
         (None, None) => Scope::All,
     };
     let t_pass = Instant::now();
-    let s = match (&rq.classes, scope) {
-        (Some(_), _) if rq.roots => Err("a class-scoped series has no per-root split (`split=roots` is the unscoped root's)".into()),
-        (Some(_), Scope::Q(_)) => Err("a class-scoped series takes no name filter (`q`): a filter's is its match roots' (`paths`), as the index reader's".into()),
-        (Some(cl), Scope::Paths(ps)) => {
-            let ps: Vec<&str> = ps.iter().map(|p| p.trim_end_matches('/')).collect();
-            crate::brk::class_series(&l.parts, &ps, rq.scans.as_deref(), cl, &srv.pool).map(|s| (serde_json::to_value(&s).unwrap(), s.rows))
-        }
-        (Some(cl), _) => crate::brk::class_series(&l.parts, &[path], rq.scans.as_deref(), cl, &srv.pool).map(|s| (serde_json::to_value(&s).unwrap(), s.rows)),
-        (None, scope) => series(&l.parts, path, rq.scans.as_deref(), rq.roots, scope, &srv.pool).map(|s| (serde_json::to_value(&s).unwrap(), s.rows)),
+    let owners = rq.owners.as_ref().map(|o| (o, rq.owner_regions.as_deref().unwrap_or(&[])));
+    let s = match (&rq.classes, owners, scope) {
+        (None, None, _) if rq.owner_regions.is_some() => Err("`owner_regions` apply to an owner scope (`owners`), and none was sent".into()),
+        (None, None, scope) => series(&l.parts, path, rq.scans.as_deref(), rq.roots, scope, &srv.pool).map(|s| (serde_json::to_value(&s).unwrap(), s.rows)),
+        (Some(_), _, _) if rq.roots => Err("a class-scoped series has no per-root split (`split=roots` is the unscoped root's)".into()),
+        (_, Some(_), _) if rq.roots => Err("an owner-scoped series has no per-root split (`split=roots` is the unscoped root's)".into()),
+        (Some(_), _, Scope::Q(_)) => Err("a class-scoped series takes no name filter (`q`): a filter's is its match roots' (`paths`), as the index reader's".into()),
+        (cl, own, scope) => scoped(&l.parts, path, rq.scans.as_deref(), scope, cl.as_deref(), own, &srv.pool).map(|(s, folder)| {
+            let mut v = serde_json::to_value(&s).unwrap();
+            if let Some(f) = folder {
+                v["folder_objects"] = json!(f);
+            }
+            (v, s.rows)
+        }),
     };
     let (s, rows): (serde_json::Value, u64) = match s {
         Ok(s) => s,
@@ -637,11 +679,11 @@ pub fn serve(srv: &Server, tenant: &str, body: &[u8]) -> Reply {
         }
     }
     let mut b = json!({"v": 1, "tenant": tenant, "pins": l.pins, "path": path});
-    // The scope echoed as sent: a Worker that sent one can tell this answer from a `vmd` that predates it (which ignores
-    // the field and sums the path unfiltered).
-    if rq.q.is_some() || rq.paths.is_some() {
+    // The scope echoed as sent (`owner_regions` aside, which go with `owners`): a Worker that sent one can tell this
+    // answer from a `vmd` that predates it (which ignores the field and sums the path unfiltered, or unscoped).
+    if rq.q.is_some() || rq.paths.is_some() || rq.owners.is_some() {
         let sent: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
-        for k in ["q", "paths"] {
+        for k in ["q", "paths", "owners"] {
             if !sent[k].is_null() {
                 b[k] = sent[k].clone();
             }

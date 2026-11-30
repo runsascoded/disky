@@ -1,7 +1,7 @@
 //! Objects a store keeps only in a directory's row (specs/vm-mode.md §6.1, "Objects in a directory's row"): a hand-made
 //! generation holding each case of the loader's rule (`load::residuals`), through the loader and the slim pack. The
 //! pack's own versions at each directory are the ones the rule names, `common::dir_objects` (the parity tests' brute
-//! force over the rows) names the same, and a series of each directory is its row's.
+//! force over the rows) names the same, and a series of each directory, plain and in an owner scope, is its row's.
 
 mod common;
 
@@ -11,8 +11,10 @@ use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
+use full_scan::brk::{path_groups, scoped_series};
 use full_scan::index::{CLS_SHIFT, COMPLEX};
 use full_scan::load::load;
+use full_scan::query::OwnerSel;
 use full_scan::series::{series, Scope};
 use full_scan::slim::SlimIndex;
 use full_scan::store::{self, OPEN};
@@ -151,19 +153,24 @@ fn directory_rows_own_objects() {
             (s("bk/t"), 300, OPEN, 30, alice30, [0, 0, 0], 50),
         ]
     );
-    // A series of each directory is its row's (at the scans holding an object row).
+    // A series of each directory is its row's (at the scans holding an object row), plain and alice's.
     let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
     let parts = [ix];
+    let alice = OwnerSel::In(vec![s("alice")]);
     for p in ["bk/m", "bk/p", "bk/q", "bk/t"] {
         let got = series(&parts, p, None, false, Scope::All, &pool).unwrap();
-        let want: Vec<[u64; 2]> = (1..3)
+        let mine = scoped_series(&parts, &|ix| Ok(path_groups(ix, &[p])), None, None, Some((&alice, &[])), &pool).unwrap();
+        let want: Vec<[u64; 3]> = (1..3)
             .map(|j| {
                 let ts = [100, 200, 300][j];
                 let r = rows().into_iter().find(|r| r.1 == p && r.2 <= ts && ts < r.3);
-                r.map_or([0; 2], |r| [r.5 as u64, r.6 as u64])
+                r.map_or([0; 3], |r| {
+                    let a = if r.9.is_empty() { 0 } else { serde_json::from_str::<Vec<(String, u64)>>(r.9).unwrap()[0].1 };
+                    [r.5 as u64, r.6 as u64, a]
+                })
             })
             .collect();
-        let have: Vec<[u64; 2]> = (1..3).map(|j| [got.bytes[j], got.objects[j]]).collect();
+        let have: Vec<[u64; 3]> = (1..3).map(|j| [got.bytes[j], got.objects[j], mine.bytes[j]]).collect();
         assert_eq!(have, want, "{p}");
     }
 }

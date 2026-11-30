@@ -13,7 +13,8 @@ import { fakeVmd, VM_ENV } from './testVmd'
 import { carriesOwners, hydrateProvenance, seriesPoints, subtreeBody, type VmAnswer, type VmNode, type VmOwners, type VmSeries } from './vmAdapter'
 import { effectiveBands, type VmRegion, viewRegions, vmOwnerScope } from './vmRegions'
 import { buildDiff, buildView, readRootAgg, type ViewNode } from './view'
-import { beOfResponse, vmDiffBody } from './vmServe'
+import { beOfResponse, resetVmd, vmDiffBody } from './vmServe'
+import type { QueryAst } from './queryAst'
 
 vi.mock('@rdub/file-tree/stores/s3', async () => ({ S3Store: (await import('./testStore')).S3Store }))
 
@@ -51,6 +52,7 @@ const sql = (rows: (typeof LEDGER)[string]) => rows.map(([id, prefix, owner, ts,
 type Case = { gen: string; scan: string; path: string; scope: string; owners: VmOwners | null; classes: number[] | null; regions: VmRegion[]; answer: Pick<VmAnswer, 'cell' | 'total' | 'nodes' | 'tree'> }
 type SeriesCase = { gen: string; path: string; paths?: string[]; classes: number[]; answer: Pick<VmSeries, 'scans' | 'bytes' | 'objects' | 'cl_objects' | 'live'> }
 type DiffCase = { gen: string; from: string; to: string; path: string; scope: string; owners: VmOwners; regions: VmRegion[]; answer: Pick<VmAnswer, 'cell' | 'total' | 'nodes' | 'tree'> }
+type OwnerSeriesCase = { gen: string; scope: string; owners: VmOwners; regions: VmRegion[]; classes: number[] | null; path: string; paths?: string[]; q?: QueryAst; answer: Pick<VmSeries, 'scans' | 'bytes' | 'objects' | 'cl_objects' | 'live' | 'folder_objects'> }
 
 const envs = new Map<string, Env>()
 const env = (gen: string) => envs.get(gen)!
@@ -338,6 +340,107 @@ describe('owner scopes and breakdowns through VM mode are the index reader\'s', 
       vmd.restore()
     }
   }, 120_000)
+
+  it('`/api/series` under a lens or a pool: from vmd with the ledger\'s regions, every point the index reader\'s but where it scales the scan\'s attribution', async () => {
+    const { owner_series: cases } = await readJson<{ owner_series: OwnerSeriesCase[] }>('vm-owners/answers.json')
+    const canon = (v: unknown): string => JSON.stringify(v ?? null, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x))
+    const clOf = (cls: number[]) => classKey(new Set(cls.map(String)) as ClassScope)
+    const counts = { cases: 0, points: 0, equal: 0, asked: 0 }
+    const why: Record<string, number> = {}
+    const unexplained: string[] = []
+    for (const gen of ['g2', 'g11']) {
+      const mine = cases.filter(c => c.gen === gen)
+      const PINS = { gen, manifest: 'm.json' }
+      const scans = mine[0].answer.scans
+      resetVmd()
+      // The fake `vmd`: the pinned answer to the request's path, match roots or query, owners, regions and classes,
+      // echoing its scope as `vmd` does.
+      const vmd = fakeVmd({
+        status: () => ({ tenant: 't1', state: 'hot', current: { pins: PINS, scans: scans.length, newest: scans.at(-1)!, classes: [1, 2, 3, 4] } }),
+        series: b => {
+          const c = mine.find(c => c.path === b.path && canon(c.paths) === canon(b.paths) && canon(c.q) === canon(b.q) && canon(c.owners) === canon(b.owners)
+            && canon(c.regions.length ? c.regions : null) === canon(b.owner_regions) && canon(c.classes) === canon(b.classes))
+          if (!c) return { status: 500, body: { error: 'test', message: `no pinned answer for ${canon(b)}` } }
+          return { status: 200, body: { v: 1, tenant: 't1', pins: PINS, path: b.path, owners: b.owners, ...(b.paths ? { paths: b.paths } : {}), ...(b.q ? { q: b.q } : {}), ...c.answer, timing: { pass_ms: 1, total_ms: 1, rows: 0, shards: 1 } } }
+        },
+      })
+      try {
+        const kv = new Map<string, string>()
+        const e = { ...env(gen), ...VM_ENV, GCS_HMAC_KEY_ID: 'k', GCS_HMAC_SECRET: 's', STORE_BUCKET: 'my-data', SERVED_R2: '1', CACHE_KV: { get: async (k: string) => kv.get(k) ?? null, put: async (k: string, body: string) => { kv.set(k, body) } } as unknown as KVNamespace } as Env
+        const ask = async (qs: string, vm: boolean) => {
+          const r = await series({ request: new Request(`http://localhost/api/series?${qs}`, vm ? { headers: { cookie: 'disky_be=vm' } } : {}), env: e })
+          return { status: r.status, ...beOfResponse(r), text: await r.text() }
+        }
+        type Body = { points: { date: string; bytes: number; objects: number }[] }
+        // A name filter's (a pool's) is asked of `vmd` with its query; with no static name index here, the index reader
+        // refuses it without match roots, so only the request and the points are checked.
+        for (const c of mine) {
+          const sc = scopeOf(c)
+          const p = new URLSearchParams({ path: c.path })
+          if (sc.lens) p.set('lens', `user:${sc.lens.key}`)
+          if (sc.owner) p.set('o', typeof sc.owner === 'string' ? sc.owner : `!${sc.owner.not.join(',')}`)
+          if (c.classes) p.set('cl', clOf(c.classes))
+          if (c.paths) p.set('paths', c.paths.join(','))
+          if (c.q) p.set('q', c.q.alts[0][0].kind === 'sub' ? c.q.alts[0][0].text + (c.q.neg.length ? ` -${(c.q.neg[0] as { text: string }).text}` : '') : '')
+          const before = vmd.series.length
+          const vm = await ask(`${p}`, true)
+          expect([`${p}`, vm.status, vm.be, vm.note ?? null]).toEqual([`${p}`, 200, 'vm', null])
+          const sent = vmd.series.slice(before)
+          // A filter holding on its folder, on a deployment without a static name index: the index reader answers the
+          // folder's plain series in the scope, and so does the Worker (the folder's pinned case), from the entry the
+          // folder's own request kept (one key: nothing keys it by the query), so `vmd` isn't asked again.
+          const asked = c.q && !sent[0]?.q ? mine.find(x => !x.q && !x.paths && x.path === c.path && x.scope === c.scope && canon(x.classes) === canon(c.classes))! : c
+          if (asked === c) {
+            expect([`${p}`, sent.length, canon(sent[0]?.owners), canon(sent[0]?.owner_regions)]).toEqual([`${p}`, 1, canon(c.owners), canon(c.regions.length ? c.regions : null)])
+            counts.asked++
+          } else {
+            expect([`${p}`, sent.length]).toEqual([`${p}`, 0])
+          }
+          const got = (JSON.parse(vm.text) as Body).points
+          const a = { v: 1, tenant: 't1', pins: PINS, path: asked.path, ...asked.answer, timing: { pass_ms: 0, total_ms: 0, rows: 0, shards: 1 } } as VmSeries
+          expect([`${p}`, got.map(x => ({ date: x.date, b: x.bytes, o: x.objects }))]).toEqual([`${p}`, seriesPoints(a, false, !!asked.q, !!sc.lens).points])
+          if (asked.q) continue
+          const idx = await ask(`${p}`, false)
+          expect([`${p}`, idx.status]).toEqual([`${p}`, 200])
+          const want = (JSON.parse(idx.text) as Body).points
+          // The rest of the body is the index reader's, points aside, and the scans whose point the index reader failed
+          // to read (`failed`: a lens's covering assignment wanting the total of a path the scan doesn't hold, which its
+          // fold, `owners.ts` `value`, throws on).
+          const failed = new Set((JSON.parse(idx.text) as { failed?: string[] }).failed ?? [])
+          expect([`${p}`, { ...JSON.parse(vm.text), points: null }]).toEqual([`${p}`, { ...JSON.parse(idx.text), points: null, failed: undefined }])
+          counts.cases++
+          const dates = [...new Set([...got, ...want].map(x => x.date))].sort()
+          for (const d of dates) {
+            const [g, x] = [got.find(y => y.date === d), want.find(y => y.date === d)]
+            counts.points++
+            if (JSON.stringify(g) === JSON.stringify(x)) { counts.equal++; continue }
+            // `g2`'s second scan: its directory rows name no owner over objects that do, so the index reader's pools
+            // there (the ledger's releases valued by those rows' attribution) and its lenses don't see the objects'.
+            // With a class scope under the ledger, the index reader folds the bands' unscoped totals into class-scoped
+            // sums (as in the views); `vmd` scopes every file.
+            // And the index reader's floating point: a lens's bytes scaled to the node (`lensAgg`) off by less than a byte.
+            const float = !!g && !!x && g.objects === x.objects && Math.abs(g.bytes - x.bytes) < 0.5 && Number.isInteger(g.bytes) && !Number.isInteger(x.bytes)
+            const k = failed.has(d) && !x ? 'idx-failed' : float ? 'idx-float' : gen === 'g2' && d === G2_S2 ? 'unsliced' : c.classes && c.regions.length ? 'ledger-classes' : 'unexplained'
+            why[k] = (why[k] ?? 0) + 1
+            if (k === 'unexplained') unexplained.push(`${gen} ${p} ${d}: ${JSON.stringify(g)} vs ${JSON.stringify(x)}`)
+          }
+        }
+        // A lens under a name filter with no match roots: the index reader refuses it, and `vmd` isn't asked.
+        const before = vmd.series.length
+        const bare = new URLSearchParams({ path: '', q: 'f', lens: 'user:alice' })
+        const [bi, bv] = [await ask(`${bare}`, false), await ask(`${bare}`, true)]
+        expect([bi.status, bv, vmd.series.length - before]).toEqual([400, { ...bi, be: 'idx-fallback', note: 'user lens under a name filter (lens= with q=): a filter\'s lens series is its match roots\' (paths=), and none were sent' }, 0])
+      } finally {
+        vmd.restore()
+      }
+    }
+    expect(unexplained).toEqual([])
+    // 142 pinned series, 139 asked of `vmd` (the 3 filters holding on `bk/flat` are its plain case's, kept), 133 against
+    // the index reader (every path's and match roots' case, and those 3): of their 336 points, 316 equal, and the rest
+    // the index reader's own: 15 class-scoped points under the ledger (`g11`'s pool), 4 a lens's floating-point residue,
+    // 1 it failed to read.
+    expect({ counts, why }).toEqual({ counts: { cases: 133, points: 336, equal: 316, asked: 139 }, why: { 'idx-failed': 1, 'idx-float': 4, 'ledger-classes': 15 } })
+  }, 300_000)
 
   it('provenance hydrated over vmd\'s own owners (as `/api/subtree` does) is the index reader\'s wherever both name one top owner', async () => {
     const { cases } = await readJson<{ cases: Case[] }>('vm-owners/answers.json')

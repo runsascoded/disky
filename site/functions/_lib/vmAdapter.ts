@@ -407,7 +407,8 @@ export function diffBody(a: VmAnswer): { rows: DiffRow[]; bytes_before: number; 
 
 /** `/v1/series`'s request (specs/vm-mode.md §4.5): a path's bytes and objects at each of `scans`, in that order; with
  *  `roots`, each top-level child's too (the store root's only). `q`: only the objects a name filter holds on; `paths`:
- *  a filter's match roots, each summed whole (not with `q` or `roots`). */
+ *  a filter's match roots, each summed whole (not with `q` or `roots`). `owners` (with `owner_regions`): an owner
+ *  scope, as a view's (not with `roots`). */
 export interface VmSeriesRequest {
   pins: VmPins
   path: string
@@ -418,6 +419,9 @@ export interface VmSeriesRequest {
   /** A class scope (class ids, sorted): the path's (or each of `paths`') bytes in them, and its objects as the index
    *  reader counts them there. Never with `q` (a filter's class-scoped series is its match roots') or `roots`. */
   classes?: number[]
+  /** An owner scope: the owners it keeps, and the live ledger's bands (`vmRegions.ts`), as a view's (§2.1). */
+  owners?: VmOwners
+  owner_regions?: VmRegion[]
   deadline_ms?: number
 }
 
@@ -433,19 +437,20 @@ export interface VmSeries {
   scans: string[]
   bytes: number[]
   objects: number[]
-  /** A class scope's: the objects as the index reader counts them in it (`classRow`), and the live files of any class
-   *  (the path is in the scan where nonzero). */
+  /** A class scope's: the objects as the index reader counts them in it (`classRow`). A class or owner scope's: the live
+   *  files of any class and owner (the path is in the scan where nonzero). */
   cl_objects?: number[]
   live?: number[]
   roots?: { name: string; bytes: number[]; objects: number[] }[]
   folder_objects?: number[]
-  /** The request's scope, echoed (a `vmd` that predates it echoes neither). */
+  /** The request's scope, echoed (a `vmd` that predates it echoes none). */
   q?: QueryAst
   paths?: string[]
+  owners?: VmOwners
   timing: { pass_ms: number; total_ms: number; rows: number; shards: number }
 }
 
-export const vmSeriesRequest = (o: { pins: VmPins; path: string; scans: readonly string[]; roots?: boolean; query?: QueryAst; paths?: readonly string[]; classes?: ReadonlySet<string>; deadlineMs?: number }): VmSeriesRequest => ({
+export const vmSeriesRequest = (o: { pins: VmPins; path: string; scans: readonly string[]; roots?: boolean; query?: QueryAst; paths?: readonly string[]; classes?: ReadonlySet<string>; owners?: VmOwners; regions?: readonly VmRegion[]; deadlineMs?: number }): VmSeriesRequest => ({
   pins: o.pins,
   path: o.path.replace(/\/+$/, ''),
   scans: [...o.scans],
@@ -453,6 +458,7 @@ export const vmSeriesRequest = (o: { pins: VmPins; path: string; scans: readonly
   ...(o.query ? { q: o.query } : {}),
   ...(o.paths?.length ? { paths: [...o.paths] } : {}),
   ...(o.classes ? { classes: [...o.classes].map(Number).sort((x, y) => x - y) } : {}),
+  ...(o.owners ? { owners: o.owners, ...(o.regions?.length ? { owner_regions: [...o.regions] } : {}) } : {}),
   ...(o.deadlineMs ? { deadline_ms: o.deadlineMs } : {}),
 })
 
@@ -462,14 +468,16 @@ export const vmSeriesRequest = (o: { pins: VmPins; path: string; scans: readonly
  *  object then. A name filter's (`filtered`: the request's `q`), as the static name index answers it: a point at every
  *  scan, its match roots' totals less what its negatives exclude (0 where none is live); but where the query holds on
  *  the folder itself (`folder_objects`), the folder's own point less those, so a scan without the folder has none. A
- *  class scope's (`cl_objects`, the path's or each of `paths=`'): a point wherever one holds a file of any class
- *  (`live`), its objects counted as the index reader counts them there. */
-export function seriesPoints(a: VmSeries, split: boolean, filtered = false): { points: Pt[]; roots: Map<string, RootRow[]> } {
+ *  class scope's or an owner pool's (`live`, the path's or each of `paths=`'): a point wherever one holds a file of any
+ *  class and owner, its objects (a class scope's: `cl_objects`) counted as the index reader counts them there. A user
+ *  lens's (`lens`): a point at every scan, as the index reader reads the lens's rows of the path (none where it holds
+ *  nothing, a point of 0). */
+export function seriesPoints(a: VmSeries, split: boolean, filtered = false, lens = false): { points: Pt[]; roots: Map<string, RootRow[]> } {
   const points: Pt[] = []
   const roots = new Map<string, RootRow[]>()
   a.scans.forEach((date, i) => {
     if (split) roots.set(date, (a.roots ?? []).filter(r => r.objects[i] > 0).map(r => ({ path: r.name, b: r.bytes[i], o: r.objects[i] })))
-    const held = a.live ? a.live[i] > 0 : !filtered ? a.objects[i] > 0 : a.folder_objects ? a.folder_objects[i] > 0 : true
+    const held = lens || (filtered ? !a.folder_objects || a.folder_objects[i] > 0 : a.live ? a.live[i] > 0 : a.objects[i] > 0)
     if (split || held) points.push({ date, b: a.bytes[i], o: a.cl_objects ? a.cl_objects[i] : a.objects[i] })
   })
   return { points, roots }

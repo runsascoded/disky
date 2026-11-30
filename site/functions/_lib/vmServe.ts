@@ -22,7 +22,8 @@ import type { QueryAst } from './queryAst.js'
 import { IsoMap } from './shared.js'
 import { hexNote } from './staticFilter.js'
 import { capDiffRows, type DiffRow } from './view.js'
-import { checkResponse, deltaRows, diffBody, nameTotals, signRequest, type VmAnswer, vmDiffMatches, type VmNode, type VmPins, type VmSeries, vmSeriesRequest, type VmViewOpts, vmRequest, vmThreshold } from './vmAdapter.js'
+import { checkResponse, deltaRows, diffBody, nameTotals, signRequest, type VmAnswer, vmDiffMatches, type VmNode, type VmOwners, type VmPins, type VmSeries, vmSeriesRequest, type VmViewOpts, vmRequest, vmThreshold } from './vmAdapter.js'
+import type { VmRegion } from './vmRegions.js'
 
 export type VmEnv = Pick<Env, 'VMD_URL' | 'VM_TENANT' | 'VM_KEY' | 'VM_SHARE'>
 export type Backend = 'idx' | 'vm'
@@ -41,8 +42,9 @@ const PIN_MAX_AGE = 30 * 86400
  *  view's nodes' `provenance` (hydrated from the scan's attribution). 11: owner scopes with the live ledger's regions,
  *  a view's nodes' `owners` and `class_bytes` (so their `provenance` too), a class scope's objects as the index reader
  *  counts them, a class-scoped series. 12: a frontier folder whose children all folded drawn as a leaf (no lone
- *  `(other)`). */
-export const VM_RESPONSE_V = 12
+ *  `(other)`). 13: an owner-scoped series (a lens or a pool with the live ledger's regions), and the objects a store
+ *  keeps only in its directories' rows (a pack built since counts them: every body over one may change). */
+export const VM_RESPONSE_V = 13
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {
@@ -206,16 +208,17 @@ export function vmWhyNot(o: { primary: boolean; store?: string; tenant?: string;
 }
 
 /** Why a series isn't sent to `vmd` (null: it is): `vmWhyNot`'s reasons (a name filter outside `vmd`'s language, or one
- *  the hex-run rule changes: `hexNote`), and the scopes `vmd`'s series doesn't take (specs/vm-mode.md §4.5): an owner
- *  scope (`lens`, `o`: the ledger's regions are a view's, not a series'), and a class scope under a name filter the
- *  response is keyed by (`filtered`) with no match roots to sum (`paths`), which the index reader refuses too (a
- *  filter's class-scoped series is its match roots', `readRootAgg` per root). A name filter (`q=`) in the language, a
- *  filter's match roots (`paths=`) and a class scope (`cl=`, alone or over `paths=`) it sums. */
+ *  the hex-run rule changes: `hexNote`), and the scopes under a name filter the response is keyed by (`filtered`) that
+ *  the index reader sums over the filter's match roots (`paths`) alone and refuses without them: a class scope (a
+ *  filter's class-scoped series is its match roots', `readRootAgg` per root) and a user lens (the static name index
+ *  holds no lens). A name filter (`q=`) in the language, a filter's match roots (`paths=`), a class scope (`cl=`) and an
+ *  owner scope (`lens=`, `o=`: with the live ledger's regions, `vmRegions.ts`; a pool under a name filter too) it sums
+ *  (specs/vm-mode.md §4.5). */
 export function vmSeriesWhyNot(o: Parameters<typeof vmWhyNot>[0] & { classes?: unknown; filtered?: boolean; paths?: boolean }): { why: string; outside?: true } | null {
   const not = vmWhyNot(o)
   if (not) return not
-  if (o.lens || o.owner) return { why: 'owner scope (lens, o): vmd has no owner-scoped series yet (specs/vm-mode.md 4.5)' }
   if (o.classes && o.filtered && !o.paths) return { why: 'class scope under a name filter (cl= with q=): a filter\'s class-scoped series is its match roots\' (paths=), and none were sent' }
+  if (o.lens && o.filtered && !o.paths) return { why: 'user lens under a name filter (lens= with q=): a filter\'s lens series is its match roots\' (paths=), and none were sent' }
   return null
 }
 
@@ -366,11 +369,14 @@ export const VMD_NO_SHARE = 'vmd predates the exact cell share (its answer names
 export const VMD_NO_BREAKDOWN = 'vmd predates breakdowns and owner regions (its answer has no brk_ms): the box needs the current vmd'
 /** …a class-scoped series without its counts (no `cl_objects`): it ignored `classes`. */
 export const VMD_NO_CLASS_SERIES = 'vmd predates class-scoped series (its answer has no cl_objects): the box needs the current vmd'
+/** …an owner-scoped series that doesn't echo its owners: it ignored `owners` and `owner_regions`, summing every owner's. */
+export const VMD_NO_OWNER_SERIES = 'vmd predates owner-scoped series (its answer echoes no owners): the box needs the current vmd'
 
 /** A path's series from `vmd` at `pins` (`roots`: each top-level child's too; `query`: only what a name filter holds on;
- *  `paths`: a filter's match roots, summed; `classes`: in a class scope, alone or over `paths`), at `scans`; an answer
- *  naming other scans is a reason, never points at the wrong scans. */
-export async function vmSeries(env: VmEnv, o: { path: string; scans: readonly string[]; roots?: boolean; query?: QueryAst; paths?: readonly string[]; classes?: ReadonlySet<string> }, pins: VmPins): Promise<{ answer: VmSeries; bytes?: number } | { why: string }> {
+ *  `paths`: a filter's match roots, summed; `classes`: in a class scope, alone or over `paths`; `owners` with the
+ *  ledger's `regions`: in an owner scope, over a path, `paths` or a `query`), at `scans`; an answer naming other scans is
+ *  a reason, never points at the wrong scans. */
+export async function vmSeries(env: VmEnv, o: { path: string; scans: readonly string[]; roots?: boolean; query?: QueryAst; paths?: readonly string[]; classes?: ReadonlySet<string>; owners?: VmOwners; regions?: readonly VmRegion[] }, pins: VmPins): Promise<{ answer: VmSeries; bytes?: number } | { why: string }> {
   const req = vmSeriesRequest({ ...o, pins, deadlineMs: VMD.deadlineMs })
   const r = await vmPost<VmSeries>(env, '/v1/series', req)
   if ('answer' in r && r.answer.scans.join() !== o.scans.join()) return { why: 'vmd\'s series names other scans than asked' }
@@ -378,6 +384,7 @@ export async function vmSeries(env: VmEnv, o: { path: string; scans: readonly st
   // built before class-scoped series ignores `classes` (each guard on its own: a box may have either and not the other).
   if ('answer' in r && ((req.q !== undefined) !== (r.answer.q !== undefined) || (req.paths !== undefined) !== (r.answer.paths !== undefined))) return { why: VMD_NO_FILTER }
   if ('answer' in r && o.classes && !(r.answer.cl_objects && r.answer.live)) return { why: VMD_NO_CLASS_SERIES }
+  if ('answer' in r && req.owners && !(r.answer.owners && r.answer.live)) return { why: VMD_NO_OWNER_SERIES }
   return r
 }
 

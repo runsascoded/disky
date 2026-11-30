@@ -23,9 +23,11 @@
 //! A region's rows count as one slice of its owner's. The index reader's slices are the scan's attribution, so where a
 //! region's owner isn't its rows' attribution the two say different owners (specs/vm-mode.md §7.2).
 //!
-//! **A class-scoped series** (`class_series`): per scan, the path's bytes in the classes, its files holding any, its
-//! objects as `classRow` counts them (per owner slice of the path's row, or per top-level child's at the store root),
-//! and its live files of any class (whether the path is in the scan: the index reader has a point only then).
+//! **A scoped series** (`scoped_series`): a class scope, an owner scope (an owner selection with the ledger's regions, as a
+//! view's), or both. Per scan, the bytes and files the scope keeps (each file as a view's pass counts it, `kept`: in an
+//! owner region wholly its owner's), its live files whatever the scope (whether the path is in the scan: the index reader
+//! has a point only then), and under a class scope its objects as `classRow` counts them (per owner slice of the path's
+//! row, or per top-level child's at the store root; a region's files are its owner's slice).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -34,7 +36,7 @@ use serde::Serialize;
 
 use crate::index::{Complex, CLS_SHIFT, COMPLEX};
 use crate::merge::{Tree, TreeNode, OTHER};
-use crate::query::Region;
+use crate::query::{compile_owners, OwnerSel, Region};
 use crate::series::span_of;
 use crate::shard::Hits;
 use crate::slim::SlimIndex;
@@ -695,25 +697,95 @@ fn top_level(ix: &SlimIndex) -> Vec<(String, usize, usize)> {
     out
 }
 
-/// A class-scoped series (`/v1/series` with `classes`; the module doc): each array aligned with `scans`.
+/// An owner scope over one pack (`/v1/series`' `owners` with its `owner_regions`, specs/vm-mode.md §4.5): the selection
+/// over the pack's owner table extended by the regions' owners it doesn't name (`regions`), and the regions' spans.
+pub struct OwnerScope {
+    pub names: Vec<String>,
+    pub sel: Vec<bool>,
+    pub assigned: Assigned,
+}
+
+impl OwnerScope {
+    pub fn of(ix: &SlimIndex, sel: &OwnerSel, rs: &[Region]) -> OwnerScope {
+        let (names, assigned) = regions(ix, rs);
+        OwnerScope { sel: compile_owners(&names, sel), names, assigned }
+    }
+}
+
+/// What live row `r` counts under a scope, as a view's pass counts it (`slim_scan`'s `filtered`): its bytes, and whether
+/// it is an object there. `who`: the owner region holding it (its owner, in the scope's table: wholly that owner's), `sel`
+/// the owner selection, `cm` the class scope's slots (`None`: every class).
+fn kept(ix: &SlimIndex, r: usize, who: Option<u32>, sel: Option<&[bool]>, cm: Option<u8>) -> (u64, bool) {
+    let f = ix.cls[r];
+    let in_cls = |m: Option<u8>| m.is_none_or(|m| m >> ((f >> CLS_SHIFT) & 3) & 1 != 0);
+    let scoped = |cx: &Complex, m: u8| -> u64 { (0..4).filter(|k| m >> k & 1 != 0 && cx.cls_mask >> k & 1 != 0).map(|k| cx.cls[k]).sum() };
+    if let Some(x) = who {
+        if !sel.is_none_or(|s| s[x as usize]) {
+            return (0, false);
+        }
+        if f & COMPLEX == 0 {
+            return if in_cls(cm) { (ix.size[r], true) } else { (0, false) };
+        }
+        let cx = ix.complex_of(r);
+        return match cm {
+            None => (ix.size[r], true),
+            Some(m) if cx.cls_mask & m != 0 => (scoped(cx, m), true),
+            Some(_) => (0, false),
+        };
+    }
+    if f & COMPLEX == 0 {
+        let own = sel.is_none_or(|s| s[ix.owner[r] as usize]);
+        return if own && in_cls(cm) { (ix.size[r], true) } else { (0, false) };
+    }
+    let cx = ix.complex_of(r);
+    let (own_sel, own_pass) = match sel {
+        None => (ix.size[r], true),
+        Some(o) => {
+            let mine = cx.owners.iter().filter(|s| o[s.0 as usize]);
+            (mine.clone().map(|s| s.1).sum(), mine.count() > 0)
+        }
+    };
+    let (cls_sel, cls_pass) = match cm {
+        None => (ix.size[r], true),
+        Some(m) => (scoped(cx, m), cx.cls_mask & m != 0),
+    };
+    let bytes = match (sel.is_some(), cm.is_some()) {
+        (false, false) => ix.size[r],
+        (true, false) => own_sel,
+        (false, true) => cls_sel,
+        // Both: the class gates the owners' bytes when the file is in one class, the owner gates the class bytes when it
+        // has one owner; a file of several of each is the pass's error too (counted there, nothing here).
+        (true, true) if cx.cls_mask.count_ones() == 1 => own_sel * cls_pass as u64,
+        (true, true) if cx.owners.len() == 1 => cls_sel * own_pass as u64,
+        (true, true) => 0,
+    };
+    if own_pass && cls_pass {
+        (bytes, true)
+    } else {
+        (0, false)
+    }
+}
+
+/// A scoped series (`/v1/series` with `classes` or `owners`; the module doc): each array aligned with `scans`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ClassSeries {
+pub struct ScopedSeries {
     pub scans: Vec<String>,
-    /// The path's bytes in the classes, and its files holding any (each once).
+    /// The bytes the scope keeps (a class scope's: in its classes), and the files it keeps (each once).
     pub bytes: Vec<u64>,
     pub objects: Vec<u64>,
-    /// Its objects as the index reader counts them in a class scope (`classRow`).
-    pub cl_objects: Vec<u64>,
-    /// Its live files of any class: the path is in the scan where this is nonzero.
+    /// A class scope's: its objects as the index reader counts them there (`classRow`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cl_objects: Option<Vec<u64>>,
+    /// Its live files, whatever the scope: the path is in the scan where this is nonzero.
     pub live: Vec<u64>,
     /// Object rows read.
     #[serde(skip)]
     pub rows: u64,
 }
 
-/// A span's per-scan sums, as difference arrays over scan ordinals (`n + 1` slots): per owner (dense, by the pack's
-/// owner id; empty where none holds a slice) its slices' `(bytes, files, bytes in the classes)`, and the span's `(live
-/// files, files holding a class, bytes in the classes)`.
+/// Spans' per-scan sums, as difference arrays over scan ordinals (`n + 1` slots): per owner key (dense, by the scope's
+/// owner table, else the pack's; empty where none holds a slice) its kept slices' `(bytes, files, bytes in the classes)`,
+/// and in total `(live files, files the scope keeps, bytes it keeps)`.
 #[derive(Clone)]
 struct Diffs {
     own: Vec<Vec<[i64; 3]>>,
@@ -757,42 +829,76 @@ impl Diffs {
     }
 }
 
-/// Rows `[a, b)`'s versions, each added at its `vf` and taken away at its `vt`, per owner slice and in total.
-fn class_diffs(ix: &SlimIndex, a: usize, b: usize, cm: u8, pool: &rayon::ThreadPool) -> Diffs {
+/// The versions of rows `spans`, each added at its `vf` and taken away at its `vt` (`Diffs`), under the class scope `cm`
+/// (`None`: every class) and the owner scope `own` (a file in an owner region wholly the region's owner's, elsewhere its
+/// own slices, as `kept` counts it); per owner key only with `per_owner` (a class scope's `cl_objects`).
+fn scoped_diffs(ix: &SlimIndex, spans: &[(usize, usize)], cm: Option<u8>, own: Option<&OwnerScope>, per_owner: bool, pool: &rayon::ThreadPool) -> Diffs {
     let n = ix.scans.len();
-    let no = ix.owners.len();
+    let no = own.map_or(ix.owners.len(), |o| o.names.len());
+    let sel = own.map(|o| o.sel.as_slice());
+    let asg: &[(u32, u32, u32)] = own.map_or(&[], |o| &o.assigned);
+    let cmv = cm.unwrap_or(0b1111);
     let piece = |lo: usize, hi: usize| {
         let mut d = Diffs::new(no, n);
         let mut slot = [0u64; 4];
+        // The owner region holding the cursor's row: rows come in order, as the spans do.
+        let mut rp = asg.partition_point(|s| (s.1 as usize) <= lo);
         for r in lo..hi {
             let (f, t) = (ix.vf[r] as usize, (ix.vt[r] as usize).min(n));
             if f >= t {
                 continue;
             }
-            let z = ix.size[r];
-            let fl = ix.cls[r];
-            let (holds, scoped) = if fl & COMPLEX != 0 {
-                let cx = ix.complex_of(r);
-                let own = &mut d.own;
-                complex_slices(cx, z, None, None, cm, |u, x| Diffs::put(&mut own[u as usize], n + 1, f, t, [x.b as i64, x.n as i64, x.cb as i64]), &mut slot);
-                let scoped: u64 = (0..4).filter(|k| cm >> k & 1 != 0 && cx.cls_mask >> k & 1 != 0).map(|k| cx.cls[k]).sum();
-                (cx.cls_mask & cm != 0, scoped)
-            } else {
-                let inside = cm >> ((fl >> CLS_SHIFT) & 3) & 1 != 0;
-                let cb = if inside { z } else { 0 };
-                Diffs::put(&mut d.own[ix.owner[r] as usize], n + 1, f, t, [z as i64, 1, cb as i64]);
-                (inside, cb)
-            };
-            Diffs::put(&mut d.tot, n + 1, f, t, [1, holds as i64, scoped as i64]);
+            while rp < asg.len() && (asg[rp].1 as usize) <= r {
+                rp += 1;
+            }
+            let who = (rp < asg.len() && asg[rp].0 as usize <= r).then(|| asg[rp].2);
+            let (kb, kc) = kept(ix, r, who, sel, cm);
+            Diffs::put(&mut d.tot, n + 1, f, t, [1, kc as i64, kb as i64]);
+            if !per_owner {
+                continue;
+            }
+            let (z, fl) = (ix.size[r], ix.cls[r]);
+            let in_scope = |k: u8| cmv >> k & 1 != 0;
+            match who {
+                Some(x) if !sel.is_none_or(|s| s[x as usize]) => {}
+                Some(x) => {
+                    let cb = if fl & COMPLEX != 0 {
+                        let cx = ix.complex_of(r);
+                        (0..4u8).filter(|&k| in_scope(k) && cx.cls_mask >> k & 1 != 0).map(|k| cx.cls[k as usize]).sum()
+                    } else if in_scope((fl >> CLS_SHIFT) & 3) {
+                        z
+                    } else {
+                        0
+                    };
+                    Diffs::put(&mut d.own[x as usize], n + 1, f, t, [z as i64, 1, cb as i64]);
+                }
+                None if fl & COMPLEX != 0 => {
+                    let own = &mut d.own;
+                    complex_slices(ix.complex_of(r), z, None, sel, cmv, |u, x| Diffs::put(&mut own[u as usize], n + 1, f, t, [x.b as i64, x.n as i64, x.cb as i64]), &mut slot);
+                }
+                None if sel.is_none_or(|s| s[ix.owner[r] as usize]) => {
+                    let cb = if in_scope((fl >> CLS_SHIFT) & 3) { z } else { 0 };
+                    Diffs::put(&mut d.own[ix.owner[r] as usize], n + 1, f, t, [z as i64, 1, cb as i64]);
+                }
+                None => {}
+            }
         }
         d
     };
-    if b - a <= BATCH {
-        return piece(a, b);
+    let mut cut: Vec<(usize, usize)> = Vec::new();
+    for &(a, b) in spans {
+        let mut x = a;
+        while x < b {
+            let y = (x + BATCH).min(b);
+            cut.push((x, y));
+            x = y;
+        }
     }
-    let spans: Vec<(usize, usize)> = (a..b).step_by(BATCH).map(|x| (x, (x + BATCH).min(b))).collect();
+    if cut.len() <= 1 {
+        return cut.first().map_or_else(|| Diffs::new(no, n), |&(a, b)| piece(a, b));
+    }
     pool.install(|| {
-        spans.par_iter().map(|&(x, y)| piece(x, y)).reduce(
+        cut.par_iter().map(|&(x, y)| piece(x, y)).reduce(
             || Diffs::new(no, n),
             |mut x, y| {
                 x.add(&y);
@@ -802,36 +908,55 @@ fn class_diffs(ix: &SlimIndex, a: usize, b: usize, cm: u8, pool: &rayon::ThreadP
     })
 }
 
-/// A class-scoped series of `paths` (a path, or a filter's match roots: each counted on its own, as the index reader
-/// reads one row per root and adds them) over `parts` (one pack, or each physical shard pack of one) at `scans` (ids;
-/// `None`: every scan, oldest first), in the classes `classes` (ids the pack holds).
-pub fn class_series(parts: &[SlimIndex], paths: &[&str], scans: Option<&[String]>, classes: &[u8], pool: &rayon::ThreadPool) -> Result<ClassSeries> {
+/// A series' groups on one pack: per group (its path's index among the asked, and a name: a top-level child's at the store
+/// root, else `""`) the row spans it sums. A class scope's objects are counted per group and owner before they are added.
+pub type Groups = Vec<((usize, String), Vec<(usize, usize)>)>;
+
+/// Each of `paths` as `Groups`: the store root as its top-level children, each on its own (its rows are theirs,
+/// `readRootAgg`), a path as its rows, a path the pack holds none of as none.
+pub fn path_groups(ix: &SlimIndex, paths: &[&str]) -> Groups {
+    let mut out = Groups::new();
+    for (i, path) in paths.iter().enumerate() {
+        if path.is_empty() {
+            out.extend(top_level(ix).into_iter().map(|(name, a, b)| ((i, name), vec![(a, b)])));
+        } else if let Some(ab) = span_of(ix, path) {
+            out.push(((i, String::new()), vec![ab]));
+        }
+    }
+    out
+}
+
+/// A scoped series of what `groups` gives each of `parts` (one pack, or each physical shard pack of one) at `scans` (ids;
+/// `None`: every scan, oldest first): in the classes `classes` (ids the pack holds) and the owner scope `owners` (a
+/// selection and the ledger's regions), either or both. A group or a slice split across shard packs is summed before it
+/// is apportioned (`cl_objects`).
+pub fn scoped_series(
+    parts: &[SlimIndex],
+    groups: &dyn Fn(&SlimIndex) -> Result<Groups>,
+    scans: Option<&[String]>,
+    classes: Option<&[u8]>,
+    owners: Option<(&OwnerSel, &[Region])>,
+    pool: &rayon::ThreadPool,
+) -> Result<ScopedSeries> {
     let ix0 = parts.first().ok_or("no pack")?;
     let n = ix0.scans.len();
-    let cm = crate::classes::mask(&ix0.classes, classes)?;
+    let cm = classes.map(|c| crate::classes::mask(&ix0.classes, c)).transpose()?;
     let (ids, ords): (Vec<String>, Vec<usize>) = match scans {
         None => (ix0.scans.iter().map(|s| s.id.clone()).collect(), (0..n).collect()),
         Some(ids) => (ids.to_vec(), ids.iter().map(|id| ix0.scan(id).map(usize::from).ok_or_else(|| format!("no scan {id}"))).collect::<std::result::Result<_, _>>()?),
     };
-    // Per group (each path, or at the store root each top-level child, by name) and owner name, the slices' sums; the
-    // groups' totals. A child or a slice split across shard packs is summed before it is apportioned.
+    // Per group and owner name, the slices' sums (a class scope's); the groups' totals.
     let mut own: HashMap<((usize, String), String), Vec<[i64; 3]>> = HashMap::new();
     let mut tot = vec![[0i64; 3]; n + 1];
     let mut rows = 0u64;
     for ix in parts {
-        let mut groups: Vec<((usize, String), usize, usize)> = Vec::new();
-        for (i, path) in paths.iter().enumerate() {
-            if path.is_empty() {
-                groups.extend(top_level(ix).into_iter().map(|(name, a, b)| ((i, name), a, b)));
-            } else {
-                groups.extend(span_of(ix, path).map(|(a, b)| ((i, String::new()), a, b)));
-            }
-        }
-        for (g, a, b) in groups {
-            rows += (b - a) as u64;
-            let d = class_diffs(ix, a, b, cm, pool);
+        let scope = owners.map(|(sel, rs)| OwnerScope::of(ix, sel, rs));
+        let names = scope.as_ref().map_or(&ix.owners, |s| &s.names);
+        for (g, spans) in groups(ix)? {
+            rows += spans.iter().map(|&(a, b)| (b - a) as u64).sum::<u64>();
+            let d = scoped_diffs(ix, &spans, cm, scope.as_ref(), classes.is_some(), pool);
             for (u, v) in d.own.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
-                Diffs::plus(own.entry((g.clone(), ix.owners[u].clone())).or_default(), v);
+                Diffs::plus(own.entry((g.clone(), names[u].clone())).or_default(), v);
             }
             Diffs::plus(&mut tot, &d.tot);
         }
@@ -848,15 +973,18 @@ pub fn class_series(parts: &[SlimIndex], paths: &[&str], scans: Option<&[String]
             })
             .collect()
     };
-    let mut cl = vec![0u64; n];
-    for v in own.values() {
-        for (s, x) in prefix(v).iter().enumerate() {
-            cl[s] += apportion(&Slice { b: x[0], n: x[1], cb: x[2] });
-        }
-    }
-    let t = prefix(&tot);
     let at = |f: &dyn Fn(usize) -> u64| ords.iter().map(|&o| f(o)).collect::<Vec<u64>>();
-    Ok(ClassSeries { scans: ids, bytes: at(&|o| t[o][2]), objects: at(&|o| t[o][1]), cl_objects: at(&|o| cl[o]), live: at(&|o| t[o][0]), rows })
+    let cl_objects = classes.map(|_| {
+        let mut cl = vec![0u64; n];
+        for v in own.values() {
+            for (s, x) in prefix(v).iter().enumerate() {
+                cl[s] += apportion(&Slice { b: x[0], n: x[1], cb: x[2] });
+            }
+        }
+        at(&|o| cl[o])
+    });
+    let t = prefix(&tot);
+    Ok(ScopedSeries { scans: ids, bytes: at(&|o| t[o][2]), objects: at(&|o| t[o][1]), cl_objects, live: at(&|o| t[o][0]), rows })
 }
 
 #[cfg(test)]

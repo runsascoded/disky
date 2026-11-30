@@ -5,7 +5,7 @@ import { type D1Variant, fixtureR2, readJson, seedGeneration } from '../_lib/tes
 import { A as UA, C as UC, unionDeployment, Z as UZ } from '../_lib/testUnion'
 import { deltaAnswer, fakeVmd, type FakeVmd, seriesOver, type Sides, sidesAt, VM_ENV } from '../_lib/testVmd'
 import { subtreeBody, type VmAnswer, type VmPins } from '../_lib/vmAdapter'
-import { beOfResponse, resetVmd, VM_OFF_NOTE, vmDiffBody, VMD, VMD_NO_FILTER, type VmdStatus, vmMeta } from '../_lib/vmServe'
+import { beOfResponse, resetVmd, VM_OFF_NOTE, vmDiffBody, VMD, VMD_NO_FILTER, VMD_NO_OWNER_SERIES, type VmdStatus, vmMeta } from '../_lib/vmServe'
 import { onRequestGet as diff } from './diff'
 import { onRequestGet as series } from './series'
 import { onRequestGet as subtree } from './subtree'
@@ -259,8 +259,11 @@ describe('/api/series', () => {
       const idx = await text(await get(series, qs, { vm: false }))
       expect([qs, await text(await get(series, qs, { cookie: 'disky_be=vm' }))]).toEqual([qs, { ...idx, be: 'idx-fallback', note }])
     }
-    await at('path=bk&o=owned', 'owner scope (lens, o): vmd has no owner-scoped series yet (specs/vm-mode.md 4.5)')
+    await at('path=bk&q=keep&lens=user:alice', 'user lens under a name filter (lens= with q=): a filter\'s lens series is its match roots\' (paths=), and none were sent')
     expect(vmd.calls).toEqual([])
+    // An owner scope goes to `vmd`; one that predates owner-scoped series answers it unscoped, echoing no owners.
+    await at('path=bk&o=owned', VMD_NO_OWNER_SERIES)
+    expect([vmd.series.length, vmd.series[0].owners]).toEqual([1, { not_in: [''] }])
     vmd = fakeVmd({ status: () => HOT, series: seriesOver({ [B]: OBJECTS[B] }, PINS) })
     await at('path=bk/keep', `vmd 400: bad-request: no scan ${A}`)
     resetVmd()

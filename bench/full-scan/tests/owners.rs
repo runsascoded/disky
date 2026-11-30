@@ -11,7 +11,10 @@
 //!   against the files they keep;
 //! - diffs under each lens and pool with the regions (consecutive scans), both sides of every drawn node the rows';
 //! - `g11`'s class-scoped series (`/v1/series` with `classes`, §4.5) at every scan, each layout, against the rows: a
-//!   path's, and a filter's match roots' (`paths`), each root counted on its own; refused under `q` or with `roots`.
+//!   path's, and a filter's match roots' (`paths`), each root counted on its own; refused under `q` or with `roots`;
+//! - owner-scoped series on both (`/v1/series` with `owners` and the regions, §4.5): each lens and pool, `g11`'s pool in a
+//!   class scope, over a path, a filter's match roots and (a pool's) a name filter, one holding on its folder; the scope
+//!   echoed, `owner_regions` without `owners` and an owner scope with `roots` refused.
 //! The cases' answers (and the regions each was asked with) are pinned in
 //! `site/functions/_lib/fixtures/vm-owners/answers.json`, which the site's `vmOwners.test.ts` holds the index reader and
 //! the Worker's own ledger fold to: `VM_OWNERS_GOLDEN=write` rewrites it.
@@ -655,6 +658,119 @@ fn fixtures_through_vmd() {
             series.push(json!({"gen": "g11", "path": "", "paths": paths, "classes": cls, "answer": answers[0]}));
         }
     }
+    // Owner-scoped series (each lens and pool, and `g11`'s pool in a class scope) on both fixtures under their ledgers'
+    // regions (a path's: its view's, `regions_for`; a filter's match roots': the root's), every scan, each layout: a
+    // path's, a filter's match roots', and a name filter's in each pool (one holding on its folder, so the folder's
+    // objects come too): points against the rows.
+    let mut owner_series = Vec::new();
+    let mut owner_points = 0;
+    for (gen, _, scans, rows) in &gens {
+        let ids: Vec<&String> = scans.iter().map(|s| &s.0).collect();
+        let (paths, root_sets): (&[&str], &[&[&str]]) = match *gen {
+            "g2" => (&["", "bk", "bk/flat", "bk/m", "bk/m/twin", "bk/w", "bk/flat/f00016", "nonesuch"], &[&["bk/m/twin", "bk/s"], &["bk/nest", "bk/w/d0003", "nonesuch"]]),
+            _ => (&["", "bk", "bk/a", "bk/a/f2", "bk/m", "zz", "zz/g", "nonesuch"], &[&["bk/a", "zz/d"], &["bk/a/x", "bk/m/r", "zz/g"]]),
+        };
+        let filters: [(&str, Value, &dyn Fn(&str) -> bool); 2] = match *gen {
+            "g2" => [
+                ("", json!({"alts": [[{"kind": "sub", "text": "f"}]], "neg": []}), &|p: &str| has(p, "f")),
+                ("bk/flat", json!({"alts": [[{"kind": "sub", "text": "flat"}]], "neg": [{"kind": "sub", "text": "f0001"}]}), &|p: &str| has(p, "flat") && !has(p, "f0001")),
+            ],
+            _ => [
+                ("", json!({"alts": [[{"kind": "sub", "text": "f"}]], "neg": []}), &|p: &str| has(p, "f")),
+                ("zz", json!({"alts": [[{"kind": "sub", "text": "e"}]], "neg": []}), &|p: &str| has(p, "e")),
+            ],
+        };
+        let sel_of = |o: &Value| o.as_object().map(|o| o.iter().next().map(|(k, v)| (k == "in", v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect())).unwrap());
+        let mut cases: Vec<(String, Value, Option<Vec<u8>>, Value, Value)> = Vec::new();
+        for (name, owners, cls) in scopes(gen).into_iter().filter(|s| !s.1.is_null()) {
+            for path in paths {
+                cases.push((name.to_string(), owners.clone(), cls.clone(), json!({"path": path}), json!(regions_for(&bands(gen), path))));
+            }
+            for roots in root_sets {
+                cases.push((name.to_string(), owners.clone(), cls.clone(), json!({"path": "", "paths": roots}), json!(regions_for(&bands(gen), ""))));
+            }
+            if cls.is_none() && !name.starts_with("lens:") {
+                for (path, q, _) in &filters {
+                    cases.push((name.to_string(), owners.clone(), None, json!({"path": path, "q": q}), json!(regions_for(&bands(gen), path))));
+                }
+            }
+        }
+        for (name, owners, cls, at, regions) in cases {
+            let mut rq = json!({"pins": {}, "scans": ids, "owners": owners, "owner_regions": regions});
+            for (k, v) in at.as_object().unwrap() {
+                rq[k.as_str()] = v.clone();
+            }
+            if let Some(c) = &cls {
+                rq["classes"] = json!(c);
+            }
+            let keys = ["scans", "bytes", "objects", "cl_objects", "live", "folder_objects"];
+            let answers: Vec<Value> = [gen.to_string(), format!("{gen}-l3"), format!("{gen}-p3")]
+                .iter()
+                .map(|t| {
+                    let (st, b) = call(t, "/v1/series", rq.clone());
+                    assert_eq!((st, &b["owners"]), (200, &owners), "{t} {rq}: {b}");
+                    let mut a = json!({});
+                    for k in keys.into_iter().filter(|k| !b[*k].is_null()) {
+                        a[k] = b[k].clone();
+                    }
+                    a
+                })
+                .collect();
+            assert_eq!([&answers[1], &answers[2]], [&answers[0], &answers[0]], "series {rq}: the shard layouts differ");
+            let q = at.get("q");
+            let keep = q.map(|q| filters.iter().find(|f| &f.1 == q).unwrap().2);
+            let regions: Vec<Value> = regions.as_array().unwrap().clone();
+            let sc = Scope { sel: sel_of(&owners), cls: cls.clone(), regions: &regions, keep };
+            let live_sc = Scope { sel: None, cls: None, regions: &[], keep };
+            let all_sc = Scope { sel: None, cls: None, regions: &[], keep: None };
+            let path = at["path"].as_str().unwrap();
+            let groups: Vec<&str> = at.get("paths").map_or(vec![path], |p| p.as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect());
+            let mut want = json!({"scans": ids, "bytes": [], "objects": [], "live": []});
+            if cls.is_some() {
+                want["cl_objects"] = json!([]);
+            }
+            let folder = q.is_some() && keep.unwrap()(path);
+            if folder {
+                want["folder_objects"] = json!([]);
+            }
+            for (_, ts) in scans.iter() {
+                let (s, live, all) = (sums(rows, *ts, &sc), sums(rows, *ts, &live_sc), sums(rows, *ts, &all_sc));
+                let mut x = [0u64; 4];
+                for g in &groups {
+                    let a = s.get(*g).cloned().unwrap_or_default();
+                    x[0] += a.x[0];
+                    x[1] += a.x[1];
+                    x[2] += if g.is_empty() {
+                        s.iter().filter(|(p, _)| !p.is_empty() && !p.contains('/')).map(|(_, a)| a.own.values().map(apportion).sum::<u64>()).sum()
+                    } else {
+                        a.own.values().map(apportion).sum::<u64>()
+                    };
+                    x[3] += live.get(*g).map_or(0, |a| a.x[1]);
+                }
+                for (k, v) in [("bytes", x[0]), ("objects", x[1]), ("live", x[3])] {
+                    want[k].as_array_mut().unwrap().push(json!(v));
+                }
+                if cls.is_some() {
+                    want["cl_objects"].as_array_mut().unwrap().push(json!(x[2]));
+                }
+                if folder {
+                    want["folder_objects"].as_array_mut().unwrap().push(json!(all.get(path).map_or(0, |a| a.x[1])));
+                }
+            }
+            assert_eq!(answers[0], want, "series {rq}");
+            owner_points += ids.len();
+            let mut c = json!({"gen": gen, "scope": name, "owners": owners, "regions": regions, "classes": cls, "answer": answers[0]});
+            for (k, v) in at.as_object().unwrap() {
+                c[k.as_str()] = v.clone();
+            }
+            owner_series.push(c);
+        }
+    }
+    // `owner_regions` without an owner scope, and an owner scope split by top-level child: refused.
+    for rq in [json!({"pins": {}, "path": "", "owner_regions": [{"prefix": "bk", "owner": "bob"}]}), json!({"pins": {}, "path": "", "roots": true, "owners": {"not_in": [""]}})] {
+        let (st, b) = call("g11", "/v1/series", rq.clone());
+        assert_eq!((st, &b["error"]), (400, &json!("bad-request")), "{rq}: {b}");
+    }
     // A class scope the index reader doesn't take: under a name filter (its class-scoped series is its match roots'), or
     // split by top-level child.
     for extra in [json!({"q": {"alts": [[{"kind": "sub", "text": "f"}]], "neg": []}}), json!({"roots": true})] {
@@ -666,10 +782,11 @@ fn fixtures_through_vmd() {
         assert_eq!((st, &b["error"]), (400, &json!("bad-request")), "{rq}: {b}");
     }
     let text = format!(
-        "{{\"cases\": [\n{}\n],\n\"diffs\": [\n{}\n],\n\"series\": [\n{}\n]}}\n",
+        "{{\"cases\": [\n{}\n],\n\"diffs\": [\n{}\n],\n\"series\": [\n{}\n],\n\"owner_series\": [\n{}\n]}}\n",
         golden.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",\n"),
         diffs.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",\n"),
-        series.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",\n")
+        series.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",\n"),
+        owner_series.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",\n")
     );
     if std::env::var("VM_OWNERS_GOLDEN").as_deref() == Ok("write") {
         std::fs::create_dir_all(golden_path().parent().unwrap()).unwrap();
@@ -677,7 +794,11 @@ fn fixtures_through_vmd() {
     }
     let pinned: Option<Value> = std::fs::read_to_string(golden_path()).ok().map(|t| serde_json::from_str(&t).unwrap());
     // The views holding bytes and the nodes checked in them (each folder and every drawn node; `(other)`s aside), the
-    // filtered views and theirs, the diffs and theirs, the series; the pinned answers.
-    assert_eq!((checked, filtered, (diffs.len(), diff_nodes), series.len()), ((314, 1743), (94, 558), (48, 423), 44));
-    assert_eq!(pinned, Some(json!({"cases": golden, "diffs": diffs, "series": series})), "{}: this tree's:\n{text}", golden_path().display());
+    // filtered views and theirs, the diffs and theirs, the class-scoped series, the owner-scoped series and their points;
+    // the pinned answers.
+    assert_eq!(
+        (checked, filtered, (diffs.len(), diff_nodes), series.len(), (owner_series.len(), owner_points)),
+        ((314, 1743), (94, 558), (48, 423), 44, (142, 426))
+    );
+    assert_eq!(pinned, Some(json!({"cases": golden, "diffs": diffs, "series": series, "owner_series": owner_series})), "{}: this tree's:\n{text}", golden_path().display());
 }
