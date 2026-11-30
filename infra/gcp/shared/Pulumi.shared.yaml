@@ -45,6 +45,22 @@ config:
           secrets:
             AWS_ACCESS_KEY_ID: oa-r2-index-access-key-id
             AWS_SECRET_ACCESS_KEY: oa-r2-index-secret-access-key
+      - name: oa-r2-meta
+        # r2's "data behind this site" store (`STORES_JSON` `meta`, its `VM_TENANT`): the same deployment, so r2's account,
+        # key and pack credentials; its own pack beside its interval store (`meta/vm-pack/CURRENT.json`) and its own static
+        # generation's hex-run rule (`2026-10-15metab.c001`'s `catalog/meta.json`)
+        jobAccount: oa-r2-usage-vm@oa-internal-450019.iam.gserviceaccount.com
+        vmdKeySecret: vm-pilot-vmd-key-oa-r2
+        vmd:
+          hex_runs: {min: 16, tail: 8}
+        pack:
+          store: r2://oa-r2-usage-index/meta
+          env:
+            DISKY_R2_ENDPOINT_URL: https://74981a43be0de7712369306c7b19133d.r2.cloudflarestorage.com
+            AWS_DEFAULT_REGION: auto
+          secrets:
+            AWS_ACCESS_KEY_ID: oa-r2-index-access-key-id
+            AWS_SECRET_ACCESS_KEY: oa-r2-index-secret-access-key
       - name: hf
         # hf's narrow VM account (o/hf b2e7d159d, hf's own stack): a read-only R2 key on oa-hf-usage-index for the pack pull,
         # nothing else (hf's scans stay on Batch; never its LFS write token)

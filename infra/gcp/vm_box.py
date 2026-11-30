@@ -107,8 +107,13 @@ class VmBox(ComponentResource):
             opts=child,
         )
         grants: list[pulumi.Resource] = [self.secrets]
-        # The one grant per tenant: minting its job account's tokens (the local job backend, the pack sync)
+        # The one grant per job account: minting its tokens (the local job backend, the pack sync). A deployment's
+        # second tenant (another of its stores) shares its account, and so the first such tenant's grant.
+        accounts: set[str] = set()
         for t in box.tenants:
+            if t.job_account in accounts:
+                continue
+            accounts.add(t.job_account)
             grants.append(gcp.serviceaccount.IAMMember(
                 f"{name}-{t.name}-token-creator",
                 service_account_id=f"projects/{t.job_project}/serviceAccounts/{t.job_account}",

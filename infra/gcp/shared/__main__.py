@@ -48,7 +48,8 @@ if len(set(names)) != len(names):
 if not SHA.fullmatch(pilot["ref"]):
     pulumi.log.warn(f"vmPilot.ref {pilot['ref']!r} is not a full sha: each boot checks out whatever it names then")
 own = {pilot["tunnelSecret"]: "the Cloudflare Tunnel's connector token (cloudflared)"}
-own.update({t["vmdKeySecret"]: f"vmd's HMAC key for tenant {t['name']} (= its site's VM_KEY)" for t in pilot["tenants"]})
+for t in pilot["tenants"]:  # a deployment's tenants share its key: the first names it
+    own.setdefault(t["vmdKeySecret"], f"vmd's HMAC key for tenant {t['name']} (= its site's VM_KEY)")
 
 # The box's own config, read by `bootstrap.sh` from the metadata server: names only, never a secret's value. The pack
 # sync reads `pack_secrets` as the tenant's `job_account` (impersonated), never as the box.
