@@ -1882,7 +1882,7 @@ def test_a_clean_runs_warning_goes_under_its_line_and_leaves_the_channel(replies
     m.run([row(1), row(0)], T0 + 86400 + 120)
     line = 'static name index: 9 unmerged runs · [task logs](https://logs.test/u1)'
     assert thread(m.slack) == [
-        ('post', '4.0', '1.0', week('11/02'), f'✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s\n↳ {line}', False),
+        ('post', '4.0', '1.0', week('11/02'), f'✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s\n↳ ℹ️ {line}', False),
         last,
         ('edit', '1.0', 'status\nThis month: 2 runs' + card_line(CARD1, '11/02 08:00Z')),
     ]
@@ -1905,7 +1905,7 @@ def test_a_clean_runs_warning_from_before_clean_since_is_the_migrations(cleanup)
     m.run([row(1), row(0)], T0 + 86400 + 300)
     head = '✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s'
     assert (thread(m.slack), m.saved['clean_since'], m.saved['months']['2026-11']['details']) == ((
-        [('edit', '3.0', f'{head}\n↳ static name index: 9 unmerged runs'), ('delete', warn, None)],
+        [('edit', '3.0', f'{head}\n↳ ℹ️ static name index: 9 unmerged runs'), ('delete', warn, None)],
         T0 + 86400 + 300, {'r0': [], 'r1': ['static name index: 9 unmerged runs']}) if cleanup else (
         [], T0 + 86400 + 300, {'r0': [], 'r1': []}))
 
@@ -1927,7 +1927,7 @@ def test_a_dry_run_reads_the_channel_and_lists_the_writes_it_would_make():
         'nominal (dry run): 3 writes (1 post, 1 delete, 1 edit)',
         'post dry1 under 1.0',
         f'  {head}',
-        '  ↳ static name index: 9 unmerged runs',
+        '  ↳ ℹ️ static name index: 9 unmerged runs',
         'delete 3.0',
         'edit 1.0',
         '  - This month: 1 runs',
