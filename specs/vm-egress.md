@@ -20,7 +20,7 @@ VPC Flow Logs on `hai-gcp-models`'s two `default` subnets (us-central2, us-centr
 
 ## Sources
 
-1. **Flow logs** (per VM × destination, every 15 minutes). The only source with destinations. Costs Logging ingestion on the compute project (about 80 GiB/day at the trial's settings; Cloud Logging's list price is $0.50/GiB) plus storage. Levers: flow sampling (phase 0 measures 25% and 10% against Monitoring's sent bytes), `CUSTOM` metadata (only `src_instance.vm_name` and `dest_location`), the external-only filter (already on).
+1. **Flow logs** (per VM × destination, every 15 minutes). The only source with destinations. Billed to the compute project as vended network logs: kept in Cloud Logging, $0.25/GiB ingested (list, including 30 days of storage; the separate generation charge is waived); routed elsewhere and excluded from Logging, the generation charge ($0.25/GiB at this volume) plus the destination's. About 80 GiB/day at the trial's settings, so the cost is paid at generation, before any aggregation. Levers: flow sampling (phase 0 measures 25% and 10% against Monitoring's sent bytes), `CUSTOM` metadata (only `src_instance.vm_name` and `dest_location`), the external-only filter (already on).
 2. **The billing export** (per VM × SKU, daily, exact $). Resource-level lines name the VM: gcs's own Batch VMs' Carrier Peering egress is billed per instance (`resource.name` = the instance, e.g. 11-27's static-names compaction, 609 GiB). Free, but only where the compute project's billing account exports to a dataset the deployment reads, and the SKU says only the destination class (internet, carrier peering, inter-region). `hai-gcp-models` isn't on OA's billing account, so gcs can't use it today.
 3. **Monitoring sent bytes** (per node, per minute, free). No destinations: it counts traffic to Google services and the VPC too. Used only as a coverage check.
 
@@ -44,7 +44,7 @@ Writes `<data>/egress/<day>.parquet`: the flow columns plus `node`, `job`, `owne
 
 ### Phase 4: `/egress` and `/api/egress`
 
-By owner, job, node and destination (ASN, org), over time, with the access views' controls. Who can see it is an open question (below); until it's decided, admin only.
+By owner, job, node and destination (ASN, org), over time, with the access views' controls. Admin only to start (Ryan, 2026-11-30); per-person egress is more sensitive than storage.
 
 ### Run-cost overlap
 
@@ -54,8 +54,8 @@ The run-cost report's `egress_prices` (`scan_cost.py`) prices a deployment's *ow
 
 1. **Keep flow logs on in `hai-gcp-models`?** It's that project's cost and setting, so its owners decide. Proposal: 25% sampling with `CUSTOM` metadata, if phase 0 shows per-slice totals within a few percent of Monitoring.
 2. **Billing export access:** can OA read `hai-gcp-models`'s billing account export? It would give exact $ per node by SKU at no cost, and flow logs would only be needed for destinations.
-3. **Visibility:** per-person egress on `/egress`, for admins only, or for every viewer (like the usage pages)?
-4. **Collection path:** a dedicated log bucket for the flow logs (excluded from `_Default`, about 7 days retention, Log Analytics + a linked BigQuery dataset), or a sink straight to a BigQuery table. Either one lives in the compute project and needs its owners' go, plus a reader grant for the deployment's job account.
+3. **Visibility:** decided, admin only to start.
+4. **Collection path:** keep the flow logs in Cloud Logging, which is the cheapest: the generation charge is waived and 30 days of storage are included, while a sink straight to BigQuery (with the logs excluded from Logging) pays generation plus BigQuery's storage and inserts. Proposal: a dedicated log bucket for them (excluded from `_Default`, about 7 days retention) with Log Analytics and a linked BigQuery dataset, which the daily step queries (BigQuery on-demand rates on the columns it reads: cents a day). It lives in the compute project and needs its owners' go, plus a reader grant for the deployment's job account.
 
 ## Phase 0 remainder
 
