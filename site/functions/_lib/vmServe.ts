@@ -43,8 +43,9 @@ const PIN_MAX_AGE = 30 * 86400
  *  a view's nodes' `owners` and `class_bytes` (so their `provenance` too), a class scope's objects as the index reader
  *  counts them, a class-scoped series. 12: a frontier folder whose children all folded drawn as a leaf (no lone
  *  `(other)`). 13: an owner-scoped series (a lens or a pool with the live ledger's regions), and the objects a store
- *  keeps only in its directories' rows (a pack built since counts them: every body over one may change). */
-export const VM_RESPONSE_V = 13
+ *  keeps only in its directories' rows (a pack built since counts them: every body over one may change). 14: a name
+ *  filter's (`q=`) tree drawn inside each match root from the root's depth (`q_rebased`), as the index reader's. */
+export const VM_RESPONSE_V = 14
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {
@@ -360,6 +361,9 @@ export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPi
   if ('answer' in r && req.cell.share && !r.answer.cell.share) return { why: VMD_NO_SHARE }
   // One built before breakdowns and owner regions ignores both: a scoped answer without the ledger, nodes without owners.
   if ('answer' in r && (req.breakdown || req.owner_regions) && r.answer.timing.brk_ms === undefined) return { why: VMD_NO_BREAKDOWN }
+  // One built before the rebased rule draws a name filter's match roots' insides from the folder's depth: deep roots as
+  // leaves. Its filtered answer (a view's or a diff's) carries no `q_rebased`.
+  if ('answer' in r && req.q && !r.answer.q_rebased) return { why: VMD_NO_REBASE }
   return r
 }
 
@@ -367,6 +371,8 @@ export async function vmView(env: VmEnv, o: Omit<VmViewOpts, 'pins'>, pins: VmPi
 export const VMD_NO_SHARE = 'vmd predates the exact cell share (its answer names none): the box needs the current vmd'
 /** …without breakdowns or owner regions (its timing has no `brk_ms`): it ignored `breakdown` and `owner_regions`. */
 export const VMD_NO_BREAKDOWN = 'vmd predates breakdowns and owner regions (its answer has no brk_ms): the box needs the current vmd'
+/** …a name filter's view or diff not drawn by the rebased rule (no `q_rebased`): inside a deep match root it draws less. */
+export const VMD_NO_REBASE = 'vmd predates the rebased cell rule under a name filter (its answer has no q_rebased): the box needs the current vmd'
 /** …a class-scoped series without its counts (no `cl_objects`): it ignored `classes`. */
 export const VMD_NO_CLASS_SERIES = 'vmd predates class-scoped series (its answer has no cl_objects): the box needs the current vmd'
 /** …an owner-scoped series that doesn't echo its owners: it ignored `owners` and `owner_regions`, summing every owner's. */

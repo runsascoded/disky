@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeVmd, VM_ENV as ON } from './testVmd'
 import type { VmAnswer, VmPins, VmSeries } from './vmAdapter'
 import {
-  beOf, beOfResponse, BeTrack, pinCookie, pinOf, resetVmd, stampBe, stampKind, VM_OFF_NOTE, VM_RESPONSE_V, vmDiffBody, VMD, VMD_NO_BREAKDOWN, VMD_NO_CLASS_SERIES, VMD_NO_FILTER, VMD_NO_OWNER_SERIES, VMD_NO_SHARE, type VmdStatus,
+  beOf, beOfResponse, BeTrack, pinCookie, pinOf, resetVmd, stampBe, stampKind, VM_OFF_NOTE, VM_RESPONSE_V, vmDiffBody, VMD, VMD_NO_BREAKDOWN, VMD_NO_CLASS_SERIES, VMD_NO_FILTER, VMD_NO_OWNER_SERIES, VMD_NO_REBASE, VMD_NO_SHARE, type VmdStatus,
   vmKey, vmReady, vmSeries, vmSeriesWhyNot, vmShare, vmView, vmWhyNot,
 } from './vmServe'
 
@@ -328,6 +328,22 @@ describe('the vmd client', () => {
       'answer' in await vmView(ON, { ...VIEW, date: undefined, from: 'a', to: 'b' }, PINS),
     ]).toEqual([{ why: VMD_NO_BREAKDOWN }, { why: VMD_NO_BREAKDOWN }, { why: VMD_NO_BREAKDOWN }, true])
     expect(bodies.map(b => [b.breakdown, b.owner_regions])).toEqual([[true, undefined], [true, [{ prefix: 'b', owner: 'ann' }]], [undefined, [{ prefix: 'b', owner: 'ann' }]], [undefined, undefined]])
+  })
+
+  it('a name filter\'s answer without `q_rebased` (a vmd built before the rebased rule) is a reason for a view or a diff', async () => {
+    const q = { alts: [[{ kind: 'sub' as const, text: 'b' }]], neg: [] }
+    let marked = false
+    const { views: bodies } = fakeVmd({ view: () => ({ status: 200, body: { ...answer(PINS), ...(marked ? { q_rebased: true } : {}) } }) })
+    const diff = { ...VIEW, date: undefined, from: 'a', to: 'b' }
+    const before = [await vmView(ON, { ...VIEW, query: q }, PINS), await vmView(ON, { ...diff, query: q }, PINS), 'answer' in await vmView(ON, VIEW, PINS)]
+    marked = true
+    const after = [await vmView(ON, { ...VIEW, query: q }, PINS), await vmView(ON, { ...diff, query: q }, PINS)]
+    // Unfiltered, the old vmd's answer stands; marked, a filtered one is drawn.
+    expect([before, after]).toEqual([
+      [{ why: VMD_NO_REBASE }, { why: VMD_NO_REBASE }, true],
+      [{ answer: { ...answer(PINS), q_rebased: true } }, { answer: { ...answer(PINS), q_rebased: true } }],
+    ])
+    expect(bodies.map(b => b.q)).toEqual([q, q, undefined, q, q])
   })
 
   it('an error, a loading pack or an unsigned answer is a reason; the request names the cell rule', async () => {

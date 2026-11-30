@@ -29,7 +29,8 @@
 //! rows, which the expression skips, are summed flat for their liveness alone (what lists it, and its root, on a side).
 //! Both are kept by key (a directory's id, an object's first row), never by path: the shard builds the paths of only
 //! those an answer may list and counts the rest (`listable`), so millions of roots (dev.r2's `marin-na` under
-//! `parquet`: 3.28M) cost sums, not strings.
+//! `parquet`: 3.28M) cost sums, not strings. Inside a match root a node's levels count from the root's depth
+//! (`Cut::keep_from`, each frame's `base`), and so do the window (`Frame::inw`, `Cut::kids_in`) and the pruning bound.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -155,7 +156,7 @@ pub fn compile(ix: &SlimIndex, q: &Query, parts: usize) -> Result<SCompiled> {
         Err(()) => (None, q.path.split('/').count() as u8, 0, 0),
     };
     let cut = match &q.cell {
-        Some(cell) => cell.cut(dp)?,
+        Some(cell) => cell.cut_for(dp, q.q.is_some())?,
         None if q.depth == 0 => return err("depth must be ≥ 1"),
         None => Cut::ppm(dp, q.depth, q.min_ppm),
     };
@@ -213,6 +214,12 @@ struct Frame {
     partial: bool,
     /// The node is a match root (`Search::pos_lut`).
     matched: bool,
+    /// The depth its levels count from (`Cut::keep_from`): the match root's strictly above it, else the folder's.
+    base: u8,
+    /// Its children's: its own depth when it is a match root, else `base`.
+    cb: u8,
+    /// It is in the window, as every frame above it is (a chunk's first frames, pushed for its position, may not be).
+    inw: bool,
     /// Its nonempty children seen whole in this chunk (a child split across chunks is counted where they're merged).
     kids: u64,
     a: Acc,
@@ -747,9 +754,10 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
         (self.rp < asg.len() && asg[self.rp].0 as usize <= r).then(|| asg[self.rp].2)
     }
 
+    /// The frame rows under frame `ti` are summed into: the deepest in the window at or above it.
     #[inline(always)]
     fn target(&self, ti: usize) -> usize {
-        ti.min((self.ctx.c.maxd - self.ctx.c.dp) as usize)
+        (0..=ti).rev().find(|&i| self.st[i].inw).unwrap_or(0)
     }
 
     fn publish(&mut self, rows: u64) {
@@ -1069,7 +1077,7 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
                 let split = cut_before || continues;
                 if split {
                     self.out.partial.push(n);
-                } else if c.cut.keep(x.bytes.max(y.bytes), d as u8, self.gtot) {
+                } else if c.cut.keep_from(x.bytes.max(y.bytes), d as u8, self.st[ti].cb, self.gtot) {
                     self.out.done.push(n);
                 }
                 let f = &mut self.st[ti];
@@ -1127,7 +1135,7 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
             while y < x1 && cont_bit(k.cont, y) {
                 y += 1;
             }
-            let tmin = self.thr[(d - c.dp) as usize];
+            let tmin = self.thr[(d - self.st[ti].cb) as usize];
             let (mut ta, mut tb) = (Acc::default(), Acc::default());
             let mut cnt = 0u64;
             let mut r = x;
@@ -1184,14 +1192,14 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
 
     fn pop(&mut self) {
         let f = self.st.pop().unwrap();
-        if f.depth > self.ctx.c.maxd {
+        if !f.inw {
             return;
         }
         let split = f.partial || f.dhi as usize > self.hi || self.ctx.ix.is_open(f.node as usize);
         // A Δ map draws nothing under a directory that doesn't open: drop what its subtree drew (a split one's verdict
         // waits for its sums: `shard_answer`, the merge).
         if let Some(lo) = self.ctx.delta_lo {
-            if !split && !self.ctx.c.cut.opens([f.a.bytes, f.a.files], [f.b.bytes, f.b.files], f.depth, lo) {
+            if !split && !self.ctx.c.cut.opens([f.a.bytes, f.a.files], [f.b.bytes, f.b.files], f.depth, f.cb, lo) {
                 self.out.done.truncate(f.mark);
             }
         }
@@ -1207,7 +1215,7 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
             let n = NodeOut { key: f.node, depth: f.depth, matched: f.matched, kids: f.kids, a: f.a, b: f.b, rd: f.rd };
             if split {
                 self.out.partial.push(n);
-            } else if self.ctx.c.cut.keep(f.a.bytes.max(f.b.bytes), f.depth, self.gtot) {
+            } else if self.ctx.c.cut.keep_from(f.a.bytes.max(f.b.bytes), f.depth, f.base, self.gtot) {
                 self.out.done.push(n);
             }
         }
@@ -1227,7 +1235,8 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
     fn push(&mut self, j: usize, partial: bool) {
         let k = self.k;
         let d = k.ddepth[j];
-        let parent_dec = self.st.last().unwrap().dec;
+        let parent = self.st.last().unwrap();
+        let (parent_dec, base, up_inw) = (parent.dec, parent.cb, parent.inw);
         let mut dec = parent_dec;
         // Under a search: whether the directory is a match root (the first prefix of its path the query matches).
         let mut matched = false;
@@ -1246,7 +1255,18 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
         self.out.t.dirs += 1;
         let mark = self.out.done.len();
         let rd = if AGE { self.ctx.ix.node_read_at(j, self.ctx.c.sa) } else { 0 };
-        self.st.push(Frame { node: j as u64, depth: d, dhi: k.dhi[j], dend: k.dend[j], dec, partial, matched, kids: 0, a: Acc::default(), b: Acc::default(), mark, rd });
+        let cut = &self.ctx.c.cut;
+        let inw = up_inw && d <= cut.maxd() && d - base <= cut.levels;
+        let cb = if matched { d } else { base };
+        self.st.push(Frame { node: j as u64, depth: d, dhi: k.dhi[j], dend: k.dend[j], dec, partial, matched, base, cb, inw, kids: 0, a: Acc::default(), b: Acc::default(), mark, rd });
+    }
+
+    /// Whether frame `ti`'s children are in the window (`Cut::kids_in`): its direct objects are nodes, its directories
+    /// are walked.
+    #[inline]
+    fn kids_in(&self, ti: usize) -> bool {
+        let f = &self.st[ti];
+        f.inw && self.ctx.c.cut.kids_in(f.depth, f.cb)
     }
 
     /// Whether frame `ti` sums its rows flat (`Some(true)`), skips them (`Some(false)`), or is walked (`None`).
@@ -1256,7 +1276,7 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
         if SEARCH && f.dec == NO {
             return Some(false);
         }
-        if ti > 0 && f.depth >= self.ctx.c.maxd && (!SEARCH || f.dec == YES) {
+        if ti > 0 && !self.kids_in(ti) && (!SEARCH || f.dec == YES) {
             return Some(true);
         }
         // A staged scope: a directory none of whose rows is staged contributes nothing.
@@ -1273,14 +1293,15 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
 
     /// Whether frame `ti`'s directory can't be drawn, nor anything under it: every version's bytes under it together
     /// (`dever`, an upper bound on its bytes at any scan, under any filter or search) is under what its depth needs
-    /// against the running total.
+    /// against the running total, its levels counted from its base. (Under a match root a level's threshold is lower
+    /// than the root's, but nothing under a root is drawn unless the root is.)
     #[inline]
     fn pruned(&self, ti: usize) -> bool {
         if !self.pruning || ti == 0 {
             return false;
         }
         let f = &self.st[ti];
-        f.depth <= self.ctx.c.maxd && self.k.dever[f.node as usize] < self.thr[(f.depth - self.ctx.c.dp) as usize]
+        f.inw && self.k.dever[f.node as usize] < self.thr[(f.depth - f.base) as usize]
     }
 
     /// `thr` from the running total (after it moves).
@@ -1309,7 +1330,7 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
         let c0 = ix.dlo.partition_point(|&x| (x as usize) < lo);
         let mut j = c.folder.map_or(c0, |f| c0.max(f + 1));
         let chain = ix.chain_before(j, lo);
-        self.st.push(Frame { node: u64::MAX, depth: c.dp, dhi: u32::MAX, dend: u32::MAX, dec: UNDECIDED, partial: true, matched: false, kids: 0, a: Acc::default(), b: Acc::default(), mark: 0, rd: 0 });
+        self.st.push(Frame { node: u64::MAX, depth: c.dp, dhi: u32::MAX, dend: u32::MAX, dec: UNDECIDED, partial: true, matched: false, base: c.dp, cb: c.dp, inw: true, kids: 0, a: Acc::default(), b: Acc::default(), mark: 0, rd: 0 });
         // The folder and its ancestors give the search its first matched atoms; the chain below it is pushed as
         // partial frames, down to the first frame that sums flat or skips.
         if SEARCH {
@@ -1369,7 +1390,7 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
                 }
                 break;
             }
-            if SEARCH && ti > 0 && (self.st[ti].depth >= c.maxd || self.pruned(ti)) {
+            if SEARCH && ti > 0 && (!self.kids_in(ti) || self.pruned(ti)) {
                 (o, j) = self.deep(ti, o, dhi.min(hi), j);
                 if o == dhi {
                     self.pop();
@@ -1381,7 +1402,7 @@ impl<'a, const SEARCH: bool, const DIFF: bool, const FILT: bool, const AGE: bool
             let e = t.min(dhi);
             if e > o {
                 let d = self.st[ti].depth;
-                if d < c.maxd {
+                if self.kids_in(ti) {
                     if !FILT && (!SEARCH || self.st[ti].dec == YES) {
                         self.obj_nodes_fast(ti, o, e);
                     } else {
@@ -1634,16 +1655,21 @@ fn shard_answer(ix: &SlimIndex, c: &SCompiled, range: (usize, usize), floor: Flo
     }
     let total = ta.bytes.max(tb.bytes);
     let lo = delta_lo(c, floor);
-    nodes.retain(|n| {
+    if floor == Floor::Totals {
+        nodes.clear();
+    }
+    // Whether the shard's `floor` can draw a node whose levels count from `base` (`Cut::keep_from`); a split one's
+    // verdict is the merge's.
+    let kept = |n: &NodeOut, base: u8| -> bool {
         let x = n.a.bytes.max(n.b.bytes);
         match (floor, lo) {
             (Floor::Totals, _) => false,
             (Floor::All, _) => true,
             _ if split.contains(&n.key) => true,
-            (_, Some(t)) | (Floor::Total(t), None) => c.cut.keep(x, n.depth, t),
-            (Floor::Local, None) => c.cut.keep(x, n.depth, total),
+            (_, Some(t)) | (Floor::Total(t), None) => c.cut.keep_from(x, n.depth, base, t),
+            (Floor::Local, None) => c.cut.keep_from(x, n.depth, base, total),
         }
-    });
+    };
     // Pre-order: a directory at its first object row, before that row; nested directories by id.
     let pos = |k: u64| -> (u64, u8, u64) {
         if k & OBJ != 0 {
@@ -1656,9 +1682,10 @@ fn shard_answer(ix: &SlimIndex, c: &SCompiled, range: (usize, usize), floor: Flo
     // A Δ map draws nothing under a whole node that doesn't open (`Cut::opens`, against the pass's bound); a split one's
     // verdict is the merge's. Every node under `all`.
     let gate = lo.filter(|_| floor != Floor::All);
-    let opens = |n: &NodeOut| gate.map_or(true, |lo| split.contains(&n.key) || c.cut.opens([n.a.bytes, n.a.files], [n.b.bytes, n.b.files], n.depth, lo));
-    // (depth, rows end, path, opens) of the nodes kept so far that may hold the next one; the folder at the bottom.
-    let mut stack: Vec<(u8, u64, String, bool)> = vec![(c.dp, u64::MAX, c.path.clone(), true)];
+    let opens = |n: &NodeOut, cb: u8| gate.map_or(true, |lo| split.contains(&n.key) || c.cut.opens([n.a.bytes, n.a.files], [n.b.bytes, n.b.files], n.depth, cb, lo));
+    // (depth, rows end, path, opens, the depth its children's levels count from) of the nodes kept so far that may hold
+    // the next one; the folder at the bottom.
+    let mut stack: Vec<(u8, u64, String, bool, u8)> = vec![(c.dp, u64::MAX, c.path.clone(), true, c.dp)];
     let mut out = Vec::with_capacity(nodes.len());
     // The nodes sent, by key: a root one is may be drawn, so it is listed whatever its weight.
     let mut sent: HashMap<u64, String> = HashMap::new();
@@ -1668,10 +1695,11 @@ fn shard_answer(ix: &SlimIndex, c: &SCompiled, range: (usize, usize), floor: Flo
             stack.pop();
         }
         let top = stack.last().unwrap();
-        if top.0 + 1 != n.depth || !top.3 {
-            // Its parent was dropped, or doesn't open: it can't be drawn.
+        if top.0 + 1 != n.depth || !top.3 || !kept(&n, top.4) {
+            // Its parent was dropped, or doesn't open, or the floor drops it: it can't be drawn.
             continue;
         }
+        let cb = if n.matched { n.depth } else { top.4 };
         let obj = n.key & OBJ != 0;
         let (name_id, hi) = if obj { (ix.name[p as usize], p + 1) } else { (ix.dname[n.key as usize], ix.dhi[n.key as usize] as u64) };
         let name = ix.dict.orig(name_id);
@@ -1691,7 +1719,7 @@ fn shard_answer(ix: &SlimIndex, c: &SCompiled, range: (usize, usize), floor: Flo
             mtime: n.a.m,
             last_read: day(n.rd),
         });
-        stack.push((n.depth, hi, path, opens(&n)));
+        stack.push((n.depth, hi, path, opens(&n, cb), cb));
     }
     out.sort_by(|x, y| cmp_path(&x.path, &y.path));
     let roots = by_key(roots, |r| r.key, |x, y| {

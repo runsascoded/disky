@@ -109,6 +109,9 @@ export interface VmAnswer {
    *  heaviest: `excluded_capped`). */
   excluded?: string[]
   excluded_capped?: true
+  /** A search's tree was drawn inside each match root from the root's depth (specs/vm-mode.md §2.2); a `vmd` that
+   *  predates the rule gives none (`VMD_NO_REBASE`). */
+  q_rebased?: true
   /** `brk_ms`: the breakdowns' pass (0 when none was asked); a `vmd` that predates breakdowns and owner regions gives none. */
   timing: { pass_ms: number; merge_ms: number; brk_ms?: number; total_ms: number; rows: number; dirs: number; shards: number }
 }
@@ -178,7 +181,8 @@ export interface VmViewOpts {
   maxDepth?: number
   /** An absolute byte floor in place of the viewport's share: a union or group member's read, drawn under the
    *  composite's one threshold (`/api/subtree`'s `threshold`, as the index reader takes it). The window is then
-   *  `1 + ⌈share_log2 / atten_log2⌉` (no deeper node clears a floor that is the composite's share), unless `maxDepth`. */
+   *  `1 + ⌈share_log2 / atten_log2⌉` (no deeper node clears a floor that is the composite's share), twice that under a
+   *  name filter (a match root's insides count their levels from it: specs/vm-mode.md §2.2), unless `maxDepth`. */
   floorBytes?: number
   /** The cap on drawn nodes (`cell.max_nodes`). */
   maxNodes?: number
@@ -191,7 +195,7 @@ export interface VmViewOpts {
 export function vmRequest(o: VmViewOpts): VmViewRequest {
   const a = attenLog2(o.atten ?? ATTEN_DEFAULT)
   const s = shareLog2(o.w, o.h, o.minArea)
-  const depth = o.maxDepth ? min(64, o.maxDepth) : o.floorBytes !== undefined && a > 0 && !o.delta ? min(64, 1 + ceil(s / a)) : undefined
+  const depth = o.maxDepth ? min(64, o.maxDepth) : o.floorBytes !== undefined && a > 0 && !o.delta ? min(64, (o.query ? 2 : 1) * (1 + ceil(s / a))) : undefined
   const rest = { ...(depth ? { depth } : {}), ...(o.maxNodes ? { max_nodes: o.maxNodes } : {}), ...(o.delta ? { measure: 'delta' as const } : {}) }
   const cell: VmCell = o.floorBytes !== undefined
     ? { atten_log2: a, floor_bytes: ceil(o.floorBytes), ...rest }

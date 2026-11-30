@@ -3,14 +3,16 @@
 //! 1. A k-way merge of the shards' node lists by path (each sorted by `cmp_path`), summing each path's sides and
 //!    children counts.
 //! 2. A node some shard saw only part of, nonempty once summed, counts once toward its parent's children.
-//! 3. The cell rule (`cell.rs`) against the summed total, top down: a node is drawn only under a drawn parent. Past
-//!    `max_nodes`, under the cut tightened by the fewest powers of 2 that draw at most that many (`Tree::capped`). A Δ
-//!    map (`Measure::Delta`, specs/vm-mode.md §2.3) draws the folder's children against the folder's |Δ|, deeper nodes
-//!    against the map's total `G` (`delta_total`), and only under a parent that opens (`Cut::opens`).
-//! 4. The tree: drawn children by bytes (then name), and under each drawn node above the window's deepest level (and
-//!    the folder) an `(other)` holding the exact rest, with `folded` = its nonempty children not drawn. A node the cap
-//!    drops is one more undrawn child: `kids` counts every nonempty child, drawn or not. In a Δ map only a node that
-//!    opens (marked `open`) has children or an `(other)`.
+//! 3. The cell rule (`cell.rs`) against the summed total, top down: a node is drawn only under a drawn parent, and
+//!    under a name filter a node inside a match root (one some shard marks `matched`) counts its levels from the
+//!    root's depth (`Cut::keep_from`). Past `max_nodes`, under the cut tightened by the fewest powers of 2 that draw
+//!    at most that many (`Tree::capped`). A Δ map (`Measure::Delta`, specs/vm-mode.md §2.3) draws the folder's
+//!    children against the folder's |Δ|, deeper nodes against the map's total `G` (`delta_total`), and only under a
+//!    parent that opens (`Cut::opens`).
+//! 4. The tree: drawn children by bytes (then name), and under each drawn node whose children are in the window
+//!    (`Cut::kids_in`), and the folder, an `(other)` holding the exact rest, with `folded` = its nonempty children not
+//!    drawn. A node the cap drops is one more undrawn child: `kids` counts every nonempty child, drawn or not. In a Δ
+//!    map only a node that opens (marked `open`) has children or an `(other)`.
 //! 5. Ages (a view that asks): each node's `mtime` and `last_read` the max of its shards' (a node's newest write is the
 //!    max over its versions, wherever they sit; its read day is its own, the same in every shard that holds it). An
 //!    `(other)` has none: a max doesn't subtract (the site gives it its parent's, as the index reader's fold does).
@@ -263,14 +265,23 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
         (t, t, None)
     };
     let up: Vec<Option<usize>> = nodes.iter().map(|n| if n.depth == cut.dp + 1 { None } else { at.get(parent_of(&n.path)).copied() }).collect();
+    // Each node's base, the depth its levels count from (`Cut::keep_from`: the match root's strictly above it under a
+    // name filter, else the folder's), and its children's (`cb`: its own depth when it is a match root).
+    let (mut base, mut cb) = (vec![cut.dp; nodes.len()], vec![cut.dp; nodes.len()]);
+    for (i, n) in nodes.iter().enumerate() {
+        if let Some(p) = up[i] {
+            base[i] = cb[p];
+        }
+        cb[i] = if n.matched { n.depth } else { base[i] };
+    }
     // Each node's (drawn, opens): drawn only under a parent that opens. A plain view's drawn nodes all open.
     let draw = |cut: &Cut| -> Vec<(bool, bool)> {
         let mut v = vec![(false, false); nodes.len()];
         for (i, n) in nodes.iter().enumerate() {
             let first = n.depth == cut.dp + 1;
             let under = if first { root_open } else { up[i].is_some_and(|p| v[p].1) };
-            let drawn = under && nonzero(n) && cut.keep(n.a[0].max(n.b[0]), n.depth, if first { t1 } else { g });
-            v[i] = (drawn, drawn && !(cut.delta && n.file) && cut.opens(n.a, n.b, n.depth, g));
+            let drawn = under && nonzero(n) && cut.keep_from(n.a[0].max(n.b[0]), n.depth, base[i], if first { t1 } else { g });
+            v[i] = (drawn, drawn && !(cut.delta && n.file) && cut.opens(n.a, n.b, n.depth, cb[i], g));
         }
         v
     };
@@ -303,7 +314,8 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
         class_bytes: BTreeMap::new(),
         cl_objects: None,
     };
-    let maxd = cut.maxd();
+    // Whether a node's (the folder: `None`) children are in the window (`Cut::kids_in`): it has an `(other)` then.
+    let kids_in = |i: Option<usize>| -> bool { i.map_or(cut.kids_in(cut.dp, cut.dp), |i| cut.kids_in(nodes[i].depth, cb[i])) };
     // A Δ map marks what opens (the folder: `None`); a node that doesn't has no children and no `(other)`.
     let opens = |i: Option<usize>| -> Option<bool> { cut.delta.then(|| i.map_or(root_open, |i| open[i])) };
     // Step 4.
@@ -315,8 +327,7 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
         top: &[usize],
         own: TreeNode,
         nk: u64,
-        depth: u8,
-        maxd: u8,
+        kids_in: &dyn Fn(Option<usize>) -> bool,
         opens: &dyn Fn(Option<usize>) -> Option<bool>,
         side: &dyn Fn([u64; 2], [u64; 2], String, &'static str, bool) -> TreeNode,
     ) -> TreeNode {
@@ -337,12 +348,12 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
                 let n = &nodes[k];
                 let name = n.path.rsplit('/').next().unwrap_or("").to_string();
                 let own = TreeNode { mtime: n.mtime, last_read: n.last_read, ..side(n.a, n.b, name, if n.file { "file" } else { "dir" }, n.matched) };
-                build(Some(k), nodes, kids, top, own, n.kids, n.depth, maxd, opens, side)
+                build(Some(k), nodes, kids, top, own, n.kids, kids_in, opens, side)
             })
             .collect();
         let big = |x: &TreeNode| x.bytes.max(x.bytes_to.unwrap_or(0));
         ch.sort_by(|x, y| big(y).cmp(&big(x)).then_with(|| x.name.cmp(&y.name)));
-        if depth < maxd {
+        if kids_in(i) {
             let (mut ra, mut rb) = ([t.bytes, t.objects], [t.bytes_to.unwrap_or(0), t.objects_to.unwrap_or(0)]);
             for c in &ch {
                 let sub = |x: &mut u64, y: u64| *x = x.checked_sub(y).expect("drawn children exceed their parent");
@@ -363,7 +374,7 @@ pub fn merge(mut answers: Vec<ShardAnswer>, cut: &Cut, path: &str, diff: bool) -
     let name = path.rsplit('/').next().unwrap_or("").to_string();
     // The folder is drawn as the tree's root, marked when it is the search's one match root.
     let root = TreeNode { mtime: root_mtime, last_read: root_read, ..side([total[0], total[1]], [total[2], total[3]], name, "dir", roots.iter().any(|r| r.path == path)) };
-    let root = build(None, &nodes, &kids, &top, root, root_kids, cut.dp, maxd, &opens, &side);
+    let root = build(None, &nodes, &kids, &top, root, root_kids, &kids_in, &opens, &side);
     let at: HashSet<&str> = nodes.iter().zip(&drawn).filter(|(_, &d)| d).map(|(n, _)| n.path.as_str()).collect();
     let roots = roots
         .into_iter()

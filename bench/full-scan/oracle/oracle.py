@@ -183,44 +183,63 @@ def class_cols(cls: list[int]) -> str:
     return f"({sel})::BIGINT AS cls_sel, ({ok}) AS cls_pass, ({n}) AS n_cls"
 
 
-def window(q: dict) -> int:
-    """The query's depth window: its `depth`, or its cell rule's (specs/vm-mode.md §2.2: given, else as deep as a node
-    can pass under attenuation, else 8)."""
+def window(q: dict) -> tuple[int, int]:
+    """The query's depth window from the folder, and the most levels a node may be below its base (the folder, or under
+    a search the match root above it): its `depth` for both, or its cell rule's (specs/vm-mode.md §2.2: given, else as
+    deep as a node can pass under attenuation, else 8; a search's twice that from the folder, as many below a base)."""
     c = q.get("cell")
     if c is None:
-        return q["depth"]
+        return q["depth"], q["depth"]
     if c.get("depth") is not None:
-        return c["depth"]
+        return c["depth"], c["depth"]
     s, a = c.get("share_log2"), c.get("atten_log2", ATTEN_LOG2)
     if s is None and c.get("share") is not None:
         n, d = c["share"]
         s = (d // n).bit_length() - 1 if d >= n else 0  # ⌊log2(den / num)⌋
-    return min(1 + s // a, 64) if s is not None and a > 0 else 8
+    plain = min(1 + s // a, 64) if s is not None and a > 0 else 8
+    if q.get("q") and c.get("measure", "max") == "max":
+        return min(2 * plain, 64), plain
+    return plain, plain
 
 
-def keep_sql(q: dict, x: str, total: int) -> str:
-    """Whether a node `k` levels below the folder, with bytes `x` (the larger side's), is drawn in a view whose total
-    (the larger side's) is `total`: the cell rule (`share_log2` or the exact `share`, `atten_log2`, `floor_bytes`), else
-    `min_ppm`."""
+def keep_sql(q: dict, x: str, total: int, lvl: str = "k") -> str:
+    """Whether a node `lvl` levels below its base (the folder, or under a search the match root above it), with bytes
+    `x` (the larger side's), passes in a view whose total (the larger side's) is `total`: the cell rule (`share_log2` or
+    the exact `share`, `atten_log2`, `floor_bytes`), else `min_ppm`."""
     c = q.get("cell")
     if c is None:
         return f"({x})::HUGEINT * 1000000 >= {q['min_ppm']}::HUGEINT * {total}"
     a = c.get("atten_log2", ATTEN_LOG2)
     conds = ["true"]
     if c.get("share_log2") is not None:
-        conds.append(f"({x})::HUGEINT << {c['share_log2']} >= {total}::HUGEINT << ({a} * (k - 1))")
+        conds.append(f"({x})::HUGEINT << {c['share_log2']} >= {total}::HUGEINT << ({a} * ({lvl} - 1))")
     if c.get("share") is not None:
         n, d = c["share"]
-        conds.append(f"({x})::HUGEINT * {d} >= ({total}::HUGEINT * {n}) << ({a} * (k - 1))")
+        conds.append(f"({x})::HUGEINT * {d} >= ({total}::HUGEINT * {n}) << ({a} * ({lvl} - 1))")
     if c.get("floor_bytes"):
-        conds.append(f"({x})::HUGEINT >= {c['floor_bytes']}::HUGEINT << ({a} * (k - 1))")
+        conds.append(f"({x})::HUGEINT >= {c['floor_bytes']}::HUGEINT << ({a} * ({lvl} - 1))")
     return " AND ".join(conds)
+
+
+def roots_sql(e: dict, dp: int) -> str:
+    """CTEs over `live` (after a `WITH … live AS (…)`): each live object's path prefixes from the folder down (`pre`,
+    `k` segments), whether each is a match root's (`pf.rootable`: the positive part and the query hold) and holds the
+    query (`pf.ok`), and its match root's depth (`r.rk`, the first rootable prefix)."""
+    # The root (`k = 0`) has no segment: `string_split('', '/')` is `['']`, a segment every empty-anchored term holds
+    # (`{"t": "$"}`), which would make the root a match root where no name holds (`query.rs`).
+    return f"""pre AS (
+            SELECT key, k,
+                CASE WHEN k = 0 THEN []::VARCHAR[] ELSE string_split(array_to_string(string_split(lower(path), '/')[1:k], '/'), '/') END AS segs,
+                array_to_string(string_split(lower(path), '/')[1:k], '/') AS lp
+            FROM live, range(0, 65) t(k) WHERE k BETWEEN {dp} AND depth),
+        pf AS (SELECT key, k, ({pos_sql(e)}) AND ({search_sql(e)}) AS rootable, ({search_sql(e)}) AS ok FROM pre),
+        r AS (SELECT key, min(k) FILTER (WHERE rootable) AS rk FROM pf GROUP BY key HAVING min(k) FILTER (WHERE rootable) IS NOT NULL)"""
 
 
 def answer(con, q: dict, scans: dict[str, int], roots: bool = False) -> dict:
     p = q.get("path", "")
     dp = 0 if p == "" else p.count("/") + 1
-    K = window(q)
+    K, L = window(q)
     if "scan" in q:
         ta, tb = scans[q["scan"]], -1
     else:
@@ -261,15 +280,27 @@ def answer(con, q: dict, scans: dict[str, int], roots: bool = False) -> dict:
         SELECT coalesce(sum(b) FILTER (WHERE la), 0), count(*) FILTER (WHERE la),
                coalesce(sum(b) FILTER (WHERE lb), 0), count(*) FILTER (WHERE lb) FROM sel""").fetchone()
     tot = [int(x) for x in tot]
-    rows = con.execute(f"""{base},
+    # Under a search a node strictly below a match root counts its levels from the root's depth (`base`); its rows all
+    # share that root, which a match root (`is_root`) is the depth of.
+    roots = f",\n        {roots_sql(q['q'], dp)}" if q.get("q") else ""
+    rk = "r.rk" if q.get("q") else "NULL::INT"
+    join = "LEFT JOIN r USING (key)" if q.get("q") else ""
+    lvl = f"({dp} + k - max(base))"
+    rows = con.execute(f"""{base}{roots},
         nodes AS (
-            SELECT array_to_string(string_split(path, '/')[1:{dp} + k], '/') AS node, k, la, lb, b
-            FROM sel, range(1, {K + 1}) t(k) WHERE k <= depth - {dp})
-        SELECT node, k, coalesce(sum(b) FILTER (WHERE la), 0), count(*) FILTER (WHERE la),
+            SELECT array_to_string(string_split(path, '/')[1:{dp} + k], '/') AS node, k, la, lb, b,
+                CASE WHEN {rk} < {dp} + k THEN {rk} ELSE {dp} END AS base, coalesce({rk} = {dp} + k, false) AS is_root
+            FROM sel {join} CROSS JOIN range(1, {K + 1}) t(k) WHERE k <= depth - {dp})
+        SELECT node, k, {dp} + k - max(base), bool_or(is_root), coalesce(sum(b) FILTER (WHERE la), 0), count(*) FILTER (WHERE la),
                coalesce(sum(b) FILTER (WHERE lb), 0), count(*) FILTER (WHERE lb)
         FROM nodes GROUP BY node, k
-        HAVING {keep_sql(q, "greatest(coalesce(sum(b) FILTER (WHERE la), 0), coalesce(sum(b) FILTER (WHERE lb), 0))", max(tot[0], tot[2]))}""").fetchall()
-    out = finish(q, tot, {r[0]: (r[1], [int(x) for x in r[2:]]) for r in rows})
+        HAVING {lvl} <= {L} AND {keep_sql(q, "greatest(coalesce(sum(b) FILTER (WHERE la), 0), coalesce(sum(b) FILTER (WHERE lb), 0))", max(tot[0], tot[2]), lvl)}""").fetchall()
+    # A node is drawn only under a drawn parent (below a match root a level's threshold is lower than the root's own).
+    kept: dict = {}
+    for node, k, lv, is_root, *v in sorted(rows, key=lambda r: r[1]):
+        if k == 1 or node.rsplit("/", 1)[0] in kept:
+            kept[node] = (k, [int(x) for x in v], k if is_root else k - lv)
+    out = finish(q, tot, kept)
     if roots and q.get("q"):
         out.update(match_roots(con, base, q["q"], dp))
     if q.get("ages") and "scan" in q:
@@ -284,16 +315,8 @@ def match_roots(con, base: str, e: dict, dp: int) -> dict:
     at the first prefix below its root where the query fails (its live objects counted there and toward the root, whatever
     the scopes). Rows `[path, bytes, objects, bytes_to, objects_to, excluded, excluded_to]` and `[path, bytes, objects,
     bytes_to, objects_to]` in path order, each key only when it has a row."""
-    # The root (`k = 0`) has no segment: `string_split('', '/')` is `['']`, a segment every empty-anchored term holds
-    # (`{"t": "$"}`), which would make the root a match root where no name holds (`query.rs`).
     pre = f"""{base},
-        pre AS (
-            SELECT key, k,
-                CASE WHEN k = 0 THEN []::VARCHAR[] ELSE string_split(array_to_string(string_split(lower(path), '/')[1:k], '/'), '/') END AS segs,
-                array_to_string(string_split(lower(path), '/')[1:k], '/') AS lp
-            FROM live, range(0, 65) t(k) WHERE k BETWEEN {dp} AND depth),
-        pf AS (SELECT key, k, ({pos_sql(e)}) AND ({search_sql(e)}) AS rootable, ({search_sql(e)}) AS ok FROM pre),
-        r AS (SELECT key, min(k) FILTER (WHERE rootable) AS rk FROM pf GROUP BY key HAVING min(k) FILTER (WHERE rootable) IS NOT NULL),
+        {roots_sql(e, dp)},
         e AS (SELECT pf.key, min(pf.k) FILTER (WHERE NOT pf.ok AND pf.k > r.rk) AS ek FROM pf JOIN r USING (key) GROUP BY pf.key),
         x AS (SELECT live.key, live.path, live.size, live.la, live.lb, r.rk, e.ek,
                 array_to_string(string_split(live.path, '/')[1:r.rk], '/') AS rpath,
@@ -339,12 +362,13 @@ def ages(con, base: str, p: str, dp: int, K: int, ta: int, kept: list[str]) -> l
 
 
 def finish(q: dict, tot: list[int], kept: dict) -> dict:
-    """The answer from the kept nodes (`{path: (relative depth, [bytes a, files a, bytes b, files b])}`)."""
-    p, K = q.get("path", ""), window(q)
+    """The answer from the kept nodes (`{path: (relative depth, [bytes a, files a, bytes b, files b], the relative
+    depth its children count their levels from)}`: its own when it is a match root, else its base's)."""
+    p, (K, L) = q.get("path", ""), window(q)
     nodes = sorted([n, *v[1]] for n, v in kept.items())
-    # Each kept node above the deepest level, and the folder itself: what its kept children leave.
+    # Each kept node whose children are in the window, and the folder itself: what its kept children leave.
     kids: dict[str, list[int]] = {}
-    for n, (k, v) in kept.items():
+    for n, (k, v, _) in kept.items():
         par = n.rsplit("/", 1)[0] if k > 1 else p
         if par != p and par not in kept:
             continue
@@ -352,8 +376,8 @@ def finish(q: dict, tot: list[int], kept: dict) -> dict:
         for i in range(4):
             acc[i] += v[i]
     rest = []
-    for n, (k, v) in [(p, (0, tot)), *kept.items()]:
-        if k < K:
+    for n, (k, v, cb) in [(p, (0, tot, 0)), *kept.items()]:
+        if k < K and k + 1 - cb <= L:
             c = kids.get(n, [0, 0, 0, 0])
             r = [v[i] - c[i] for i in range(4)]
             if any(r):
@@ -392,7 +416,7 @@ def answer_dirs(con, q: dict, scans: dict[str, int], files: list[str]) -> dict:
     else:
         tot = [sum(v[i] for _, k, v in rows if k == 1) for i in range(4)]
     thr = q["min_ppm"] * max(tot[0], tot[2])
-    kept = {n: (k, v) for n, k, v in rows if k >= 1 and any(v) and max(v[0], v[2]) * 1_000_000 >= thr}
+    kept = {n: (k, v, 0) for n, k, v in rows if k >= 1 and any(v) and max(v[0], v[2]) * 1_000_000 >= thr}
     return finish(q, tot, kept)
 
 

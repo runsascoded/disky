@@ -753,6 +753,7 @@ impl Server {
         let search = query.q.is_some();
         if search {
             say_matches(&mut b, &tree);
+            say_rebased(&mut b);
         }
         if rq.flat {
             b["answer"] = flat_answer(&tree);
@@ -847,6 +848,13 @@ fn flat_answer(tree: &Tree) -> Value {
     a
 }
 
+/// A search's answer says its tree was drawn by the rule rebased at each match root (specs/vm-mode.md §2.2, `cell.rs`):
+/// `q_rebased: true`. A `vmd` that predates it draws inside a root from the folder's depth, and the Worker, finding no
+/// marker, falls back (`VMD_NO_REBASE`).
+fn say_rebased(b: &mut Value) {
+    b["q_rebased"] = json!(true);
+}
+
 /// A capped answer (`cell.max_nodes`, specs/vm-mode.md §2.2) says so: `capped: true`, and its `cell` the rule it was
 /// drawn under (`Cell::at`).
 fn say_capped(b: &mut Value, cell: &Cell, tree: &Tree) {
@@ -874,7 +882,8 @@ pub struct MergeReq {
     pub diff: bool,
     #[serde(default)]
     pub flat: bool,
-    /// The view is a search: answer its lists (`say_matches`), as `/v1/view` does.
+    /// The view is a search: answer its lists (`say_matches`) and draw it by the search's rule and window
+    /// (`Cell::cut_for`), as `/v1/view` does. Shards' answers holding match roots are a search's whether or not it says.
     #[serde(default)]
     pub search: bool,
 }
@@ -888,7 +897,8 @@ fn merge_req(tenant: &str, body: &[u8]) -> Reply {
     };
     let path = rq.path.trim_end_matches('/').to_string();
     let dp = if path.is_empty() { 0 } else { path.split('/').count() as u8 };
-    let cut = match rq.cell.cut(dp) {
+    let search = rq.search || rq.answers.iter().any(|a| !a.roots.is_empty());
+    let cut = match rq.cell.cut_for(dp, search) {
         Ok(c) => c,
         Err(e) => return error(400, "bad-request", e.to_string()),
     };
@@ -896,8 +906,9 @@ fn merge_req(tenant: &str, body: &[u8]) -> Reply {
     let mut b = json!({"v": 1, "tenant": tenant, "path": path, "nodes": tree.nodes, "total": tree.total});
     say_capped(&mut b, &rq.cell, &tree);
     say_delta(&mut b, &tree);
-    if rq.search || !tree.roots.is_empty() {
+    if search {
         say_matches(&mut b, &tree);
+        say_rebased(&mut b);
     }
     if rq.flat {
         b["answer"] = flat_answer(&tree);

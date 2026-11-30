@@ -25,6 +25,15 @@
 //!
 //! `measure: delta` is the Δ map's rule (specs/vm-mode.md §2.3): the same tests, against the change's totals instead
 //! of the view's, and a node's children are drawn only where it changed enough to hold a cell below (`Cut::opens`).
+//!
+//! **Under a name filter** the levels restart at each match root, as the index reader draws a filtered view (`view.ts`
+//! `rebasedThreshold`): a node strictly below a match root `r` is cut with `r = d − depth(r)` levels (`Cut::keep_from`,
+//! `base` the root's depth), and is drawn only under its drawn root; the roots and their ancestors keep the folder's
+//! (`base` the folder's depth; the two coincide where the folder is the root). Below a root a level's threshold is again
+//! the first level's, lower than the root's own, so the set stays a tree only by the parent rule (a node is drawn only
+//! under a drawn parent), which every caller applies. The window does the same: without a `depth`, a node may be as many
+//! levels below its base as the plain window allows (`Cut::levels`), within twice that from the folder (`Cell::cut_for`).
+//! A `depth` the request gives is a cap from the folder, as the index reader's `maxDepth` is.
 
 use serde::{Deserialize, Serialize};
 
@@ -98,6 +107,9 @@ pub struct Cut {
     pub dp: u8,
     /// The window: nodes at relative depths `1..=depth`.
     pub depth: u8,
+    /// The most levels a node may be below its base (the folder, or under a name filter the match root above it): the
+    /// window again where a search rebases (`Cell::cut_for`), else `depth`.
+    pub levels: u8,
     pub share_log2: Option<u8>,
     /// The exact share `[num, den]` (`Cell::share`).
     pub share: Option<[u64; 2]>,
@@ -122,8 +134,22 @@ impl Cell {
         }
     }
 
+    /// The rule for a folder at depth `dp`, outside a name filter.
     pub fn cut(&self, dp: u8) -> Result<Cut> {
-        let depth = self.depth.unwrap_or_else(|| self.default_depth());
+        self.cut_for(dp, false)
+    }
+
+    /// The rule for a folder at depth `dp`; `search`: under a name filter, whose match roots restart the levels (the
+    /// module doc). Without a `depth`, a search's window is then twice the plain one from the folder (a drawn root is
+    /// within the plain window, and its insides within as many levels again), each node within the plain one below its
+    /// base (`Cut::levels`); a `depth` given is the window from the folder, as it is outside a search.
+    pub fn cut_for(&self, dp: u8, search: bool) -> Result<Cut> {
+        let plain = self.default_depth();
+        let (depth, levels) = match self.depth {
+            Some(d) => (d, d),
+            None if search && self.measure == Measure::Max => (plain.saturating_mul(2).min(MAX_DEPTH), plain),
+            None => (plain, plain),
+        };
         if depth == 0 || depth > MAX_DEPTH {
             return err(format!("cell.depth {depth}: 1..={MAX_DEPTH}"));
         }
@@ -142,6 +168,7 @@ impl Cell {
         Ok(Cut {
             dp,
             depth,
+            levels,
             share_log2: self.share_log2,
             share: self.share,
             atten_log2: self.atten_log2,
@@ -161,7 +188,7 @@ impl Cell {
 impl Cut {
     /// The bench's rule: `min_ppm` millionths of the total, a fixed window, no attenuation.
     pub fn ppm(dp: u8, depth: u8, min_ppm: u64) -> Cut {
-        Cut { dp, depth, share_log2: None, share: None, atten_log2: 0, floor_bytes: 0, min_ppm, max_nodes: None, delta: false }
+        Cut { dp, depth, levels: depth, share_log2: None, share: None, atten_log2: 0, floor_bytes: 0, min_ppm, max_nodes: None, delta: false }
     }
 
     /// How many powers of 2 the cut can tighten by: its share up to the whole total, else its floor up to what a u64
@@ -190,24 +217,47 @@ impl Cut {
         self.dp.saturating_add(self.depth)
     }
 
-    /// Whether a nonempty node at absolute depth `d` with bytes `x` is drawn in a view whose total is `total`.
+    /// Whether a nonempty node at absolute depth `d` with bytes `x` is drawn in a view whose total is `total`, its levels
+    /// counted from the folder.
     #[inline]
     pub fn keep(&self, x: u64, d: u8, total: u64) -> bool {
-        d > self.dp && d <= self.maxd() && self.passes(x, d, total)
+        self.keep_from(x, d, self.dp, total)
+    }
+
+    /// `keep` with the levels counted from `base`: the depth of the match root strictly above the node under a name
+    /// filter, else the folder's (`dp ≤ base < d`). Its parent's verdict is the caller's (the module doc).
+    #[inline]
+    pub fn keep_from(&self, x: u64, d: u8, base: u8, total: u64) -> bool {
+        debug_assert!(base >= self.dp && (d <= self.dp || base < d));
+        d > self.dp && d <= self.maxd() && d - base <= self.levels && self.passes_from(x, d, base, total)
+    }
+
+    /// Whether a node at depth `d` whose children count their levels from `cb` (itself when it is a match root, else its
+    /// base) has its children in the window: where its `(other)` goes, and a pass reads its children.
+    #[inline]
+    pub fn kids_in(&self, d: u8, cb: u8) -> bool {
+        d < self.maxd() && d + 1 - cb <= self.levels
     }
 
     /// Whether a directory at absolute depth `d` with these sides (`[bytes, objects]`) opens in a Δ map whose total is
-    /// `g`: it changed, and its |Δ bytes| clears its children's level (`passes`, whatever the window: a node at the
-    /// window's deepest level opens with no children drawn). A plain view's or diff's drawn nodes always open.
+    /// `g`: it changed, and its |Δ bytes| clears its children's level counted from `cb` (`passes_from`, whatever the
+    /// window: a node at the window's deepest level opens with no children drawn). A plain view's or diff's drawn nodes
+    /// always open.
     #[inline]
-    pub fn opens(&self, a: [u64; 2], b: [u64; 2], d: u8, g: u64) -> bool {
-        !self.delta || (a != b && self.passes(a[0].abs_diff(b[0]), d.saturating_add(1), g))
+    pub fn opens(&self, a: [u64; 2], b: [u64; 2], d: u8, cb: u8, g: u64) -> bool {
+        !self.delta || (a != b && self.passes_from(a[0].abs_diff(b[0]), d.saturating_add(1), cb, g))
     }
 
     /// `keep`'s test of `x` at depth `d` (below the folder) against `total`, whatever the window.
     #[inline]
     pub fn passes(&self, x: u64, d: u8, total: u64) -> bool {
-        let shift = self.atten_log2 as u32 * (d - self.dp - 1) as u32;
+        self.passes_from(x, d, self.dp, total)
+    }
+
+    /// `passes` with the levels counted from `base` (`keep_from`).
+    #[inline]
+    pub fn passes_from(&self, x: u64, d: u8, base: u8, total: u64) -> bool {
+        let shift = self.atten_log2 as u32 * (d - base - 1) as u32;
         let x = x as u128;
         if let Some(s) = self.share_log2 {
             // T · 2^shift overflows u128 only past shift 63: then nothing nonzero passes (x · 2^s < 2^127).
@@ -387,15 +437,44 @@ mod tests {
         let cut = Cell { depth: Some(1), ..c }.cut(0).unwrap();
         assert_eq!(
             [
-                cut.opens([400, 4], [800, 7], 1, 650),
-                cut.opens([400, 4], [563, 7], 1, 650),
-                cut.opens([400, 4], [562, 7], 1, 650),
-                cut.opens([400, 4], [400, 4], 1, 0),
-                cut.opens([400, 4], [400, 5], 1, 0),
-                Cell { measure: Measure::Max, ..c }.cut(0).unwrap().opens([400, 4], [400, 4], 1, 650),
+                cut.opens([400, 4], [800, 7], 1, 0, 650),
+                cut.opens([400, 4], [563, 7], 1, 0, 650),
+                cut.opens([400, 4], [562, 7], 1, 0, 650),
+                cut.opens([400, 4], [400, 4], 1, 0, 0),
+                cut.opens([400, 4], [400, 5], 1, 0, 0),
+                Cell { measure: Measure::Max, ..c }.cut(0).unwrap().opens([400, 4], [400, 4], 1, 0, 650),
             ],
             [true, true, false, false, true, true]
         );
+    }
+
+    #[test]
+    fn rebased_under_a_search() {
+        // A folder at depth 1, a share of 2^-4 halving per level, total 1600: from the folder, depth 3 needs 200 B and
+        // depth 5 800 B; below a match root at depth 4, depth 5 is its first level (100 B) and depth 6 its second (200 B).
+        let cell = Cell { share_log2: Some(4), ..Cell::default() };
+        let c = cell.cut_for(1, true).unwrap();
+        assert_eq!(
+            [(200, 3, 1), (199, 3, 1), (800, 5, 1), (100, 5, 4), (99, 5, 4), (200, 6, 4), (199, 6, 4)].map(|(x, d, base)| c.keep_from(x, d, base, 1600)),
+            [true, false, true, true, false, true, false]
+        );
+        // Every form restarts there: the exact share and the floor too.
+        let share = Cell { share: Some([1, 16]), ..Cell::default() }.cut_for(1, true).unwrap();
+        let floor = Cell { floor_bytes: Some(100), depth: Some(10), ..Cell::default() }.cut_for(1, true).unwrap();
+        assert_eq!(
+            [share.keep_from(100, 5, 4, 1600), share.keep_from(99, 5, 4, 1600), floor.keep_from(100, 5, 4, 0), floor.keep_from(99, 5, 4, 0), floor.keep_from(100, 5, 1, 0)],
+            [true, false, true, false, false]
+        );
+        // The window: a search without a `depth` reaches twice the plain one (5 levels at 2^-4) from the folder, each
+        // node at most 5 below its base; outside a search, and with a `depth` given, the plain window from the folder.
+        let w = |c: Cut| (c.depth, c.levels, c.maxd());
+        assert_eq!([w(c), w(cell.cut(1).unwrap()), w(Cell { depth: Some(3), ..cell }.cut_for(1, true).unwrap())], [(10, 5, 11), (5, 5, 6), (3, 3, 4)]);
+        assert_eq!(
+            [c.keep_from(1600, 7, 1, 1600), c.keep_from(1600, 7, 4, 1600), c.keep_from(1600, 10, 6, 1600), c.keep_from(1600, 11, 6, 1600), c.keep_from(1600, 12, 7, 1600)],
+            [false, true, true, true, false]
+        );
+        // Whose children are in the window: the folder's level counts, or the root's for a root's.
+        assert_eq!([c.kids_in(6, 1), c.kids_in(5, 1), c.kids_in(6, 6), c.kids_in(10, 6), c.kids_in(11, 7)], [false, true, true, true, false]);
     }
 
     #[test]
