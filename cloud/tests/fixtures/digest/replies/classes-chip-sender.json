@@ -453,7 +453,7 @@
    "key": "2026-11-04",
    "scan": "2026-11-04T1201",
    "username": "11/4 — 656 TiB (+3.8, 0.6%)",
-   "body": ":pool-chip-8-30: 67.5% of 910Ti public (296.0 Ti free)\n:pool-chip-3-70: 82.0% of 50Ti private (9.0 Ti free), +2.8 Ti/d [over 7d](https://cw.example.org/main-data?d=26110412-7d#over-time), ≈3d to full [↗︎](https://cw.example.org/main-data?d=26110412-1d6h#over-time)",
+   "body": ":pool-chip-8-30: 67.5% of 910Ti public (296.0 Ti free)\n:pool-chip-3-70: 82.0% of 50Ti private (9.0 Ti free), +2.8 Ti/d [over 7d](https://cw.example.org/main-data?d=26110412-7d#over-time), ≈3d to full [↗︎](https://cw.example.org/main-data?d=26110412-1d6h#over-time)\n_as of 11/4 12:01Z_",
    "icon_url": "https://icons.example.org/arrows/av_deg40.png?v=4",
    "icon_emoji": null
   },
@@ -461,7 +461,7 @@
    "key": "2026-11-03",
    "scan": "2026-11-03T0601",
    "username": "11/3 — 652 TiB (+2.4, 0.4%)",
-   "body": ":pool-chip-8-30: 67.3% of 910Ti public (297.5 Ti free)\n:pool-chip-3-80: 77.5% of 50Ti private (11.2 Ti free), +3.0 Ti/d [over 3d](https://cw.example.org/main-data?d=26110306-3d#over-time), ≈4d to full [↗︎](https://cw.example.org/main-data?d=26110306-12h#over-time)",
+   "body": ":pool-chip-8-30: 67.3% of 910Ti public (297.5 Ti free)\n:pool-chip-3-80: 77.5% of 50Ti private (11.2 Ti free), +3.0 Ti/d [over 3d](https://cw.example.org/main-data?d=26110306-3d#over-time), ≈4d to full [↗︎](https://cw.example.org/main-data?d=26110306-12h#over-time)\n_as of 11/3 06:01Z_",
    "icon_url": "https://icons.example.org/arrows/av_deg40.png?v=4",
    "icon_emoji": null
   },
@@ -469,7 +469,7 @@
    "key": "2026-11-02",
    "scan": "2026-11-02T1801",
    "username": "11/2 — 650 TiB (+6.3, 1.0%)",
-   "body": ":pool-chip-8-30: 67.2% of 910Ti public (298.5 Ti free)\n:pool-chip-3-80: 74.5% of 50Ti private (12.8 Ti free), +3.0 Ti/d [over 3d](https://cw.example.org/main-data?d=26110218-3d#over-time), ≈4d to full [↗︎](https://cw.example.org/main-data?d=26110218-1d6h#over-time)",
+   "body": ":pool-chip-8-30: 67.2% of 910Ti public (298.5 Ti free)\n:pool-chip-3-80: 74.5% of 50Ti private (12.8 Ti free), +3.0 Ti/d [over 3d](https://cw.example.org/main-data?d=26110218-3d#over-time), ≈4d to full [↗︎](https://cw.example.org/main-data?d=26110218-1d6h#over-time)\n_as of 11/2 18:01Z_",
    "icon_url": "https://icons.example.org/arrows/av_deg40.png?v=4",
    "icon_emoji": null
   },
@@ -477,7 +477,7 @@
    "key": "2026-11-01",
    "scan": "2026-11-01T1201",
    "username": "11/1 — 644 TiB (+5.0, 0.8%)",
-   "body": ":pool-chip-8-30: 66.9% of 910Ti public (301.0 Ti free)\n:pool-chip-3-80: 67.0% of 50Ti private (16.5 Ti free), +3.0 Ti/d [over 3d](https://cw.example.org/main-data?d=26110112-3d#over-time), ≈6d to full [↗︎](https://cw.example.org/main-data?d=26110112-1d#over-time)",
+   "body": ":pool-chip-8-30: 66.9% of 910Ti public (301.0 Ti free)\n:pool-chip-3-80: 67.0% of 50Ti private (16.5 Ti free), +3.0 Ti/d [over 3d](https://cw.example.org/main-data?d=26110112-3d#over-time), ≈6d to full [↗︎](https://cw.example.org/main-data?d=26110112-1d#over-time)\n_as of 11/1 12:01Z_",
    "icon_url": "https://icons.example.org/arrows/av_deg40.png?v=4",
    "icon_emoji": null
   }

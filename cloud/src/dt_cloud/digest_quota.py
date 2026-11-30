@@ -443,15 +443,16 @@ def _days(n: float) -> str:
 
 
 def resolved_note(month: Month, cfg: DigestConfig) -> str:
-    """The line a resolved quota alert gains (`digest.resolved_alert`): the scan it resolved at, and why (every quota
-    back under ``cfg.alert_pct`` and more than ``cfg.alert_days`` from full, whichever are set; or the month closed: its
-    next thread carries any alert)."""
+    """The line a resolved quota alert gains (`digest.resolved_alert`): why (every quota back under ``cfg.alert_pct``
+    and more than ``cfg.alert_days`` from full, whichever are set; or the month closed: its next thread carries any
+    alert), then the scan it resolved at, as the alert's own line ends (`· _as of 11/30 12:03Z_`). Never a colon after
+    the time: Slack reads `12:03Z: …`'s `:03Z:` as an emoji shortcode (a blank box on mobile, cw 2026-11-30)."""
     last = month.rows[-1] if month.rows else None
-    when = f" as of {_md(last.date)} {scan_ts(last.scan):%H:%M}Z" if last else ""
+    when = f" · _as of {_md(last.date)} {scan_ts(last.scan):%H:%M}Z_" if last else ""
     under = [*([f"back under {cfg.alert_pct:g}%"] if cfg.alert_pct is not None else []),
              *([f"more than {_days(cfg.alert_days)} from full"] if cfg.alert_days is not None else [])]
     why = "the month closed; its next thread carries any alert" if month.closed else f"every quota is {' and '.join(under)}"
-    return f":white_check_mark: Resolved{when}: {why}."
+    return f":white_check_mark: Resolved: {why}{when}" if when else f":white_check_mark: Resolved: {why}."
 
 
 @dataclass(frozen=True)
@@ -657,15 +658,22 @@ def _headline(day: DayRow, cfg: DigestConfig) -> tuple[float, float]:
     return round(day.tb + sum(day.extra.values()), 1), round(moved, 1)
 
 
-def reply(day: DayRow, variant: str, cfg: DigestConfig) -> Reply:
+def as_of(day: DayRow) -> str:
+    """A day's reply's last line: the scan its numbers are from (`_as of 11/29 12:03Z_`, the OP's stamp), so a reply read
+    beside the OP's later numbers says which scan it is (Ryan, 2026-11-29)."""
+    return f"\n_as of {_md(day.date)} {scan_ts(day.scan):%H:%M}Z_"
+
+
+def reply(day: DayRow, variant: str, cfg: DigestConfig, stamp: bool = True) -> Reply:
     """One day's reply. ``sender``: headline as the sender name (plain text --
     Slack renders no links/emoji/markdown there), trend-arrow avatar, the
     per-bucket tail as the body. ``body``: everything in the body under the
     static ``cfg.title`` sender, headline bold, arrow as the leading emoji.
-    The arrow projects the day's Δ% over its real interval to a weekly rate.
-    A ``provisional`` day (``sender``) keeps a fixed sender + neutral icon —
-    both outlive every edit — and carries the numbers so far, as of its
-    latest scan, in the body."""
+    Either ends with its scan's time (`as_of`; ``stamp`` off: a weekly reply's
+    day line, `day_line`). The arrow projects the day's Δ% over its real
+    interval to a weekly rate. A ``provisional`` day (``sender``) keeps a fixed
+    sender + neutral icon — both outlive every edit — and carries the numbers
+    so far, as of its latest scan, in the body."""
     tb, dtb = _headline(day, cfg)
     mult = HOURS_PER_WEEK / day.hours if day.hours else 7.0
     d = deg(_pct_val(dtb, tb), mult)
@@ -676,18 +684,19 @@ def reply(day: DayRow, variant: str, cfg: DigestConfig) -> Reply:
     if day.provisional:
         url = _diff_url(day.scan, day.since, cfg.site_url, slug=day.slug)
         return Reply(f"{_md(day.date)} · so far", f"{V.trend(d)} **{size}** · [as of {scan_ts(day.scan):%H:%M}Z]({url}){_tail_sep(cfg)}{tail}", icon_emoji=PROVISIONAL_ICON)
+    foot = as_of(day) if stamp else ""
     if variant == "sender":
-        return Reply(f"{_md(day.date)} — {size}", tail, icon_url=f"{cfg.need('icons_base')}/arrows/av_deg{d}.png?v={AVATAR_REV}")
+        return Reply(f"{_md(day.date)} — {size}", tail + foot, icon_url=f"{cfg.need('icons_base')}/arrows/av_deg{d}.png?v={AVATAR_REV}")
     if variant == "body":
         url = _diff_url(day.scan, day.since, cfg.site_url, slug=day.slug)
-        return Reply(cfg.title, f"{V.trend(d)} [{_md(day.date)}]({url}) — **{size}**{_tail_sep(cfg)}{tail}", **cfg.op_sender())
+        return Reply(cfg.title, f"{V.trend(d)} [{_md(day.date)}]({url}) — **{size}**{_tail_sep(cfg)}{tail}{foot}", **cfg.op_sender())
     raise ValueError(f"variant must be one of {VARIANTS}, not {variant!r}")
 
 
 def day_line(day: DayRow, cfg: DigestConfig) -> DayLine:
     """``day``'s line in a weekly reply: the ``body`` variant's text over the ``sender`` variant's day (its morning
     scan, so each day's change is the daily reply's)."""
-    return DayLine(dt.date.fromisoformat(day.date), day.scan, reply(day, "body", cfg).body)
+    return DayLine(dt.date.fromisoformat(day.date), day.scan, reply(day, "body", cfg, stamp=False).body)
 
 
 def week_summary(days: list[DayRow], cfg: DigestConfig) -> str:

@@ -208,7 +208,7 @@ describe('the Workers digest converge', () => {
     await new Converger(at(99), deps(store, slack)).converge('2026-12', 'weekly', false, rows(3))
     const resolve = slack.calls.find(c => c.method === 'chat.update' && c.body['ts'] === '100.000003')!
     expect([resolve.body['text'], (store.objects.get(KEY)!.value as ThreadState).alert])
-      .toEqual([toSlack(resolvedAlert(edited, ':white_check_mark: Resolved as of 12/3 07:02Z: every quota is back under 99%.')), undefined])
+      .toEqual([toSlack(resolvedAlert(edited, ':white_check_mark: Resolved: every quota is back under 99% · _as of 12/3 07:02Z_')), undefined])
     expect(resolvedAlert('a\n\nb', 'n')).toEqual('~a~\n\n~b~\nn')
   })
 

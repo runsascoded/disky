@@ -1109,7 +1109,7 @@
       "key": "2026-11-30",
       "scan": "2026-11-30T0702",
       "username": "11/30 — 1,133 TiB (+0.8, 0.1%)",
-      "body": "$21,168/mo (+$25) [↗︎](https://site.example.org/?d=261130#diff)",
+      "body": "$21,168/mo (+$25) [↗︎](https://site.example.org/?d=261130#diff)\n_as of 11/30 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1117,7 +1117,7 @@
       "key": "2026-11-29",
       "scan": "2026-11-29T0702",
       "username": "11/29 — 1,133 TiB (+0.8, 0.1%)",
-      "body": "$21,143/mo (+$26) [↗︎](https://site.example.org/?d=261129#diff)",
+      "body": "$21,143/mo (+$26) [↗︎](https://site.example.org/?d=261129#diff)\n_as of 11/29 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1125,7 +1125,7 @@
       "key": "2026-11-28",
       "scan": "2026-11-28T0702",
       "username": "11/28 — 1,132 TiB (+0.8, 0.1%)",
-      "body": "$21,117/mo (+$26) [↗︎](https://site.example.org/?d=261128#diff)",
+      "body": "$21,117/mo (+$26) [↗︎](https://site.example.org/?d=261128#diff)\n_as of 11/28 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1133,7 +1133,7 @@
       "key": "2026-11-27",
       "scan": "2026-11-27T0702",
       "username": "11/27 — 1,131 TiB (+0.8, 0.1%)",
-      "body": "$21,091/mo (+$25) [↗︎](https://site.example.org/?d=261127#diff)",
+      "body": "$21,091/mo (+$25) [↗︎](https://site.example.org/?d=261127#diff)\n_as of 11/27 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1141,7 +1141,7 @@
       "key": "2026-11-26",
       "scan": "2026-11-26T0702",
       "username": "11/26 — 1,130 TiB (+0.8, 0.1%)",
-      "body": "$21,066/mo (+$26) [↗︎](https://site.example.org/?d=261126#diff)",
+      "body": "$21,066/mo (+$26) [↗︎](https://site.example.org/?d=261126#diff)\n_as of 11/26 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1149,7 +1149,7 @@
       "key": "2026-11-25",
       "scan": "2026-11-25T0702",
       "username": "11/25 — 1,129 TiB (+0.8, 0.1%)",
-      "body": "$21,040/mo (+$25) [↗︎](https://site.example.org/?d=261125#diff)",
+      "body": "$21,040/mo (+$25) [↗︎](https://site.example.org/?d=261125#diff)\n_as of 11/25 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1157,7 +1157,7 @@
       "key": "2026-11-24",
       "scan": "2026-11-24T0702",
       "username": "11/24 — 1,129 TiB (+0.8, 0.1%)",
-      "body": "$21,015/mo (+$26) [↗︎](https://site.example.org/?d=261124#diff)",
+      "body": "$21,015/mo (+$26) [↗︎](https://site.example.org/?d=261124#diff)\n_as of 11/24 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1165,7 +1165,7 @@
       "key": "2026-11-23",
       "scan": "2026-11-23T0702",
       "username": "11/23 — 1,128 TiB (+0.8, 0.1%)",
-      "body": "$20,989/mo (+$26) [↗︎](https://site.example.org/?d=261123#diff)",
+      "body": "$20,989/mo (+$26) [↗︎](https://site.example.org/?d=261123#diff)\n_as of 11/23 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1173,7 +1173,7 @@
       "key": "2026-11-22",
       "scan": "2026-11-22T0702",
       "username": "11/22 — 1,127 TiB (+0.8, 0.1%)",
-      "body": "$20,963/mo (+$25) [↗︎](https://site.example.org/?d=261122#diff)",
+      "body": "$20,963/mo (+$25) [↗︎](https://site.example.org/?d=261122#diff)\n_as of 11/22 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1181,7 +1181,7 @@
       "key": "2026-11-21",
       "scan": "2026-11-21T0702",
       "username": "11/21 — 1,126 TiB (+1.6, 0.1%)",
-      "body": "$20,938/mo (+$51) [↗︎](https://site.example.org/?d=261121#diff)",
+      "body": "$20,938/mo (+$51) [↗︎](https://site.example.org/?d=261121#diff)\n_as of 11/21 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg20.png?v=4",
       "icon_emoji": null
      },
@@ -1189,7 +1189,7 @@
       "key": "2026-11-20",
       "scan": "2026-11-20T0702",
       "username": "11/20 — 1,125 TiB (+0.8, 0.1%)",
-      "body": "$20,887/mo (+$26) [↗︎](https://site.example.org/?d=26112007#diff)",
+      "body": "$20,887/mo (+$26) [↗︎](https://site.example.org/?d=26112007#diff)\n_as of 11/20 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1197,7 +1197,7 @@
       "key": "2026-11-19",
       "scan": "2026-11-19T0702",
       "username": "11/19 — 1,124 TiB (+0.8, 0.1%)",
-      "body": "$20,861/mo (+$26) [↗︎](https://site.example.org/?d=261119#diff)",
+      "body": "$20,861/mo (+$26) [↗︎](https://site.example.org/?d=261119#diff)\n_as of 11/19 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1205,7 +1205,7 @@
       "key": "2026-11-18",
       "scan": "2026-11-18T0702",
       "username": "11/18 — 1,123 TiB (+0.8, 0.1%)",
-      "body": "$20,835/mo (+$25) [↗︎](https://site.example.org/?d=261118#diff)",
+      "body": "$20,835/mo (+$25) [↗︎](https://site.example.org/?d=261118#diff)\n_as of 11/18 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1213,7 +1213,7 @@
       "key": "2026-11-17",
       "scan": "2026-11-17T0702",
       "username": "11/17 — 1,122 TiB (+0.8, 0.1%)",
-      "body": "$20,810/mo (+$26) [↗︎](https://site.example.org/?d=261117#diff)",
+      "body": "$20,810/mo (+$26) [↗︎](https://site.example.org/?d=261117#diff)\n_as of 11/17 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1221,7 +1221,7 @@
       "key": "2026-11-16",
       "scan": "2026-11-16T0702",
       "username": "11/16 — 1,121 TiB (+0.8, 0.1%)",
-      "body": "$20,784/mo (+$25) [↗︎](https://site.example.org/?d=261116#diff)",
+      "body": "$20,784/mo (+$25) [↗︎](https://site.example.org/?d=261116#diff)\n_as of 11/16 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1229,7 +1229,7 @@
       "key": "2026-11-15",
       "scan": "2026-11-15T0702",
       "username": "11/15 — 1,121 TiB (+25.8, 2.4%)",
-      "body": "$20,759/mo (+$128) [↗︎](https://site.example.org/?d=261115#diff)",
+      "body": "$20,759/mo (+$128) [↗︎](https://site.example.org/?d=261115#diff)\n_as of 11/15 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg60.png?v=4",
       "icon_emoji": null
      },
@@ -1237,7 +1237,7 @@
       "key": "2026-11-14",
       "scan": "2026-11-14T0702",
       "username": "11/14 — 1,095 TiB (+0.8, 0.1%)",
-      "body": "$20,631/mo (+$26) [↗︎](https://site.example.org/?d=261114#diff)",
+      "body": "$20,631/mo (+$26) [↗︎](https://site.example.org/?d=261114#diff)\n_as of 11/14 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1245,7 +1245,7 @@
       "key": "2026-11-13",
       "scan": "2026-11-13T0702",
       "username": "11/13 — 1,094 TiB (+0.8, 0.1%)",
-      "body": "$20,605/mo (+$26) [↗︎](https://site.example.org/?d=261113#diff)",
+      "body": "$20,605/mo (+$26) [↗︎](https://site.example.org/?d=261113#diff)\n_as of 11/13 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1253,7 +1253,7 @@
       "key": "2026-11-12",
       "scan": "2026-11-12T0702",
       "username": "11/12 — 1,093 TiB (+0.8, 0.1%)",
-      "body": "$20,579/mo (+$25) [↗︎](https://site.example.org/?d=261112#diff)",
+      "body": "$20,579/mo (+$25) [↗︎](https://site.example.org/?d=261112#diff)\n_as of 11/12 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1261,7 +1261,7 @@
       "key": "2026-11-11",
       "scan": "2026-11-11T0702",
       "username": "11/11 — 1,092 TiB (+0.8, 0.1%)",
-      "body": "$20,554/mo (+$26) [↗︎](https://site.example.org/?d=261111#diff)",
+      "body": "$20,554/mo (+$26) [↗︎](https://site.example.org/?d=261111#diff)\n_as of 11/11 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1269,7 +1269,7 @@
       "key": "2026-11-10",
       "scan": "2026-11-10T0702",
       "username": "11/10 — 1,092 TiB (+0.8, 0.1%)",
-      "body": "$20,528/mo (+$25) [↗︎](https://site.example.org/?d=261110#diff)",
+      "body": "$20,528/mo (+$25) [↗︎](https://site.example.org/?d=261110#diff)\n_as of 11/10 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1277,7 +1277,7 @@
       "key": "2026-11-09",
       "scan": "2026-11-09T0702",
       "username": "11/9 — 1,091 TiB (+0.8, 0.1%)",
-      "body": "$20,503/mo (+$26) [↗︎](https://site.example.org/?d=261109#diff)",
+      "body": "$20,503/mo (+$26) [↗︎](https://site.example.org/?d=261109#diff)\n_as of 11/9 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1285,7 +1285,7 @@
       "key": "2026-11-08",
       "scan": "2026-11-08T0702",
       "username": "11/8 — 1,090 TiB (+0.8, 0.1%)",
-      "body": "$20,477/mo (+$26) [↗︎](https://site.example.org/?d=261108#diff)",
+      "body": "$20,477/mo (+$26) [↗︎](https://site.example.org/?d=261108#diff)\n_as of 11/8 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1293,7 +1293,7 @@
       "key": "2026-11-07",
       "scan": "2026-11-07T0702",
       "username": "11/7 — 1,089 TiB (+0.8, 0.1%)",
-      "body": "$20,451/mo (+$25) [↗︎](https://site.example.org/?d=261107#diff)",
+      "body": "$20,451/mo (+$25) [↗︎](https://site.example.org/?d=261107#diff)\n_as of 11/7 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1301,7 +1301,7 @@
       "key": "2026-11-06",
       "scan": "2026-11-06T0702",
       "username": "11/6 — 1,088 TiB (+0.8, 0.1%)",
-      "body": "$20,426/mo (+$26) [↗︎](https://site.example.org/?d=261106#diff)",
+      "body": "$20,426/mo (+$26) [↗︎](https://site.example.org/?d=261106#diff)\n_as of 11/6 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1309,7 +1309,7 @@
       "key": "2026-11-05",
       "scan": "2026-11-05T0702",
       "username": "11/5 — 1,088 TiB (+0.8, 0.1%)",
-      "body": "$20,400/mo (+$25) [↗︎](https://site.example.org/?d=261105#diff)",
+      "body": "$20,400/mo (+$25) [↗︎](https://site.example.org/?d=261105#diff)\n_as of 11/5 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1317,7 +1317,7 @@
       "key": "2026-11-04",
       "scan": "2026-11-04T0702",
       "username": "11/4 — 1,087 TiB (+0.8, 0.1%)",
-      "body": "$20,375/mo (+$26) [↗︎](https://site.example.org/?d=261104#diff)",
+      "body": "$20,375/mo (+$26) [↗︎](https://site.example.org/?d=261104#diff)\n_as of 11/4 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1325,7 +1325,7 @@
       "key": "2026-11-03",
       "scan": "2026-11-03T0702",
       "username": "11/3 — 1,086 TiB (+0.8, 0.1%)",
-      "body": "$20,349/mo (+$26) [↗︎](https://site.example.org/?d=261103#diff)",
+      "body": "$20,349/mo (+$26) [↗︎](https://site.example.org/?d=261103#diff)\n_as of 11/3 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1333,7 +1333,7 @@
       "key": "2026-11-02",
       "scan": "2026-11-02T0702",
       "username": "11/2 — 1,085 TiB (+1.6, 0.1%)",
-      "body": "$20,323/mo (+$51) [↗︎](https://site.example.org/?d=26110207#diff)",
+      "body": "$20,323/mo (+$51) [↗︎](https://site.example.org/?d=26110207#diff)\n_as of 11/2 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg20.png?v=4",
       "icon_emoji": null
      },
@@ -1341,7 +1341,7 @@
       "key": "2026-11-01",
       "scan": "2026-11-01T0702",
       "username": "11/1 — 1,084 TiB (+0.8, 0.1%)",
-      "body": "$20,272/mo (+$25) [↗︎](https://site.example.org/?d=261101#diff)",
+      "body": "$20,272/mo (+$25) [↗︎](https://site.example.org/?d=261101#diff)\n_as of 11/1 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      }
@@ -1753,7 +1753,7 @@
       "key": "2026-11-10",
       "scan": "2026-11-10T0702",
       "username": "11/10 — 1,092 TiB (+0.8, 0.1%)",
-      "body": "$20,528/mo (+$25) [↗︎](https://site.example.org/?d=261110#diff)",
+      "body": "$20,528/mo (+$25) [↗︎](https://site.example.org/?d=261110#diff)\n_as of 11/10 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1761,7 +1761,7 @@
       "key": "2026-11-09",
       "scan": "2026-11-09T0702",
       "username": "11/9 — 1,091 TiB (+0.8, 0.1%)",
-      "body": "$20,503/mo (+$26) [↗︎](https://site.example.org/?d=261109#diff)",
+      "body": "$20,503/mo (+$26) [↗︎](https://site.example.org/?d=261109#diff)\n_as of 11/9 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1769,7 +1769,7 @@
       "key": "2026-11-08",
       "scan": "2026-11-08T0702",
       "username": "11/8 — 1,090 TiB (+0.8, 0.1%)",
-      "body": "$20,477/mo (+$26) [↗︎](https://site.example.org/?d=261108#diff)",
+      "body": "$20,477/mo (+$26) [↗︎](https://site.example.org/?d=261108#diff)\n_as of 11/8 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1777,7 +1777,7 @@
       "key": "2026-11-07",
       "scan": "2026-11-07T0702",
       "username": "11/7 — 1,089 TiB (+0.8, 0.1%)",
-      "body": "$20,451/mo (+$25) [↗︎](https://site.example.org/?d=261107#diff)",
+      "body": "$20,451/mo (+$25) [↗︎](https://site.example.org/?d=261107#diff)\n_as of 11/7 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1785,7 +1785,7 @@
       "key": "2026-11-06",
       "scan": "2026-11-06T0702",
       "username": "11/6 — 1,088 TiB (+0.8, 0.1%)",
-      "body": "$20,426/mo (+$26) [↗︎](https://site.example.org/?d=261106#diff)",
+      "body": "$20,426/mo (+$26) [↗︎](https://site.example.org/?d=261106#diff)\n_as of 11/6 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1793,7 +1793,7 @@
       "key": "2026-11-05",
       "scan": "2026-11-05T0702",
       "username": "11/5 — 1,088 TiB (+0.8, 0.1%)",
-      "body": "$20,400/mo (+$25) [↗︎](https://site.example.org/?d=261105#diff)",
+      "body": "$20,400/mo (+$25) [↗︎](https://site.example.org/?d=261105#diff)\n_as of 11/5 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1801,7 +1801,7 @@
       "key": "2026-11-04",
       "scan": "2026-11-04T0702",
       "username": "11/4 — 1,087 TiB (+0.8, 0.1%)",
-      "body": "$20,375/mo (+$26) [↗︎](https://site.example.org/?d=261104#diff)",
+      "body": "$20,375/mo (+$26) [↗︎](https://site.example.org/?d=261104#diff)\n_as of 11/4 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1809,7 +1809,7 @@
       "key": "2026-11-03",
       "scan": "2026-11-03T0702",
       "username": "11/3 — 1,086 TiB (+0.8, 0.1%)",
-      "body": "$20,349/mo (+$26) [↗︎](https://site.example.org/?d=261103#diff)",
+      "body": "$20,349/mo (+$26) [↗︎](https://site.example.org/?d=261103#diff)\n_as of 11/3 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -1817,7 +1817,7 @@
       "key": "2026-11-02",
       "scan": "2026-11-02T0702",
       "username": "11/2 — 1,085 TiB (+1.6, 0.1%)",
-      "body": "$20,323/mo (+$51) [↗︎](https://site.example.org/?d=26110207#diff)",
+      "body": "$20,323/mo (+$51) [↗︎](https://site.example.org/?d=26110207#diff)\n_as of 11/2 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg20.png?v=4",
       "icon_emoji": null
      },
@@ -1825,7 +1825,7 @@
       "key": "2026-11-01",
       "scan": "2026-11-01T0702",
       "username": "11/1 — 1,084 TiB (+0.8, 0.1%)",
-      "body": "$20,272/mo (+$25) [↗︎](https://site.example.org/?d=261101#diff)",
+      "body": "$20,272/mo (+$25) [↗︎](https://site.example.org/?d=261101#diff)\n_as of 11/1 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      }
@@ -2278,7 +2278,7 @@
       "key": "2026-12-02",
       "scan": "2026-12-02T0702",
       "username": "12/2 — 1,135 TiB (+0.8, 0.1%)",
-      "body": "$21,219/mo (+$25) [↗︎](https://site.example.org/?d=261202#diff)",
+      "body": "$21,219/mo (+$25) [↗︎](https://site.example.org/?d=261202#diff)\n_as of 12/2 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      },
@@ -2286,7 +2286,7 @@
       "key": "2026-12-01",
       "scan": "2026-12-01T0702",
       "username": "12/1 — 1,134 TiB (+0.8, 0.1%)",
-      "body": "$21,194/mo (+$26) [↗︎](https://site.example.org/?d=261201#diff)",
+      "body": "$21,194/mo (+$26) [↗︎](https://site.example.org/?d=261201#diff)\n_as of 12/1 07:02Z_",
       "icon_url": "https://icons.example.org/arrows/av_deg10.png?v=4",
       "icon_emoji": null
      }

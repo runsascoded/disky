@@ -144,12 +144,12 @@ def test_daily_replies_are_keyed_by_date(sub_root):
     assert TPL.units(D.load_month(sub_root, AUG, CFG.prices, SUB_TRIGGERS), "sender")[1:] == [
         E.Unit("2026-08-03", "2026-08-03T1801", E.Reply(
             "8/3 — 3,010 TiB (+10.0, 0.3%)",
-            "$19,374/mo (+$205) [\u2197\ufe0e](https://site.example.org/?d=26080318#diff)",
+            "$19,374/mo (+$205) [\u2197\ufe0e](https://site.example.org/?d=26080318#diff)\n_as of 8/3 18:01Z_",
             icon_url="https://icons.example.org/arrows/av_deg20.png?v=4",
         )),
         E.Unit("2026-08-04", "2026-08-04T0700", E.Reply(
             "8/4 — 3,020 TiB (+10.0, 0.3%)",
-            "$19,579/mo (+$205) [\u2197\ufe0e](https://site.example.org/?d=260804#diff)",
+            "$19,579/mo (+$205) [\u2197\ufe0e](https://site.example.org/?d=260804#diff)\n_as of 8/4 07:00Z_",
             icon_url="https://icons.example.org/arrows/av_deg40.png?v=4",
         )),
     ]
@@ -346,7 +346,8 @@ def test_links_use_each_scans_canonical_slug():
         ("2026-10-09T1236", _meta(3010, 310, 600, 1500, 600)),
     ]
     at = lambda h, m=0: dt.datetime(2026, 10, 9, h, m, tzinfo=dt.timezone.utc)  # noqa: E731
-    urls = lambda now: [D.reply(r, CFG).body.rsplit("(", 1)[1] for r in D.rows_from_meta(dm, CFG.prices, now)]  # noqa: E731
+    # each body's first line (a scan id with a time also has its `_as of …_` line)
+    urls = lambda now: [D.reply(r, CFG).body.split("\n")[0].rsplit("(", 1)[1] for r in D.rows_from_meta(dm, CFG.prices, now)]  # noqa: E731
     assert urls(at(16)) == [
         "https://site.example.org/?d=261008#diff)",
         "https://site.example.org/?d=26100904#diff)",

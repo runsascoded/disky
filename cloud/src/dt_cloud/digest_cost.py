@@ -146,14 +146,17 @@ def reply(r: Scan, cfg: DigestConfig, platform: str = "slack") -> Reply:
     fine, Discord's is too small to notice, so there it reads "view →"
     (picked from a dozen candidates on 2026-09-15).
     The avatar is the day's colour-coded trend arrow (URL carries AVATAR_REV --
-    Slack caches avatars per-URL, so glyph redesigns must bust it)."""
+    Slack caches avatars per-URL, so glyph redesigns must bust it). Its last
+    line is its scan's time (`_as of 11/29 07:00Z_`, as the quota template's
+    `as_of`; none for a scan id with no time)."""
     d = r.day
     dtb = r.dtb or 0
     dcost = r.dcost or 0
     sender = f"{d.month}/{d.day} — {r.tb:,.0f} TiB ({_tb(dtb)}, {_pct(dtb, r.tb)}%)"
     url = f"{cfg.site_url}/?d={_dlink(r.date, r.slug)}#diff"
     link = f"· [view →]({url})" if platform == "discord" else f"[{LINK_ARROW}]({url})"
-    body = f"${r.cost:,}/mo ({_usd(dcost)}) {link}"
+    foot = f"\n_as of {d.month}/{d.day} {scan_ts(r.date):%H:%M}Z_" if "T" in r.date else ""
+    body = f"${r.cost:,}/mo ({_usd(dcost)}) {link}{foot}"
     avatar = f"{cfg.need('icons_base')}/arrows/av_deg{_deg(r)}.png?v={AVATAR_REV}"
     return Reply(sender, body, icon_url=avatar)
 

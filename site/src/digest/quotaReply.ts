@@ -238,7 +238,12 @@ function headline(day: DayRow, total: boolean): [number, number] {
   return [pyRound(day.s.tb + sum(Object.values(day.s.extra)), 1), pyRound((day.dtb ?? 0) + sum(Object.values(day.dextra)), 1)]
 }
 
-function reply(day: DayRow, variant: string, cfg: DigestCfg, rc: ReplyCfg, marks: ReplyMarks, total: boolean, lines: boolean, collage: boolean): RenderedReply {
+/** A day's reply's last line: the scan its numbers are from (`digest_quota.as_of`). */
+function asOf(day: DayRow): string {
+  return `\n_as of ${md(dayOf(day.date))} ${hhmm(scanTime(day.s.scan))}Z_`
+}
+
+function reply(day: DayRow, variant: string, cfg: DigestCfg, rc: ReplyCfg, marks: ReplyMarks, total: boolean, lines: boolean, collage: boolean, stamp = true): RenderedReply {
   const [v, dv] = headline(day, total)
   const prev = v - dv
   const d = deg(prev ? (dv / prev) * 100 : 0, day.hours ? HOURS_PER_WEEK / day.hours : 7)
@@ -251,11 +256,12 @@ function reply(day: DayRow, variant: string, cfg: DigestCfg, rc: ReplyCfg, marks
   if (day.provisional) {
     return { ...base, username: `${when} · so far`, body: `${code(`trend.${d}`)} **${size}** · [as of ${hhmm(scanTime(day.s.scan))}Z](${url})${sep}${t}`, icon_url: null, icon_emoji: PROVISIONAL_ICON }
   }
+  const foot = stamp ? asOf(day) : ''
   if (variant === 'sender') {
-    const sender = { ...base, username: `${when} — ${size}`, body: t, icon_url: `${cfg.icons_base}/arrows/av_deg${d}.png?v=${rc.avatar_rev}`, icon_emoji: null }
+    const sender = { ...base, username: `${when} — ${size}`, body: t + foot, icon_url: `${cfg.icons_base}/arrows/av_deg${d}.png?v=${rc.avatar_rev}`, icon_emoji: null }
     return collage ? { ...sender, icon_url: null, icon_cells: cells(day, cfg) } : sender
   }
-  return { ...base, username: cfg.title, body: `${code(`trend.${d}`)} [${when}](${url}) — **${size}**${sep}${t}`, icon_url: rc.op_sender.icon_url ?? null, icon_emoji: rc.op_sender.icon_emoji ?? null }
+  return { ...base, username: cfg.title, body: `${code(`trend.${d}`)} [${when}](${url}) — **${size}**${sep}${t}${foot}`, icon_url: rc.op_sender.icon_url ?? null, icon_emoji: rc.op_sender.icon_emoji ?? null }
 }
 
 /** A weekly reply's first line: the week so far over ``days``, its arrow at the week's rate (`week_summary`). */
@@ -284,7 +290,7 @@ function weekly(rows: QuotaRows, cfg: DigestCfg, rc: ReplyCfg, marks: ReplyMarks
     const first = idx[0], last = idx[idx.length - 1]
     const body = [
       ...(idx.length > 1 ? [weekSummary(days.slice(first, last + 1), cfg, total)] : []),
-      ...idx.map(i => reply(days[i], 'body', cfg, rc, marks, total, lines, false).body),
+      ...idx.map(i => reply(days[i], 'body', cfg, rc, marks, total, lines, false, false).body),
     ].join('\n')
     out.push({ key: `wk-${iso(wk)}`, scan: days[last].s.scan, username: `wk of ${md(wk)}`, body, icon_url: rc.op_sender.icon_url ?? null, icon_emoji: rc.op_sender.icon_emoji ?? null })
   }
@@ -321,18 +327,19 @@ export function alertBody(rows: QuotaRows, cfg: DigestCfg, rc: ReplyCfg): string
 
 const daysText = (n: number): string => `${n} day${n === 1 ? '' : 's'}`
 
-/** The line a resolved quota alert gains (`digest_quota.resolved_note`): the scan it resolved at, and why (every quota
- *  back under ``rc.alert_pct`` and more than ``rc.alert_days`` from full, whichever are set; or the month closed: its
- *  next thread carries any alert). */
+/** The line a resolved quota alert gains (`digest_quota.resolved_note`): why (every quota back under ``rc.alert_pct``
+ *  and more than ``rc.alert_days`` from full, whichever are set; or the month closed: its next thread carries any
+ *  alert), then the scan it resolved at, as the alert's own line ends. Never a colon after the time (Slack reads
+ *  `12:03Z: …`'s `:03Z:` as an emoji shortcode). */
 export function resolvedNote(rows: QuotaRows, rc: Pick<ReplyCfg, 'alert_pct' | 'alert_days'>): string {
   const last = rows.rows.length ? rows.rows[rows.rows.length - 1] : null
-  const when = last ? ` as of ${md(dayOf(dateOf(last)))} ${hhmm(scanTime(last.scan))}Z` : ''
+  const when = last ? ` · _as of ${md(dayOf(dateOf(last)))} ${hhmm(scanTime(last.scan))}Z_` : ''
   const under = [
     ...(rc.alert_pct !== null ? [`back under ${rc.alert_pct}%`] : []),
     ...(rc.alert_days != null ? [`more than ${daysText(rc.alert_days)} from full`] : []),
   ]
   const why = rows.closed ? 'the month closed; its next thread carries any alert' : `every quota is ${under.join(' and ')}`
-  return `:white_check_mark: Resolved${when}: ${why}.`
+  return when ? `:white_check_mark: Resolved: ${why}${when}` : `:white_check_mark: Resolved: ${why}.`
 }
 
 /** The still-open day's provisional reply (`QuotaTemplate.provisional`: `sender` only; `10/3 · so far`, numbers in the
