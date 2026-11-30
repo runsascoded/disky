@@ -40,8 +40,9 @@ const PIN_MAX_AGE = 30 * 86400
  *  (`vmd`'s ages, pack format 2). 10: a series under a name filter (`q=`) or for its match roots (`paths=`), and a
  *  view's nodes' `provenance` (hydrated from the scan's attribution). 11: owner scopes with the live ledger's regions,
  *  a view's nodes' `owners` and `class_bytes` (so their `provenance` too), a class scope's objects as the index reader
- *  counts them, a class-scoped series. */
-export const VM_RESPONSE_V = 11
+ *  counts them, a class-scoped series. 12: a frontier folder whose children all folded drawn as a leaf (no lone
+ *  `(other)`). */
+export const VM_RESPONSE_V = 12
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {
