@@ -1,15 +1,17 @@
 # The VM pilot's box (specs/vm-pilot.md "The box", Ryan's go 2026-11-27): one e2-standard-4 + a 50 GB pd-balanced data
-# disk in oa-internal-450019, in r2's Batch region; tenants `oa-r2` (r2.oa.dev; its `deployment` label) and `hf`.
+# disk in oa-internal-450019, in us-east1 (moved from us-west1-b 2026-12-01, Ryan's go: beside r2's ENAM index bucket and D1
+# and gcs's data; r2's us-west1 data bucket is read cross-region); tenants `oa-r2` (r2.oa.dev; its `deployment` label) and `hf`.
 # Per-deployment isolation: the box holds nothing of a tenant's but the right to mint its job account's tokens.
 config:
   gcp:project: oa-internal-450019
-  gcp:region: us-west1
+  gcp:region: us-east1
   disky-shared-gcp:labels: app=disky,deployment=shared
   disky-shared-gcp:vmPilot:
     accountId: disky-vm-pilot
-    zone: us-west1-b
+    zone: us-east1-b
     machineType: e2-standard-4
-    cidr: 10.64.0.0/24
+    # A move gets a new range: Pulumi creates the replacement subnet before deleting the old one, in the same VPC
+    cidr: 10.64.1.0/24
     bootDiskGb: 20
     dataDiskGb: 50
     # The slices' budgets (deploy/vm-pilot/*.slice hold placeholders; bootstrap.sh writes these as drop-ins): 16 GB =

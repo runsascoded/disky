@@ -250,7 +250,7 @@ On the box (root; `/etc/disky/job.env`), with the deployment's scheduled scans a
 box() { sudo bash -c "set -a; . /etc/disky/job.env; set +a; $*"; }
 ARGS="-a oa-r2-usage-vm@oa-internal-450019.iam.gserviceaccount.com -i <r2 scan image, by digest> -x CF_PAGES_TOKEN -S gcp-cost -S run-cost"
 box dt-cloud scan box submit -c $ARGS /app/job/profiles/r2.yml      # first: the setup's check (no scan); its log ends BOX-CHECK {…}
-box dt-cloud scan box submit $ARGS -b <who> -r us-west1 /app/job/profiles/r2.yml
+box dt-cloud scan box submit $ARGS -b <who> -r us-east1 /app/job/profiles/r2.yml
 box dt-cloud local-job status <job>; box dt-cloud local-job logs -n 60 <job>
 box dt-cloud scan box report <job>                                    # after it ends
 ```
@@ -309,9 +309,9 @@ Why there: a `shared` stack per provider, each its own Pulumi project in its own
 
 ### What it makes
 
-- **GCP** (23 resources; applied 2026-11-28 04:31Z): the account `disky-vm-pilot@oa-internal-450019.iam.gserviceaccount.com` with `logging.logWriter` and `monitoring.metricWriter` (the Ops Agent's host metrics; without it the agent's self-metrics fail every few seconds), `secretAccessor` on its own three containers (below), and `iam.serviceAccountTokenCreator` on exactly each tenant's narrow VM account, owned by its own deployment's stack (Ryan, 2026-11-27: never the full job account): `oa-r2-usage-vm@oa-internal-450019.iam.gserviceaccount.com` (a scan's runtime secrets, no Pages edit or search token) and `hf-usage-vm@oa-internal-450019.iam.gserviceaccount.com` (a read-only R2 key for the pack pull only): nothing else. Everything the box does for a tenant (its jobs, its images, its pack sync's store credentials) it does as that tenant's job account, which already holds its deployment's secrets, data bucket and images; no grant is needed for the box as itself (the pack sync's R2 reads use the tenant's R2 keys, read as its job account). The VPC `disky-vm-pilot` (subnet 10.64.0.0/24 in us-west1, Private Google Access) with one firewall rule, IAP's 35.235.240.0/20 to TCP 22, so the default network's `0.0.0.0/0` rules never apply; a Cloud NAT for egress (no external address). The instance `disky-vm-pilot` (e2-standard-4, us-west1-b, Debian 12, 20 GB pd-balanced boot disk, shielded, OS Login) and its 50 GB pd-balanced data disk `disky-vm-pilot-data`. Labels: `app=disky`, `deployment=shared` (the provider's defaults) and `component=vm-pilot` on the instance, both disks and the secrets; networks, firewall rules, routers, NAT and IAM members take no labels in GCP.
+- **GCP** (23 resources; applied 2026-11-28 04:31Z in us-west1-b, moved to us-east1-b 2026-12-01): the account `disky-vm-pilot@oa-internal-450019.iam.gserviceaccount.com` with `logging.logWriter` and `monitoring.metricWriter` (the Ops Agent's host metrics; without it the agent's self-metrics fail every few seconds), `secretAccessor` on its own three containers (below), and `iam.serviceAccountTokenCreator` on exactly each tenant's narrow VM account, owned by its own deployment's stack (Ryan, 2026-11-27: never the full job account): `oa-r2-usage-vm@oa-internal-450019.iam.gserviceaccount.com` (a scan's runtime secrets, no Pages edit or search token) and `hf-usage-vm@oa-internal-450019.iam.gserviceaccount.com` (a read-only R2 key for the pack pull only): nothing else. Everything the box does for a tenant (its jobs, its images, its pack sync's store credentials) it does as that tenant's job account, which already holds its deployment's secrets, data bucket and images; no grant is needed for the box as itself (the pack sync's R2 reads use the tenant's R2 keys, read as its job account). The VPC `disky-vm-pilot` (subnet 10.64.1.0/24 in us-east1, Private Google Access) with one firewall rule, IAP's 35.235.240.0/20 to TCP 22, so the default network's `0.0.0.0/0` rules never apply; a Cloud NAT for egress (no external address). The instance `disky-vm-pilot` (e2-standard-4, us-east1-b, Debian 12, 20 GB pd-balanced boot disk, shielded, OS Login) and its 50 GB pd-balanced data disk `disky-vm-pilot-data`. Labels: `app=disky`, `deployment=shared` (the provider's defaults) and `component=vm-pilot` on the instance, both disks and the secrets; networks, firewall rules, routers, NAT and IAM members take no labels in GCP.
 - **Cloudflare** (3 resources): the remotely managed tunnel `disky-vm-pilot`; its config, one route `vmd-pilot.oa.dev` → `http://localhost:7340` and a 404 for anything else; a proxied CNAME `vmd-pilot.oa.dev` → `<tunnel id>.cfargotunnel.com`. No page links to the hostname; `vmd` answers `/healthz` unsigned and every `/v1/*` only under a tenant's HMAC.
-- **Cost:** ~$98/month for the e2-standard-4 (on demand, us-west1), ~$7 for 70 GB of pd-balanced, ~$1 for the NAT plus $0.045/GB through it (packs, the Hub, R2; Google APIs bypass it). The tunnel is free.
+- **Cost:** ~$98/month for the e2-standard-4 (on demand, us-east1), ~$7 for 70 GB of pd-balanced, ~$1 for the NAT plus $0.045/GB through it (packs, the Hub, R2; Google APIs bypass it). The tunnel is free.
 
 ### The box (`bootstrap.sh`, at every boot)
 
@@ -360,7 +360,7 @@ To change the checkout or the budgets later: `pulumi config set --path vmPilot.r
 ### Check
 
 ```bash
-gcloud compute ssh disky-vm-pilot --project oa-internal-450019 --zone us-west1-b --tunnel-through-iap
+gcloud compute ssh disky-vm-pilot --project oa-internal-450019 --zone us-east1-b --tunnel-through-iap
 sudo journalctl -b -u google-startup-scripts | grep disky-bootstrap   # ends "done: <sha>; vmd active, tunnel active"
 systemctl show -p MemoryMin serve.slice; systemctl show -p MemoryMax scan.slice   # the budgets
 systemctl is-active vmd disky-tunnel disky-pack-sync.timer disky-pack-sync.path docker
@@ -397,7 +397,7 @@ The box's checkout is `cloud`'s, so `vm-pack build` names the store's class colu
 - **Identity: decided** (Ryan, 2026-11-27: per-deployment isolation). The box impersonates each tenant's job account; it holds no tenant's secrets, buckets or images itself. Still open: long steps against the token's hour (above, "For review").
 - **The tunnel's front door.** HMAC alone authorizes (as specs/vm-mode.md §4.3 says); an Access application with a service token on `vmd-pilot.oa.dev` would also stop unauthenticated traffic at Cloudflare's edge, at the cost of two more site secrets. Later, if `vmd`'s exposure (its HTTP parser, `/healthz`) worries anyone.
 - **Egress.** Cloud NAT (no external address at all) over an external IP with no ingress rules ($3.65/month, no NAT): equivalent exposure, NAT chosen so the box has no public address.
-- **Region.** us-west1 (r2's Batch region and data bucket) over us-central1 (hf's): r2 is the first tenant scanned end to end; hf's data bucket is read cross-region (cents a month).
+- **Region.** us-east1 (Ryan, 2026-12-01: the box moved from us-west1-b). It sits beside r2's index bucket (ENAM) and D1 and gcs's data, and VM mode stays one box fleet-wide, so the box goes where the serving latency is, not beside one tenant's scans. Every tenant's pack comes from R2 (no egress fee). r2's data bucket (us-west1) and hf's (us-central1) are read cross-region by box scans at $0.02/GB, cents a scan. It started in us-west1 (r2's Batch region and data bucket) for the first end-to-end scans.
 - **Tenant names.** `oa-r2` (r2.oa.dev's `deployment` label, so the local backend's per-tenant queue and `vmd`'s tenant agree) and `hf`. The "r2 demo" (r2.rbw.sh) is a different deployment, on another Cloudflare account, and not a tenant.
 
 ## Scheduling

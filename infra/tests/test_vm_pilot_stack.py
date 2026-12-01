@@ -66,7 +66,7 @@ def test_gcp_box(monkeypatch):
     box = g["box"]
 
     def check(_: object) -> None:
-        assert seen == {"name": "shared-labeled", "project": PROJECT, "region": "us-west1",
+        assert seen == {"name": "shared-labeled", "project": PROJECT, "region": "us-east1",
                         "labels": {"app": "disky", "deployment": "shared"}}
         by_type: dict[str, list[str]] = {}
         for typ, name in mocks.resources:
@@ -115,15 +115,15 @@ def test_gcp_box(monkeypatch):
             "maxPortsPerVm": 16384, "tcpTimeWaitTimeoutSec": 30}
         assert r[("gcp:compute/network:Network", "vm-pilot")]["autoCreateSubnetworks"] is False
         sub = r[("gcp:compute/subnetwork:Subnetwork", "vm-pilot")]
-        assert (sub["ipCidrRange"], sub["privateIpGoogleAccess"], sub["region"]) == ("10.64.0.0/24", True, "us-west1")
+        assert (sub["ipCidrRange"], sub["privateIpGoogleAccess"], sub["region"]) == ("10.64.1.0/24", True, "us-east1")
         disk = r[("gcp:compute/disk:Disk", "vm-pilot-data")]
         assert {k: disk[k] for k in ("name", "zone", "type", "size", "labels")} == {
-            "name": "disky-vm-pilot-data", "zone": "us-west1-b", "type": "pd-balanced", "size": 50, "labels": {"component": "vm-pilot"}}
+            "name": "disky-vm-pilot-data", "zone": "us-east1-b", "type": "pd-balanced", "size": 50, "labels": {"component": "vm-pilot"}}
         vm = r[("gcp:compute/instance:Instance", "vm-pilot")]
         assert {k: vm[k] for k in ("name", "machineType", "zone", "labels", "networkInterfaces", "serviceAccount", "attachedDisks")} == {
             "name": "disky-vm-pilot",
             "machineType": "e2-standard-4",
-            "zone": "us-west1-b",
+            "zone": "us-east1-b",
             "labels": {"component": "vm-pilot"},
             # no `accessConfigs`: no external address
             "networkInterfaces": [{"subnetwork": "vm-pilot-id"}],
