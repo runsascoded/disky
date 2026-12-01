@@ -2963,10 +2963,15 @@ export type DiffSides = Pick<DiffRow, 'bytes_before' | 'bytes_after' | 'objects_
 const zeroSides = (): DiffSides => ({ bytes_before: 0, bytes_after: 0, objects_before: 0, objects_after: 0 })
 /** |Δ bytes| of a row: what the tail ranks by. */
 const absDelta = (r: DiffSides): number => Math.abs(r.bytes_after - r.bytes_before)
+/** The tail's order: |Δ| descending, ties shallowest first, then by path (as `capTiles` ranks), never the input's. */
+const byDelta = (r1: DiffRow, r2: DiffRow): number =>
+  absDelta(r2) - absDelta(r1) || r1.depth - r2.depth || (r1.path < r2.path ? -1 : r1.path > r2.path ? 1 : 0)
 
 /** A diff's rows cut to `top` (every reader's tail): every expanded row (the skeleton), then the changed leaf rows by
- *  |Δ|, at most `top` of them, and each expanded row's (and the root's, `root`: the diff's totals) `(other)` derived
- *  from the invariant: its own bytes and objects less its drawn children's (kept, or unchanged: the renderer draws
+ *  |Δ| (ties shallowest first, then by path, as `capTiles` ranks: the input's order differs by reader, so a tie at the
+ *  cut drew different shards on `be=vm` and `be=idx`), at most `top` of them, and each expanded row's (and the root's,
+ *  `root`: the diff's totals) `(other)` derived from the invariant: its own bytes and objects less its drawn
+ *  children's (kept, or unchanged: the renderer draws
  *  those as filler), per side, clamped at 0. So an expanded row's children and `(other)` sum to it whatever left a
  *  child out — the cut, a floor, a lookup budget, a skipped read. `(other)` rows are always kept (one per expanded row,
  *  not counted in `top`); an unchanged one is left out (filler, as before). `cut`: leaves were cut.
@@ -2977,7 +2982,7 @@ export function capDiffRows(rows: DiffRow[], top: number, root: DiffSides, addit
   const isOther = (r: DiffRow) => r.path === '(other)' || r.path.endsWith('/(other)')
   const parentOf = (p: string) => { const i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i) }
   const skeleton = rows.filter(r => r.expanded)
-  const leaves = rows.filter(r => !r.expanded && !isOther(r) && r.status !== 'unchanged').sort((r1, r2) => absDelta(r2) - absDelta(r1))
+  const leaves = rows.filter(r => !r.expanded && !isOther(r) && r.status !== 'unchanged').sort(byDelta)
   const kept = leaves.slice(0, top)
   const add = (t: DiffSides, r: DiffSides) => {
     t.bytes_before += r.bytes_before; t.bytes_after += r.bytes_after; t.objects_before += r.objects_before; t.objects_after += r.objects_after
@@ -3023,7 +3028,7 @@ export function capDiffRows(rows: DiffRow[], top: number, root: DiffSides, addit
     if (status === 'unchanged') continue
     others.push({ path: par.path === '' ? '(other)' : `${par.path}/(other)`, depth: par.depth + 1, kind: 'dir', status, ...o })
   }
-  const tail = [...kept, ...others].sort((r1, r2) => absDelta(r2) - absDelta(r1))
+  const tail = [...kept, ...others].sort(byDelta)
   return { rows: [...skeleton, ...tail], cut: leaves.length > top }
 }
 

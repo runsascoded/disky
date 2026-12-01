@@ -32,6 +32,25 @@ describe('capDiffRows', () => {
     expect([under.reduce((s, r) => s + r.bytes_after - r.bytes_before, 0), under.reduce((s, r) => s + r.objects_after - r.objects_before, 0)]).toEqual([39.6 * GB, 11])
   })
 
+  it('breaks a tie in |Δ| at the cut shallowest first, then by path, whatever order the reader gave', () => {
+    // hf's Marin-Mochi: one shard's copies at the top and under `@history/step-*` (equal bytes), cut at `top`. A path
+    // order puts `@history/…` first, a walk the shallow copy first; both readers must keep the same ones.
+    const S = 7.25 * GB
+    const m = row('m', 1, 'added', 0, 4 * S, 0, 4, true)
+    const h = row('m/@history', 2, 'added', 0, 3 * S, 0, 3, true)
+    const s1 = row('m/@history/s1', 3, 'added', 0, 2 * S, 0, 2, true)
+    const s2 = row('m/@history/s2', 3, 'added', 0, 1 * S, 0, 1, true)
+    const top = row('m/a.st', 2, 'added', 0, S, 0, 1)
+    const c1 = row('m/@history/s1/a.st', 4, 'added', 0, S, 0, 1)
+    const c1b = row('m/@history/s1/b.st', 4, 'added', 0, S, 0, 1)
+    const c2 = row('m/@history/s2/a.st', 4, 'added', 0, S, 0, 1)
+    const totals = { bytes_before: 0, bytes_after: 4 * S, objects_before: 0, objects_after: 4 }
+    const kept = (leaves: DiffRow[]) => capDiffRows([m, h, s1, s2, ...leaves], 2, totals).rows
+      .filter(r => !r.expanded && !r.path.endsWith('(other)')).map(r => r.path)
+    expect(kept([c1, c1b, c2, top])).toEqual(['m/a.st', 'm/@history/s1/a.st'])
+    expect(kept([top, c2, c1b, c1])).toEqual(['m/a.st', 'm/@history/s1/a.st'])
+  })
+
   it('cuts nothing under `top`', () => {
     const rows = [row('a', 1, 'added', 0, 5, 0, 1), row('(other)', 1, 'changed', 3, 4, 1, 1)]
     expect(capDiffRows(rows, 10, { bytes_before: 3, bytes_after: 9, objects_before: 1, objects_after: 2 })).toEqual({ rows, cut: false })

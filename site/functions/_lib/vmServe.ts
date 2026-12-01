@@ -46,8 +46,9 @@ const PIN_MAX_AGE = 30 * 86400
  *  counts them, a class-scoped series. 12: a frontier folder whose children all folded drawn as a leaf (no lone
  *  `(other)`). 13: an owner-scoped series (a lens or a pool with the live ledger's regions), and the objects a store
  *  keeps only in its directories' rows (a pack built since counts them: every body over one may change). 14: a name
- *  filter's (`q=`) tree drawn inside each match root from the root's depth (`q_rebased`), as the index reader's. */
-export const VM_RESPONSE_V = 14
+ *  filter's (`q=`) tree drawn inside each match root from the root's depth (`q_rebased`), as the index reader's. 15: a
+ *  diff's tie in |Δ| at the cut kept shallowest first, then by path (`capDiffRows`), as `be=idx` keeps it. */
+export const VM_RESPONSE_V = 15
 
 /** Every knob of the `vmd` client (tests swap `fetch` and shrink the windows). */
 export const VMD = {

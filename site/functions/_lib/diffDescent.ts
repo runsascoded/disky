@@ -24,8 +24,9 @@ import { capDiffRows, type Diff, NotFound, readRootAgg } from './view.js'
  *  earlier descent's cached body (a global `CACHE_V` bump would make every view and diff cold everywhere). 2: best
  *  first, stopped at `top`, `expansions_skipped`. 3: the planner's handoff. 4: the time and work budgets' handoffs
  *  (r2's first rerun served pre-budget descent bodies from KV at its earlier canvases). 5: the pre-read work check
- *  withdrawn (it handed off nearly every descent). */
-export const DESCENT_V = 5
+ *  withdrawn (it handed off nearly every descent). 6: a tie in |Δ| at the cut kept shallowest first, then by path
+ *  (`capDiffRows`). */
+export const DESCENT_V = 6
 
 /** The planner (specs/diff-from-changes.md revision 3): the descent continues past P's children only when at most this
  *  many of them need expanding (changed, |Δ| over their children's floor) — the change is concentrated, and the descent

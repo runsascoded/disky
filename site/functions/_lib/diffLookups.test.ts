@@ -130,8 +130,10 @@ describe('a diff\'s lookups', () => {
         row('del/x/p', 3, 'dir', 'removed', 512, 0, 2, 0, x),
         row('del/x/q', 3, 'dir', 'removed', 256, 0, 1, 0, x),
         row('deep/d1/big', 3, 'file', 'removed', 400, 0, 1, 0),
-        ...DEL_BELOW,
+        ...DEL_BELOW.slice(0, 3),
+        // A tie in |Δ| (128 MiB each) ranks the shallower first (`capDiffRows`).
         row('(other)', 1, 'dir', 'changed', 201, 73, 3, 3),
+        DEL_BELOW[3],
       ],
       expansions: 7, lookups: 2, lookups_capped: true,
     })
