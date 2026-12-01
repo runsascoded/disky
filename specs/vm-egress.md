@@ -1,6 +1,6 @@
 # VM egress attribution
 
-Status: 2026-11-30. Proposed. Phase 0 is partly measured (the gcs trial's first hours, below; what's left is under "Phase 0 remainder"); phases 1–5 are unbuilt.
+Status: 2026-12-01. Proposed. Phase 0 is partly measured (the gcs trial's first hours, below; what's left is under "Phase 0 remainder"); phases 1–5 are unbuilt.
 
 ## Why
 
@@ -17,6 +17,7 @@ VPC Flow Logs on `hai-gcp-models`'s two `default` subnets (us-central2, us-centr
 - **Shape:** in the first 6.5 h, 9.2 TiB left Google; 99.7% went to one CoreWeave object-storage endpoint (AS33425). Two v4-512 slices sent about 63% of it, one after the other (the second took over at 02Z at the same rate). The rest came from v4-32 and v4-8 slices; the us-central1 fleet sent almost nothing out. Iris's controller sends a steady ~1.4 GiB/h of its own to three other CoreWeave addresses (not object stores).
 - **The bill agrees:** the project's Compute Engine internet egress ("Americas to Americas") bills at an effective $0.08/GiB list, and its daily GiB track the free `vm_flow` metric below. 11-30 sent about 2 TiB/h, against about 5 TiB/day over 11-18..29.
 - **Collection:** `entries:list` over the bucket took about 1.9 h per hour of data, so a standing pipeline can't read entries one by one.
+- **Attribution (phase 2 by hand, 11-30):** `vm_flow`'s hourly external bytes per host, joined to Iris's 11-30 records by host name (`gce_instance_name` → worker → task, split by the task's samples in the hour): 99.9% of the day's 52.3 TiB lands on a task. 97% is one RL job (its parent's 490 sub-jobs over 228 hosts); the v4-512 slice that took over at 02Z sent 28.8 TiB of it. The rest: Iris's controller (27 GiB) and two VMs outside Iris (3 GiB). The dip in 09–12Z (0.7–1.3 TiB/h against 2–3 TiB/h) is in both `vm_flow` and the flow logs.
 
 ## Sources
 
@@ -58,6 +59,5 @@ The run-cost report's `egress_prices` (`scan_cost.py`) prices a deployment's *ow
 
 ## Phase 0 remainder
 
-- The 11-30 Iris records (12-01) attribute the trial's slices end to end, from flow logs and from `vm_flow` both: the hand-run version of phase 2.
 - `vm_flow` per host against the trial's flow-log bytes per host, hour by hour.
 - The trial's Logging charge as billed on `hai-gcp-models`'s bill, against the list-price estimate.
