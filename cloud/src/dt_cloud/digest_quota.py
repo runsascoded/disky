@@ -231,7 +231,8 @@ def _tail(day: DayRow, cfg: DigestConfig) -> str:
 
 
 
-#: Marks a quota clause at or over `alert_pct` (the daily replies' tail and the alert reply).
+#: Marks a quota clause at or over `alert_pct` (`quota_marks: warning`). The alert reply's body has no leading one: its
+#: sender icon is already `digest.ALERT_ICON`.
 ALERT_MARK = ":warning:"
 #: `quota_marks: circles`, every pool one: red at or over `mark_pct`, orange within `ORANGE_PTS` below it, yellow
 #: within `YELLOW_PTS`, green under that (the site's `digest/pools.ts` `mark`).
@@ -446,7 +447,7 @@ def alert_body(month: Month, cfg: DigestConfig) -> str | None:
     over = [c for c, _ in over]
     if not over:
         return None
-    return f"{ALERT_MARK} **Quota alert**: {' · '.join(over)} · _as of {_md(last.date)} {scan_ts(last.scan):%H:%M}Z_"
+    return f"**Quota alert**: {' · '.join(over)} · _as of {_md(last.date)} {scan_ts(last.scan):%H:%M}Z_"
 
 
 def _days(n: float) -> str:

@@ -1337,7 +1337,7 @@ def test_quota_alert_is_broadcast_while_over_and_struck_through_once_under(tmp_p
     sender = ("S3 usage: quota alert", None, ":warning:", "broadcast")
 
     def alert(slug: str, clause: str, at: str) -> str:
-        return f":warning: **Quota alert**: [main]({u(slug)}): {clause} · _as of {at}Z_"
+        return f"**Quota alert**: [main]({u(slug)}): {clause} · _as of {at}Z_"
 
     fake = _FakeSlack()
 
@@ -1388,7 +1388,7 @@ def test_a_month_ending_over_quota_moves_its_alert_to_the_next_months_thread(tmp
     _publish(root, [("2026-10-01T1200", _meta(716))])  # 78.7% of 1P: still over
     fake.calls.clear()
     oct_ = E.converge_slack_now(tpl, str(root), date(2026, 10, 1), fake, "C1", "sender")
-    body = f":warning: **Quota alert**: [main]({SITE}/main-data?d=261001#over-time): 78.7% of 1P (194.0 Ti free) · _as of 10/1 12:00Z_"
+    body = f"**Quota alert**: [main]({SITE}/main-data?d=261001#over-time): 78.7% of 1P (194.0 Ti free) · _as of 10/1 12:00Z_"
     # the alert calls alone: September's struck through as resolved by the month's close, October's posted under
     # October's OP (m5; its reply is m6)
     sept_body = sept["alert"]["body"]

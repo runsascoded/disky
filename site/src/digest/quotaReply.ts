@@ -328,7 +328,7 @@ export function alertBody(rows: QuotaRows, cfg: DigestCfg, rc: ReplyCfg): string
   })
   if (rc.quota_marks === 'circles') over.sort((a, b) => b.f - a.f)
   if (!over.length) return null
-  return `${ALERT_MARK} **Quota alert**: ${over.map(o => o.c).join(' · ')} · _as of ${md(dayOf(dateOf(last)))} ${hhmm(scanTime(last.scan))}Z_`
+  return `**Quota alert**: ${over.map(o => o.c).join(' · ')} · _as of ${md(dayOf(dateOf(last)))} ${hhmm(scanTime(last.scan))}Z_`
 }
 
 const daysText = (n: number): string => `${n} day${n === 1 ? '' : 's'}`

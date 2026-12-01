@@ -503,6 +503,6 @@
    "icon_emoji": null
   }
  ],
- "alert": ":warning: **Quota alert**: [hot](https://cw.example.org/hot-data?d=26110506#over-time): 99.6% of 100Ti (0.4 Ti free), +0.4 Ti/d [over 1d](https://cw.example.org/hot-data?d=26110506-1d#over-time), ≈1d to full · _as of 11/5 06:01Z_",
+ "alert": "**Quota alert**: [hot](https://cw.example.org/hot-data?d=26110506#over-time): 99.6% of 100Ti (0.4 Ti free), +0.4 Ti/d [over 1d](https://cw.example.org/hot-data?d=26110506-1d#over-time), ≈1d to full · _as of 11/5 06:01Z_",
  "resolved": ":white_check_mark: Resolved: every quota is back under 90% · _as of 11/5 06:01Z_"
 }
