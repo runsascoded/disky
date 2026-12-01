@@ -1,6 +1,6 @@
 # cw2: cw's pipeline and store on CoreWeave, still served from R2
 
-Status: draft, 2026-11-22; revised 2026-11-29 for [vm-pilot.md]'s `JobBackend` (step 1, built 2026-11-26) and pyarrow 26 (landed 2026-11-28). §3 step 2 built 2026-11-29 (`executor.kind: iris`, local tests only). Test 0 submitted 2026-11-29: refused at the handoff for want of Ryan's CoreWeave key (§3.1). Ryan's framing (2026-11-22): a disky stack has three layers that can move to CoreWeave independently: the **pipeline** (scan jobs), the **store** (the work and data dirs) and **serving** (the site and its API). cw2 moves the first two and keeps serving as it is: its outputs go to R2 and a Cloudflare site reads them, exactly as cw's do. [cw3.md] is the independent serving effort. A fully self-hosted stack (no Cloudflare) is the eventual combination, not a goal of either.
+Status: draft, 2026-11-22; revised 2026-11-29 for [vm-pilot.md]'s `JobBackend` (step 1, built 2026-11-26) and pyarrow 26 (landed 2026-11-28). §3 step 2 built 2026-11-29 (`executor.kind: iris`, local tests only). Tests 0 and 0b passed 2026-12-01 on Ryan's own CoreWeave key (§3.1). The submit path works, and cw's primary listing (`marin-us-east-02a`, 120M objects) took 13.9 min in a 16-CPU BATCH pod beside the bucket, against 22.8 min on GCP. Ryan's framing (2026-11-22): a disky stack has three layers that can move to CoreWeave independently: the **pipeline** (scan jobs), the **store** (the work and data dirs) and **serving** (the site and its API). cw2 moves the first two and keeps serving as it is: its outputs go to R2 and a Cloudflare site reads them, exactly as cw's do. [cw3.md] is the independent serving effort. A fully self-hosted stack (no Cloudflare) is the eventual combination, not a goal of either.
 
 | | pipeline | store | serving |
 |---|---|---|---|
@@ -30,7 +30,7 @@ Status: draft, 2026-11-22; revised 2026-11-29 for [vm-pilot.md]'s `JobBackend` (
   - Instead, to `marin` (`https://iris.oa.dev`, behind IAP), as a root job pinned with `--target-cluster cw-us-east-02a`. `marin` hands whole root jobs to that peer, which admits the submitter against its `allowed_submitters` (`*@openathena.ai`) and runs the job under the same id. The head's tasks are then its children there (a job tree stays on one cluster), and its env and secrets travel with it.
   - Ryan's cached `iris login` for `marin` (from July) still works. `GetCurrentUser`: `ryan.williams@openathena.ai`, role `admin` on `marin`.
   - **The budget** (`iris user budget get ryan`, 2026-11-29): limit 75,000, `max_band` INTERACTIVE (the researchers tier in `marin.yaml`; an unlisted user gets 1,000). It caps what a user holds at once, not what they use over time: each active non-BATCH task counts `1000 × accelerators + RAM GB + 5 × CPU cores`, and while a user's total is over the limit their INTERACTIVE tasks are scheduled as BATCH. BATCH tasks count nothing. `cw-us-east-02a` keeps its budgets on `marin` (`budget_parent`).
-  - **Each job carries its submitter's own CoreWeave object-storage key** (`CW_KEY_ID`, `CW_KEY_SECRET`): `cw-us-east-02a` refuses a job without them (Test 0, §3.1). Marin's convention is a personal key from the CoreWeave console (`console.coreweave.com/object-storage/access-keys`), sent as `--secret CW_KEY_ID <source> --secret CW_KEY_SECRET <source>` (`env:NAME`, `file:/path` or `gcp-secret://…`, resolved on the submitting machine). Iris delivers them as secret files, and its task-output uploader writes with them. `--secret-behavior inherit` forwards them from the shell's env instead.
+  - **Each job carries its submitter's own CoreWeave object-storage key** (`CW_KEY_ID`, `CW_KEY_SECRET`): `cw-us-east-02a` refuses a job without them (Test 0, §3.1). Marin's convention is a personal key from the CoreWeave console (`console.coreweave.com/object-storage/access-keys`), sent as `--secret CW_KEY_ID <source> --secret CW_KEY_SECRET <source>` (`env:NAME`, `file:/path` or `gcp-secret://…`, resolved on the submitting machine). Iris delivers them as secret files, and its task-output uploader writes with them. `--secret-behavior inherit` forwards them from the shell's env instead. Ryan's Iris key is a dedicated one (created 2026-12-01), not cw's scan key: the laptop's AWS profile `cw` (console name `s3-scanner`) is Secret Manager `cw-s3-access-key-id`, cw's own.
   - `list-peers`: `cw-us-east-02a` reachable, 36 nodes (the 4 `cw-use02a-cpu-genoa` CPU nodes and 32 H100 nodes), 278 pods running and 16 pending. It reports allocatable capacity only, not what's requested; root's Grafana numbers cover that.
   - The submitting `marin-iris` must be within 14 days of the controller's build. That applies to root launches only; the head's in-cluster child submissions aren't checked.
 - **The image**: Iris's Kubernetes backend sets no image-pull secrets, and CoreWeave pulls `ghcr.io` and Docker Hub images directly. Each deployment's scan image is built by Cloud Build (`job/build.sh` → `dt-cloud image build`) and pushed to private Artifact Registry repositories in `oa-internal-450019` (cw's: `us-central1-docker.pkg.dev/oa-internal-450019/cw-s3-usage/scan`, a 12-character sha tag per build and `latest` as the live tag), which a CoreWeave pod can't pull. cw2 needs it public:
@@ -102,7 +102,7 @@ The bindings: CW keys (scanned buckets read; the cw2 bucket read/write), R2 publ
 3. The bucket (§2.2) and cw2's profile on a `cw2` branch (one deployment, one branch).
 4. Manual scans (§2.5), then the trigger (§2.1), then the schedule.
 
-### 3.1 The first runs on Iris (2026-11-29: Test 0 refused at the handoff, no CoreWeave key)
+### 3.1 The first runs on Iris (2026-12-01: Tests 0 and 0b passed)
 
 Each stage waits for Ryan's go (Test 0 and a bigger listing test: given 2026-11-29). All run in the BATCH band (Iris's lowest; anyone else's work preempts it), submitted through `marin` as above. `--secret-behavior isolate` sends only the secrets named with `--secret`: `inherit`, the default, forwards `HF_TOKEN`, `WANDB_API_KEY` and `CW_KEY_ID`/`CW_KEY_SECRET` from the shell when set. Every job names Ryan's own CoreWeave key (§2.1, "Each job carries"). Every command runs from an empty directory (`iris job run` bundles a workspace it finds), with the CLI as probed:
 
@@ -130,21 +130,28 @@ It shows:
 
 First try, 2026-11-29 17:51Z, without the key (`/ryan/disky-smoke-1`). `marin` took it and federated it, and `cw-us-east-02a` refused it in its launch checks: `CoreWeave jobs require your own object-storage credentials. Missing: CW_KEY_ID, CW_KEY_SECRET`. That check runs after the peer's identity check, so the route and Ryan's admission work. Nothing ran.
 
+Second try, 2026-12-01 16:31Z, with Ryan's key (`/ryan/disky-smoke-2`): it succeeded 45 s after the submit (admission, scheduling, the image pull and the run). The task printed `192 536870912`: 192 CPUs, and a 512 MiB memory cap.
+
 **Test 0b: an in-cluster listing, still no image** (~20–40 minutes, 16 CPU, 32 GB, BATCH). cw's primary listing, as its `list` step runs it, from a pod beside the bucket. The engine comes from the public repo's archive at a `cloud` commit, onto Astral's public `uv` image (no `git` needed):
 
 ```bash
 sha=<an o/cloud commit>
 iris --cluster=marin job run --target-cluster cw-us-east-02a --priority batch \
   --no-sync --task-image ghcr.io/astral-sh/uv:python3.13-bookworm-slim --cpu 16 --memory 32GB --disk 100GB \
-  --secret-behavior isolate "${cw_key[@]}" --job-name disky-list-02a-1 -- bash -c '
+  --enable-extra-resources --secret-behavior isolate "${cw_key[@]}" --job-name disky-list-02a-3 -- bash -c '
+    set -eo pipefail
     s=${RIGGING_SECRETS_DIR:-/run/rigging/secrets}
+    export AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true DT_S3_ADDRESSING_STYLE=virtual
     export AWS_ACCESS_KEY_ID=$(cat $s/CW_KEY_ID) AWS_SECRET_ACCESS_KEY=$(cat $s/CW_KEY_SECRET)
-    uv tool install -q "disk-tree @ https://github.com/Open-Athena/disky/archive/'$sha'.tar.gz"
+    uv tool install -q "disk-tree[s3] @ https://github.com/Open-Athena/disky/archive/'$sha'.tar.gz"
     export PATH=$HOME/.local/bin:$PATH
     time disk-tree bulk-list -a s3://marin-us-east-02a -E https://cwobject.com -o /tmp/l -P 16 -w 8 -x clear
     cat /sys/fs/cgroup/memory.peak; du -sh /tmp/l; ls /tmp/l | wc -l'
 ```
 
+- First try, 2026-12-01 16:33Z (`/ryan/disky-list-02a-1`, `sha` = `0b9d15dab`): installed without the `s3` extra, so `bulk-list -a` failed at `import fsspec` within 2 s. The job still reported success, since `bash -c` exits with its last command's status (`wc -l`). Hence `disk-tree[s3]` and `set -eo pipefail`. Second try, 16:36Z (`/ryan/disky-list-02a-2`): CAIOS refused ListObjectsV2 with `PathStyleRequestNotAllowed`, since boto's `auto` addressing picks path-style for a custom endpoint. Hence cw's profile's S3 env (`cw.yml` `env`): `DT_S3_ADDRESSING_STYLE=virtual` (`bulk_s3.py` reads it), `AWS_DEFAULT_REGION`, `AWS_EC2_METADATA_DISABLED`. The scan head's tasks get these from the profile's `env`, as on GCP.
+- Third try, 16:38Z (`/ryan/disky-list-02a-3`): succeeded, the task 14 min 12 s in all (the install included). 16 workers listed 120,453,167 objects in 58,381 final ranges, into 124 shards (7.8 GB; `ls` counts 125 files). It took 13 min 52 s wall and 173 min 54 s user CPU: 12.5 of the 16 CPUs busy on average, so still CPU-bound. That's 1.6× faster than cw's 22.8 min on an n2-standard-16 (`cw.yml`'s figure, from an earlier listing of 02a). `memory.peak` read 34,359,738,368, exactly the 32 GiB cap (Iris's `GB` is GiB). The cgroup counts page cache, which the 7.8 GB of shards went through, and nothing was OOM-killed, so it shows the cap was reached, not 32 GiB of RSS.
+- `--enable-extra-resources`: the CLI refuses a root job asking for 4 GB of memory or more, or 10 GB of disk or more, without it (`validate_extra_resources`, a client-side check against a coordinator asking for a worker's resources by mistake).
 - It reads only (ListObjectsV2 under Ryan's key) and writes only the pod's ephemeral disk. Nothing is kept or published.
 - It compares with cw's own run of the same command on GCP: 22.8 min on an n2-standard-16, CPU-bound (`cw.yml`). `time` gives its wall and CPU time, and the cgroup's `memory.peak` its peak memory.
 - On ~10% of one CPU node in the BATCH band, it yields to anyone else's work.
