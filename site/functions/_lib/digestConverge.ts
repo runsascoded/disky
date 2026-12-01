@@ -23,7 +23,7 @@ import type { DiscordBot, DiscordWebhook } from './discord.js'
 import { decodeParams } from '../../src/digest/codec.js'
 import { MONTHS } from '../../src/digest/pyfmt.js'
 import { loadCostMonth, loadMonth, parseRoot, type SnapshotStore } from './digestStore.js'
-import { editPayload, postPayload, toSlack, type Sender } from './digestWire.js'
+import { editPayload, postPayload, SLACK_SECTION_LIMIT, toSlack, type Sender } from './digestWire.js'
 
 /** `digest.CONVERGE_CONFIG_VERSION`: keep identical. */
 export const CONVERGE_CONFIG_VERSION = 1
@@ -940,23 +940,30 @@ export function relinkText(wire: string, line: string): string {
 
 type Block = Record<string, unknown>
 
-/** The rewrite target for an OP as read back: its text and its first mrkdwn section relinked, other blocks as stored
- *  (an image's Slack-added fields dropped); an OP with only Slack's own rendering of its text is text only. */
+/** The rewrite target for an OP as read back: its text and its last mrkdwn section relinked (an OP over a section's
+ *  limit is several sections, its month-link line in the last; an earlier section's month-link line, which a relink of
+ *  the first section only left, dropped; a line that would take the last section past `SLACK_SECTION_LIMIT` in a
+ *  section of its own after it), other blocks as stored (an image's Slack-added fields dropped); an OP with only
+ *  Slack's own rendering of its text is text only. */
 export function relinkDesired(found: { text: string; blocks?: Block[] | null }, line: string): { text: string; blocks?: Block[] } {
   const text = relinkText(found.text, line)
   const blocks = found.blocks ?? []
   if (!blocks.length || blocks.every(b => b['type'] === 'rich_text')) return { text }
-  let done = false
+  const mrkdwn = (b: Block) => b['type'] === 'section' && (b['text'] as { type?: string } | undefined)?.type === 'mrkdwn'
+  const last = blocks.reduce((at, b, i) => (mrkdwn(b) ? i : at), -1)
   return {
     text,
-    blocks: blocks.map(b => {
-      const t = b['text'] as { type?: string; text?: string } | undefined
-      if (!done && b['type'] === 'section' && t?.type === 'mrkdwn') {
-        done = true
-        return { ...b, text: { ...t, text: relinkText(t.text ?? '', line) } }
+    blocks: blocks.flatMap((b, i): Block[] => {
+      if (mrkdwn(b)) {
+        const t = b['text'] as { type: string; text?: string }
+        const linked = relinkText(t.text ?? '', i === last ? line : '')
+        if ([...linked].length > SLACK_SECTION_LIMIT) {
+          return [{ ...b, text: { ...t, text: relinkText(t.text ?? '', '') } }, { type: 'section', text: { type: 'mrkdwn', text: line } }]
+        }
+        return [{ ...b, text: { ...t, text: linked } }]
       }
-      if (b['type'] === 'image') return Object.fromEntries(Object.entries(b).filter(([k]) => !IMAGE_ADDED.has(k)))
-      return b
+      if (b['type'] === 'image') return [Object.fromEntries(Object.entries(b).filter(([k]) => !IMAGE_ADDED.has(k)))]
+      return [b]
     }),
   }
 }

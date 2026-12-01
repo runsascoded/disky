@@ -1231,18 +1231,32 @@ def relink_text(wire: str, line: str) -> str:
 
 def relink_desired(found: Any, line: str):
     """A thrds rewrite ``Desired`` for an OP as read from Slack (``found``: `thrds.rewrite.Found`): its text, and its
-    first mrkdwn section's (the OP's text over its image blocks), relinked (`relink_text`); every other block as stored,
-    an image's Slack-added fields left out. An OP whose blocks are only Slack's own rendering of its text is text only."""
+    last mrkdwn section's, relinked (`relink_text`). An OP over a section's limit is several sections (thrds's
+    `section_blocks`, split at paragraph breaks), and its month-link line, the last paragraph, is in the last one; an
+    earlier section's month-link line (where a relink of the first section only left one) is dropped. When the line
+    would take the last section past `SLACK_SECTION_LIMIT`, it goes in a section of its own after it. Every other block
+    as stored, an image's Slack-added fields left out. An OP whose blocks are only Slack's own rendering of its text is
+    text only."""
     from thrds.rewrite import Desired
+    from thrds.slack import SLACK_SECTION_LIMIT
+
+    def mrkdwn(b: dict) -> bool:
+        t = b.get("text")
+        return b.get("type") == "section" and isinstance(t, dict) and t.get("type") == "mrkdwn"
 
     text = relink_text(found.text, line)
     if not found.blocks or all(b.get("type") == "rich_text" for b in found.blocks):
         return Desired(text)
-    blocks, done = [], False
-    for b in found.blocks:
-        t = b.get("text")
-        if not done and b.get("type") == "section" and isinstance(t, dict) and t.get("type") == "mrkdwn":
-            b, done = {**b, "text": {**t, "text": relink_text(t["text"], line)}}, True
+    last = max((i for i, b in enumerate(found.blocks) if mrkdwn(b)), default=None)
+    blocks = []
+    for i, b in enumerate(found.blocks):
+        if mrkdwn(b):
+            t = b["text"]
+            linked = relink_text(t["text"], line if i == last else "")
+            if len(linked) > SLACK_SECTION_LIMIT:
+                blocks += [{**b, "text": {**t, "text": relink_text(t["text"], "")}}, {"type": "section", "text": {"type": "mrkdwn", "text": line}}]
+                continue
+            b = {**b, "text": {**t, "text": linked}}
         elif b.get("type") == "image":
             b = {k: v for k, v in b.items() if k not in _IMAGE_ADDED}
         blocks.append(b)

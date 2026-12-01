@@ -2,8 +2,8 @@
  * resumed after a step's budget runs out, and run as a shadow, over an in-memory store and a fake Slack. */
 import { describe, expect, it } from 'vitest'
 import type { SlackClient } from '@open-athena/thrds'
-import { Converger, type ConvergeConfig, type ConvergeDeps, dataBase, leaseKey, relinkText, resolvedAlert, stateKey, type ThreadState } from './digestConverge'
-import { toSlack } from './digestWire'
+import { Converger, type ConvergeConfig, type ConvergeDeps, dataBase, leaseKey, relinkDesired, relinkText, resolvedAlert, stateKey, type ThreadState } from './digestConverge'
+import { SLACK_SECTION_LIMIT, toSlack } from './digestWire'
 import { alertBody, provisionalReply } from '../../src/digest/index'
 import type { SnapshotStore } from './digestStore'
 import type { QuotaRows, QuotaScan } from '../../src/digest/quota'
@@ -390,6 +390,37 @@ describe('relinkText', () => {
       `a\n\n${line}`, `a\n\n${line}\n\nb`, `a\nb\n\n${line}`, `see <${URL}1|← August> here\n\n${line}`, 'a', 'a',
       `a b *Weekly* c ${line}`, `a b ${line}`, 'a b',
     ])
+  })
+})
+
+describe('relinkDesired', () => {
+  const URL = 'https://slack.example.org/archives/C1/p'
+  const back = `<${URL}1|← October>`
+  const line = `<${URL}1|← October> · <${URL}3|December →>`
+  const section = (text: string, id: string) => ({ type: 'section', block_id: id, text: { type: 'mrkdwn', text, verbatim: false } })
+  const image = { type: 'image', image_url: 'https://icons.example.org/plot-a.png?v=1', alt_text: 'plot' }
+  const stored = { ...image, image_width: 1600, image_height: 900, image_bytes: 81234, fallback: '1600x900px image', is_animated: false }
+
+  it('relinks a split OP\'s last section, dropping the line a first-section relink left (the job\'s)', () => {
+    const head = '*November*\n\n*Buckets*\nb'
+    const weekly = '*Weekly changes*\nwk'
+    expect(relinkDesired({
+      text: `${head}\n\n${weekly}\n\n${back}`,
+      blocks: [section(`${head}\n\n${line}`, 'b1'), section(`${weekly}\n\n${back}`, 'b2'), stored],
+    }, line)).toEqual({
+      text: `${head}\n\n${weekly}\n\n${line}`,
+      blocks: [section(head, 'b1'), section(`${weekly}\n\n${line}`, 'b2'), image],
+    })
+  })
+
+  it('puts a line past the section limit in a section of its own', () => {
+    const weekly = 'w'.repeat(SLACK_SECTION_LIMIT - back.length - 2)
+    const d = relinkDesired({ text: `head\n\n${weekly}\n\n${back}`, blocks: [section('head', 'b1'), section(`${weekly}\n\n${back}`, 'b2'), stored] }, line)
+    expect(d).toEqual({
+      text: `head\n\n${weekly}\n\n${line}`,
+      blocks: [section('head', 'b1'), section(weekly, 'b2'), { type: 'section', text: { type: 'mrkdwn', text: line } }, image],
+    })
+    expect(relinkDesired(d, line).blocks).toEqual(d.blocks)
   })
 })
 

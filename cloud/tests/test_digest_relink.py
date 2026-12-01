@@ -60,8 +60,8 @@ def _op(ts: str, text: str, blocks: list[dict] | None) -> dict:
     return {"ts": ts, "text": text, "blocks": blocks, "bot_id": "B1", "subtype": "bot_message", "username": "GCS usage"}
 
 
-def _section(text: str) -> dict:
-    return {"type": "section", "block_id": "b1", "text": {"type": "mrkdwn", "text": text, "verbatim": False}}
+def _section(text: str, block_id: str = "b1") -> dict:
+    return {"type": "section", "block_id": block_id, "text": {"type": "mrkdwn", "text": text, "verbatim": False}}
 
 
 AUG = "*August*\n\n*Weekly summaries*\nwk"
@@ -149,6 +149,49 @@ def test_relink_three_months(tmp_path: Path):
     fake.calls.clear()
     assert E.relink(GCS_EXAMPLE, str(root), months, fake, "C1", "sender")[0] == []
     assert fake.calls == []
+
+
+def test_relink_a_split_op(tmp_path: Path):
+    """An OP past a section's limit is several sections (thrds's `section_blocks`, split at paragraph breaks), its
+    month-link line the last paragraph, so the last section's: relinked there. cw's November 2026 OP, whose relink went
+    to the first section (the line appended after its buckets, `← October` left at the end), is repaired by the next."""
+    root = tmp_path / "snapshots"
+    for m, ts in (("2026-10", "1001.0"), ("2026-11", "1002.0"), ("2026-12", "1003.0")):
+        E.save_state(str(tmp_path / "digest" / f"{m}.json"), {"op_ts": ts, "posted": {}})
+    both = f"<{URL}1001.0|← October> · <{URL}1003.0|December →>"
+    head, weekly = "*November*\n\n*Buckets*\nb", "*Weekly changes*\nwk"
+    fake = StoredSlack({"1002.0": _op("1002.0", f"{head}\n\n{weekly}\n\n<{URL}1001.0|← October>", [
+        _section(f"{head}\n\n{both}", "b1"), _section(f"{weekly}\n\n<{URL}1001.0|← October>", "b2"), dict(STORED_IMAGE),
+    ])})
+    todo, plan, report = E.relink(GCS_EXAMPLE, str(root), [date(2026, 11, 1)], fake, "C1", "sender")
+    assert ([r.month for r in todo], [(a.ts, a.kind.value) for a in plan.actions], [(o.ts, o.status.value) for o in report.outcomes]) == (
+        [date(2026, 11, 1)], [("1002.0", "edit")], [("1002.0", "done")],
+    )
+    linked = f"{head}\n\n{weekly}\n\n{both}"
+    assert fake.messages == {"1002.0": _op("1002.0", linked, [_section(head, "b1"), _section(f"{weekly}\n\n{both}", "b2"), IMAGE])}
+    assert _state(tmp_path, "2026-11") == {"op_ts": "1002.0", "posted": {}, "prev_url": f"{URL}1001.0", "next_url": f"{URL}1003.0"}
+
+    # relinked again (its state's links cleared), the OP already shows them
+    E.save_state(str(tmp_path / "digest" / "2026-11.json"), {"op_ts": "1002.0", "posted": {}})
+    todo, plan, report = E.relink(GCS_EXAMPLE, str(root), [date(2026, 11, 1)], fake, "C1", "sender")
+    assert ([(a.ts, a.kind.value) for a in plan.actions], report.outcomes) == ([("1002.0", "noop")], [])
+
+
+def test_relink_desired_puts_a_line_past_the_section_limit_in_its_own_section():
+    from types import SimpleNamespace
+
+    from thrds.slack import SLACK_SECTION_LIMIT
+
+    back, line = f"<{URL}1|← October>", f"<{URL}1|← October> · <{URL}3|December →>"
+    weekly = "w" * (SLACK_SECTION_LIMIT - len(back) - 2)  # the last section full: no room for the forward link
+    found = SimpleNamespace(text=f"head\n\n{weekly}\n\n{back}", blocks=[
+        _section("head", "b1"), _section(f"{weekly}\n\n{back}", "b2"), dict(STORED_IMAGE),
+    ])
+    d = E.relink_desired(found, line)
+    own = {"type": "section", "text": {"type": "mrkdwn", "text": line}}
+    assert (d.text, d.blocks) == (f"head\n\n{weekly}\n\n{line}", [_section("head", "b1"), _section(weekly, "b2"), own, IMAGE])
+    # relinked again, the line stays where it went
+    assert E.relink_desired(SimpleNamespace(text=d.text, blocks=d.blocks), line).blocks == d.blocks
 
 
 def test_digest_relink_cli(monkeypatch, tmp_path: Path):
