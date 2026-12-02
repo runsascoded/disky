@@ -1,4 +1,4 @@
-import { dustRules, dustInk, flattenPlaced, hitTest, fitCandidate, candidates, inlineRoom, isFolded, layoutCells, cellStroke, layoutChildren, categoricalStyle, resolveRing, cellDustCount, resolveCellStyle } from './chunk-5XQ7KXFP.js';
+import { dustRules, dustInk, flattenPlaced, fitCandidate, candidates, inlineRoom, isFolded, layoutCells, cellStroke, layoutChildren, categoricalStyle, resolveRing, cellDustCount, hitTest, resolveCellStyle } from './chunk-5XQ7KXFP.js';
 export { HATCH_DARK, HATCH_LIGHT, NAME_MIN_PX, candidates, cellDustCount, cellStroke, dustGround, dustInk, dustLineCount, dustLines, dustOffsets, fitCandidate, flattenPlaced, foldedOf, hatchInk, hitTest, inlineRoom, isFolded, layoutCells, resolveCellStyle } from './chunk-5XQ7KXFP.js';
 import { foldSmall, squarifyRemainder, squarify, foldThin } from './chunk-TWK3KLKY.js';
 export { foldSmall, foldThin, squarify, squarifyRemainder } from './chunk-TWK3KLKY.js';
@@ -10,7 +10,7 @@ import { parseColor } from './chunk-JJOWQXW4.js';
 export { parseColor } from './chunk-JJOWQXW4.js';
 import { divergingColor } from './chunk-2DHCBMZJ.js';
 export { divergingColor, divergingInk } from './chunk-2DHCBMZJ.js';
-import { useRef, useLayoutEffect, useMemo, useEffect, useState, useCallback } from 'react';
+import { useRef, useLayoutEffect, useMemo, useState, useEffect, useCallback } from 'react';
 import { jsx, jsxs, Fragment } from 'react/jsx-runtime';
 
 // src/cssColor.ts
@@ -194,6 +194,17 @@ function openLikeLink(href, e) {
   }
 }
 var CONTAINER_RGB = `rgb(${CONTAINER_BG[0]}, ${CONTAINER_BG[1]}, ${CONTAINER_BG[2]})`;
+function hitChain(cells, px, py) {
+  const out = [];
+  let level = cells;
+  for (; ; ) {
+    let found = null;
+    for (const c of level) if (px >= c.x && px < c.x + c.w && py >= c.y && py < c.y + c.h) found = c;
+    if (!found) return out;
+    out.push(found);
+    level = found.children;
+  }
+}
 var SYNC_BUDGET_MS = 8;
 var FRAME_BUDGET_MS = 10;
 var resolveVar = (c) => c;
@@ -349,6 +360,8 @@ function TreemapCanvas({
     () => pinnedKey ? flat.find((c) => !c.folded && idFor(c.node, c.path) === pinnedKey) ?? null : null,
     [flat, pinnedKey, idFor]
   );
+  const [hoverPt, setHoverPt] = useState(null);
+  const hoverChain = useMemo(() => hoverPt ? hitChain(cells, hoverPt.x, hoverPt.y) : [], [cells, hoverPt]);
   return /* @__PURE__ */ jsxs(Fragment, { children: [
     /* @__PURE__ */ jsx(
       "canvas",
@@ -360,7 +373,9 @@ function TreemapCanvas({
         onMouseMove: (e) => {
           const cv = e.currentTarget;
           const { lx, ly } = localXY(e);
-          const cell = hitTest(cells, lx, ly);
+          const chain = hitChain(cells, lx, ly);
+          const cell = chain.length ? chain[chain.length - 1] : null;
+          if (cell !== (hoverChain.length ? hoverChain[hoverChain.length - 1] : null)) setHoverPt({ x: lx, y: ly });
           if (!cell) {
             cv.style.cursor = "default";
             return;
@@ -375,7 +390,10 @@ function TreemapCanvas({
           const box = cv.getBoundingClientRect();
           onHover(hit, box.left + cell.x, box.top + cell.y);
         },
-        onMouseLeave: onLeave,
+        onMouseLeave: () => {
+          setHoverPt(null);
+          onLeave();
+        },
         onClick: (e) => {
           const hit = hitAt(e);
           if (!hit) return;
@@ -400,6 +418,29 @@ function TreemapCanvas({
         }
       }
     ),
+    hoverChain.map((c, i) => {
+      const inner = i === hoverChain.length - 1;
+      return /* @__PURE__ */ jsx(
+        "div",
+        {
+          className: inner ? "dt-treemap-hover" : "dt-treemap-hover-trail",
+          "aria-hidden": true,
+          style: {
+            position: "absolute",
+            left: c.x,
+            top: c.y,
+            width: c.w,
+            height: c.h,
+            boxSizing: "border-box",
+            border: inner ? "2px solid var(--dt-treemap-hover-ring, currentColor)" : "1px solid var(--dt-treemap-hover-trail, color-mix(in srgb, currentColor 45%, transparent))",
+            borderRadius: c.mode === "shared" ? 0 : 2,
+            backdropFilter: inner ? "var(--dt-treemap-hover-filter, brightness(1.07))" : void 0,
+            pointerEvents: "none"
+          }
+        },
+        i
+      );
+    }),
     pinnedCell && /* @__PURE__ */ jsx(
       "div",
       {
