@@ -400,6 +400,32 @@ def live_get(url: str) -> bytes:
 READBACK_RETRIES = 12
 READBACK_RETRY_S = 5
 
+#: `finish`'s live check then reads the host's `/api/health` build header this many times, `LIVE_BUILD_RETRY_S` apart,
+#: until it names the release: a prod alias can lag that readback by over a minute (cw's prod release 46811173902 read
+#: no matching build for 62 s after its upload, from 04:39:18Z; cw.oa.dev served it by 04:50), where 37 other recent
+#: releases matched within 39 s. A healthy release waits no longer than before; only a refusal does.
+LIVE_BUILD_RETRIES = 60
+LIVE_BUILD_RETRY_S = 5
+
+
+def live_build(host: str, check: str) -> str:
+    """What `host`'s `/api/health` says it serves: its `x-disky-build` sha (`''` without one; a 401 or 403 still carries
+    it), or `HTTP <code>` / the connection error for a host not answering yet (a 5xx, a dropped connection), which the
+    caller reads again as it does a stale build. Any other 4xx raises."""
+    request = Request(f'https://{host}/api/health?release-check={check}', headers=LIVE_HEADERS)
+    try:
+        response = urlopen(request, timeout=20)
+    except HTTPError as error:
+        if error.code >= 500:
+            return f'HTTP {error.code}'
+        if error.code not in (401, 403):
+            raise
+        response = error
+    except OSError as error:
+        return f'{type(error).__name__}: {error}'
+    with response:
+        return response.headers.get('x-disky-build', '').split(' ', 1)[0]
+
 
 def serving(receipt: dict) -> tuple[dict | None, str]:
     """The Cloudflare deployment serving `receipt`'s environment (prod: the project's canonical one; dev: the newest
@@ -435,28 +461,15 @@ def finish(failed: bool, receipt_path: Path) -> None:
         if attempt < READBACK_RETRIES:
             sleep(READBACK_RETRY_S)
     require(bool(deployment), f'Cloudflare is not serving the clean requested revision {receipt["sha"][:12]} (read: {read})')
-    for attempt in range(12):
-        req = Request(f'https://{receipt["host"]}/api/health?release-check={environ["GITHUB_RUN_ID"]}-{attempt}', headers=LIVE_HEADERS)
-        # A 5xx or a dropped connection is a host not answering yet: the next attempt, as a stale build is
-        try:
-            response = urlopen(req, timeout=20)
-        except HTTPError as error:
-            if error.code >= 500:
-                sleep(5)
-                continue
-            if error.code not in (401, 403):
-                raise
-            response = error
-        except OSError:
-            sleep(5)
-            continue
-        with response:
-            build = response.headers.get('x-disky-build', '').split(' ', 1)[0]
+    for attempt in range(LIVE_BUILD_RETRIES + 1):
+        if attempt:
+            sleep(LIVE_BUILD_RETRY_S)
+        build = live_build(receipt['host'], f'{environ["GITHUB_RUN_ID"]}-{attempt}')
         if build == receipt['sha']:
             break
-        sleep(5)
     else:
-        raise ClickException('Live host did not return the requested build header')
+        seen = build[:12] if fullmatch('[0-9a-f]{40}', build) else build or 'no x-disky-build header'
+        raise ClickException(f'Live host did not return the requested build {receipt["sha"][:12]} (last read: {seen})')
     for asset, digest in receipt['entry_assets'].items():
         body = live_get(f'https://{receipt["host"]}/{asset}')
         require(sha256(body).hexdigest() == digest, f'Live entry asset differs: {asset}')
