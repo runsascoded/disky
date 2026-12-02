@@ -200,7 +200,7 @@ function poolsText(m: QuotaRows, month: number, cfg: DigestCfg, p: DigestParams,
 }
 
 /** What `arrow-chip`'s two channels say (`digest_quota._pool_chip`). */
-const CHIP_KEY = '_Color: days until full. Arrow: growth rate, the fastest of the last 1, 3 and 7 days._'
+const CHIP_KEY = '_Color: days until full. Arrow: growth rate, the fastest over the last 7 days (a span under a day only once it added ¼ of the free space)._'
 
 /** A week's line names the pools that moved at least this much, in the config's unit. */
 export const WEEK_MOVER = 1

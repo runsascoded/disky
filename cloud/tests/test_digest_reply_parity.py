@@ -73,7 +73,7 @@ CASES = {
     "solo-weekly": (SOLO, "weekly", False),
     # the quota alert over two pools (`circles`: fullest first), one of them filling within `runway_text_days`
     "alert-circles-sender": (replace(CFG, quota_marks="circles", alert_pct=80), "sender", False),
-    # time to full alone (cw's): only the pool within `alert_days` of full at its fastest 1/3/7-day fill
+    # time to full alone (cw's): only the pool within `alert_days` of full at its fastest fill (`_growth`)
     "alert-days-chip-sender": (replace(CFG, quota_marks="arrow-chip", alert_pct=None, alert_days=3), "sender", False),
     # both: one pool at or over `alert_pct`, one within `alert_days` of full (and over it too), each once
     "alert-both-sender": (replace(CFG, quota_marks="runway", alert_pct=85, alert_days=3), "sender", False),

@@ -2,7 +2,7 @@
  * share per scan, buckets sharing a `zone` summed against the zone's quota (as `digest_quota._groups`), sorted by
  * pressure; and the OP's quota line. Pure; DOM-free. */
 import type { QuotaScan } from './quota'
-import { deg, diffUrl, type DigestCfg, type Quota, type Shape } from './common'
+import { deg, diffUrl, type DigestCfg, type Quota, type Shape, span } from './common'
 import { encodeScan, scanTime } from '../scanSlug'
 import { fixed, grouped, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
@@ -74,9 +74,12 @@ export function mark(pct: number, alertAt: number): string {
 export const QUIET_PCT = 25
 
 /** `quotas: 'runway'` (specs/digest-runway-marks.md §2; `digest_quota.RUNWAY_*` / `_runway_mark` / `_runway_text`, the
- *  replies' rule — keep both identical): growth is the fastest net fill per day over these look-backs (days), each from
- *  the latest scan at or before it. */
-export const RUNWAY_WINDOWS_D = [1, 3, 7]
+ *  replies' rule — keep both identical): growth is the fastest net fill per day since any earlier scan back to the
+ *  latest one at or before this many days ago. */
+export const RUNWAY_REACH_D = 7
+/** A look-back under a day counts only once the pool has grown by this share of what is free since it
+ *  (`digest_quota.RUNWAY_SHORT_SHARE`): such a look-back never shows a runway past 4 days. */
+export const RUNWAY_SHORT_SHARE = 0.25
 /** 🔴 under `RUNWAY_RED_D` days to full (or over quota), 🟠 under `RUNWAY_ORANGE_D` (or at least `RUNWAY_FULL_PCT`
  *  full), 🟡 under `RUNWAY_YELLOW_D`, 🟢 otherwise; a clause under `DigestCfg.runway_text_days` (default `RUNWAY_TEXT_D`) days also shows its rate and runway. */
 export const RUNWAY_RED_D = 3
@@ -86,30 +89,33 @@ export const RUNWAY_TEXT_D = 60
 export const RUNWAY_FULL_PCT = 95
 
 /** Days to full at `growth` (unit/day; null: no earlier scan in reach): Infinity when not growing, 0 at or over quota.
- *  `windowD`: the look-back (`RUNWAY_WINDOWS_D`, days) `growth` came from, `since` the scan (ms) it was measured from
- *  (the `over Nd` link's start); null (or absent) with no growth. */
-export interface Runway { days: number; growth: number | null; windowD?: number | null; since?: number | null }
+ *  `span`: the look-back `growth` was measured over (`span`: `12h`, `3d`, `1d6h`), `since` the scan (ms) it was
+ *  measured from (the `over …` link's start); null (or absent) with no growth. */
+export interface Runway { days: number; growth: number | null; span?: string | null; since?: number | null }
 
-/** The fastest net fill per day reaching `v` at `t` (ms) over `RUNWAY_WINDOWS_D`, from `hist` ([ms, value], in
- *  order), the window (days) it came from and the point (ms) it was measured from; null when no window has a point.
- *  A tie names the longest window (`digest_quota._growth`): a shorter one that found no scan of its own falls back
- *  to the same older point. */
-export function growth(hist: [number, number][], t: number, v: number): [number, number, number] | null {
-  let best: [number, number, number] | null = null
-  for (const w of RUNWAY_WINDOWS_D) {
-    const then = hist.filter(([x]) => x <= t - w * 86400_000)
-    if (!then.length) continue
-    const [t0, v0] = then[then.length - 1]
+/** The fastest net fill per day reaching `v` at `t` (ms) from an earlier `hist` point ([ms, value], in order), the
+ *  look-back it spans (`span`) and the point (ms) (`digest_quota._growth`): every point from the latest at or before
+ *  `RUNWAY_REACH_D` days back on (all of `hist` when none is that old), except that one under a day back (`span`'s
+ *  whole hours) counts only when the fill since it is at least `RUNWAY_SHORT_SHARE` of `free` (what the quota has left
+ *  at `t`). null when no point counts. A tie names the longest look-back. */
+export function growth(hist: [number, number][], t: number, v: number, free: number): [number, string, number] | null {
+  const old = hist.filter(([x]) => x <= t - RUNWAY_REACH_D * 86400_000)
+  const from = old.length ? old[old.length - 1][0] : -Infinity
+  let best: [number, string, number] | null = null
+  for (const [t0, v0] of hist) {
+    if (t0 < from || t0 >= t) continue
+    const sp = span(t0, t)
+    if (!sp.includes('d') && v - v0 < RUNWAY_SHORT_SHARE * free) continue
     const rate = (v - v0) / ((t - t0) / 86400_000)
-    if (!best || rate >= best[0]) best = [rate, w, t0]
+    if (!best || rate > best[0]) best = [rate, sp, t0]
   }
   return best
 }
 
-export function runway(free: number, g: [number, number, number] | null): Runway {
-  const [rate, windowD, since] = g ?? [null, null, null]
-  if (free <= 0) return { days: 0, growth: rate, windowD, since }
-  return { days: rate != null && rate > 0 ? free / rate : Infinity, growth: rate, windowD, since }
+export function runway(free: number, g: [number, string, number] | null): Runway {
+  const [rate, sp, since] = g ?? [null, null, null]
+  if (free <= 0) return { days: 0, growth: rate, span: sp, since }
+  return { days: rate != null && rate > 0 ? free / rate : Infinity, growth: rate, span: sp, since }
 }
 
 /** A pool's over-time view at scan `r` since `since` (ms; `digest_quota._pool_url`): a zone's (buckets `g` sharing a
@@ -175,7 +181,7 @@ export function shownDays(days: number): number {
 export function runwayText(r: Runway, cfg: DigestCfg, url?: string): string {
   if (!(r.days > 0 && r.days < (cfg.runway_text_days ?? RUNWAY_TEXT_D)) || r.growth == null) return ''
   const days = r.days < 1 ? '<1d' : `${shownDays(r.days)}d`
-  const over = r.windowD == null ? '' : url ? ` [over ${r.windowD}d](${url})` : ` over ${r.windowD}d`
+  const over = r.span == null ? '' : url ? ` [over ${r.span}](${url})` : ` over ${r.span}`
   return `, +${fixed(r.growth, 1)} ${cfg.unit.short}/d${over}, ≈${days} to full`
 }
 
@@ -203,14 +209,15 @@ export function poolRows(r: QuotaScan, cfg: DigestCfg, alertAt: number, mode: 'c
   })
   if (mode === 'circles') rows.sort((a, b) => b.pct - a.pct)
   const t = scanTime(r.scan)
-  const reach = t - (Math.max(...RUNWAY_WINDOWS_D) + 1) * 86400_000
+  const reach = t - (RUNWAY_REACH_D + 1) * 86400_000
   return rows.map(({ p, v, pct }) => {
     let m = mark(pct, alertAt)
     let tail = ''
     if (mode !== 'circles') {
       const hist = seen.filter(x => x.scan < r.scan && scanTime(x.scan) >= reach)
         .flatMap(x => { const y = used(p, x, cfg); return y == null ? [] : [[scanTime(x.scan), y] as [number, number]] })
-      const rw = runway(p.quota.bytes / u.bytes - v, growth(hist, t, v))
+      const free = p.quota.bytes / u.bytes - v
+      const rw = runway(free, growth(hist, t, v, free))
       m = poolMark(mode, rw, pct, v, p.shape)
       tail = runwayText(rw, cfg, rw.since != null ? poolUrl(p.buckets, r, rw.since, cfg) : undefined)
     }

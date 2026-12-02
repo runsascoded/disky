@@ -254,8 +254,12 @@ def _mark(fill: float | None, over: bool, cfg: DigestConfig) -> str | None:
 
 
 #: `quota_marks: runway` (specs/digest-runway-marks.md §2; the site's `digest/pools.ts` mirrors these names and rules):
-#: growth is the fastest net fill over these look-backs (days), each from the latest scan at or before it.
-RUNWAY_WINDOWS_D = (1, 3, 7)
+#: growth is the fastest net fill since any earlier scan back to the latest one at or before this many days ago.
+RUNWAY_REACH_D = 7
+#: A look-back under a day counts only once the pool has grown by this share of what is free since it: one
+#: checkpoint's write over 6 hours isn't a trend, a quarter of the headroom is. Such a look-back never shows a runway
+#: past 4 days (a quarter of the headroom in under a day), so it only speaks when time is short.
+RUNWAY_SHORT_SHARE = 0.25
 #: 🔴 under `RUNWAY_RED_D` days to full (or over quota), 🟠 under `RUNWAY_ORANGE_D` (or at least `RUNWAY_FULL_PCT` full),
 #: 🟡 under `RUNWAY_YELLOW_D`, 🟢 otherwise; a clause under `DigestConfig.runway_text_days` (default 60) also shows its
 #: rate and runway.
@@ -267,35 +271,40 @@ RUNWAY_FULL_PCT = 95
 class Runway:
     """A quota group's runway at a scan: ``days`` to full at ``growth`` (its unit per day; None: no earlier scan in
     reach), ``math.inf`` when not growing, 0 when at or over quota. ``used``: what its quota counts now, set by a
-    group's reading (`_group_runway`). ``window_d``: the look-back (`RUNWAY_WINDOWS_D`, days) ``growth`` came from,
-    ``since`` the scan it was measured from (the `over Nd` link's start)."""
+    group's reading (`_group_runway`). ``span``: the look-back ``growth`` was measured over (`_span`: `12h`, `3d`,
+    `1d6h`), ``since`` the scan it was measured from (the `over …` link's start)."""
     days: float
     growth: float | None
     used: float = 0.0
-    window_d: int | None = None
+    span: str | None = None
     since: dt.datetime | None = None
 
 
-def _growth(hist: list[tuple[dt.datetime, float]], t: dt.datetime, v: float) -> tuple[float, int, dt.datetime] | None:
-    """The fastest net fill per day reaching ``v`` at ``t`` over `RUNWAY_WINDOWS_D`, the window (days) it came from,
-    and the point it was measured from: each window from the latest ``hist`` point at or before ``t`` minus it; None
-    when no window has one. A tie
-    names the longest window: a shorter one whose look-back found no scan of its own falls back to the same older
-    point, so the longer names the span the rate was measured over."""
-    rates = []
-    for w in RUNWAY_WINDOWS_D:
-        then = [(ts, x) for ts, x in hist if ts <= t - dt.timedelta(days=w)]
-        if then:
-            ts0, v0 = then[-1]
-            rates.append(((v - v0) / ((t - ts0).total_seconds() / 86400), w, ts0))
-    return max(rates) if rates else None
+def _growth(hist: list[tuple[dt.datetime, float]], t: dt.datetime, v: float, free: float) -> tuple[float, str, dt.datetime] | None:
+    """The fastest net fill per day reaching ``v`` at ``t`` from an earlier ``hist`` point (in order), the look-back it
+    spans (`_span`) and the point: every point from the latest at or before `RUNWAY_REACH_D` days back on (all of
+    ``hist`` when none is that old), except that one under a day back (`_span`'s whole hours) counts only when the
+    fill since it is at least `RUNWAY_SHORT_SHARE` of ``free`` (what the quota has left at ``t``). None when no point
+    counts. A tie names the longest look-back."""
+    old = [ts for ts, _ in hist if ts <= t - dt.timedelta(days=RUNWAY_REACH_D)]
+    best = None
+    for ts0, v0 in hist:
+        if (old and ts0 < old[-1]) or ts0 >= t:
+            continue
+        span = _span(ts0, t)
+        if "d" not in span and v - v0 < RUNWAY_SHORT_SHARE * free:
+            continue
+        rate = (v - v0) / ((t - ts0).total_seconds() / 86400)
+        if best is None or rate > best[0]:
+            best = (rate, span, ts0)
+    return best
 
 
-def _runway(free: float, growth: tuple[float, int, dt.datetime] | None) -> Runway:
-    rate, w, since = growth if growth is not None else (None, None, None)
+def _runway(free: float, growth: tuple[float, str, dt.datetime] | None) -> Runway:
+    rate, span, since = growth if growth is not None else (None, None, None)
     if free <= 0:
-        return Runway(0.0, rate, window_d=w, since=since)
-    return Runway(free / rate if rate is not None and rate > 0 else math.inf, rate, window_d=w, since=since)
+        return Runway(0.0, rate, span=span, since=since)
+    return Runway(free / rate if rate is not None and rate > 0 else math.inf, rate, span=span, since=since)
 
 
 def _runway_mark(r: Runway, fill: float) -> str:
@@ -344,13 +353,13 @@ def _pool_mark(r: Runway, fill: float, shape: str, cfg: DigestConfig) -> str:
 
 def _runway_text(r: Runway, cfg: DigestConfig, url: str | None = None) -> str:
     """`, +4.1 Ti/d over 3d, ≈8d to full` for a pool filling within ``cfg.runway_text_days`` days: its rate, the look-back
-    window that rate came from (`Runway.window_d`; `[over 3d](url)` with the pool's ``url`` over that look-back), and
+    that rate was measured over (`Runway.span`; `[over 3d](url)` with the pool's ``url`` over that look-back), and
     its runway (commas: ` · ` separates the pools); `''` otherwise (flat, shrinking, far off, or already over: its
     clause says so)."""
     if not 0 < r.days < cfg.runway_text_days or r.growth is None:
         return ""
     days = "<1d" if r.days < 1 else f"{shown_days(r.days)}d"
-    over = "" if r.window_d is None else f" [over {r.window_d}d]({url})" if url else f" over {r.window_d}d"
+    over = "" if r.span is None else f" [over {r.span}]({url})" if url else f" over {r.span}"
     return f", +{r.growth:.1f} {cfg.unit.short}/d{over}, ≈{days} to full"
 
 
@@ -377,7 +386,8 @@ def _quota_runway(g: list[str], day: DayRow, q: Quota, cfg: DigestConfig) -> Run
     """Group ``g``'s runway against one quota ``q``, from ``day.hist``."""
     v = _group_used(g, day, q, cfg)
     hist = [(scan_ts(x.scan), _group_used(g, x, q, cfg)) for x in day.hist if x.scan < day.scan]
-    return replace(_runway(q.bytes / cfg.unit.bytes - v, _growth(hist, scan_ts(day.scan), v)), used=v)
+    free = q.bytes / cfg.unit.bytes - v
+    return replace(_runway(free, _growth(hist, scan_ts(day.scan), v, free)), used=v)
 
 
 def _groups(day: DayRow, cfg: DigestConfig) -> list[list[tuple[str, float]]]:
@@ -600,7 +610,7 @@ class DayRow:
     provisional: bool = False  # `sender`: the day's latest scan before its reply scan has landed
     slug: str | None = field(default=None, compare=False)  # `scan`'s canonical `?d=` slug; None: its minute
     classes: dict[int, float] | None = field(default=None, compare=False)  # `scan`'s primary per class (`Scan.classes`)
-    # the scans up to and including `scan` within the runway look-back (`RUNWAY_WINDOWS_D`; `quota_marks: runway`)
+    # the scans up to and including `scan` within the runway look-back (`RUNWAY_REACH_D`; `quota_marks: runway`)
     hist: tuple[Scan, ...] = field(default=(), compare=False)
 
 
@@ -643,7 +653,7 @@ def day_rows(month: Month, variant: str, reply_hour: int, provisional: bool = Fa
 def _row(date: str, s: Scan, prev: Scan | None, provisional: bool = False, seen: list[Scan] | tuple[Scan, ...] = ()) -> DayRow:
     """``date``'s reply over scan ``s``, Δ vs ``prev`` (the prior day's reply scan); ``seen`` (chronological) gives
     its runway history."""
-    reach = scan_ts(s.scan) - dt.timedelta(days=max(RUNWAY_WINDOWS_D) + 1)
+    reach = scan_ts(s.scan) - dt.timedelta(days=RUNWAY_REACH_D + 1)
     return DayRow(
         hist=tuple(x for x in seen if x.scan <= s.scan and scan_ts(x.scan) >= reach),
         date=date,

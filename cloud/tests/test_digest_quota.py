@@ -269,38 +269,51 @@ def test_tail_circles_fullest_first():
 
 
 def test_runway_rules():
-    """`quota_marks: runway` (specs/digest-runway-marks.md §2): growth is the fastest net fill over 1, 3 and 7 days (a
-    one-day jump over a flat week shows); runway = free ÷ growth; the mark by runway, ≥ 95% full never calmer than 🟠;
-    the rate text only under 60 days. The site's `digest/pools.ts` mirrors these (its own spec, same numbers)."""
+    """`quota_marks: runway` (specs/digest-runway-marks.md §2): growth is the fastest net fill since any scan of the last
+    7 days (a one-day jump over a flat week shows), one under a day back only once it added a quarter of what's free;
+    runway = free ÷ growth; the mark by runway, ≥ 95% full never calmer than 🟠; the rate text only under 60 days. The
+    site's `digest/pools.ts` mirrors these (its own spec, same numbers)."""
     t = dt.datetime(2026, 9, 23, 12, tzinfo=UTC)
     flat_then_jump = [(t - dt.timedelta(days=d), 80.0) for d in (7, 3, 1)]
-    # the rate with the window (days) it came from and the point it was measured from; a tie names the longest
+    # the rate with the look-back it spans and the point it was measured from; a tie names the longest
     days = [t - dt.timedelta(days=d) for d in (7, 3, 1)]
-    assert D._growth(flat_then_jump, t, 90.0) == (10.0, 1, days[2])
-    assert D._growth(list(zip(days, (46.0, 77.0, 83.0))), t, 85.0) == (39 / 7, 7, days[0])
-    assert D._growth([(t - dt.timedelta(days=d), 90.0 - 2 * d) for d in (7, 3, 1)], t, 90.0) == (2.0, 7, days[0])
-    assert D._growth([(t - dt.timedelta(hours=12), 80.0)], t, 90.0) is None  # nothing a whole day back
-    assert [D._runway(15.0, (5.0, 3, t)), D._runway(15.0, (0.0, 1, t)), D._runway(15.0, (-2.0, 7, t)), D._runway(15.0, None),
-            D._runway(-1.3, (4.0, 1, t))] == [
-        D.Runway(3.0, 5.0, window_d=3, since=t), D.Runway(D.math.inf, 0.0, window_d=1, since=t),
-        D.Runway(D.math.inf, -2.0, window_d=7, since=t), D.Runway(D.math.inf, None), D.Runway(0.0, 4.0, window_d=1, since=t)]
+    assert D._growth(flat_then_jump, t, 90.0, 10.0) == (10.0, "1d", days[2])
+    assert D._growth(list(zip(days, (46.0, 77.0, 83.0))), t, 85.0, 15.0) == (39 / 7, "7d", days[0])
+    assert D._growth([(t - dt.timedelta(days=d), 90.0 - 2 * d) for d in (7, 3, 1)], t, 90.0, 10.0) == (2.0, "7d", days[0])
+    # every scan counts, not just 1, 3 and 7 days back: the steepest is 2 days back, and a missed scan names its span
+    two, odd = t - dt.timedelta(days=2), t - dt.timedelta(days=1, hours=6)
+    assert D._growth([(days[0], 80.0), (two, 80.0), (days[2], 87.0)], t, 90.0, 10.0) == (5.0, "2d", two)
+    assert D._growth([(days[0], 89.0), (odd, 80.0)], t, 90.0, 10.0) == (8.0, "1d6h", odd)
+    # nothing older than the latest scan at or before 7 days back: a 9-day-old low doesn't count
+    assert D._growth([(t - dt.timedelta(days=9), 0.0), (days[0], 83.0)], t, 90.0, 10.0) == (1.0, "7d", days[0])
+    # under a day back, a span counts only once it added a quarter of what's free (here 40): 12 hours that added 10
+    # do, 6 that added 9.9 don't; a scan that drifted a minute (23h59m) reads `1d` and counts as one
+    h12, h6, drift = t - dt.timedelta(hours=12), t - dt.timedelta(hours=6), t - dt.timedelta(hours=23, minutes=59)
+    assert D._growth([(days[2], 58.0), (h12, 50.0)], t, 60.0, 40.0) == (20.0, "12h", h12)
+    assert D._growth([(days[2], 58.0), (h6, 50.1)], t, 60.0, 40.0) == (2.0, "1d", days[2])
+    assert D._growth([(h12, 50.1), (h6, 55.0)], t, 60.0, 40.0) is None
+    assert D._growth([(drift, 59.0)], t, 60.0, 40.0) == (1.0 / (86340 / 86400), "1d", drift)
+    assert [D._runway(15.0, (5.0, "3d", t)), D._runway(15.0, (0.0, "1d", t)), D._runway(15.0, (-2.0, "7d", t)), D._runway(15.0, None),
+            D._runway(-1.3, (4.0, "1d", t))] == [
+        D.Runway(3.0, 5.0, span="3d", since=t), D.Runway(D.math.inf, 0.0, span="1d", since=t),
+        D.Runway(D.math.inf, -2.0, span="7d", since=t), D.Runway(D.math.inf, None), D.Runway(0.0, 4.0, span="1d", since=t)]
     R, O, Y, G = D.RED_MARK, D.ORANGE_MARK, D.YELLOW_MARK, D.GREEN_MARK
     marks = [D._runway_mark(D.Runway(d, 1.0), fill) for d, fill in [
         (0.0, 101.0), (2.9, 50.0), (3.0, 50.0), (13.9, 50.0), (14.0, 50.0), (14.0, 95.0), (29.9, 50.0), (30.0, 50.0),
         (D.math.inf, 88.5), (D.math.inf, 96.0)]]
     assert marks == [R, R, O, O, Y, O, Y, G, G, O]
     texts = [D._runway_text(r, CFG) for r in [
-        D.Runway(8.2, 4.1, window_d=3), D.Runway(0.5, 30.0, window_d=1), D.Runway(59.9, 1.0, window_d=7),
-        D.Runway(8.2, 4.1), D.Runway(60.0, 1.0, window_d=7), D.Runway(D.math.inf, 0.0, window_d=1), D.Runway(0.0, 4.0, window_d=1)]]
-    assert texts == [", +4.1 Ti/d over 3d, ≈8d to full", ", +30.0 Ti/d over 1d, ≈<1d to full", ", +1.0 Ti/d over 7d, ≈60d to full",
+        D.Runway(8.2, 4.1, span="3d"), D.Runway(0.5, 30.0, span="12h"), D.Runway(59.9, 1.0, span="7d"),
+        D.Runway(8.2, 4.1), D.Runway(60.0, 1.0, span="7d"), D.Runway(D.math.inf, 0.0, span="1d"), D.Runway(0.0, 4.0, span="1d")]]
+    assert texts == [", +4.1 Ti/d over 3d, ≈8d to full", ", +30.0 Ti/d over 12h, ≈<1d to full", ", +1.0 Ti/d over 7d, ≈60d to full",
                      ", +4.1 Ti/d, ≈8d to full", "", "", ""]
     # `runway_text_days` moves the cutoff: under 30 days, the 59.9-day pool's text goes; at 90, the 60-day one's comes
     near, far = replace(CFG, runway_text_days=30), replace(CFG, runway_text_days=90)
-    assert [D._runway_text(D.Runway(d, 1.0, window_d=7), c) for d, c in [(29.9, near), (59.9, near), (60.0, far), (90.0, far)]] == [
+    assert [D._runway_text(D.Runway(d, 1.0, span="7d"), c) for d, c in [(29.9, near), (59.9, near), (60.0, far), (90.0, far)]] == [
         ", +1.0 Ti/d over 7d, ≈30d to full", "", ", +1.0 Ti/d over 7d, ≈60d to full", ""]
     # given the pool's url over the look-back, `over Nd` links it
     url = "https://x.test/?d=0914-3d&g=z#over-time"
-    assert D._runway_text(D.Runway(8.2, 4.1, window_d=3), CFG, url) == f", +4.1 Ti/d [over 3d]({url}), ≈8d to full"
+    assert D._runway_text(D.Runway(8.2, 4.1, span="3d"), CFG, url) == f", +4.1 Ti/d [over 3d]({url}), ≈8d to full"
 
 
 def test_pool_url_zone_is_its_bucket_group():
@@ -1350,9 +1363,8 @@ def test_quota_alert_is_broadcast_while_over_and_struck_through_once_under(tmp_p
     assert ([c[0] for c in calls], "alert" in state) == (["post"], False)
 
     state, calls = step(SEPT[1:2])
-    # the alert carries each pool's runway as the replies show it (here under `warning` marks, whose replies don't);
-    # one filling too slowly to reach full within `runway_text_days` (9/2's) has none
-    over = alert("26090112", f"78.4% of 1P (197.0 Ti free), +8.0 Ti/d [over 1d]({u('26090112-1d')}), ≈25d to full", "9/1 12:00")
+    # the alert carries each pool's runway as the replies show it (here under `warning` marks, whose replies don't)
+    over = alert("26090112", f"78.4% of 1P (197.0 Ti free), +8.7 Ti/d [over 1d12h]({u('26090112-1d12h')}), ≈23d to full", "9/1 12:00")
     assert calls[1:] == [("post", f":warning: [main]({u('26090112-1d')}): 78.4% of 1P (197.0 Ti free)\n_as of 9/1 12:00Z_", "m1", "9/1 — 713 TiB (+8.0, 1.1%)",
                           f"{AV}50.png?v=4", None),
                          ("post", over, "m1", *sender)]
@@ -1366,7 +1378,7 @@ def test_quota_alert_is_broadcast_while_over_and_struck_through_once_under(tmp_p
         ("edit", "m3", f"~{over}~\n:white_check_mark: Resolved: every quota is back under 78.3% · _as of 9/2 00:00Z_")], False)
 
     state, calls = step(SEPT[3:4])
-    over = alert("26090212", "78.6% of 1P (195.0 Ti free)", "9/2 12:00")
+    over = alert("26090212", f"78.6% of 1P (195.0 Ti free), +6.0 Ti/d [over 2d12h]({u('26090212-2d12h')}), ≈32d to full", "9/2 12:00")
     assert calls[1:] == [("post", f":warning: [main]({u('26090212-1d')}): 78.6% of 1P (195.0 Ti free)\n_as of 9/2 12:00Z_", "m1", "9/2 — 715 TiB (+2.0, 0.3%)",
                           f"{AV}30.png?v=4", None),
                          ("post", over, "m1", *sender)]

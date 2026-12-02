@@ -143,8 +143,9 @@ class DigestConfig:
     month's thread one alert reply also sent to the channel (Slack
     `reply_broadcast`), edited as its numbers move and struck through once every
     quota is back under (`resolved_alert`: it stays, so a quote or forward of it still opens); None: neither.
-    ``alert_days`` (quota): a quota within this many days of full as its `≈Nd to full` reads (its runway, the fastest
-    net fill over the last 1, 3 and 7 days, rounded: `≈3d` alerts at 3, so under 3.5 days; over quota is 0) also
+    ``alert_days`` (quota): a quota within this many days of full as its `≈Nd to full` reads (its runway: the fastest
+    net fill since any scan of the last 7 days, one under a day back only once it added a quarter of what's free,
+    `digest_quota._growth`; rounded: `≈3d` alerts at 3, so under 3.5 days; over quota is 0) also
     raises that alert; with ``alert_pct`` set too, either does, and each pool appears once, with its fill and runway.
     None: no time-to-full trigger.
     ``quota_marks`` (quota replies): `warning` (the default) keeps the

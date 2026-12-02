@@ -46,7 +46,7 @@ describe("the OP's per-pool layout", () => {
   it('says what the chips mean, under the heading, only when the marks are chips', () => {
     expect(text('arrow-chip').slice(3, 5)).toEqual([
       '*Buckets* (Δ month-to-date)',
-      '_Color: days until full. Arrow: growth rate, the fastest of the last 1, 3 and 7 days._',
+      '_Color: days until full. Arrow: growth rate, the fastest over the last 7 days (a span under a day only once it added ¼ of the free space)._',
     ])
     expect(text('runway-hue')[4]).toEqual(':runway-8: [main] (+8.0): 58.0% of 100Ti (42.0 Ti free)')
   })

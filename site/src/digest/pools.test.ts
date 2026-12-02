@@ -52,34 +52,45 @@ describe('quota pressure', () => {
     expect(pools(clash).map(p => p.name)).toEqual(pools(zoned).map(p => (p.name === 'z' ? 'z zone' : p.name === 'cold' ? 'z' : p.name)))
   })
 
-  it('runway: the fastest fill over 1, 3 and 7 days; marks by runway, ≥ 95% never calmer than orange (digest_quota)', async () => {
+  it('runway: the fastest fill since any scan of the last 7 days, under a day only once it added ¼ of what is free; marks by runway, ≥ 95% never calmer than orange (digest_quota)', async () => {
     const f = await load()
     const D = 86400_000
+    const H = 3600_000
     const t = Date.UTC(2026, 8, 23, 12)
-    // the rate with the window (days) it came from and the point it was measured from; a tie names the longest
-    expect(growth([[t - 7 * D, 80], [t - 3 * D, 80], [t - D, 80]], t, 90)).toEqual([10, 1, t - D])
-    expect(growth([[t - 7 * D, 46], [t - 3 * D, 77], [t - D, 83]], t, 85)).toEqual([39 / 7, 7, t - 7 * D])
-    expect(growth([[t - 7 * D, 76], [t - 3 * D, 84], [t - D, 88]], t, 90)).toEqual([2, 7, t - 7 * D])
-    expect(growth([[t - D / 2, 80]], t, 90)).toBe(null)
-    expect([runway(15, [5, 3, t]), runway(15, [0, 1, t]), runway(15, [-2, 7, t]), runway(15, null), runway(-1.3, [4, 1, t])]).toEqual([
-      { days: 3, growth: 5, windowD: 3, since: t }, { days: Infinity, growth: 0, windowD: 1, since: t },
-      { days: Infinity, growth: -2, windowD: 7, since: t }, { days: Infinity, growth: null, windowD: null, since: null },
-      { days: 0, growth: 4, windowD: 1, since: t },
+    // the rate with the look-back it spans and the point it was measured from; a tie names the longest
+    expect(growth([[t - 7 * D, 80], [t - 3 * D, 80], [t - D, 80]], t, 90, 10)).toEqual([10, '1d', t - D])
+    expect(growth([[t - 7 * D, 46], [t - 3 * D, 77], [t - D, 83]], t, 85, 15)).toEqual([39 / 7, '7d', t - 7 * D])
+    expect(growth([[t - 7 * D, 76], [t - 3 * D, 84], [t - D, 88]], t, 90, 10)).toEqual([2, '7d', t - 7 * D])
+    // every scan counts, not just 1, 3 and 7 days back: the steepest is 2 days back, and a missed scan names its span
+    expect(growth([[t - 7 * D, 80], [t - 2 * D, 80], [t - D, 87]], t, 90, 10)).toEqual([5, '2d', t - 2 * D])
+    expect(growth([[t - 7 * D, 89], [t - D - 6 * H, 80]], t, 90, 10)).toEqual([8, '1d6h', t - D - 6 * H])
+    // nothing older than the latest scan at or before 7 days back: a 9-day-old low doesn't count
+    expect(growth([[t - 9 * D, 0], [t - 7 * D, 83]], t, 90, 10)).toEqual([1, '7d', t - 7 * D])
+    // under a day back, a span counts only once it added a quarter of what's free (here 40): 12 hours that added 10
+    // do, 6 that added 9.9 don't; a scan that drifted a minute (23h59m) reads `1d` and counts as one
+    expect(growth([[t - D, 58], [t - 12 * H, 50]], t, 60, 40)).toEqual([20, '12h', t - 12 * H])
+    expect(growth([[t - D, 58], [t - 6 * H, 50.1]], t, 60, 40)).toEqual([2, '1d', t - D])
+    expect(growth([[t - 12 * H, 50.1], [t - 6 * H, 55]], t, 60, 40)).toBe(null)
+    expect(growth([[t - 23 * H - 59 * 60_000, 59]], t, 60, 40)).toEqual([1 / (86340_000 / D), '1d', t - 23 * H - 59 * 60_000])
+    expect([runway(15, [5, '3d', t]), runway(15, [0, '1d', t]), runway(15, [-2, '7d', t]), runway(15, null), runway(-1.3, [4, '1d', t])]).toEqual([
+      { days: 3, growth: 5, span: '3d', since: t }, { days: Infinity, growth: 0, span: '1d', since: t },
+      { days: Infinity, growth: -2, span: '7d', since: t }, { days: Infinity, growth: null, span: null, since: null },
+      { days: 0, growth: 4, span: '1d', since: t },
     ])
     const [R, O, Y, G] = [':red_circle: ', ':large_orange_circle: ', ':large_yellow_circle: ', ':large_green_circle: ']
     const marks = ([[0, 101], [2.9, 50], [3, 50], [13.9, 50], [14, 50], [14, 95], [29.9, 50], [30, 50], [Infinity, 88.5], [Infinity, 96]] as [number, number][])
       .map(([days, pct]) => runwayMark({ days, growth: 1 }, pct))
     expect(marks).toEqual([R, R, O, O, Y, O, Y, G, G, O])
-    expect([{ days: 8.2, growth: 4.1, windowD: 3 }, { days: 0.5, growth: 30, windowD: 1 }, { days: 59.9, growth: 1, windowD: 7 },
-      { days: 8.2, growth: 4.1 }, { days: 60, growth: 1, windowD: 7 }, { days: Infinity, growth: 0, windowD: 1 }, { days: 0, growth: 4, windowD: 1 }]
-      .map(r => runwayText(r, f.cfg))).toEqual([', +4.1 Ti/d over 3d, ≈8d to full', ', +30.0 Ti/d over 1d, ≈<1d to full',
+    expect([{ days: 8.2, growth: 4.1, span: '3d' }, { days: 0.5, growth: 30, span: '12h' }, { days: 59.9, growth: 1, span: '7d' },
+      { days: 8.2, growth: 4.1 }, { days: 60, growth: 1, span: '7d' }, { days: Infinity, growth: 0, span: '1d' }, { days: 0, growth: 4, span: '1d' }]
+      .map(r => runwayText(r, f.cfg))).toEqual([', +4.1 Ti/d over 3d, ≈8d to full', ', +30.0 Ti/d over 12h, ≈<1d to full',
       ', +1.0 Ti/d over 7d, ≈60d to full', ', +4.1 Ti/d, ≈8d to full', '', '', ''])
     // `runway_text_days` moves the cutoff: under 30 days, the 59.9-day pool's text goes; at 90, the 60-day one's comes
     const [near, far] = [{ ...f.cfg, runway_text_days: 30 }, { ...f.cfg, runway_text_days: 90 }]
-    expect(([[29.9, near], [59.9, near], [60, far], [90, far]] as [number, typeof f.cfg][]).map(([days, c]) => runwayText({ days, growth: 1, windowD: 7 }, c)))
+    expect(([[29.9, near], [59.9, near], [60, far], [90, far]] as [number, typeof f.cfg][]).map(([days, c]) => runwayText({ days, growth: 1, span: '7d' }, c)))
       .toEqual([', +1.0 Ti/d over 7d, ≈30d to full', '', ', +1.0 Ti/d over 7d, ≈60d to full', ''])
     // given the pool's url over the look-back, `over Nd` links it
-    expect(runwayText({ days: 8.2, growth: 4.1, windowD: 3 }, f.cfg, 'https://x.test/?d=0914-3d&g=z#over-time'))
+    expect(runwayText({ days: 8.2, growth: 4.1, span: '3d' }, f.cfg, 'https://x.test/?d=0914-3d&g=z#over-time'))
       .toEqual(', +4.1 Ti/d [over 3d](https://x.test/?d=0914-3d&g=z#over-time), ≈8d to full')
   })
 
