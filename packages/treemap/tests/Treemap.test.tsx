@@ -1427,6 +1427,42 @@ describe('<Treemap> canvas pin ring', () => {
   })
 })
 
+describe('<Treemap> canvas hover rings', () => {
+  /** A placed box, as an absolutely positioned overlay element's inline style holds it. */
+  const boxOf = (el: Element) => {
+    const s = (el as HTMLElement).style
+    return { left: s.left, top: s.top, width: s.width, height: s.height }
+  }
+  /** The hover rings drawn: each one's role and box, outermost first. */
+  const rings = (c: HTMLElement) =>
+    [...c.querySelectorAll('.dt-treemap-hover, .dt-treemap-hover-trail')].map(el => ({ ring: el.className, ...boxOf(el) }))
+  /** A cell's box, from its a11y overlay element (the same placed geometry). */
+  const cell = (c: HTMLElement, label: string) =>
+    boxOf([...c.querySelectorAll('.dt-treemap-a11y-cell')].find(b => b.getAttribute('aria-label')?.startsWith(`${label},`))!)
+
+  it('rings the innermost cell under the pointer and each ancestor faintly, until the pointer leaves', () => {
+    const restore = withLayout()
+    try {
+      const { container } = render(<Treemap root={tree} {...accessors} minCellArea={null} renderer="canvas" />)
+      const canvas = container.querySelector('.dt-treemap-map canvas')!
+      expect(rings(container)).toEqual([])
+      // 400×300, foo:bar = 2:1 → bar spans x 266.67–400
+      fireEvent.mouseMove(canvas, { clientX: 350, clientY: 150 })
+      expect(rings(container)).toEqual([{ ring: 'dt-treemap-hover', ...cell(container, 'bar') }])
+      // foo's lower half: b.txt, inside foo
+      fireEvent.mouseMove(canvas, { clientX: 60, clientY: 250 })
+      expect(rings(container)).toEqual([
+        { ring: 'dt-treemap-hover-trail', ...cell(container, 'foo') },
+        { ring: 'dt-treemap-hover', ...cell(container, 'b.txt') },
+      ])
+      fireEvent.mouseLeave(canvas)
+      expect(rings(container)).toEqual([])
+    } finally {
+      restore()
+    }
+  })
+})
+
 describe('renderCellExtra chain context', () => {
   it('reports how many single-child levels a collapsed chain cell swallowed', () => {
     const restore = withLayout()

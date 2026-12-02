@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CONTAINER_BG } from './colors'
 import { candidates, type CellText, fitCandidate, inlineRoom } from './cellText'
 import { browserRgba, colorResolver } from './cssColor'
@@ -78,6 +78,20 @@ export interface TreemapCanvasProps<T> {
 }
 
 const CONTAINER_RGB = `rgb(${CONTAINER_BG[0]}, ${CONTAINER_BG[1]}, ${CONTAINER_BG[2]})`
+
+/** The placed cells under a point, outermost first: `hitTest`'s descent with every level kept (its last is `hitTest`'s
+ *  cell). */
+export function hitChain<T>(cells: PlacedCell<T>[], px: number, py: number): PlacedCell<T>[] {
+  const out: PlacedCell<T>[] = []
+  let level = cells
+  for (;;) {
+    let found: PlacedCell<T> | null = null
+    for (const c of level) if (px >= c.x && px < c.x + c.w && py >= c.y && py < c.y + c.h) found = c
+    if (!found) return out
+    out.push(found)
+    level = found.children
+  }
+}
 /** First (synchronous) frame's paint budget — small maps finish inside it. */
 const SYNC_BUDGET_MS = 8
 /** Each subsequent animation frame's paint budget, leaving headroom in 16ms. */
@@ -293,6 +307,12 @@ export function TreemapCanvas<T>({
     [flat, pinnedKey, idFor],
   )
 
+  // The cells under the pointer, outermost first, ringed as a DOM cell's `:hover` is: the innermost crisply, each
+  // ancestor faintly. The point is stored only when the innermost cell changes (a move within a cell re-renders
+  // nothing), and the chain follows a re-layout at that point until the next move.
+  const [hoverPt, setHoverPt] = useState<{ x: number; y: number } | null>(null)
+  const hoverChain = useMemo(() => (hoverPt ? hitChain(cells, hoverPt.x, hoverPt.y) : []), [cells, hoverPt])
+
   return (
     <>
       <canvas
@@ -303,7 +323,9 @@ export function TreemapCanvas<T>({
         onMouseMove={e => {
           const cv = e.currentTarget
           const { lx, ly } = localXY(e)
-          const cell = hitTest(cells, lx, ly)
+          const chain = hitChain(cells, lx, ly)
+          const cell = chain.length ? chain[chain.length - 1] : null
+          if (cell !== (hoverChain.length ? hoverChain[hoverChain.length - 1] : null)) setHoverPt({ x: lx, y: ly })
           // No-hit (a gutter between cells): leave the current tip alone, matching
           // the DOM renderer where sweeping a gap doesn't clear. Real exit clears.
           if (!cell) { cv.style.cursor = 'default'; return }
@@ -318,7 +340,7 @@ export function TreemapCanvas<T>({
           const box = cv.getBoundingClientRect()
           onHover(hit, box.left + cell.x, box.top + cell.y)
         }}
-        onMouseLeave={onLeave}
+        onMouseLeave={() => { setHoverPt(null); onLeave() }}
         onClick={e => {
           const hit = hitAt(e)
           if (!hit) return
@@ -336,6 +358,27 @@ export function TreemapCanvas<T>({
         // A middle press would start autoscroll (Windows, Linux) instead.
         onMouseDown={e => { if (e.button === 1 && linkAt(e)) e.preventDefault() }}
       />
+      {hoverChain.map((c, i) => {
+        const inner = i === hoverChain.length - 1
+        return (
+          <div
+            key={i}
+            className={inner ? 'dt-treemap-hover' : 'dt-treemap-hover-trail'}
+            aria-hidden
+            style={{
+              position: 'absolute',
+              left: c.x, top: c.y, width: c.w, height: c.h,
+              boxSizing: 'border-box',
+              border: inner
+                ? '2px solid var(--dt-treemap-hover-ring, currentColor)'
+                : '1px solid var(--dt-treemap-hover-trail, color-mix(in srgb, currentColor 45%, transparent))',
+              borderRadius: c.mode === 'shared' ? 0 : 2,
+              backdropFilter: inner ? 'var(--dt-treemap-hover-filter, brightness(1.07))' : undefined,
+              pointerEvents: 'none',
+            }}
+          />
+        )
+      })}
       {/* Pinned-cell ring — the visible counterpart of the pinned tooltip's ×,
           so it's clear which cell is pinned (and why hover is suppressed). */}
       {pinnedCell && (

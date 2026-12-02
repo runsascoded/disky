@@ -20,6 +20,9 @@
   --dt-treemap-container-bg: var(--panel);
   --dt-treemap-edge: var(--line);
   --dt-treemap-spotlight-ring: var(--ink);
+  // The canvas renderer's hover rings, as the DOM cells' `:hover` outlines below
+  --dt-treemap-hover-ring: var(--ink);
+  --dt-treemap-hover-trail: color-mix(in oklab, var(--ink) 45%, transparent);
   // The stacking scale: every z-index on the page is one of these, so a layer's
   // place is a decision made once, here — not a number picked to beat whatever
   // collided last. Bottom to top:

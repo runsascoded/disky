@@ -400,7 +400,11 @@ export interface TreemapProps<T> {
    * per cell, for the 1e3–1e6-cell maps the DOM renderer bogs down on — and
    * hit-tests the retained layout, routing hits into the *same* drill/tooltip
    * handlers. Every surrounding affordance (crumbs, fold slider, drill, pinned
-   * tips, lazy-load) is shared. Canvas parity is still filling in: segments
+   * tips, lazy-load) is shared. The cells under the pointer are ringed as a DOM
+   * consumer's `:hover` rules would: the innermost 2px
+   * (`--dt-treemap-hover-ring`, default `currentColor`; `--dt-treemap-hover-filter`,
+   * default `brightness(1.07)`), each ancestor 1px (`--dt-treemap-hover-trail`,
+   * default 45% `currentColor`). Canvas parity is still filling in: segments
    * (makeup stripes), chain-label text, `cellHref` anchors (its modified and
    * middle clicks still open the link: `cellHref`), and the in-map
    * loading/error overlay are DOM-only for now (the overlay still renders atop
