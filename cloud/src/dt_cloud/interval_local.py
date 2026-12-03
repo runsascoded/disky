@@ -30,7 +30,9 @@ earlier, interrupted `add` is redone whole, and its stale keys on the store repl
 
 When the compaction policy fires (`-C`: every 2^L scans under a level L, or `every:<N>d|s` / `geometric:<r>`; `-K`
 forces one) `add` also compacts the base and every run into a new generation (`interval_compact`) and moves the
-store's pointer (`interval-store/CURRENT.json`) to it; `add` appends to that pointer's generation by default.
+store's pointer (`interval-store/CURRENT.json`) to it; `add` appends to that pointer's generation by default. With `-J`
+the compaction is a Batch job of its own instead (`interval_compact_job`: submitted, not waited on; `compact` is its
+task), and `add` defers (exit `COMPACTING`, nothing appended) while a live one holds the compaction lease.
 
 The served generation is what the site's interval reader opens (`site/functions/_lib/index.ts` `openInterval`, with
 `PATH_STORE`, and `INTERVAL_STORE_GEN` or the pointer): `scans.json`, `served/`, `manifests/`, and each listed run's
@@ -40,6 +42,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
 
@@ -49,6 +53,7 @@ from . import append_runner as ar
 from . import heartbeat as hb
 from . import interval_append as ia
 from . import interval_compact as ic
+from . import interval_compact_job as icj
 from . import interval_churn as ich
 from . import interval_level as ilv
 from . import interval_store as ist
@@ -350,6 +355,7 @@ def build_cmd(attribution, gen, jobs, k, level, layouts, mem, store_root, thread
 @option("-F", "--read-from", help="Read the generation from this copy of the store (a dir or URL, e.g. the R2 copy of a GCS store) instead of -o (refused when it lacks a file -o has); writes still go to -o")
 @option("-g", "--gen", help="The base generation (`<store>/interval-store/GEN/`); default the store's current (`interval-store/CURRENT.json`, else its only generation, adopted). One compacted into a newer one is followed to it")
 @option("-G", "--grace-s", default=ar.GRACE_S, type=IntRange(min=ar.MIN_GRACE_S), help=f"Keep a superseded manifest's runs, and a compacted generation, this many seconds (default {ar.GRACE_S}, at least {ar.MIN_GRACE_S})")
+@option("-J", "--compact-job", help="A due compaction becomes a Batch job of its own (`interval_compact_job`), this JSON profile's: submitted after the appends and carries, never waited on (one per generation and newest manifest; `$DT_COMPACT_OUT` gets what was submitted). Its compaction lease, beside the store, holds later appends off until it publishes: meanwhile `add` exits 6 (COMPACTING) having appended nothing. Default: compacted here")
 @option("-K", "--compact-now", is_flag=True, help="Compact into a new generation now (when the generation has runs), whatever the policy says")
 @option("-j", "--jobs", default=1, type=IntRange(min=1), help="A due compaction's key ranges, then served sorts, folded this many at a time, on cursors of one DuckDB database (-p threads and -M memory shared): each ends in a serial parquet writer. The output's bytes don't depend on it")
 @option("-L", "--layout", "layouts", multiple=True, required=True, help="Key template of the scans' `path` sorts under -s; repeat")
@@ -362,20 +368,29 @@ def build_cmd(attribution, gen, jobs, k, level, layouts, mem, store_root, thread
 @option("-s", "--scans", "scans_root", required=True, help="Where the scans are: a dir or URL, the root of -L's keys")
 @option("-t", "--through", help="Last scan id to append (inclusive; default: the newest)")
 @option("-w", "--work", help="Local work dir (default: a temporary one, removed after); a URL store's generation is mirrored into it")
-def add_cmd(attribution, sub_budget, compact, read_from, gen, grace_s, compact_now, jobs, layouts, mem, prune_dry_run, no_merge, store_root, threads,
-            rg_rows, scans_root, through, work) -> None:
+def add_cmd(attribution, sub_budget, compact, read_from, gen, grace_s, compact_job, compact_now, jobs, layouts, mem, prune_dry_run, no_merge, store_root,
+            threads, rg_rows, scans_root, through, work) -> None:
     """Append every scan after the generation's newest (base + runs), oldest first, each as a run published by its
     manifest; then the binary counter's due carries. The generation's published files are never rewritten; new ones go
     to the store data first, `meta.json`s next, manifests last. Then the runs a carry folded are deleted from the store
     (`append_runner.prune_folded`, `-G` grace; a folded run keeps `interval_append.FOLDED_RETAIN`). When the compaction
     policy (`-C`) fires or `-K` forces it, the base and every run fold into a new generation (`interval_compact`), published, then pointed to
-    (`successor.json`, `interval-store/CURRENT.json`); a compacted generation leaves the store `-G` s later. Prints a JSON
-    summary."""
+    (`successor.json`, `interval-store/CURRENT.json`); a compacted generation leaves the store `-G` s later. With `-J`,
+    that compaction is submitted as a job of its own instead (`interval_compact_job.submit`; the summary's `compact`
+    names it), and while a live compaction holds the generation's lease `add` exits 6 (`COMPACTING`) before appending
+    (its holder to `$DT_BUSY_OUT`). Prints a JSON summary."""
     store = Store(store_root)
     if gen is not None:
         _check_gen(gen)
     gen = ic.resolve_gen(store, gen)
     prefix = f"{PREFIX}/{gen}"
+    job = icj.load(compact_job) if compact_job else None
+    if job is not None and (held := ar.compaction_holds(icj.lease(store_root), gen, datetime.now(timezone.utc), appends=True)):
+        # a scan appended under the fold would supersede it (`compact_store`): deferred to the next `add`, onto its successor
+        e = ar.Compacting(gen, held["holder"], held.get("since") or held["at"], held=held)
+        err(f"add {gen}: {e}")
+        ar.write_busy(e, {"region": job.region, "project": job.project})
+        sys.exit(ar.COMPACTING)
     with tm.watch(mem, f"add {gen}"), workdir(work) as w:
         gen_dir = w / "store" / prefix
         with tm.phase("read"):
@@ -430,13 +445,55 @@ def add_cmd(attribution, sub_budget, compact, read_from, gen, grace_s, compact_n
         # Compaction runs whatever was pending: an interrupted one is redone by the next `add`.
         compacted = None
         why = None if no_merge else ar.forced(gen_dir) if compact_now else ar.due_in(gen_dir, compact)
-        if why is not None:
+        if why is not None and job is not None:
+            manifest, _ = ar.newest_runs(gen_dir)
+            compacted = icj.submit(job, store_root, gen, manifest or "base", why, policy=compact, force=compact_now, grace_s=grace_s, rg_rows=rg_rows)
+            icj.write_out(compacted)
+        elif why is not None:
             with tm.phase("compact"):
                 compacted = ar.compact_store(store, ic.compactor(rg_rows), gen, gen_dir, w, policy=compact, why=why, threads=threads, mem=mem, jobs=jobs,
                                              reads=got)
         preds = ic.prune_predecessors(store, gen, now=sl.now(), grace_s=grace_s, dry_run=prune_dry_run)
     print(json.dumps({"gen": gen, "after": have[-1], "added": added, "merge": merged, "files": len(uploaded),
                       "prune": {k_: v for k_, v in prune.items() if k_ != "keys"}, "compact": compacted, "predecessors": preds}, indent=1))
+
+
+@command("compact")
+@option("-C", "--compact", "--compact-level", "compact", type=ar.PolicyType(), default=str(ar.COMPACT_LEVEL), envvar=["INTERVAL_STORE_COMPACT", "INTERVAL_STORE_COMPACT_LEVEL"],
+        show_envvar=True, help=ar.POLICY_HELP)
+@option("-g", "--gen", help="The generation (`<store>/interval-store/GEN/`), followed to its newest successor; default the store's current")
+@option("-G", "--grace-s", default=ar.GRACE_S, type=IntRange(min=ar.MIN_GRACE_S), help=f"Keep a compacted generation this many seconds (default {ar.GRACE_S}, at least {ar.MIN_GRACE_S})")
+@option("-j", "--jobs", default=1, type=IntRange(min=1), help="Key ranges, then served sorts, folded this many at a time, on cursors of one DuckDB database (-p threads and -M memory shared): each ends in a serial parquet writer. The output's bytes don't depend on it")
+@option("-K", "--compact-now", is_flag=True, help="Compact now (when the generation has runs), whatever the policy says")
+@option("-M", "--mem", default="4GB", help="Memory budget of the whole process tree (`tree_mem`): the fold's DuckDB gets what this process, the cut's workers and the Arrow buffers leave")
+@option("-o", "--out", "store_root", required=True, help="The store: a dir or URL, the readers' INDEX_R2 root")
+@option("-p", "--threads", default=4, type=IntRange(min=1), help="DuckDB threads")
+@option("-r", "--rg-rows", default=ist.SERVED_RG, type=IntRange(min=1), help="Rows per served row group (the compacted generation's)")
+@option("-w", "--work", help="Local work dir (default: a temporary one, removed after); the generation is mirrored into it")
+def compact_cmd(compact, gen, grace_s, jobs, compact_now, mem, store_root, threads, rg_rows, work) -> None:
+    """The store's compaction alone, what `add -J` submits as a job of its own (`interval_compact_job`): the staged
+    path's `append_runner.run_compaction` over this store. Holds the compaction lease beside the store
+    (`<store>/interval-store/compacting.lease.json`, adopting the record `add -J` wrote for this job, `$DT_JOB_NAME`)
+    from before the generation is read until the job ends; mirrors what the fold reads into -w; when the policy fires
+    (or `-K`), folds the base and the newest manifest's runs into the next generation and publishes it as `add` does
+    (`compact_store`: data, `compaction.json`, `successor.json`, `CURRENT.json`; refused, `superseded`, when a scan
+    landed meanwhile), then the predecessors past the grace leave the store. Its run is recorded on `/scans` (kind
+    `compact`) when the job has the D1 env. Exit 4 (`BUSY`) while another compaction holds the lease. Prints a JSON summary."""
+    from .maint_runs import from_env
+
+    store = Store(store_root)
+    if gen is not None:
+        _check_gen(gen)
+    try:
+        with tm.watch(mem, f"compact {gen or 'current'}"), workdir(work) as w:
+            doc = ar.run_compaction(store, ic.compactor(rg_rows), ic.resolve_gen(store, gen), w / "mount", w, lease=icj.lease(store_root), policy=compact,
+                                    force=compact_now, grace_s=grace_s, threads=threads, mem=mem, jobs=jobs, read_from="store",
+                                    rec=from_env("compact"))
+    except ar.Busy as e:
+        err(f"compact: {e}")
+        ar.write_busy(e)
+        sys.exit(ar.BUSY)
+    print(json.dumps(doc, indent=1))
 
 
 @command("current")

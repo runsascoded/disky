@@ -1316,11 +1316,16 @@ def _iv_check(p: ScanProfile) -> list[str]:
         bad.append("options.interval-store.source: only on the one-machine path (the staged one reads its profile's layouts)")
     if not p.primary and not o.get("store"):
         bad.append("options.interval-store.store: required for a secondary store (an independent namespace)")
+    if (job := o.get("compact_job")) is not None:
+        if o.get("profile"):
+            bad.append("options.interval-store.compact_job: only on the one-machine path (the staged one submits its compactions itself)")
+        if set(job) != {"profile"} or not isinstance(job.get("profile"), str) or not job["profile"]:
+            bad.append(f"options.interval-store.compact_job: {job!r} (`{{profile: <the job's profile JSON>}}`)")
     return bad
 
 
 @step("interval-store", stage="serve", soft=True, options={"store": str, "timeout": str, "mem": str, "profile": str, "merge_wait": int,
-                                                             "source": str, "compact": str, "publish_on_failure": bool},
+                                                             "source": str, "compact": str, "publish_on_failure": bool, "compact_job": dict},
       requires=_iv_check,
       converges=True, leaves="the interval store doesn't hold this scan")
 def interval_store(ctx: Ctx, arg: str | None) -> None:
@@ -1330,6 +1335,11 @@ def interval_store(ctx: Ctx, arg: str | None) -> None:
     `options.interval-store.source: data` from the data store, as `static-names` does (so `publish-r2 -S` needn't copy
     the sorts to the store: specs/lean-scans.md §1.1). `options.interval-store.compact`: the one-machine path's compaction
     policy (`-C`, e.g. `none` to hold a due compaction while carries continue; default `add`'s).
+    `options.interval-store.compact_job: {profile: <path>}`: a due compaction becomes a Batch job of its own
+    (`add -J`, `interval_compact_job`; the profile names its machine, disk, account and secrets, the image is this task's
+    `$JOB_IMAGE`), submitted and not waited on: the phase's note names the job, its run is its own record on `/scans`
+    and a failure its own alert (`batch-events serve`). While it holds the generation, the step's append is deferred
+    (`deferred_note`) and the next run's catches the scan up.
     `options.interval-store.publish_on_failure`: a failed append copies the scan's whole served set to R2, for a site that
     reads only R2 under `publish-r2 -S`: it will list this scan, and read its per-scan sorts until a later run appends it.
     `options.interval-store.profile`: the staged path instead (`interval-store append -c`, its per-range stages Batch
@@ -1391,18 +1401,47 @@ def interval_store(ctx: Ctx, arg: str | None) -> None:
         return
     layout = ctx.profile.layout.layer2.replace("{scan}", "{id}") + "index/{gen}/path-index.parquet"
     source = ctx.data_uri if ctx.opt("interval-store", "source", "store") == "data" else store
+    job = ctx.opt("interval-store", "compact_job")
     cmd = ["dt-cloud", "interval-store", "add", "-L", layout, "-s", source, "-o", store, "-w", str(ctx.work / "interval-store"),
            *(["-M", ctx.opt("interval-store", "mem")] if ctx.opt("interval-store", "mem") else []), "-p", str(ctx.nproc),
-           *(["-C", str(ctx.opt("interval-store", "compact"))] if ctx.opt("interval-store", "compact") else [])]
+           *(["-C", str(ctx.opt("interval-store", "compact"))] if ctx.opt("interval-store", "compact") else []),
+           *(["-J", str(job["profile"])] if job else [])]
+    env = dict(ctx.env)
+    if job:
+        from .append_runner import BUSY_OUT_VAR, COMPACTING
+        from .interval_compact_job import IMAGE_ENV, OUT_ENV
+
+        busy, submitted = busy_out(ctx, "interval-store"), ctx.work / "interval-store.compact.json"
+        submitted.unlink(missing_ok=True)
+        env.update({BUSY_OUT_VAR: str(busy), OUT_ENV: str(submitted), **({IMAGE_ENV: ctx.env["JOB_IMAGE"]} if ctx.env.get("JOB_IMAGE") else {})})
     err("+ " + " ".join(cmd))
     with ctx.beating("interval-store") as tail:
-        ran = run_grouped(cmd, duration(timeout) if timeout else None, 30.0, env=ctx.env, tail=tail)
+        ran = run_grouped(cmd, duration(timeout) if timeout else None, 30.0, env=env, tail=tail)
+    if job and ran.rc == COMPACTING:
+        rec = read_busy(busy)
+        ctx.run.end("interval-store", 0, note=deferred_note({"gen": rec["gen"], "compacting": {"holder": rec.get("holder"), "since": rec.get("since")}}
+                                                           if rec and rec.get("gen") else None))
+        return
+    note = compact_job_note(json.loads(submitted.read_text())) if job and not ran.rc and submitted.exists() else None
     ctx.run.end("interval-store", ran.rc, warn=True, msg="the scan reads per-scan until a later run appends it",
-                timed_out=timeout if ran.timed_out else None, terminated=ran.signal if ran.rc else None)
+                timed_out=timeout if ran.timed_out else None, terminated=ran.signal if ran.rc else None, **({"note": note} if note else {}))
     if not ran.rc:
         warm_series(ctx)
     if ran.rc and ctx.opt("interval-store", "publish_on_failure", False):
         ctx.sh(["dt-cloud", "publish-r2", "-a", ctx.scan], fatal=False, warn=f"publish-r2 of {ctx.scan}'s sorts failed: the site can't read it until a later run appends it")
+
+
+def compact_job_note(doc: Mapping) -> str:
+    """The interval-store phase's note when the append handed its generation's compaction to a job (`add -J`,
+    `interval_compact_job.submit`'s record): `compaction <gen> → <suffix> submitted: job <name> in <region> (<why>)`
+    (/scans links the `job <name>`), or, when a live compaction already held the lease, who did."""
+    from .append_runner import next_gen
+
+    to = f"{doc['gen']} → {next_gen(doc['gen']).rsplit('.', 1)[-1]}"
+    if doc.get("submitted"):
+        return f"compaction {to} submitted: job {doc['job']} in {doc['region']} ({doc['why']}); its run and outcome are its own"
+    held = doc.get("held") or {}
+    return f"compaction {to} due, not submitted: {held.get('holder') or 'another compaction'} holds the lease"
 
 
 def warm_series(ctx: Ctx) -> None:

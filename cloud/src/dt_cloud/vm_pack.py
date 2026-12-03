@@ -24,7 +24,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -263,15 +262,11 @@ BATCH_KEYS: dict[str, type] = {"image": str, "service_account": str, "region": s
 def job_id(deployment: str, gen: str, manifest: str | None) -> str:
     """`vm-pack-<deployment>-<gen>-<manifest stem>` under Batch's id rule: one job per pack, so a resubmit (a resumed
     run, a retried step) meets the job already there (409: counted as submitted). Past 63 characters it is cut, with 8
-    hex of the whole id's sha256, so two long ids still differ."""
-    from .batch import check_job_id
+    hex of the whole id's sha256, so two long ids still differ (`batch.stable_job_id`)."""
+    from .batch import stable_job_id
 
     stem = manifest.removesuffix(".json") if manifest else "base"
-    raw = f"{COMPONENT}-{deployment}-{gen}-{stem}".lower()
-    jid = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", raw)).strip("-")
-    if len(jid) > 63:
-        jid = f"{jid[:54].rstrip('-')}-{hashlib.sha256(raw.encode()).hexdigest()[:8]}"
-    return check_job_id(jid)
+    return stable_job_id(f"{COMPONENT}-{deployment}-{gen}-{stem}")
 
 
 def gcs_bucket(root: str) -> str | None:

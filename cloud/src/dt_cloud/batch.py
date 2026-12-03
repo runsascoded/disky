@@ -243,6 +243,19 @@ def check_job_id(job_id: str) -> str:
     return job_id
 
 
+def stable_job_id(raw: str) -> str:
+    """`raw` (e.g. `<component>-<deployment>-<gen>-<manifest>`) as a Batch id: lowercased, each run of other characters a
+    `-`; past 63 characters cut, with 8 hex of the whole of `raw`'s sha256, so two long ids still differ. One id per
+    thing a job makes: a resubmit (a resumed run, a retried step) meets the job already there (409, `exists_ok`)."""
+    import hashlib
+
+    raw = raw.lower()
+    jid = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", raw)).strip("-")
+    if len(jid) > 63:
+        jid = f"{jid[:54].rstrip('-')}-{hashlib.sha256(raw.encode()).hexdigest()[:8]}"
+    return check_job_id(jid)
+
+
 def job_id_at(template: str, when: datetime) -> str:
     """`template` as a `strftime` format over `when` in UTC, checked (`check_job_id`): e.g. `scan-%Y%m%d` names one job
     per UTC day, so every attempt to submit that day's job, a retry's or a repeated trigger's, names the same one."""

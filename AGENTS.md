@@ -153,7 +153,13 @@ dt-cloud interval-store add [-g GEN] -L LAYOUT -s SCANS -o STORE  # Append every
                           # store is the serving R2 bucket. Every 2^L scans (`-C L`, default 5; `none`: never) it compacts
                           # base + runs into a new generation (`interval_compact`: a fresh build's bytes), then moves
                           # `interval-store/CURRENT.json` to it (the site follows it when `INTERVAL_STORE_GEN` is unset);
-                          # `-g` defaults to that pointer. `interval-store current -o STORE [-s GEN]` prints / sets it
+                          # `-g` defaults to that pointer. `interval-store current -o STORE [-s GEN]` prints / sets it.
+                          # `-J PROFILE` (scan step: `options.interval-store.compact_job.profile`): that compaction is a Batch
+                          # job of its own instead (`interval_compact_job`: the staged path's `compact` stage spec, one id per
+                          # generation and newest manifest, not waited on, its failure a `batch-events` alert), whose task is
+                          # `interval-store compact -o STORE` (`run_compaction` over the store, mirrored into `-w`); its
+                          # compaction lease (`<store>/interval-store/compacting.lease.json`) makes a later `add -J` exit 6
+                          # (`COMPACTING`) without appending, a deferral the next `add` catches up
 dt-cloud interval-store backfill-attribution -O NEW -o STORE [-s ROOT]  # The roster attribution table
                           # (specs/attr-interval-table.md): each scan's `attribution.parquet` (`path-index -a` writes it
                           # beside the sorts; key `(depth, path)`, change columns `user`, `source`, `evidence`) versioned

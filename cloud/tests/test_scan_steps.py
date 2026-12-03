@@ -984,6 +984,65 @@ def test_interval_store_not_next_is_passed_over(tmp_path, env, monkeypatch):
         "warn": True, "msg": "the scan reads per-scan: the store's append passed it over", "note": PASSED_OVER, "timed_out": None, "terminated": None})]
 
 
+def _compact_job_ctx(tmp_path, env, monkeypatch, run_grouped):
+    """The one-machine append (`interval-store add`) with `compact_job`, over an R2 store whose generation is `g`."""
+    from dt_cloud import scan_runs
+
+    monkeypatch.setattr(scan_runs, "run_grouped", run_grouped)
+    c = gcs_ctx(tmp_path, env, monkeypatch, **{"interval-store": {"store": "r2://x", "timeout": "150m",
+                                                                  "compact_job": {"profile": "/app/job/interval-compact.json"}}})
+    c.sh_impl = Runner(tmp_path, stdout={"dt-cloud interval-store current": "g\n"})
+    c.env["JOB_IMAGE"] = "img@sha256:abc"
+    phases = []
+    c.run.begin = lambda name: phases.append(("begin", name))
+    c.run.end = lambda name, rc=0, **kw: phases.append(("end", name, rc, kw))
+    return c, phases
+
+
+def test_interval_store_hands_a_due_compaction_to_a_job(tmp_path, env, monkeypatch):
+    """`compact_job`: the append is `add -J` with the job's profile, this task's image over the profile's; when `add`
+    submitted the generation's compaction (`$DT_COMPACT_OUT`), the phase's note names the job, whose run and outcome are
+    its own (`/scans`, `batch-events`), and the step is done without waiting on it."""
+    from dt_cloud import scan_runs
+
+    doc = {"job": "iv-compact-fix-g-2026-10-16t1200-m001", "region": "us-east1", "gen": "g", "manifest": "manifests/2026-10-16T1200.m001.json",
+           "why": "level 5: two runs at level 4 (deltas/a, deltas/b)", "submitted": True}
+    ran = []
+
+    def run_grouped(cmd, timeout, grace, **kw):
+        ran.append((cmd, timeout, kw["env"]["INTERVAL_STORE_IMAGE"]))
+        Path(kw["env"]["DT_COMPACT_OUT"]).write_text(json.dumps(doc) + "\n")
+        return scan_runs.Ran(0, False, None)
+
+    c, phases = _compact_job_ctx(tmp_path, env, monkeypatch, run_grouped)
+    S.interval_store(c, None)
+    assert ran == [(["dt-cloud", "interval-store", "add", "-L", "listing/{id}/index/{gen}/path-index.parquet", "-s", "r2://x", "-o", "r2://x",
+                     "-w", str(c.work / "interval-store"), "-p", "32", "-J", "/app/job/interval-compact.json"], 9000.0, "img@sha256:abc")]
+    assert phases == [("begin", "interval-store"), ("end", "interval-store", 0, {
+        "warn": True, "msg": "the scan reads per-scan until a later run appends it", "timed_out": None, "terminated": None,
+        "note": "compaction g → c001 submitted: job iv-compact-fix-g-2026-10-16t1200-m001 in us-east1 (level 5: two runs at level 4 "
+                "(deltas/a, deltas/b)); its run and outcome are its own"})]
+
+
+def test_interval_store_compaction_job_defers_the_append(tmp_path, env, monkeypatch):
+    """Exit 6 from `add -J`: a live compaction job holds the generation (its holder in `$DT_BUSY_OUT`), nothing was
+    appended. Deferred, not failed: the next run's append catches the scan up on the successor."""
+    from dt_cloud import scan_runs
+
+    rec = {"lease": "compaction", "holder": "iv-compact-fix-g-x", "since": "2026-12-03T20:31:06+00:00", "gen": "g", "to": "g.c001",
+           "region": "us-east1", "project": "p"}
+
+    def compacting(cmd, timeout, grace, **kw):
+        Path(kw["env"]["DT_BUSY_OUT"]).write_text(json.dumps(rec) + "\n")
+        return scan_runs.Ran(6, False, None)
+
+    c, phases = _compact_job_ctx(tmp_path, env, monkeypatch, compacting)
+    S.interval_store(c, None)
+    assert phases == [("begin", "interval-store"), ("end", "interval-store", 0, {
+        "note": "deferred: generation g is being compacted by iv-compact-fix-g-x (since 2026-12-03T20:31:06+00:00); the next run's append, "
+                "after it publishes, catches this scan up"})]
+
+
 @pytest.mark.parametrize(("rc", "opts", "published"), [
     (1, {"publish_on_failure": True}, ["dt-cloud publish-r2 -a 2026-10-16T1200"]),
     (0, {"publish_on_failure": True}, []),
