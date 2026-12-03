@@ -2,7 +2,7 @@
  * resumed after a step's budget runs out, and run as a shadow, over an in-memory store and a fake Slack. */
 import { describe, expect, it } from 'vitest'
 import type { SlackClient } from '@open-athena/thrds'
-import { Converger, type ConvergeConfig, type ConvergeDeps, dataBase, leaseKey, relinkDesired, relinkText, resolvedAlert, stateKey, type ThreadState } from './digestConverge'
+import { Converger, type ConvergeConfig, type ConvergeDeps, dataBase, leaseKey, relinkDesired, relinkText, resolvedAlert, stateKey, type ThreadState, unsupported } from './digestConverge'
 import { SLACK_SECTION_LIMIT, toSlack } from './digestWire'
 import { alertBody, provisionalReply } from '../../src/digest/index'
 import type { SnapshotStore } from './digestStore'
@@ -84,6 +84,11 @@ describe('the Workers digest converge', () => {
   it('keys state and the lease as the job does', () => {
     expect([KEY, leaseKey(CFG, 'C1', '2026-12'), stateKey({ ...CFG, root: 'gs://d/snapshots/cw' }, 'C1', 'body', '2026-12'), dataBase('gs://d/x/snapshots/cw')])
       .toEqual(['digest/r2/C1/weekly/2026-12.json', 'digest/r2/C1/2026-12.lease.json', 'digest/r2/C1/body/2026-12.json', 'x'])
+  })
+
+  it('names what it can\'t converge yet, so the job refuses the config rather than drop it', () => {
+    expect([unsupported(CFG), unsupported({ ...CFG, backlinks: true }), unsupported({ ...CFG, split_reply: true, backlinks: true })])
+      .toEqual([[], ['backlinks'], ['the split reply', 'backlinks']])
   })
 
   it('converges a cost month: the OP, then a reply a day under its size headline, keyed by its day', async () => {

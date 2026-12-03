@@ -23,7 +23,7 @@ def test_converge_config():
                   "op_sender": {"icon_url": "https://icons.example.org/mark.png"}, "avatar_rev": c["reply"]["avatar_rev"]},
         "root": "gs://d/snapshots/cw", "state": "digest/cw/{channel}/{variant}", "preview": "gs://d/digest/preview/{channel}/{variant}",
         "variant": "weekly", "variants": ["sender", "body", "weekly"], "edited_variants": ["body", "weekly"], "track_scan": True,
-        "pin": True, "split_reply": False, "discord": False, "title": "S3 usage", "op_sender": {"icon_url": "https://icons.example.org/mark.png"},
+        "pin": True, "split_reply": False, "backlinks": False, "discord": False, "title": "S3 usage", "op_sender": {"icon_url": "https://icons.example.org/mark.png"},
     }
     assert c["cfg"] == E.cfg_json(cfg)
 

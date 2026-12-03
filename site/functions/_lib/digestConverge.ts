@@ -46,6 +46,8 @@ export interface ConvergeConfig {
   track_scan: boolean
   pin: boolean
   split_reply: boolean
+  /** Backlinks under the replies and the quota alert (`digest_backlinks.py`); absent in a line printed before them. */
+  backlinks?: boolean
   discord: boolean
   /** The Discord twin's state dir (`{webhook}`: the webhook's id), where `discord`. */
   discord_state?: string
@@ -65,6 +67,7 @@ export function convergeConfig(raw: string | undefined): ConvergeConfig {
 export function unsupported(c: ConvergeConfig): string[] {
   return [
     ...(c.split_reply ? ['the split reply'] : []),
+    ...(c.backlinks ? ['backlinks'] : []),
   ]
 }
 

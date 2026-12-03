@@ -797,6 +797,8 @@ def converge_config(tpl: Template, root: str) -> dict:
         "version": CONVERGE_CONFIG_VERSION, "template": cfg.template, "cfg": cfg_json(cfg), "params": cfg.params, "reply": reply,
         "root": root, "state": cfg.state, "preview": cfg.preview, "variant": cfg.variant, "variants": list(tpl.variants),
         "edited_variants": list(tpl.edited_variants), "track_scan": tpl.track_scan, "pin": cfg.pin, "split_reply": cfg.split_reply,
+        # the site's converge refuses a config it can't carry out (`unsupported`, `digestConverge.ts`) rather than drop it
+        "backlinks": cfg.backlinks,
         "discord": cfg.discord_webhook_env is not None, "title": cfg.title, "op_sender": cfg.op_sender(),
         # the Discord twin's state dir (`state_path`, keyed by the webhook's id), where there is one
         **({"discord_state": cfg.discord_state} if cfg.discord_webhook_env is not None else {}),
