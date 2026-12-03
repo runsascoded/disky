@@ -86,7 +86,7 @@ describe('/api/digest-reapply/<job>/<op>', () => {
 
   it('serves the run’s plan, with its counts', async () => {
     expect(await call('GET', `/api/digest-reapply/${JOB}/plan`)).toEqual([
-      200, { path: '2026-11 · op · C01234567', plan: { ...plan, counts: { edit: 1, repost: 0, noop: 0, skip: 1, blocked: 0 } } }, [`GET ${PLAN_URL}`],
+      200, { path: '2026-11 · op · C01234567', plan: { ...plan, counts: { edit: 1, repost: 0, post: 0, delete: 0, noop: 0, skip: 1, blocked: 0 } } }, [`GET ${PLAN_URL}`],
     ])
   })
 
@@ -108,14 +108,14 @@ describe('/api/digest-reapply/<job>/<op>', () => {
 
   it('checks a selection without writing, then applies it once: a re-run skips it by its receipt', async () => {
     expect(await call('POST', `/api/digest-reapply/${JOB}/check`, { ids: [TS] })).toEqual([
-      200, { outcomes: [{ ts: TS, kind: 'edit', status: 'pending' }] }, [`GET ${PLAN_URL}`, 'GET conversations.replies'],
+      200, { outcomes: [{ ts: TS, kind: 'edit', status: 'pending' }], posted: {} }, [`GET ${PLAN_URL}`, 'GET conversations.replies'],
     ])
     expect(receipts()).toEqual([])
     expect(await call('POST', `/api/digest-reapply/${JOB}/apply`, { ids: [TS] })).toEqual([
-      200, { outcomes: [{ ts: TS, kind: 'edit', status: 'done' }] }, [`GET ${PLAN_URL}`, 'GET conversations.replies', 'POST chat.update'],
+      200, { outcomes: [{ ts: TS, kind: 'edit', status: 'done' }], posted: {} }, [`GET ${PLAN_URL}`, 'GET conversations.replies', 'POST chat.update'],
     ])
     expect(await call('POST', `/api/digest-reapply/${JOB}/apply`, { ids: [TS] })).toEqual([
-      200, { outcomes: [{ ts: TS, kind: 'edit', status: 'receipt' }] }, [`GET ${PLAN_URL}`],
+      200, { outcomes: [{ ts: TS, kind: 'edit', status: 'receipt' }], posted: {} }, [`GET ${PLAN_URL}`],
     ])
     expect(receipts()).toEqual([{ plan: JOB, ts: TS, kind: 'edit', status: 'done' }])
   })
@@ -125,8 +125,8 @@ describe('/api/digest-reapply/<job>/<op>', () => {
       await call('POST', `/api/digest-reapply/${JOB}/apply`, { ids: [TS] }, 'edited by hand'),
       await call('POST', `/api/digest-reapply/${JOB}/apply`, { ids: [SKIPPED] }),
     ]).toEqual([
-      [200, { outcomes: [{ ts: TS, kind: 'edit', status: 'stale', error: 'changed since planning' }] }, [`GET ${PLAN_URL}`, 'GET conversations.replies']],
-      [400, { error: `not edits or reposts in this plan: ${SKIPPED}` }, [`GET ${PLAN_URL}`]],
+      [200, { outcomes: [{ ts: TS, kind: 'edit', status: 'stale', error: 'changed since planning' }], posted: {} }, [`GET ${PLAN_URL}`, 'GET conversations.replies']],
+      [400, { error: `not writes in this plan: ${SKIPPED}` }, [`GET ${PLAN_URL}`]],
     ])
     expect(receipts()).toEqual([{ plan: JOB, ts: TS, kind: 'edit', status: 'stale' }])
   })

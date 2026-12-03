@@ -800,7 +800,7 @@ requires-dist = [
     { name = "pyrmts", extras = ["duckdb"], url = "https://github.com/runsascoded/pyrmts/archive/7fea635d02e603d9f258a833eac20f0bb488a91c.tar.gz", subdirectory = "python/pyrmts" },
     { name = "pyrmts-engine", extras = ["duckdb"], marker = "extra == 'overtime'", url = "https://github.com/runsascoded/pyrmts/archive/7fea635d02e603d9f258a833eac20f0bb488a91c.tar.gz", subdirectory = "python/pyrmts_engine" },
     { name = "pyyaml", specifier = ">=6.0" },
-    { name = "thrds", url = "https://github.com/Open-Athena/thrds/archive/372579b789e95aa3f02251c893d227d528c100f3.tar.gz" },
+    { name = "thrds", url = "https://github.com/Open-Athena/thrds/archive/4eaecc5c97eb8dc2fffa11d1cfe56b38fdb26372.tar.gz" },
     { name = "wandb", marker = "extra == 'wandb'", specifier = ">=0.19" },
 ]
 provides-extras = ["overtime", "wandb", "s3", "emoji", "sheets", "fray"]
@@ -3377,14 +3377,14 @@ wheels = [
 [[package]]
 name = "thrds"
 version = "0.6.0"
-source = { url = "https://github.com/Open-Athena/thrds/archive/372579b789e95aa3f02251c893d227d528c100f3.tar.gz" }
+source = { url = "https://github.com/Open-Athena/thrds/archive/4eaecc5c97eb8dc2fffa11d1cfe56b38fdb26372.tar.gz" }
 dependencies = [
     { name = "click" },
     { name = "emoji" },
     { name = "pyyaml" },
     { name = "utz" },
 ]
-sdist = { hash = "sha256:623bc2256479d827e6d4a539b57f3fe85d4611e0e7fddb2186b3f83601ac64ed" }
+sdist = { hash = "sha256:a0e77263d414ab97abd3709a5ef1eb1089417c9335e035f37bd83b497bd080f1" }
 
 [package.metadata]
 requires-dist = [
