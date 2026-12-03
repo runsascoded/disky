@@ -84,6 +84,7 @@ from .append_runner import (  # noqa: F401 — NOT_NEXT, StateIncomplete: as thi
 from .blobstore import Store, gs_bucket, run_store, serves, store_url
 from .image_sha import log_job_stamp
 from .maint_runs import NULL, from_env
+from .merge_stats import describe
 from .interval_churn import CHURN, CHURN_END, FIX, with_churn
 from .static_names import OPEN, U64, err, q, write_sorted
 from .interval_verify import marker_key
@@ -616,11 +617,13 @@ def cut_run(con, root: str, out: Path, *, rg_rows: int = ist.SERVED_RG, sliced: 
     return docs
 
 
-def merge_range(inputs: list[str], name: str, out: Path, sliced: bool = True, generation: ist.Identity = False, churn: bool = False) -> dict:
+def merge_range(inputs: list[str], name: str, out: Path, sliced: bool = True, generation: ist.Identity = False, churn: bool = False,
+                stats: dict[str, list] | None = None) -> dict:
     """One key range of runs (`inputs`: their roots, oldest first) merged per table (`tables(sliced)`, and the attribution
     table over the inputs holding it: none before the table opened, nor a run of uncovered scans): rows of one version
-    are one (`IDENT`), the smallest `vt` (a close record over the row it closes), `op` 1 if any input opened it."""
-    from pyrmts.runs import merge_parquets
+    are one (`IDENT`), the smallest `vt` (a close record over the row it closes), `op` 1 if any input opened it.
+    `stats`: each table's merge's `pyrmts.runs.MergeStats` appended under the table's name."""
+    from pyrmts.runs import MergeStats, merge_parquets
 
     doc = {}
     for t in tables(sliced, True):
@@ -630,9 +633,12 @@ def merge_range(inputs: list[str], name: str, out: Path, sliced: bool = True, ge
         schema = delta_schema(t, generation, churn and t == "pvl")
         # `churn_end`: only a close record has one (`max` skips NULLs), as `vt` takes the close record's.
         ends = {CHURN_END: "max"} if churn and t == "pvl" else {}
-        stream = merge_parquets(files, [*IDENT[t], "op"], identity=IDENT[t], reduce={"vt": "min", "op": "max", **ends})
+        st = MergeStats()
+        stream = merge_parquets(files, [*IDENT[t], "op"], identity=IDENT[t], reduce={"vt": "min", "op": "max", **ends}, stats=st)
         doc[t] = write_sorted(stream, out / t / f"{name}.parquet", schema, ist.RANGE_RG,
                               dictionary=[c for c in ("kind", "us", "usr", "user", "source") if c in schema.names])
+        if stats is not None:
+            stats.setdefault(t, []).append(st)
     return doc
 
 
@@ -832,9 +838,12 @@ def build_merged_run(dirs: list[Path], run: dict, outp: Path, *, gen: str, k: in
     limit planned under it. Returns `{rows, bytes, s}`."""
     shutil.rmtree(outp, ignore_errors=True)
     t0 = monotonic()
+    stats: dict[str, list] = {}
     for i in range(k):
-        merge_range([str(d) for d in dirs], f"r{i:04d}", outp, sliced, generation, churn)
+        merge_range([str(d) for d in dirs], f"r{i:04d}", outp, sliced, generation, churn, stats)
     merge_s = round(monotonic() - t0, 1)
+    for t, sts in stats.items():
+        log(f"merge {run['key']}: {t}: {describe(sts)}")
     t1 = monotonic()
     tree = tm.Budget.measure(sn.mem_bytes(mem))
     docs = cut_run(sn.connect(threads, tm.stage_mem(tree, f"merge {run['key']}"), tmp), str(outp), outp / "served", rg_rows=rg_rows, sliced=sliced,

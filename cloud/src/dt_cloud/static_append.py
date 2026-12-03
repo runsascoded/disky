@@ -27,6 +27,7 @@ from collections.abc import Callable, Collection
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from time import monotonic
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -35,12 +36,16 @@ from click import IntRange, group, option
 from . import static_catalog as sc
 from .append_runner import COMPACT_LEVEL, StateIncomplete, latest_key, run_key, scans_of  # noqa: F401 — shared with the interval store
 from .hex_runs import HexRule, occurs, occurs_sql, rule_json
+from .merge_stats import describe
 from .static_profile import data_bucket, layouts as profile_layouts, profile, scratch_bucket
 from .static_names import (
     ANSWER_COLS, CINTERVAL_SCHEMA, CODEC, INTERVAL_RG, KEY_COLS, OPEN, PREFIX, SX_RG,
     SX_SCHEMA, Reader, _batches, _src, _sx_cast, _task, answer_rows, connect, err, hist_sql, q, range_preds,
     SCAN_ID, gen_rule_at, read_json, scan_epoch, scan_sql, sidecar_rows, suffix_sql, upload_tree, write_sorted,
 )
+
+if TYPE_CHECKING:
+    from pyrmts.runs import MergeStats
 
 CDELTA_SCHEMA = CINTERVAL_SCHEMA.append(pa.field("op", pa.int8(), nullable=False))
 #: A run's shards: about this many suffix rows each (the base's target).
@@ -333,27 +338,34 @@ def _counted(batches, counts: list[list]):
         yield b
 
 
-def _merge_range(inputs: list, lo: Key | None, hi: Key | None):
+def _merge_range(inputs: list, lo: Key | None, hi: Key | None, stats: MergeStats | None = None):
     from pyrmts.runs import merge_sorted
 
-    return merge_sorted([_range_batches(files, lo, hi) for files in inputs], MERGE_KEY, reduce={"vt": "min"})
+    return merge_sorted([_range_batches(files, lo, hi) for files in inputs], MERGE_KEY, reduce={"vt": "min"}, stats=stats)
 
 
-def _shard_task(inputs: list, lo: Key | None, hi: Key | None, out: str, i: int, rg_rows: int) -> tuple[int, int]:
-    """A planned shard: the inputs' rows in `[lo, hi)` merged into `sx/s####.parquet`; its `(rows, prefixes)`."""
+def _shard_task(inputs: list, lo: Key | None, hi: Key | None, out: str, i: int, rg_rows: int) -> tuple[int, int, MergeStats]:
+    """A planned shard: the inputs' rows in `[lo, hi)` merged into `sx/s####.parquet`; its `(rows, prefixes)` and the
+    merge's `MergeStats`."""
+    from pyrmts.runs import MergeStats
+
     counts: list[list] = []
-    _write_shard(_counted(_merge_range(inputs, lo, hi), counts), Path(out), i, rg_rows)
-    return sum(n for _, n in counts), len(counts)
+    st = MergeStats()
+    _write_shard(_counted(_merge_range(inputs, lo, hi, st), counts), Path(out), i, rg_rows)
+    return sum(n for _, n in counts), len(counts), st
 
 
-def _piece_task(inputs: list, lo: Key | None, hi: Key | None, dst: str, piece_rg: int) -> list[list]:
+def _piece_task(inputs: list, lo: Key | None, hi: Key | None, dst: str, piece_rg: int) -> tuple[list[list], MergeStats]:
     """A range's merged rows as an intermediate piece (`piece_rg`-row groups; none written when empty); its
-    `[p3, rows]` in order."""
+    `[p3, rows]` in order, and the merge's `MergeStats`."""
+    from pyrmts.runs import MergeStats
+
     counts: list[list] = []
-    write_sorted(_counted(_merge_range(inputs, lo, hi), counts), Path(dst), SX_SCHEMA, piece_rg, dictionary=["usr"])
+    st = MergeStats()
+    write_sorted(_counted(_merge_range(inputs, lo, hi, st), counts), Path(dst), SX_SCHEMA, piece_rg, dictionary=["usr"])
     if not counts:
         Path(dst).unlink()
-    return counts
+    return counts, st
 
 
 def _cut_task(segs: list[tuple[str, int, int]], out: str, i: int, rg_rows: int, piece_rg: int) -> None:
@@ -451,9 +463,10 @@ def merge_shards(run_dirs: list[Path], out: Path, target_rows: int = RUN_SHARD_R
             futs: dict = {}
             for _, k, sel, lo, hi in sorted(tasks, key=lambda t: (-t[0], t[1])):  # the biggest first: the shortest tail
                 futs[k] = ex.submit(_shard_task, sel, lo, hi, str(out), plan["shards"][k]["i"], rg_rows)
-            shards = [{"i": x["i"], "lo": x["lo"], "rows": r, "prefixes": p}
-                      for x, (r, p) in zip(plan["shards"], (futs[k].result() for k in range(len(keys))))]
+            res = [futs[k].result() for k in range(len(keys))]
+            shards = [{"i": x["i"], "lo": x["lo"], "rows": r, "prefixes": p} for x, (r, p, _) in zip(plan["shards"], res)]
             err(f"merge_shards: {len(shards)} planned shards, {sum(sh['rows'] for sh in shards):,} rows, {jobs} jobs in {monotonic() - t0:.1f}s")
+            err(f"merge_shards: {describe([st for *_, st in res])}")
             return _finish_shards(out, shards, target_rows, plan)
         est = sum(sum(rows) for files in inputs for *_, rows in files)
         n = ranges or max(1, min(RANGES_PER_JOB * jobs, est // MIN_RANGE_ROWS))
@@ -471,6 +484,7 @@ def merge_shards(run_dirs: list[Path], out: Path, target_rows: int = RUN_SHARD_R
             active: set[Future] = set()
             refs: dict[int, int] = {}
             shards: list[dict] = []
+            stats: list[MergeStats] = []
 
             def fill() -> None:
                 while queue and len(active) < jobs:
@@ -501,7 +515,9 @@ def merge_shards(run_dirs: list[Path], out: Path, target_rows: int = RUN_SHARD_R
                 active.difference_update(done)
                 while nxt < len(los) and nxt in pieces and pieces[nxt].done():
                     off = 0
-                    for p3, rows in pieces.pop(nxt).result():
+                    counts, st = pieces.pop(nxt).result()
+                    stats.append(st)
+                    for p3, rows in counts:
                         if p3 != last:
                             if not shards or shards[-1]["rows"] >= target_rows:
                                 if shards:
@@ -522,6 +538,7 @@ def merge_shards(run_dirs: list[Path], out: Path, target_rows: int = RUN_SHARD_R
                         t1 = monotonic()
                         err(f"merge_shards: {len(los)} ranges merged into pieces, {sum(sh['rows'] for sh in shards):,} rows, "
                             f"{jobs} jobs in {t1 - t0:.1f}s")
+                        err(f"merge_shards: {describe(stats)}")
                         if shards:
                             shards[-1]["cut"] = True
                             cut(shards[-1])
@@ -565,11 +582,13 @@ def merge_catalogs(tiers: list[Path], out: Path, membership: dict | None = None,
     the newest tier's row winning (headers; cells are never duplicated across tiers): the base plus every run is
     the whole catalog, equal to a rebuild; runs alone, a merged run's catalog. `membership` (a merged run's: the
     newest input's): also `out/meta.json`, which the readers require of every tier."""
-    from pyrmts.runs import merge_parquets
+    from pyrmts.runs import MergeStats, merge_parquets
 
     out.mkdir(parents=True, exist_ok=True)
-    stream = merge_parquets([t / "cells.parquet" for t in tiers], ["q", "bucket", "vf"], reduce="newest")
+    st = MergeStats()
+    stream = merge_parquets([t / "cells.parquet" for t in tiers], ["q", "bucket", "vf"], reduce="newest", stats=st)
     rows, index = sc.write_cells(stream, out / "cells.parquet")
+    err(f"merge_catalogs: {describe([st])}")
     pq.write_table(index, out / "index.parquet", compression=CODEC)
     doc = {"cells_rows": rows, "row_groups": index.num_rows, "bytes": (out / "cells.parquet").stat().st_size}
     if membership is not None:

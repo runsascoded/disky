@@ -797,8 +797,8 @@ requires-dist = [
     { name = "pandas", specifier = ">=2.0" },
     { name = "pillow", marker = "extra == 'emoji'", specifier = ">=10" },
     { name = "pyarrow", specifier = ">=16.0" },
-    { name = "pyrmts", extras = ["duckdb"], url = "https://github.com/runsascoded/pyrmts/archive/dc98b585a1b2b03c35dfee3354a091083b7d5f72.tar.gz", subdirectory = "python/pyrmts" },
-    { name = "pyrmts-engine", extras = ["duckdb"], marker = "extra == 'overtime'", url = "https://github.com/runsascoded/pyrmts/archive/dc98b585a1b2b03c35dfee3354a091083b7d5f72.tar.gz", subdirectory = "python/pyrmts_engine" },
+    { name = "pyrmts", extras = ["duckdb"], url = "https://github.com/runsascoded/pyrmts/archive/7fea635d02e603d9f258a833eac20f0bb488a91c.tar.gz", subdirectory = "python/pyrmts" },
+    { name = "pyrmts-engine", extras = ["duckdb"], marker = "extra == 'overtime'", url = "https://github.com/runsascoded/pyrmts/archive/7fea635d02e603d9f258a833eac20f0bb488a91c.tar.gz", subdirectory = "python/pyrmts_engine" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "thrds", url = "https://github.com/Open-Athena/thrds/archive/372579b789e95aa3f02251c893d227d528c100f3.tar.gz" },
     { name = "wandb", marker = "extra == 'wandb'", specifier = ">=0.19" },
@@ -3016,12 +3016,12 @@ wheels = [
 [[package]]
 name = "pyrmts"
 version = "0.0.0"
-source = { url = "https://github.com/runsascoded/pyrmts/archive/dc98b585a1b2b03c35dfee3354a091083b7d5f72.tar.gz", subdirectory = "python/pyrmts" }
+source = { url = "https://github.com/runsascoded/pyrmts/archive/7fea635d02e603d9f258a833eac20f0bb488a91c.tar.gz", subdirectory = "python/pyrmts" }
 dependencies = [
     { name = "pyarrow" },
     { name = "pyyaml" },
 ]
-sdist = { hash = "sha256:80db6e0ef3232cef27b0ddb79f5f4083ef33ce0f22be43b03d72042f4a93ca04" }
+sdist = { hash = "sha256:6f909373c70f4996382c4493362c103b5f3ec74771901ec0a31b12dd94b37876" }
 
 [package.optional-dependencies]
 duckdb = [
@@ -3043,14 +3043,14 @@ provides-extras = ["s3", "duckdb", "test"]
 [[package]]
 name = "pyrmts-engine"
 version = "0.0.0"
-source = { url = "https://github.com/runsascoded/pyrmts/archive/dc98b585a1b2b03c35dfee3354a091083b7d5f72.tar.gz", subdirectory = "python/pyrmts_engine" }
+source = { url = "https://github.com/runsascoded/pyrmts/archive/7fea635d02e603d9f258a833eac20f0bb488a91c.tar.gz", subdirectory = "python/pyrmts_engine" }
 dependencies = [
     { name = "click" },
     { name = "polars" },
     { name = "pyarrow" },
     { name = "pyrmts" },
 ]
-sdist = { hash = "sha256:80db6e0ef3232cef27b0ddb79f5f4083ef33ce0f22be43b03d72042f4a93ca04" }
+sdist = { hash = "sha256:6f909373c70f4996382c4493362c103b5f3ec74771901ec0a31b12dd94b37876" }
 
 [package.optional-dependencies]
 duckdb = [
