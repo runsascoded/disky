@@ -13,8 +13,8 @@ import { badgedAvatarUrl } from './badgedAvatar.js'
 import type { SlogBatch, SlogEvent } from './sessionLogShape.js'
 import {
   activityEventLine, addPages, addTrail, type Burst, DISCORD, emptyTrail, type Fmt, fmtGap, highlights, hostTag, type HostTagEnv, joins, KIND_DEFS, type KindConf,
-  type KindRow, type KindsConf, actorName, mergeKinds, type Notice, pathOf, plainName, renderDetails, renderDiscord, renderHeadline, renderLines,
-  renderSummary, reported, senderName, serviceName, serviceReasons, type ServerEvent, sessionUrl,
+  type KindRow, type KindsConf, actorName, mergeKinds, type Notice, pathOf, plainName, posts, renderDetails, renderDiscord, renderHeadline, renderLines,
+  renderSummary, senderName, serviceName, serviceReasons, type ServerEvent, sessionUrl,
   SLACK, tallyClient, uaFamily,
 } from './activityShape.js'
 import type { AccessEvent, AuditSink } from '@open-athena/auth'
@@ -252,7 +252,7 @@ export async function report(env: ActivityEnv, id: number, urgent: boolean, wait
   const b = await loadBurst(db, id)
   if (!b) return
   const conf = await readKinds(db, now)
-  if (!reported(b.counts, conf)) return
+  if (!posts(b, conf, env)) return
   const since = b.rendered_ms === null ? Infinity : now - b.rendered_ms
   if (!urgent && since < THROTTLE_MS) {
     await db.prepare('UPDATE activity_bursts SET dirty = 1 WHERE id = ?').bind(id).run()
@@ -296,7 +296,7 @@ export async function rerender(env: ActivityEnv, ids: readonly number[], now: nu
   const done: number[] = []
   for (const id of ids) {
     const b = await loadBurst(env.DB!, id)
-    if (!b || !reported(b.counts, conf)) continue
+    if (!b || !posts(b, conf, env)) continue
     await render(env, b, conf, now)
     done.push(id)
   }

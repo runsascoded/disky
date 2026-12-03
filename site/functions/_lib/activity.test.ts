@@ -513,6 +513,28 @@ describe('D1 and sinks', () => {
     ])
   })
 
+  it("an agent's tab off production (the dev stack, a PR's preview) is kept but not posted; on production, or the person's own tab, it posts", async () => {
+    const calls = stubFetch(false, 'chat:write,chat:write.customize', 'https://avatars.slack-edge.com/ann.png')
+    const { db, env, wait } = await setup({ SLACK_BOT_TOKEN: 'xoxb', SLACK_ADMIN_CHANNEL: 'C1', DEV_HOST: 'dev.gcs.example.test', PAGES_SUBDOMAIN: 'oa-gcs.pages.dev' })
+    const page = [{ t: NOW, k: 'start', u: '/' }] as SlogEvent[]
+    const tab = async (sid: string, via: string, origin: string) => {
+      const batch = { sid, pid: 'p1', seq: 0, build: '', events: page }
+      await ingest(db, { email: who.actor, via }, null, batch, S)
+      return feedClient(env, { ...who, via, origin }, batch, wait, NOW)
+    }
+    const ids = [
+      await tab('sid-agent-dev', 'agent', 'https://dev.gcs.example.test'),
+      await tab('sid-agent-pr', 'agent', 'https://pr-8.oa-gcs.pages.dev'),
+      await tab('sid-agent-prod', 'agent', ORIGIN),
+      await tab('sid-person-dev', 'session', 'https://dev.gcs.example.test'),
+    ]
+    expect([ids, await rerender(env, [1, 2, 3, 4])]).toEqual([[1, 2, 3, 4], [3, 4]])
+    expect(calls.filter(c => c.url.endsWith('chat.postMessage') && !c.body.thread_ts).map(c => String(c.body.text).split(' · ').slice(0, 2))).toEqual([
+      ['agent', '1 page load'],
+      ['🚧 dev', '1 page load'],
+    ])
+  })
+
   it('a face the badge can\'t be drawn over leaves the plain one', async () => {
     const photo = 'https://avatars.slack-edge.com/ann.png'
     const calls = stubFetch(false, 'chat:write,chat:write.customize', photo, false)

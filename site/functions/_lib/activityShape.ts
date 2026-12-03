@@ -271,6 +271,11 @@ export const keptEvents = (events: readonly SlogEvent[], conf: KindsConf): SlogE
 export const reported = (counts: Record<string, number>, conf: KindsConf): boolean =>
   Object.entries(counts).some(([k, n]) => n > 0 && (conf[k]?.notify ?? 'off') !== 'off')
 
+/** Whether a burst posts to the admin channel: a reported kind, and not an agent's tab off production (the dev stack
+ *  or a preview, by `hostTag`): an agent checking its own work there stays on `/admin/activity`, unposted. */
+export const posts = (b: Pick<Burst, 'counts' | 'via' | 'origin'>, conf: KindsConf, env: HostTagEnv): boolean =>
+  reported(b.counts, conf) && !(b.via === 'agent' && hostTag(b.origin, env, SLACK) !== '')
+
 // ---- rendering ----
 
 export interface Fmt {

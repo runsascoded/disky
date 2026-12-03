@@ -369,7 +369,7 @@ During ongoing implementation, treat a concrete bug report about the code we own
 
 When another agent sends a useful, in-scope handoff, proactively review, implement or adopt, test, and coordinate it. A review queue tracks work; adding an item is not completion. Prefer coherent shared-code picks over merging deployment branches, preserve unrelated changes, and leave deployment-specific applies and live cutovers with their owners.
 
-**Checking a site in someone's browser** (Claude in Chrome, in their own profile): open the tab's first page with `?via=agent`. The tab keeps the mark until it closes (`site/src/agentTab.ts`: `sessionStorage`, the param dropped from the address bar), so its session logs as `via = 'agent'` and its activity posts to `#<deploy>-admin` apart from the person's own (`agent` in the line, the face badged with a robot). A headless run sets a user agent containing `disky-agent` instead. A tab opened without it posts as the person; `?via=` with any other value clears the mark.
+**Checking a site in someone's browser** (Claude in Chrome, in their own profile): open the tab's first page with `?via=agent`. The tab keeps the mark until it closes (`site/src/agentTab.ts`: `sessionStorage`, the param dropped from the address bar), so its session logs as `via = 'agent'` and its activity posts to `#<deploy>-admin` apart from the person's own (`agent` in the line, the face badged with a robot), from production only: on the dev stack or a preview it's kept on `/admin/activity`, unposted (`posts`). A headless run sets a user agent containing `disky-agent` instead. A tab opened without it posts as the person; `?via=` with any other value clears the mark.
 
 ```bash
 # Python setup — one uv workspace: the engine (root) + the cloud overlay
