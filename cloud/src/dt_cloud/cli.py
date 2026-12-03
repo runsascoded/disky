@@ -3518,6 +3518,24 @@ def _icons_dir(rel: str = "job/icons", config: Path | None = None) -> Path:
     return next((c for c in cands if c.exists()), cands[-1])
 
 
+def _backlink_finder(bot_token: str | None, channel: str):
+    """The digest's backlink search (`digest_backlinks.Finder`): one search a run with the user token
+    $SLACK_SEARCH_TOKEN (a bot token can't search); with ``bot_token``, authors named and the bot's own messages left
+    out. None, with a warning, without the search token."""
+    search_token = secret(None, "SLACK_SEARCH_TOKEN")
+    if not search_token:
+        err("digest: WARN `backlinks` is on but SLACK_SEARCH_TOKEN is unset: not searched")
+        return None
+    from thrds.slack import SlackClient
+
+    from . import digest_backlinks as bl
+
+    if not bot_token:
+        return bl.Finder(bl.searcher(search_token))
+    bot = SlackClient(bot_token, channel)
+    return bl.Finder(bl.searcher(search_token), bl.namer(bot), skip_users=(bot.bot_ids[0],))
+
+
 def _digest_options(template_default: str):
     """`digest`'s options; `cw-digest` is the same command defaulting to `-T quota`."""
     opts = [
@@ -3655,6 +3673,8 @@ def _digest(
                 print(f"switch plan: {len(plan['post'])} to post, {len(plan['delete'])} to delete -> {plan_path}")
             return
         print(dg.dry_run(tpl, root, m, variant))
+        if cfg.backlinks and channel and platform == "slack" and not as_of_d:
+            print(dg.backlinks_preview(tpl, root, m, channel, variant, _backlink_finder(secret(token, "SLACK_BOT_TOKEN"), channel)))
         if plan_path:
             print(f"switch plan: none, {m:%Y-%m}'s thread is " + (f"already {live}" if live else "not posted yet") + "; nothing written")
         return
@@ -3727,6 +3747,8 @@ def _digest(
     # and pins this month's OP; an explicit -m pins only when it names the current month. Under the month's thread lease:
     # a switch from /admin/slack and the scheduled run never converge one thread at once
     kw = dict(icons_dir=icons, deploy_plot=deploy, reply_delay=reply_delay, edit_replies=edit_replies)
+    if cfg.backlinks:
+        kw["backlinks"] = _backlink_finder(token, channel)
     try:
         with ds.thread_lease(cfg, root, m, channel):
             if not month:

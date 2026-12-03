@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import digest as dg
+from . import digest_backlinks as bl
 
 #: The site's thread rows (`GET /api/digest-threads`; `site/functions/api/digest-threads.ts`).
 THREADS_PATH = "/api/digest-threads"
@@ -279,7 +280,8 @@ def converge_thread(tpl: dg.Template, root: str, month: dt.date, client, channel
     if rs:
         posted = target.setdefault("posted", {})
         for _, ts, u in rs.edit:
-            client.edit(ts, u.reply.body)
+            # its backlinks carried over with the state (`backlinks`), so they stay under it
+            client.edit(ts, bl.decorate(u.reply.body, (target.get("backlinks") or {}).get(ts)))
             posted[u.key] = dg._record(tpl, ts, u.scan, desired)
             dg.save_state(new_path, target)
             _err(f"digest: edited reply {ts} in place -> {u.key} ({u.scan})")

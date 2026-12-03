@@ -43,6 +43,7 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import digest_backlinks as bl
 from . import emoji_vocab
 from .scan_id import META_PATH, min_slug, scan_slug, scan_time, start_key, times_needed
 
@@ -198,6 +199,9 @@ class DigestConfig:
     # one reply under the OP carrying its plot split in two image blocks, the chart then the diff map
     # (`/api/digest-image` ``part``), to compare with the OP's single image (`_plot_parts`); off deletes a posted one
     split_reply: bool = False
+    # a line under the quota alert and each daily reply per public message elsewhere linking to or forwarding it
+    # (`digest_backlinks`); searched with a user token, `$SLACK_SEARCH_TOKEN` (`search:read`)
+    backlinks: bool = False
 
     @property
     def unit(self) -> Units:
@@ -310,7 +314,7 @@ _SCALAR_TYPES: dict[str, tuple[type, ...]] = {
     "icons_dir": (str,), "op_icon": (str,), "plot_project": (str,), "plot_branch": (str,), "plot_base": (str,),
     "variant": (str,), "reply_hour": (int,), "provisional": (bool,), "primary": (str, type(None)),
     "units": (str,), "alert_pct": (int, float, type(None)), "alert_days": (int, float, type(None)), "runway_text_days": (int, float), "quota_marks": (str,), "params": (str,),
-    "preview": (str, type(None)), "pin": (bool,), "split_reply": (bool,),
+    "preview": (str, type(None)), "pin": (bool,), "split_reply": (bool,), "backlinks": (bool,),
 }
 
 
@@ -1364,7 +1368,8 @@ def resolved_alert(body: str, note: str) -> str:
     return f"{struck}\n{note}"
 
 
-def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: str, variant: str | None = None, *, icons_dir=None, deploy_plot=None, reply_delay: float = 0.0, edit_replies: bool = False, current: bool = False) -> dict:
+def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: str, variant: str | None = None, *, icons_dir=None, deploy_plot=None, reply_delay: float = 0.0, edit_replies: bool = False, current: bool = False,
+                   backlinks: bl.Finder | None = None) -> dict:
     """Converge the month's Slack thread: render+host the plot, post/edit the
     OP, then per reply unit post it if none exists — or, on an edited variant,
     edit it when a later scan has landed. Then the provisional reply
@@ -1385,7 +1390,9 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
     the channel's pin from the previous month's (`pin_op`, unless ``cfg.pin``
     is off); the caller says so, so a backfill or a closing re-converge of an
     older month never moves the pin. ``client`` is a thrds ``SlackClient`` (or
-    a fake)."""
+    a fake). ``backlinks`` (`digest_backlinks.Finder`): the replies and the quota alert
+    that public messages elsewhere link to or forward gain a line per such
+    message (`_backlinks`), kept in ``state["backlinks"]``."""
     import time
 
     cfg = tpl.cfg
@@ -1427,6 +1434,14 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
                                            next_url=state.get("next_url")))
 
     posted = state.setdefault("posted", {})
+    links, fresh = _backlinks(backlinks, state, channel, month)
+    done: set[str] = set()
+
+    def edit(ts: str, text: str) -> None:
+        # a reply's or the alert's edit, its backlinks under it
+        client.edit(ts, bl.decorate(text, links.get(ts)))
+        done.add(ts)
+
     new = 0
     units = tpl.units(data, variant)
     stamp = tpl.stamp_key(data, variant)
@@ -1445,7 +1460,7 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
             save_state(path, state)   # persist after each → a spaced backfill is resumable
             _err(f"digest: reply {u.key} ({u.scan}) -> {rm.id}")
         elif edit_replies or (variant in tpl.edited_variants and (have.get("scan") if isinstance(have, dict) else None) != u.scan):
-            client.edit(_ts(have), r.body)
+            edit(_ts(have), r.body)
             if isinstance(have, dict):
                 have["scan"] = u.scan
             if u.key == stamp:
@@ -1458,7 +1473,7 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
     if old is not None and old != stamp:
         u = next((u for u in units if u.key == old), None)
         if u is not None and old in posted and old not in edited:
-            client.edit(_ts(posted[old]), u.reply.body)
+            edit(_ts(posted[old]), u.reply.body)
             _err(f"digest: unstamped reply {old}")
         if state.get("stamped") == old:
             del state["stamped"]
@@ -1494,15 +1509,17 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
     # The quota alert: one reply, also in the channel, while any quota is at or over `alert_pct` or within `alert_days`
     # of full. Slack can't take a reply back out of the channel, and a deleted one breaks every quote and forward of it
     # ("This link opens a message … that's been deleted"), so a resolved alert stays, struck through, with when it
-    # resolved (`resolved_alert`); a later alert is a new reply.
+    # resolved (`resolved_alert`; its ts kept in ``resolved_alerts``, for later backlinks); a later alert is a new reply.
     text, have = tpl.alert(data), state.get("alert")
     if text is None and have is not None:
+        resolved = resolved_alert(have["body"], tpl.alert_resolved(data))
         try:
-            client.edit(have["ts"], resolved_alert(have["body"], tpl.alert_resolved(data)))
+            edit(have["ts"], resolved)
         except Exception as e:  # noqa: BLE001 — the next run retries; a lingering alert names its scan
             _err(f"digest: WARN could not mark the quota alert resolved: {e}")
         else:
             del state["alert"]
+            state.setdefault("resolved_alerts", []).append(have["ts"])
             save_state(path, state)
             _err("digest: marked the quota alert resolved (every quota back under, or its month closed)")
     elif text is not None and have is None:
@@ -1511,13 +1528,96 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
         save_state(path, state)
         _err(f"digest: posted the quota alert -> {rm.id}")
     elif text is not None and have["body"] != text:
-        client.edit(have["ts"], text)
+        edit(have["ts"], text)
         have["body"] = text
         save_state(path, state)
         _err("digest: edited the quota alert")
 
+    # the messages whose backlinks grew that no edit above carried them to, as Slack stores them; a backlink is kept once
+    # a message shows it
+    _keep_backlinks(state, links, (fresh & done) | _rewrite_backlinks(client, channel, {ts: links[ts] for ts in fresh - done}))
+
     save_state(path, state)
     return state
+
+
+def apply_backlinks(tpl: Template, root: str, month: dt.date, client, channel: str, variant: str, finder: bl.Finder) -> list[str]:
+    """The backlinks pass alone over ``month``'s thread (a closed one, which no converge revisits): each reply or quota
+    alert whose backlinks grew gets them, as Slack stores it (`_rewrite_backlinks`), nothing else touched. Returns the ts
+    edited."""
+    path = state_path(root, month, tpl.cfg.state.format(channel=channel, variant=variant))
+    state = load_state(path)
+    if not state.get("op_ts"):
+        return []
+    links, fresh = _backlinks(finder, state, channel, month)
+    shown = _rewrite_backlinks(client, channel, {ts: links[ts] for ts in fresh})
+    if shown:
+        _keep_backlinks(state, links, shown)
+        save_state(path, state)
+    return sorted(shown)
+
+
+def _rewrite_backlinks(client, channel: str, todo: dict[str, list[dict]]) -> set[str]:
+    """Each message of ``todo`` (ts → its backlinks) read from Slack and its backlink lines rewritten in the text Slack
+    stores (`digest_backlinks.desired`), never re-rendered: a thrds rewrite plan, applied. The ts that show them now
+    (written, or already showing them). A message gone, or a failed read or write, is a warning: backlinks are a
+    decoration, and the next run tries again."""
+    from thrds.rewrite import Kind, Status, apply, find_ids, plan
+
+    found = []
+    for ts in sorted(todo):
+        try:
+            found += find_ids(client, [ts], channel)
+        except Exception as e:  # noqa: BLE001 — that message's backlinks wait; the others go on
+            _err(f"digest: WARN backlinks: can't read {ts}: {type(e).__name__}: {e}")
+    if not found:
+        return set()
+    p = plan(found, lambda f: bl.desired(f, todo[f.ts]))
+    try:
+        report = apply(p, client, dry_run=False)
+    except Exception as e:  # noqa: BLE001 — the next run tries again
+        _err(f"digest: WARN backlinks not written: {type(e).__name__}: {e}")
+        return set()
+    shown = {a.ts for a in p.actions if a.kind is Kind.NOOP} | {o.ts for o in report.outcomes if o.status in (Status.DONE, Status.ALREADY)}
+    for a in p.actions:
+        if a.ts not in shown:
+            _err(f"digest: WARN backlinks not added under {a.ts}: {a.kind.value}" + (f" ({a.reason})" if a.reason else ""))
+    return shown
+
+
+def _keep_backlinks(state: dict, links: dict[str, list[dict]], shown: Iterable[str]) -> None:
+    """Record the backlinks the messages ``shown`` now carry."""
+    for ts in sorted(shown):
+        state.setdefault("backlinks", {})[ts] = links[ts]
+        _err(f"digest: backlinks on {ts}: {len(links[ts])}")
+
+
+def _backlinks(finder: bl.Finder | None, state: dict, channel: str, month: dt.date) -> tuple[dict[str, list[dict]], set[str]]:
+    """The thread's backlinks (``state["backlinks"]``) with what ``finder`` finds now for its posted replies and quota
+    alerts (live and resolved), and the ts whose lists grew. A failed search, or a channel given by name rather than
+    id, finds nothing: backlinks are a decoration, and the converge goes on."""
+    links = dict(state.get("backlinks") or {})
+    if finder is None:
+        return links, set()
+    if not re.fullmatch(r"[CG][A-Z0-9]{6,}", channel):
+        _err(f"digest: WARN backlinks need the channel's id, not {channel!r}: not searched")
+        return links, set()
+    targets = ({_ts(r) for r in (state.get("posted") or {}).values()} | set(state.get("resolved_alerts") or ())
+               | ({state["alert"]["ts"]} if state.get("alert") else set()))
+    if not targets:
+        return links, set()
+    try:
+        found = finder.find(channel, targets, month - dt.timedelta(days=1))
+    except Exception as e:  # noqa: BLE001 — the thread converges without new backlinks; the next run searches again
+        _err(f"digest: WARN backlink search failed: {type(e).__name__}: {e}")
+        return links, set()
+    fresh = set()
+    for ts, bs in found.items():
+        merged = bl.merge(links.get(ts, ()), bs)
+        if merged != links.get(ts):
+            links[ts] = merged
+            fresh.add(ts)
+    return links, fresh
 
 
 
@@ -1562,7 +1662,7 @@ def apply_slack(tpl: Template, root: str, month: dt.date, client, channel: str, 
         if u is None or have is None:
             _err(f"digest: {day}: no posted reply in {month:%Y-%m}'s thread; skipped")
             continue
-        out.append(Change(day, _ts(have), u.reply.body))
+        out.append(Change(day, _ts(have), bl.decorate(u.reply.body, state.get("backlinks", {}).get(_ts(have)))))
     if dry_run:
         return out
     for c in out:
@@ -1663,7 +1763,9 @@ def converge_slack_now(tpl: Template, root: str, month: dt.date, client, channel
 
 def close_previous(tpl: Template, root: str, month: dt.date, client, channel: str, variant: str | None = None, **kw) -> None:
     """Re-converge the month before ``month`` under its live variant (``variant`` or another of the template's: a
-    switched thread) when its state still holds a provisional reply or a quota alert (`converge_slack_now`)."""
+    switched thread) when its state still holds a provisional reply or a quota alert (`converge_slack_now`); else, with
+    ``kw``'s ``backlinks``, add the backlinks its messages gained since (`apply_backlinks`): links to a month's last
+    replies come after it closes."""
     prev = (month - dt.timedelta(days=1)).replace(day=1)
     live = live_state(tpl.cfg, root, prev, channel, [variant or tpl.variants[0], *tpl.variants])
     if live is None:
@@ -1672,6 +1774,8 @@ def close_previous(tpl: Template, root: str, month: dt.date, client, channel: st
     if prev_state.get("provisional") or prev_state.get("alert"):
         _err(f"digest: {prev:%Y-%m} still has a {'provisional reply' if prev_state.get('provisional') else 'quota alert'} — closing it first")
         converge_slack(tpl, root, prev, client, channel, prev_variant, **kw)
+    elif (finder := kw.get("backlinks")) is not None and (edited := apply_backlinks(tpl, root, prev, client, channel, prev_variant, finder)):
+        _err(f"digest: {prev:%Y-%m}: backlinks added under {len(edited)} message(s)")
 
 
 def redo_replies(tpl: Template, root: str, month: dt.date, client, channel: str, variant: str | None = None, *, since: dt.date | None = None, icons_dir=None, deploy_plot=None, reply_delay: float = 0.0, for_real: bool = False) -> dict:
@@ -1871,6 +1975,25 @@ def post_digest_discord(tpl: Template, root: str, month: dt.date, webhook: str, 
     if redo:
         return redo_discord(tpl, data, month, state, since=since, for_real=for_real, **clients)
     return converge_discord(tpl, data, month, state, edit_replies=edit_replies, **clients)
+
+
+def backlinks_preview(tpl: Template, root: str, month: dt.date, channel: str, variant: str, finder: bl.Finder | None) -> str:
+    """The month's thread's backlinks as a converge would leave them (`_backlinks` over its state), as text: each reply
+    or quota alert that has any, a line per backlink, `+` on those this run would add. Reads Slack's search; edits and
+    saves nothing."""
+    state = load_state(state_path(root, month, tpl.cfg.state.format(channel=channel, variant=variant)))
+    links, fresh = _backlinks(finder, state, channel, month)
+    what = {_ts(r): f"reply {k}" for k, r in (state.get("posted") or {}).items()}
+    what.update({ts: "resolved quota alert" for ts in state.get("resolved_alerts") or ()})
+    if state.get("alert"):
+        what[state["alert"]["ts"]] = "quota alert"
+    shown = state.get("backlinks") or {}
+    lines = [f"--- backlinks: {len(fresh)} message(s) gain lines ---"]
+    for ts in sorted(links):
+        have = {d["ts"] for d in shown.get(ts, ())}
+        lines.append(f"{what.get(ts, 'message')} {ts}")
+        lines += [f"  {' ' if d['ts'] in have else '+'} {bl.Backlink.from_json(d).line()}" for d in links[ts]]
+    return "\n".join(lines)
 
 
 def dry_run(tpl: Template, root: str, month: dt.date, variant: str | None = None, plot_dir=None) -> str:

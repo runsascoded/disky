@@ -16,6 +16,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from thrds.mrkdwn import to_slack
 from thrds.slack import SlackClient
 
 from dt_cloud import digest as E
@@ -1385,6 +1386,130 @@ def test_quota_alert_is_broadcast_while_over_and_struck_through_once_under(tmp_p
     # a closed month's thread carries no alert: the next month's does
     month = D.load_month(str(root), SEP, P)
     assert (D.alert_body(month, tpl.cfg), D.alert_body(replace(month, closed=True), tpl.cfg)) == (over, None)
+
+
+@thrds_fake(SlackClient)
+class _ThreadStore:
+    """The thread as Slack stores it: each post's and edit's text in wire form (`to_slack`; Slack's own `rich_text`
+    rendering as its blocks), read back and rewritten through the Web API calls thrds's rewrite makes
+    (`conversations.replies`, `chat.update`). ``calls`` records `edit`s and the rewrite's updates."""
+
+    channel = "C0DIGEST1"
+    bot_ids = ("U1", "B1")
+    RICH = [{"type": "rich_text", "elements": []}]
+
+    def __init__(self):
+        self.messages: dict[str, dict] = {}
+        self.calls: list[tuple] = []
+
+    def post(self, content, thread_id=None, *, username=None, icon_url=None, icon_emoji=None, broadcast=False):
+        ts = f"{1001 + len(self.messages)}.000000"
+        self.messages[ts] = {"ts": ts, "text": to_slack(content), "blocks": self.RICH, "bot_id": "B1", "username": username,
+                             "subtype": "thread_broadcast" if broadcast else "bot_message", **({"thread_ts": thread_id} if thread_id else {})}
+        return _Msg(ts)
+
+    def edit(self, ts, content):
+        self.messages[ts]["text"] = to_slack(content)
+        self.calls.append(("edit", ts, content))
+        return _Msg(ts)
+
+    def permalink(self, ts):
+        return f"https://slack.example.org/archives/C0DIGEST1/p{ts}"
+
+    def iter_thread_raw(self, channel, thread_ts):
+        return iter([m for m in self.messages.values() if thread_ts in (m["ts"], m.get("thread_ts"))])
+
+    def _request(self, api, args, **kw):
+        # (thrds passes the HTTP verb as `method=`)
+        if api == "conversations.replies":
+            m = self.messages.get(args["ts"])
+            return {"messages": [m] if m else []}
+        if api == "chat.update":
+            self.messages[args["ts"]].update(text=args["text"], blocks=args["blocks"] or self.RICH)
+            self.calls.append(("update", args["ts"], args["text"]))
+            return {"ok": True}
+        raise AssertionError(f"unexpected Slack call {api}")
+
+
+def test_backlinks_land_under_the_replies_and_alert_they_name(tmp_path: Path, monkeypatch):
+    """Ryan, 2026-12-03: a reply or the quota alert that a public message elsewhere links to or forwards gains a line per
+    such message (`digest_backlinks`). Found, the lines are written into the message as Slack stores it, never a
+    re-render (a reply keeps the figures it was posted with); an edit the converge makes anyway (the alert's
+    resolution, a reply's stamp dropped) and a re-apply carry them; a closed month's are added by the next month's
+    scheduled run; none is written twice."""
+    import thrds.rewrite
+
+    from dt_cloud.digest_backlinks import Backlink
+
+    monkeypatch.setattr(thrds.rewrite.time, "sleep", lambda s: None)  # thrds paces its rewrites
+    tpl = E.template(replace(CFG, alert_pct=78.3))
+    root = tmp_path / "snapshots" / "cw"
+    u = lambda d: f"{SITE}/main-data?d={d}#over-time"  # noqa: E731
+    ana = Backlink("1788300000.000500", "https://ws.example.org/archives/C0OPS0001/p1788300000000500", "ops", "Ana")
+    bo = Backlink("1788341400.000200", "https://ws.example.org/archives/C0GEN0001/p1788341400000200", "general", "Bo")
+    found: dict[str, list[Backlink]] = {}
+
+    class Finder:
+        calls: list[tuple] = []
+
+        def find(self, channel, targets, after):
+            self.calls.append((channel, sorted(targets), after))
+            return {t: bs for t, bs in found.items() if t in targets}
+
+    finder, fake = Finder(), _ThreadStore()
+    op, reply_ts, alert_ts = "1001.000000", "1002.000000", "1003.000000"
+
+    def step(scans):
+        _publish(root, scans)
+        fake.calls.clear()
+        state = E.converge_slack(tpl, str(root), SEP, fake, "C0DIGEST1", "sender", backlinks=finder)
+        return state, [c for c in fake.calls if c[1] != op]
+
+    # the first run has nothing posted to look up
+    state, _ = step(LEAD + SEPT[:2])
+    over = f"**Quota alert**: [main]({u('26090112')}): 78.4% of 1P (197.0 Ti free), +8.7 Ti/d [over 1d12h]({u('26090112-1d12h')}), ≈23d to full · _as of 9/1 12:00Z_"
+    reply = f":warning: [main]({u('26090112-1d')}): 78.4% of 1P (197.0 Ti free)"
+    assert (state["posted"]["2026-09-01"]["ts"], state["alert"]["ts"], Finder.calls) == (reply_ts, alert_ts, [])
+
+    # 9/1's reply as it was posted, in an older format than today's: its backlink goes under that text
+    fake.messages[reply_ts]["text"] = posted = f"<{u('26090112-1d')}|02a>: 78.4% of 1P"
+    found.update({alert_ts: [ana], reply_ts: [bo]})
+    state, calls = step([])
+    assert calls == [("update", reply_ts, f"{posted}\n{bo.wire()}"), ("update", alert_ts, f"{to_slack(over)}\n{ana.wire()}")]
+    assert (state["backlinks"], Finder.calls) == ({reply_ts: [bo.to_json()], alert_ts: [ana.to_json()]},
+                                                  [("C0DIGEST1", [reply_ts, alert_ts], date(2026, 8, 31))])
+
+    # found again: nothing to write
+    assert step([])[1] == []
+
+    # 9/2's first scan drops 9/1's stamp and resolves the alert: both edits (renders, as before) carry the lines
+    state, calls = step(SEPT[2:3])
+    resolved = f"~{over}~\n:white_check_mark: Resolved: every quota is back under 78.3% · _as of 9/2 00:00Z_"
+    assert calls == [("edit", reply_ts, f"{reply}\n{bo.line()}"), ("edit", alert_ts, f"{resolved}\n{ana.line()}")]
+    assert ("alert" in state, state["resolved_alerts"], state["backlinks"]) == (
+        False, [alert_ts], {reply_ts: [bo.to_json()], alert_ts: [ana.to_json()]})
+    assert E.apply_slack(tpl, str(root), SEP, fake, "C0DIGEST1", "sender", days=["2026-09-01"], dry_run=True) == [
+        E.Change("2026-09-01", reply_ts, f"{reply}\n{bo.line()}")]
+
+    # a later forward of the resolved alert, once the month has closed: the next month's scheduled run adds it
+    # (`close_previous`'s backlinks pass, `apply_backlinks`), its earlier line replaced, nothing else touched; found
+    # again, nothing
+    cy = Backlink("1788458400.000300", "https://ws.example.org/archives/C0OPS0001/p1788458400000300", "ops", "Cy")
+    found[alert_ts] = [ana, cy]
+    for want in ([("update", alert_ts, f"{to_slack(resolved)}\n{ana.wire()}\n{cy.wire()}")], []):
+        fake.calls.clear()
+        E.close_previous(tpl, str(root), date(2026, 10, 1), fake, "C0DIGEST1", "sender", backlinks=finder)
+        assert fake.calls == want
+
+    # the dry run's preview (`digest -n`): every message with backlinks, `+` on those a run would add; nothing written
+    dee = Backlink("1788458401.000000", "https://ws.example.org/archives/C0GEN0001/p1788458401000000", "general", "Dee")
+    found[reply_ts] = [bo, dee]
+    fake.calls.clear()
+    assert E.backlinks_preview(tpl, str(root), SEP, "C0DIGEST1", "sender", finder).split("\n") == [
+        "--- backlinks: 1 message(s) gain lines ---",
+        f"reply 2026-09-01 {reply_ts}", f"    {bo.line()}", f"  + {dee.line()}",
+        f"resolved quota alert {alert_ts}", f"    {ana.line()}", f"    {cy.line()}"]
+    assert fake.calls == []
 
 
 def test_a_month_ending_over_quota_moves_its_alert_to_the_next_months_thread(tmp_path: Path):
