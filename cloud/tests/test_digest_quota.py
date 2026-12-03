@@ -1392,7 +1392,8 @@ def test_quota_alert_is_broadcast_while_over_and_struck_through_once_under(tmp_p
 class _ThreadStore:
     """The thread as Slack stores it: each post's and edit's text in wire form (`to_slack`; Slack's own `rich_text`
     rendering as its blocks), read back and rewritten through the Web API calls thrds's rewrite makes
-    (`conversations.replies`, `chat.update`). ``calls`` records `edit`s and the rewrite's updates."""
+    (`conversations.replies`, `chat.update`). ``calls`` records `edit`s and the rewrite's updates. A text-only
+    message's `rich_text` block gets a fresh `block_id` on every read, as Slack makes one up each time."""
 
     channel = "C0DIGEST1"
     bot_ids = ("U1", "B1")
@@ -1401,6 +1402,7 @@ class _ThreadStore:
     def __init__(self):
         self.messages: dict[str, dict] = {}
         self.calls: list[tuple] = []
+        self.reads = 0
 
     def post(self, content, thread_id=None, *, username=None, icon_url=None, icon_emoji=None, broadcast=False):
         ts = f"{1001 + len(self.messages)}.000000"
@@ -1423,7 +1425,11 @@ class _ThreadStore:
         # (thrds passes the HTTP verb as `method=`)
         if api == "conversations.replies":
             m = self.messages.get(args["ts"])
-            return {"messages": [m] if m else []}
+            if m is None:
+                return {"messages": []}
+            self.reads += 1
+            blocks = [{**b, "block_id": f"derived{self.reads}"} for b in m["blocks"]] if m["blocks"] is self.RICH else m["blocks"]
+            return {"messages": [{**m, "blocks": blocks}]}
         if api == "chat.update":
             self.messages[args["ts"]].update(text=args["text"], blocks=args["blocks"] or self.RICH)
             self.calls.append(("update", args["ts"], args["text"]))
