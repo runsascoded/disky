@@ -12,7 +12,7 @@ import { useStore, useStoreFetch } from './store'
 import { useUnits } from './units'
 import { fmtBytesStep } from './types'
 import { bandCallouts, fillSeriesWindows, pickAnnotations, relativeSeries, seriesGaps, stackSeries, unitTicks, youngestGenesis } from './series'
-import { DAY, fmtScan, scanInstant, type ScanLabel, type ScanTimes } from './scan'
+import { DAY, fmtScan, latestScan, scanInstant, type ScanLabel, type ScanTimes } from './scan'
 import type { Band } from './series'
 import { stringParam } from 'use-prms'
 import { perf, usePerfCommit } from './perf'
@@ -344,6 +344,16 @@ export function SizeOverTime({ scans, times, fmt = fmtScan, prefix, user, pool, 
     const m = new Map((seriesQ.data?.points ?? []).map(p => [xOfScan(p.date, times), p.date]))
     return (x: number) => m.get(x) ?? dateOfX(x)
   }, [seriesQ.data, times])
+  // The points the page can show (`?d=` resolves to them among `scans`, as a pick or a brush does): the root series
+  // also charts scans from their `meta.json` total alone (one not indexed yet, or from before the index), which a
+  // click or a dragged edge passes over (`pickXs`) rather than naming a scan the page can't open.
+  const { pickXs, newestPick } = useMemo(() => {
+    const pts = seriesQ.data?.points ?? []
+    const xs = pts.filter(p => latestScan(p.date, scans, times)).map(p => xOfScan(p.date, times))
+    return { pickXs: xs.length === pts.length ? undefined : xs, newestPick: Math.max(-Infinity, ...xs) }
+  }, [seriesQ.data, scans, times])
+  const pickSet = useMemo(() => (pickXs ? new Set(pickXs) : null), [pickXs])
+  const unpicked = (x: number) => (!pickSet || pickSet.has(x) ? '' : x > newestPick ? ' · not indexed yet' : ' · total only')
   const runsQ = useScanRuns(store)
   const manual = useMemo(() => manualScans(runsQ.data?.runs ?? []), [runsQ.data])
   const manualXs = useMemo(
@@ -590,7 +600,8 @@ export function SizeOverTime({ scans, times, fmt = fmtScan, prefix, user, pool, 
           getY0={stacked ? p => p.y0 ?? 0 : undefined}
           formatY={fmtY}
           formatX={total.length > 1 && total[total.length - 1].x - total[0].x < 2 * DAY ? fmtXTime : fmtX}
-          formatTipX={x => fmt(idOfX(x)) + (manual.has(idOfX(x)) ? ' · manual' : '')}
+          formatTipX={x => fmt(idOfX(x)) + (manual.has(idOfX(x)) ? ' · manual' : '') + unpicked(x)}
+          pickXs={pickXs}
           hollowXs={manualMark === 'hollow' ? manualXs : undefined}
           tickXs={manualMark === 'tick' ? manualXs : undefined}
           highlightXs={manualLegend && manualLit ? manualXs : undefined}

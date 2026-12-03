@@ -342,6 +342,37 @@ describe('<TimeSeries>', () => {
     expect(onBrush.mock.calls).toEqual([[0, 2], [0, 2], [1, 2]])
   })
 
+  it('pickXs: a drag’s ends and a click land only on pickable x’s; the others are drawn dimmed and hovered, never picked', () => {
+    // t ∈ {0..3} at px 56 / 165.3 / 274.7 / 384; t=3 has a point but nothing to pick (a scan charted from its total alone).
+    const four = [{ key: 'a', points: [0, 1, 2, 3].map(t => ({ t, y: 10 + t })) }]
+    const onBrush = vi.fn()
+    const onPickX = vi.fn()
+    const { container } = withSize(() =>
+      render(<TimeSeries series={four} getX={p => p.t} getY={p => p.y} formatX={x => `t${x}`} window={[0, 1]} pickXs={[0, 1, 2]} onBrush={onBrush} onPickX={onPickX} />),
+    )
+    const svg = container.querySelector('svg') as SVGSVGElement
+    const label = () => container.querySelector('.dt-ts-drag-label')?.textContent ?? null
+    const tip = () => container.querySelector('.dt-ts-tip-x')?.textContent ?? null
+    expect([...container.querySelectorAll('.dt-ts-dot-unpickable')].map(c => c.getAttribute('cx'))).toEqual(['384'])
+    // Hovering t=3 shows it.
+    fireEvent.pointerMove(svg, { clientX: 384, clientY: 100 })
+    expect(tip()).toBe('t3')
+    // The end edge (t=1) dragged past t=3 stops at t=2, the newest pickable x.
+    fireEvent.pointerDown(svg, { clientX: 165, clientY: 100, button: 0, isPrimary: true, pointerId: 1 })
+    fireEvent.pointerMove(svg, { clientX: 384, clientY: 100 })
+    expect(label()).toBe('t2 · 2 steps')
+    fireEvent.pointerUp(window, { clientX: 390, pointerId: 1 })
+    // A fresh brush pressed on t=3 starts at t=2.
+    fireEvent.pointerDown(svg, { clientX: 384, clientY: 100, button: 0, isPrimary: true, pointerId: 2 })
+    fireEvent.pointerMove(svg, { clientX: 165, clientY: 100 })
+    expect(label()).toBe('t1 · 1 step')
+    fireEvent.pointerUp(window, { clientX: 165, pointerId: 2 })
+    // A click on t=3 picks nothing (not its pickable neighbour either).
+    fireEvent.pointerDown(svg, { clientX: 384, clientY: 100, button: 0, isPrimary: true, pointerId: 3 })
+    fireEvent.pointerUp(window, { clientX: 384, pointerId: 3 })
+    expect([onBrush.mock.calls, onPickX.mock.calls]).toEqual([[[0, 2], [1, 2]], []])
+  })
+
   it('onBrush: with both edges in reach (a narrow window), the first step picks the edge: leftward the start, rightward the end', () => {
     // x = 0, 1, 2, 100 over 328px: 0 → 56, 1 → 59.3, 2 → 62.6, 100 → 384
     const dense = [{ key: 'a', points: [0, 1, 2, 100].map(t => ({ t, y: 10 })) }]

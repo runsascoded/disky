@@ -202,6 +202,10 @@ export interface TimeSeriesProps<T> {
   gaps?: number[]
   /** x's whose dots are drawn hollow (e.g. scans taken off the schedule). */
   hollowXs?: number[]
+  /** The x's a click or a drag's end may land on (default: every data x). Any other x is drawn (its dot dimmed) and
+   *  hovered, but a press there picks nothing and a dragged end stops at the nearest pickable x: e.g. a scan charted
+   *  from its total alone, which the page can't show. */
+  pickXs?: number[]
   /** x's marked by a small tick under the x-axis (the same scans, styled apart from the dots). */
   tickXs?: number[]
   /** x's picked out for now (e.g. while a legend item naming them is hovered): a line through the plot at each, its
@@ -336,6 +340,7 @@ export function TimeSeries<T>({
   window: xWindow,
   gaps,
   hollowXs,
+  pickXs,
   tickXs,
   highlightXs,
   markers,
@@ -398,13 +403,16 @@ export function TimeSeries<T>({
     for (const ser of series) for (const p of ser.points) s.add(getX(p))
     return [...s].sort((a, b) => a - b)
   }, [series, getX])
+  // The x's a press or a dragged end lands on: every data x unless `pickXs` narrows them.
+  const pickSet = useMemo(() => (pickXs ? new Set(pickXs) : null), [pickXs])
+  const pickable = (x: number | null): x is number => x != null && (!pickSet || pickSet.has(x))
 
-  const snapX = (px: number): number | null => {
-    if (allXs.length === 0) return null
-    // find nearest x in plot coords
-    let best = allXs[0]
+  /** The x nearest plot px `px` among `xs` (every data x by default). */
+  const snapX = (px: number, xs: readonly number[] = allXs): number | null => {
+    if (xs.length === 0) return null
+    let best = xs[0]
     let bestD = Math.abs(xToPx(best) - px)
-    for (const x of allXs) {
+    for (const x of xs) {
       const d = Math.abs(xToPx(x) - px)
       if (d < bestD) { bestD = d; best = x }
     }
@@ -423,7 +431,7 @@ export function TimeSeries<T>({
   // else, inside the window included, brushes a new one. Held in point indices
   // so the window keeps its point count while the x spacing varies.
   const slideRef = useRef<{ i0: number; span: number; start: number } | null>(null)
-  const xsSorted = useMemo(() => [...allXs].sort((a, b) => a - b), [allXs])
+  const xsSorted = useMemo(() => (pickSet ? allXs.filter(x => pickSet.has(x)) : allXs), [allXs, pickSet])
   const idxOf = (x: number): number => {
     let best = 0
     for (let i = 1; i < xsSorted.length; i++) if (Math.abs(xsSorted[i] - x) < Math.abs(xsSorted[best] - x)) best = i
@@ -431,9 +439,15 @@ export function TimeSeries<T>({
   }
   const inWindow = (x: number | null): boolean => x != null && !!xWindow && x >= xWindow[0] && x <= xWindow[1]
   const svgRef = useRef<SVGSVGElement>(null)
+  /** The data x under a pointer (what hovering shows). */
   const xAt = (clientX: number): number | null => {
     const el = svgRef.current
     return el ? snapX(clientX - el.getBoundingClientRect().left) : null
+  }
+  /** The pickable x nearest a pointer (where a press or a dragged end lands). */
+  const pickAt = (clientX: number): number | null => {
+    const el = svgRef.current
+    return el ? snapX(clientX - el.getBoundingClientRect().left, xsSorted) : null
   }
   /** Whether a pointer at (x, clientY) is on the window's grip. */
   const onGrip = (x: number | null, clientY: number): boolean => {
@@ -491,8 +505,8 @@ export function TimeSeries<T>({
   }
   useEffect(() => () => { if (holdRef.current.t) clearTimeout(holdRef.current.t) }, [])
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    const x = xAt(e.clientX)
-    setHoverX(x)
+    setHoverX(xAt(e.clientX))
+    const x = pickAt(e.clientX)
     const d = dragRef.current
     if (!d) {
       setHoverGrip(onGrip(x, e.clientY))
@@ -538,13 +552,16 @@ export function TimeSeries<T>({
   }
   /** Where a release puts the moving edge: in fine mode the edge as last drawn (the finger is off it by design),
    *  else under the pointer (a drag often ends past the plot's edge). */
-  const releaseX = (up: PointerEvent, d: { x1: number }): number => (fineRef.current ? d.x1 : xAt(up.clientX) ?? d.x1)
+  const releaseX = (up: PointerEvent, d: { x1: number }): number => (fineRef.current ? d.x1 : pickAt(up.clientX) ?? d.x1)
   const onDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!onBrush || !e.isPrimary || e.button !== 0) return
     e.preventDefault() // no text selection while dragging
-    const x = xAt(e.clientX)
-    if (x == null) return
-    setHoverX(x)
+    // What the press is on (`hx`, a click picks only that) and the pickable x a drag from it starts at (`x`).
+    const hx = xAt(e.clientX)
+    const x = pickAt(e.clientX)
+    if (hx == null || x == null) return
+    setHoverX(hx)
+    const pick = () => { if (pickable(hx)) onPickX?.(hx) }
     e.currentTarget.setPointerCapture?.(e.pointerId)
     touchRef.current = e.pointerType === 'touch'
     movedRef.current = false
@@ -562,8 +579,8 @@ export function TimeSeries<T>({
         slideRef.current = null
         setDrag(null)
         if (!s || !d) return
-        const xi = idxOf(xAt(up.clientX) ?? x)
-        if (xi === s.start) onPickX?.(x) // a click inside the window is still a pick
+        const xi = idxOf(pickAt(up.clientX) ?? x)
+        if (xi === s.start) pick() // a click inside the window is still a pick
         else onBrush(d.x0, d.x1)
       })
       return
@@ -582,7 +599,7 @@ export function TimeSeries<T>({
         if (!d) return
         setDrag(null)
         const x1 = releaseX(up, d)
-        if (x1 === edgeFromRef.current) { if (!movedRef.current) onPickX?.(x) }
+        if (x1 === edgeFromRef.current) { if (!movedRef.current) pick() }
         else if (x1 !== d.x0) onBrush(Math.min(d.x0, x1), Math.max(d.x0, x1))
       })
       return
@@ -595,7 +612,7 @@ export function TimeSeries<T>({
       if (!d) return
       setDrag(null)
       const x1 = releaseX(up, d)
-      if (x1 === d.x0) onPickX?.(d.x0)
+      if (x1 === d.x0) pick()
       else onBrush(Math.min(d.x0, x1), Math.max(d.x0, x1))
     })
   }
@@ -650,7 +667,7 @@ export function TimeSeries<T>({
           onPointerDown={onDown}
           // With a brush, clicks resolve in mouseup (a zero-width drag) — a
           // separate click handler would fire the pick twice.
-          onClick={onPickX && !onBrush ? () => { if (hoverX != null) onPickX(hoverX) } : undefined}
+          onClick={onPickX && !onBrush ? () => { if (pickable(hoverX)) onPickX(hoverX) } : undefined}
           style={{ display: 'block', cursor: drag ? (slideRef.current ? 'grabbing' : 'col-resize') : onBrush ? (hoverGrip ? 'grab' : hoverEdge ? 'ew-resize' : 'crosshair') : onPickX ? 'pointer' : undefined, userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none', WebkitTapHighlightColor: 'transparent', touchAction: onBrush ? 'pan-y' : undefined }}
         >
           {/* Window band (the highlighted x-range, or the drag in progress) */}
@@ -826,7 +843,9 @@ export function TimeSeries<T>({
                 {drawn.map((d, i) => <path key={`s${i}`} className="dt-ts-line" d={d.solid} fill="none" stroke={color} strokeWidth={s.strokeWidth ?? 1.75} />)}
                 {(s.dots ?? true) && sortedPts.map((p, i) => hollow.has(getX(p))
                   ? <circle key={i} className="dt-ts-dot-hollow" cx={xToPx(getX(p))} cy={yToPx(getY(p))} r={3.5} fill="var(--dt-ts-bg, #0d1117)" stroke={color} strokeWidth={2} />
-                  : <circle key={i} cx={xToPx(getX(p))} cy={yToPx(getY(p))} r={2.5} fill={color} />)}
+                  : pickable(getX(p))
+                    ? <circle key={i} cx={xToPx(getX(p))} cy={yToPx(getY(p))} r={2.5} fill={color} />
+                    : <circle key={i} className="dt-ts-dot-unpickable" cx={xToPx(getX(p))} cy={yToPx(getY(p))} r={2.5} fill={color} fillOpacity={0.35} />)}
                 {lit.size > 0 && sortedPts.filter(p => lit.has(getX(p))).map(p => (
                   <circle key={`h${getX(p)}`} className="dt-ts-dot-lit" cx={xToPx(getX(p))} cy={yToPx(getY(p))} r={6} fill="none"
                     stroke="var(--dt-ts-highlight, #f0b72f)" strokeWidth={2} pointerEvents="none" />
@@ -1006,7 +1025,7 @@ export function TimeSeries<T>({
             whiteSpace: 'nowrap',
           }}
         >
-          <div style={{ opacity: 0.7, marginBottom: 2 }}>{(formatTipX ?? formatX)(hoverX)}</div>
+          <div className="dt-ts-tip-x" style={{ opacity: 0.7, marginBottom: 2 }}>{(formatTipX ?? formatX)(hoverX)}</div>
           {hoverPoints.map((p, i) => (
             <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span style={{ display: 'inline-block', width: 8, height: 8, background: p.color, borderRadius: 2 }} />
