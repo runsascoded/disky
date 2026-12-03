@@ -1581,9 +1581,12 @@ def _rewrite_backlinks(client, channel: str, todo: dict[str, list[dict]]) -> set
         _err(f"digest: WARN backlinks not written: {type(e).__name__}: {e}")
         return set()
     shown = {a.ts for a in p.actions if a.kind is Kind.NOOP} | {o.ts for o in report.outcomes if o.status in (Status.DONE, Status.ALREADY)}
+    outcomes = {o.ts: o for o in report.outcomes}
     for a in p.actions:
         if a.ts not in shown:
-            _err(f"digest: WARN backlinks not added under {a.ts}: {a.kind.value}" + (f" ({a.reason})" if a.reason else ""))
+            o = outcomes.get(a.ts)
+            why = a.reason or (o and o.status.value + (f": {o.error}" if o.error else ""))
+            _err(f"digest: WARN backlinks not added under {a.ts}: {a.kind.value}" + (f" ({why})" if why else ""))
     return shown
 
 

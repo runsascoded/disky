@@ -1512,6 +1512,29 @@ def test_backlinks_land_under_the_replies_and_alert_they_name(tmp_path: Path, mo
     assert fake.calls == []
 
 
+class _EditedMeanwhile(_ThreadStore):
+    """A thread whose message someone edits right after the rewrite reads it."""
+
+    def _request(self, api, args, **kw):
+        out = super()._request(api, args, **kw)
+        if api == "conversations.replies":
+            self.messages[args["ts"]] = {**self.messages[args["ts"]], "text": "edited meanwhile"}
+        return out
+
+
+def test_a_backlink_rewrite_that_isnt_written_says_why(capsys):
+    """A message the backlinks rewrite doesn't write (here: changed between its read and the write) is a warning naming
+    the rewrite's outcome, and doesn't count as showing its backlinks, so the next run tries again."""
+    from dt_cloud.digest_backlinks import Backlink
+
+    fake = _EditedMeanwhile()
+    ts = fake.post("body", "1000.000000").id
+    ana = Backlink("1788458400.000300", "https://ws.example.org/archives/C0OPS0001/p1788458400000300", "ops", "Ana")
+    assert E._rewrite_backlinks(fake, fake.channel, {ts: [ana.to_json()]}) == set()
+    assert (capsys.readouterr().err.splitlines(), fake.calls) == (
+        [f"digest: WARN backlinks not added under {ts}: edit (stale: changed since planning)"], [])
+
+
 def test_a_month_ending_over_quota_moves_its_alert_to_the_next_months_thread(tmp_path: Path):
     """A quota still over when the month ends: the scheduled converge (`converge_slack_now`) closes the old month,
     whose alert counts as resolved there (struck through), and the new month's thread posts the one alert: never both."""
