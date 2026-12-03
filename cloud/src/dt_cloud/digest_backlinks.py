@@ -29,8 +29,9 @@ Names = Callable[[str], str | None]
 #: Matches a search page holds (Slack's maximum), and the pages read at most.
 PAGE = 100
 PAGES = 5
-#: The lead of each backlink line.
-LEAD = "↪"
+#: The lead of each backlink line (↪), as the shortcode Slack stores the character as: a line is written as Slack keeps
+#: it, so a rewrite finds it (`WIRE_LINE`) and an unchanged one plans as a no-op.
+LEAD = ":arrow_right_hook:"
 
 
 def _err(msg: str) -> None:
@@ -46,13 +47,13 @@ class Backlink:
     who: str
 
     def line(self) -> str:
-        """`↪ [#channel · who · M/D](url)` (the day it was posted, UTC), as the digest's markdown."""
+        """`:arrow_right_hook: [#channel · who · M/D](url)` (the day it was posted, UTC), as the digest's markdown."""
         d = dt.datetime.fromtimestamp(float(self.ts), dt.timezone.utc)
         label = " · ".join(_label(s) for s in (f"#{self.channel}", self.who, f"{d.month}/{d.day}"))
         return f"{LEAD} [{label}]({self.url})"
 
     def wire(self) -> str:
-        """`line` in Slack's wire form: `↪ <url|#channel · who · M/D>`."""
+        """`line` in Slack's wire form: `:arrow_right_hook: <url|#channel · who · M/D>`."""
         from thrds.mrkdwn import to_slack
 
         return to_slack(self.line())
@@ -127,7 +128,7 @@ def decorate(body: str, links: Iterable[dict] | None) -> str:
 
 
 #: A backlink line as Slack stores it (`Backlink.wire`; Slack escapes a URL's `&` as `&amp;`).
-WIRE_LINE = re.compile(rf"{LEAD} <[^|>]+\|[^>]*>")
+WIRE_LINE = re.compile(rf"{re.escape(LEAD)} <[^|>]+\|[^>]*>")
 
 
 def rewire(wire: str, links: Iterable[dict]) -> str:

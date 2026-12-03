@@ -77,8 +77,8 @@ def test_lines_merge_and_decorate():
     and a backlink already stored keeps its entry."""
     ana = B.Backlink("1788458400.000300", url(OPS[0], "1788458400.000300"), "ops", "Ana")
     bo = B.Backlink("1788400000.000400", url(GEN[0], "1788400000.000400"), "general", "Bo")
-    assert ana.line() == f"↪ [#ops · Ana · 9/3]({url(OPS[0], '1788458400.000300')})"
-    assert B.Backlink("1788458400.000300", "https://u", "ops", "A|<b>[c]").line() == "↪ [#ops · Abc · 9/3](https://u)"
+    assert ana.line() == f":arrow_right_hook: [#ops · Ana · 9/3]({url(OPS[0], '1788458400.000300')})"
+    assert B.Backlink("1788458400.000300", "https://u", "ops", "A|<b>[c]").line() == ":arrow_right_hook: [#ops · Abc · 9/3](https://u)"
     links = B.merge([ana.to_json()], [B.Backlink(ana.ts, ana.url, "ops", "Ana Renamed"), bo])
     assert links == [bo.to_json(), ana.to_json()]
     assert B.decorate("body\n_as of 9/3 12:00Z_", links) == "\n".join(["body", "_as of 9/3 12:00Z_", bo.line(), ana.line()])
@@ -93,9 +93,9 @@ def test_rewire_replaces_only_the_trailing_backlink_lines():
     """A message's text as Slack stores it keeps everything but its trailing backlink lines, which are replaced; an
     earlier line in Slack's stored form (a URL's `&` as `&amp;`) is recognized as one."""
     wire = "<https://cw.example.org/a?d=1&amp;c=2|02a>: 94.8% of 1P\n_as of 11/9 12:00Z_"
-    assert ANA.wire() == f"↪ <{url(OPS[0], '1788458400.000300')}|#ops · Ana · 9/3>"
+    assert ANA.wire() == f":arrow_right_hook: <{url(OPS[0], '1788458400.000300')}|#ops · Ana · 9/3>"
     assert B.rewire(wire, [ANA.to_json()]) == f"{wire}\n{ANA.wire()}"
-    stored = f"{wire}\n↪ <{url(OPS[0], '1788458400.000300')}?thread_ts=1788458400.000300&amp;cid={OPS[0]}|#ops · Ana · 9/3>"
+    stored = f"{wire}\n:arrow_right_hook: <{url(OPS[0], '1788458400.000300')}?thread_ts=1788458400.000300&amp;cid={OPS[0]}|#ops · Ana · 9/3>"
     assert B.rewire(stored, [BO.to_json(), ANA.to_json()]) == f"{wire}\n{BO.wire()}\n{ANA.wire()}"
     assert B.rewire(stored, []) == wire
 
