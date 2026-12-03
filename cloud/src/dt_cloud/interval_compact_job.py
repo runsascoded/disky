@@ -50,6 +50,9 @@ WORK = "/stage/iv"
 SUBMIT_RETRY_S = 300
 #: What the job's profile must name.
 REQUIRED = ("name", "project", "region", "image", "sa", "bucket")
+#: `add -J`'s exit status when the scans are appended and published but the due compaction's job couldn't be submitted
+#: (`submit`'s `error`): not a failed append; the next `add -J` that finds it due submits it.
+NOT_SUBMITTED = 7
 
 
 def lease_url(store_root: str) -> str:
@@ -120,7 +123,8 @@ def submit(p: Profile, store_root: str, gen: str, manifest: str, why: str, *, po
     """Submit generation `gen`'s compaction (`why`: the policy's reason; `manifest`: its newest) as its own job,
     not waited on. The compaction lease is written for the job first (as the staged path's `compact_stage` does): none
     is submitted while a live compaction holds it. Returns `{job, region, gen, manifest, why}` with `submitted` (the
-    job, or one of its id already there), else `held` (who holds the lease)."""
+    job, or one of its id already there), else `held` (who holds the lease) or `error` (the backend refused it, or kept
+    failing past `SUBMIT_RETRY_S`: the lease released, so the next due append submits it)."""
     from .job_backend import resolve
 
     environ = dict(os.environ if environ is None else environ)
@@ -137,10 +141,13 @@ def submit(p: Profile, store_root: str, gen: str, manifest: str, why: str, *, po
     buckets = [b for b in (gs_bucket(p.bucket), gs_bucket(p.scratch) if p.scratch else None) if b]
     try:
         (backend or resolve(region=p.region, project=p.project)).submit(spec, jid, buckets=buckets, exists_ok=True, retry_for=SUBMIT_RETRY_S)
-    except BaseException:
+    except BaseException as e:
         # no job will adopt it: appends would wait out its `COMPACT_START_S` (`compaction_holds` asks no backend)
         take.release()
-        raise
+        if not isinstance(e, Exception):
+            raise
+        log(f"compact {gen}: job {jid} not submitted ({type(e).__name__}: {e}); the next due append submits it")
+        return {**out, "submitted": False, "error": f"{type(e).__name__}: {e}"}
     log(f"compact {gen}: job {jid} [{p.region}] submitted ({why}); it holds the compaction lease until it publishes {ar.next_gen(gen)}")
     return {**out, "submitted": True}
 

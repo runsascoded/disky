@@ -377,8 +377,9 @@ def add_cmd(attribution, sub_budget, compact, read_from, gen, grace_s, compact_j
     policy (`-C`) fires or `-K` forces it, the base and every run fold into a new generation (`interval_compact`), published, then pointed to
     (`successor.json`, `interval-store/CURRENT.json`); a compacted generation leaves the store `-G` s later. With `-J`,
     that compaction is submitted as a job of its own instead (`interval_compact_job.submit`; the summary's `compact`
-    names it), and while a live compaction holds the generation's lease `add` exits 6 (`COMPACTING`) before appending
-    (its holder to `$DT_BUSY_OUT`). Prints a JSON summary."""
+    names it; exit 7, `NOT_SUBMITTED`, when the job couldn't be submitted, the scans appended all the same), and while a
+    live compaction holds the generation's lease `add` exits 6 (`COMPACTING`) before appending (its holder to
+    `$DT_BUSY_OUT`). Prints a JSON summary."""
     store = Store(store_root)
     if gen is not None:
         _check_gen(gen)
@@ -456,6 +457,9 @@ def add_cmd(attribution, sub_budget, compact, read_from, gen, grace_s, compact_j
         preds = ic.prune_predecessors(store, gen, now=sl.now(), grace_s=grace_s, dry_run=prune_dry_run)
     print(json.dumps({"gen": gen, "after": have[-1], "added": added, "merge": merged, "files": len(uploaded),
                       "prune": {k_: v for k_, v in prune.items() if k_ != "keys"}, "compact": compacted, "predecessors": preds}, indent=1))
+    if job is not None and compacted is not None and compacted.get("error"):
+        # appended and published: only the compaction's job is missing
+        sys.exit(icj.NOT_SUBMITTED)
 
 
 @command("compact")

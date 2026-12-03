@@ -1339,7 +1339,8 @@ def interval_store(ctx: Ctx, arg: str | None) -> None:
     (`add -J`, `interval_compact_job`; the profile names its machine, disk, account and secrets, the image is this task's
     `$JOB_IMAGE`), submitted and not waited on: the phase's note names the job, its run is its own record on `/scans`
     and a failure its own alert (`batch-events serve`). While it holds the generation, the step's append is deferred
-    (`deferred_note`) and the next run's catches the scan up.
+    (`deferred_note`) and the next run's catches the scan up. A job that couldn't be submitted (`add` exit 7) leaves the
+    scan appended: the phase is done, with a warning and a note, and the next due append submits it.
     `options.interval-store.publish_on_failure`: a failed append copies the scan's whole served set to R2, for a site that
     reads only R2 under `publish-r2 -S`: it will list this scan, and read its per-scan sorts until a later run appends it.
     `options.interval-store.profile`: the staged path instead (`interval-store append -c`, its per-range stages Batch
@@ -1409,7 +1410,7 @@ def interval_store(ctx: Ctx, arg: str | None) -> None:
     env = dict(ctx.env)
     if job:
         from .append_runner import BUSY_OUT_VAR, COMPACTING
-        from .interval_compact_job import IMAGE_ENV, OUT_ENV
+        from .interval_compact_job import IMAGE_ENV, NOT_SUBMITTED, OUT_ENV
 
         busy, submitted = busy_out(ctx, "interval-store"), ctx.work / "interval-store.compact.json"
         submitted.unlink(missing_ok=True)
@@ -1421,6 +1422,13 @@ def interval_store(ctx: Ctx, arg: str | None) -> None:
         rec = read_busy(busy)
         ctx.run.end("interval-store", 0, note=deferred_note({"gen": rec["gen"], "compacting": {"holder": rec.get("holder"), "since": rec.get("since")}}
                                                            if rec and rec.get("gen") else None))
+        return
+    if job and ran.rc == NOT_SUBMITTED:
+        # the scan is appended and published: the phase is done, its compaction's missing job a warning of its own
+        note = compact_job_note(json.loads(submitted.read_text())) if submitted.exists() else "compaction due, not submitted; the next due append submits it"
+        ctx.run.alert("warn", f"interval store: {note}")
+        ctx.run.end("interval-store", 0, note=note)
+        warm_series(ctx)
         return
     note = compact_job_note(json.loads(submitted.read_text())) if job and not ran.rc and submitted.exists() else None
     ctx.run.end("interval-store", ran.rc, warn=True, msg="the scan reads per-scan until a later run appends it",
@@ -1440,6 +1448,8 @@ def compact_job_note(doc: Mapping) -> str:
     to = f"{doc['gen']} → {next_gen(doc['gen']).rsplit('.', 1)[-1]}"
     if doc.get("submitted"):
         return f"compaction {to} submitted: job {doc['job']} in {doc['region']} ({doc['why']}); its run and outcome are its own"
+    if doc.get("error"):
+        return f"compaction {to} due, job {doc['job']} not submitted ({doc['error']}); the scan is appended, the next due append submits it"
     held = doc.get("held") or {}
     return f"compaction {to} due, not submitted: {held.get('holder') or 'another compaction'} holds the lease"
 

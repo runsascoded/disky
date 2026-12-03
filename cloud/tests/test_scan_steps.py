@@ -1024,6 +1024,28 @@ def test_interval_store_hands_a_due_compaction_to_a_job(tmp_path, env, monkeypat
                 "(deltas/a, deltas/b)); its run and outcome are its own"})]
 
 
+def test_interval_store_compaction_job_not_submitted_is_a_warning(tmp_path, env, monkeypatch):
+    """Exit 7 from `add -J`: the scan is appended and published, but its compaction's job couldn't be submitted. The
+    phase is done (no `publish_on_failure` copy, no failed scan), with a note and a warning naming the error."""
+    from dt_cloud import scan_runs
+
+    doc = {"job": "iv-compact-fix-g-2026-10-16t1200-m001", "region": "us-east1", "gen": "g", "manifest": "manifests/2026-10-16T1200.m001.json",
+           "why": "level 5: two runs at level 4 (deltas/a, deltas/b)", "submitted": False, "error": "SubmitFailed: 503 past 300 s"}
+
+    def not_submitted(cmd, timeout, grace, **kw):
+        Path(kw["env"]["DT_COMPACT_OUT"]).write_text(json.dumps(doc) + "\n")
+        return scan_runs.Ran(7, False, None)
+
+    c, phases = _compact_job_ctx(tmp_path, env, monkeypatch, not_submitted)
+    alerts = []
+    c.run.alert = lambda level, message, links=(): alerts.append((level, message))
+    S.interval_store(c, None)
+    note = ("compaction g → c001 due, job iv-compact-fix-g-2026-10-16t1200-m001 not submitted (SubmitFailed: 503 past 300 s); the scan is "
+            "appended, the next due append submits it")
+    assert (phases, alerts, c.sh_impl.calls) == ([("begin", "interval-store"), ("end", "interval-store", 0, {"note": note})],
+                                                 [("warn", f"interval store: {note}")], ["dt-cloud interval-store current -o r2://x"])
+
+
 def test_interval_store_compaction_job_defers_the_append(tmp_path, env, monkeypatch):
     """Exit 6 from `add -J`: a live compaction job holds the generation (its holder in `$DT_BUSY_OUT`), nothing was
     appended. Deferred, not failed: the next run's append catches the scan up on the successor."""

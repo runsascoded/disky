@@ -454,12 +454,15 @@ JID = f"iv-compact-t-g-{DATES[5]}-m001"
 
 
 class FakeJobs:
-    """`job_backend.resolve`'s backend: the jobs submitted, nothing run."""
+    """`job_backend.resolve`'s backend: the jobs submitted, nothing run; `refuse` the next submit's error."""
 
     def __init__(self):
-        self.submitted = []
+        self.submitted, self.refuse = [], None
 
     def submit(self, spec, job_id, **kw):
+        if (e := self.refuse) is not None:
+            self.refuse = None
+            raise e
         self.submitted.append((job_id, spec, kw))
         return job_id
 
@@ -566,6 +569,30 @@ def test_a_due_compaction_is_a_job_of_its_own(run, tmp_path, job_env):
     # appends follow it, the deferred scan with them; no compaction due there
     out = add(run["world"], store, tmp_path / "work", "-t", DATES[6], "-J", job_env["profile"])
     assert ([a["scan"] for a in out["added"]], out["gen"], out["compact"], len(job_env["jobs"].submitted)) == ([DATES[6]], "g.c001", None, 1)
+
+
+def test_a_compaction_job_not_submitted_leaves_the_scan_appended(run, tmp_path, job_env):
+    """The backend refuses the job (past its retries): `add -J` exits 7 (`NOT_SUBMITTED`), the scan appended and
+    published all the same, the lease released (no job will adopt it), `$DT_COMPACT_OUT` naming the error; the next
+    `add -J` that finds the compaction due submits it."""
+    store = tmp_path / "store"
+    shutil.copytree(run["tmp"] / "before-c001", store)
+    root = store / ist.PREFIX
+    job_env["jobs"].refuse = RuntimeError("Batch job iv-compact: 503 Service Unavailable")
+    args = ["-L", LAYOUT, "-s", str(run["world"]["root"]), "-o", str(store), "-w", str(tmp_path / "work"), "-r", str(RG), "-p", "2", "-M", "1GB",
+            "-C", str(LEVEL), "-t", DATES[5], "-J", job_env["profile"]]
+    res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
+    why = ar.due_in(root / "g", LEVEL)
+    rec = {"job": JID, "region": "us-east1", "gen": "g", "manifest": f"manifests/{DATES[5]}.m001.json", "why": why, "submitted": False,
+           "error": "RuntimeError: Batch job iv-compact: 503 Service Unavailable"}
+    out = json.loads(res.stdout)
+    assert (res.exit_code, [a["scan"] for a in out["added"]], out["compact"], json.loads(job_env["out"].read_text())) == (
+        icj.NOT_SUBMITTED, [DATES[5]], rec, rec)
+    assert (job_env["jobs"].submitted, (root / ar.COMPACT_LEASE).exists()) == ([], False)
+    # the next append (nothing pending) finds it due and submits it
+    out = add(run["world"], store, tmp_path / "work", "-t", DATES[5], "-J", job_env["profile"])
+    sub = {**{k: v for k, v in rec.items() if k != "error"}, "submitted": True}
+    assert (out["added"], out["compact"], [j for j, _, _ in job_env["jobs"].submitted]) == ([], sub, [JID])
 
 
 def test_a_compaction_jobs_id_is_one_per_generation_and_manifest():
