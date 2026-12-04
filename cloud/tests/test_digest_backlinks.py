@@ -73,12 +73,12 @@ def test_find_reads_one_page_when_that_is_all_and_nothing_without_targets():
 
 
 def test_lines_merge_and_decorate():
-    """A line is an anchor-text link (channel · who · the day, UTC); a message's lines come oldest first under its body,
-    and a backlink already stored keeps its entry."""
+    """A line is one anchor-text link led by the hook as a glyph, not an emoji (↪︎ channel · who · the day, UTC); a
+    message's lines come oldest first under its body, and a backlink already stored keeps its entry."""
     ana = B.Backlink("1788458400.000300", url(OPS[0], "1788458400.000300"), "ops", "Ana")
     bo = B.Backlink("1788400000.000400", url(GEN[0], "1788400000.000400"), "general", "Bo")
-    assert ana.line() == f":arrow_right_hook: [#ops · Ana · 9/3]({url(OPS[0], '1788458400.000300')})"
-    assert B.Backlink("1788458400.000300", "https://u", "ops", "A|<b>[c]").line() == ":arrow_right_hook: [#ops · Abc · 9/3](https://u)"
+    assert ana.line() == f"[\u21aa\ufe0e #ops · Ana · 9/3]({url(OPS[0], '1788458400.000300')})"
+    assert B.Backlink("1788458400.000300", "https://u", "ops", "A|<b>[c]").line() == "[\u21aa\ufe0e #ops · Abc · 9/3](https://u)"
     links = B.merge([ana.to_json()], [B.Backlink(ana.ts, ana.url, "ops", "Ana Renamed"), bo])
     assert links == [bo.to_json(), ana.to_json()]
     assert B.decorate("body\n_as of 9/3 12:00Z_", links) == "\n".join(["body", "_as of 9/3 12:00Z_", bo.line(), ana.line()])
@@ -91,13 +91,16 @@ BO = B.Backlink("1788400000.000400", url(GEN[0], "1788400000.000400"), "general"
 
 def test_rewire_replaces_only_the_trailing_backlink_lines():
     """A message's text as Slack stores it keeps everything but its trailing backlink lines, which are replaced; an
-    earlier line in Slack's stored form (a URL's `&` as `&amp;`) is recognized as one."""
+    earlier line in Slack's stored form (a URL's `&` as `&amp;`) is recognized as one, whether its hook is inside the
+    link (with or without its selector, or as the shortcode) or the emoji before it (the lines written before 12-04)."""
     wire = "<https://cw.example.org/a?d=1&amp;c=2|02a>: 94.8% of 1P\n_as of 11/9 12:00Z_"
-    assert ANA.wire() == f":arrow_right_hook: <{url(OPS[0], '1788458400.000300')}|#ops · Ana · 9/3>"
+    assert ANA.wire() == f"<{url(OPS[0], '1788458400.000300')}|\u21aa\ufe0e #ops · Ana · 9/3>"
     assert B.rewire(wire, [ANA.to_json()]) == f"{wire}\n{ANA.wire()}"
-    stored = f"{wire}\n:arrow_right_hook: <{url(OPS[0], '1788458400.000300')}?thread_ts=1788458400.000300&amp;cid={OPS[0]}|#ops · Ana · 9/3>"
-    assert B.rewire(stored, [BO.to_json(), ANA.to_json()]) == f"{wire}\n{BO.wire()}\n{ANA.wire()}"
-    assert B.rewire(stored, []) == wire
+    link = f"{url(OPS[0], '1788458400.000300')}?thread_ts=1788458400.000300&amp;cid={OPS[0]}"
+    for line in [f"<{link}|\u21aa\ufe0e #ops · Ana · 9/3>", f"<{link}|\u21aa #ops · Ana · 9/3>", f"<{link}|:arrow_right_hook: #ops · Ana · 9/3>",
+                 f":arrow_right_hook: <{link}|#ops · Ana · 9/3>"]:
+        stored = f"{wire}\n{line}"
+        assert (B.rewire(stored, [BO.to_json(), ANA.to_json()]), B.rewire(stored, [])) == (f"{wire}\n{BO.wire()}\n{ANA.wire()}", wire)
 
 
 def test_desired_rewrites_a_text_message_and_skips_one_with_other_blocks():

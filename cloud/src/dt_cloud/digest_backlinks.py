@@ -29,9 +29,11 @@ Names = Callable[[str], str | None]
 #: Matches a search page holds (Slack's maximum), and the pages read at most.
 PAGE = 100
 PAGES = 5
-#: The lead of each backlink line (↪), as the shortcode Slack stores the character as: a line is written as Slack keeps
-#: it, so a rewrite finds it (`WIRE_LINE`) and an unchanged one plans as a no-op.
-LEAD = ":arrow_right_hook:"
+#: The lead of each backlink line's link text: ↪ with the text-presentation selector (U+FE0E), a font glyph in link colour
+#: (as `digest.LINK_ARROW`); a bare ↪ Slack turns into the boxed `:arrow_right_hook:` emoji, which a link can't wrap.
+HOOK = "\u21aa\ufe0e"
+#: A line's lead before it moved inside the link (`:arrow_right_hook: <url|…>`): still a backlink line to `rewire`.
+EMOJI_LEAD = ":arrow_right_hook:"
 
 
 def _err(msg: str) -> None:
@@ -47,13 +49,13 @@ class Backlink:
     who: str
 
     def line(self) -> str:
-        """`:arrow_right_hook: [#channel · who · M/D](url)` (the day it was posted, UTC), as the digest's markdown."""
+        """`[↪︎ #channel · who · M/D](url)` (the day it was posted, UTC), as the digest's markdown: one link."""
         d = dt.datetime.fromtimestamp(float(self.ts), dt.timezone.utc)
         label = " · ".join(_label(s) for s in (f"#{self.channel}", self.who, f"{d.month}/{d.day}"))
-        return f"{LEAD} [{label}]({self.url})"
+        return f"[{HOOK} {label}]({self.url})"
 
     def wire(self) -> str:
-        """`line` in Slack's wire form: `:arrow_right_hook: <url|#channel · who · M/D>`."""
+        """`line` in Slack's wire form: `<url|↪︎ #channel · who · M/D>`."""
         from thrds.mrkdwn import to_slack
 
         return to_slack(self.line())
@@ -127,8 +129,9 @@ def decorate(body: str, links: Iterable[dict] | None) -> str:
     return "\n".join([body, *lines]) if lines else body
 
 
-#: A backlink line as Slack stores it (`Backlink.wire`; Slack escapes a URL's `&` as `&amp;`).
-WIRE_LINE = re.compile(rf"{re.escape(LEAD)} <[^|>]+\|[^>]*>")
+#: A backlink line as Slack stores it (`Backlink.wire`; Slack escapes a URL's `&` as `&amp;`): the hook inside the link
+#: (its selector optional, or as the shortcode), or the emoji before it (`EMOJI_LEAD`), so a rewrite replaces those too.
+WIRE_LINE = re.compile(rf"<[^|>]+\|(?:\u21aa\ufe0e?|{re.escape(EMOJI_LEAD)}) [^>]*>|{re.escape(EMOJI_LEAD)} <[^|>]+\|[^>]*>")
 
 
 def rewire(wire: str, links: Iterable[dict]) -> str:
