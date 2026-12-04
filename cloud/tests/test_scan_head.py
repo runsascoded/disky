@@ -746,6 +746,20 @@ def test_a_rerun_records_a_phase_recovery_child(tmp_path, monkeypatch):
         0, ("start", ["-r", "run-1", "-g", "G1", "-k", "phase-recovery", "-p", "head-0", "2026-10-16T1200"]), None)
 
 
+@pytest.mark.parametrize("extra, kw, calls", [
+    ({}, {"only": ("index-rows",)}, ["prepare", "start", "finish"]),
+    ({}, {"reproc": True}, ["prepare", "start", "finish"]),
+    ({"DT_RECOVERS": "head-0"}, {"only": ("index-rows",)}, ["prepare", "store_preview", "start", "finish"]),
+], ids=["only", "reproc", "rerun"])
+def test_only_a_recorded_run_stores_its_dag_preview(tmp_path, monkeypatch, extra, kw, calls):
+    """The head's `-preview` DAG goes under the run's `scan_runs` row (`scan-run dag`), so only a run that records one
+    stores it: an unrecorded `--only` or `--reproc` (`$DT_RECORD=off`) has no row, and D1's foreign key refused its DAG
+    (cw's 12-04 interval-store re-run); `scan-run rerun`'s (`$DT_RECOVERS`) records itself, its preview too."""
+    fake = FakeBackend(0)
+    assert _drive(tmp_path, monkeypatch, fake, extra_env=extra, **kw)[0] == 0
+    assert [c[0] for c in fake.calls] == calls
+
+
 @pytest.mark.parametrize("extra, kw, why", [
     ({"DT_RECOVERS": "head-0"}, {}, "scan head: $DT_RECOVERS (head-0) re-runs steps of that run: name them (--only)"),
     ({"DT_RECOVERS": "run-1"}, {"only": ("index-rows",)}, "scan head: a re-run is a run of its own, not run-1 (unset $DT_RUN_ID)"),

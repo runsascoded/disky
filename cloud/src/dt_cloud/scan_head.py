@@ -680,7 +680,7 @@ def backend_for(profile: ScanProfile, nf_dir: Path) -> Backend:
 def head(profile_path: Path, nf_dir: Path, launch: Path | None, *, reproc: bool = False, fresh: bool = False,
          dry_run: bool = False, env: dict[str, str] | None = None, only: tuple[str, ...] = ()) -> int:
     from . import scan_profile
-    from .scan_runs import PROFILE_ENV, TRIGGER_ENV, dag_cmd, finish_cmd, phase_begin_cmd, phase_end_cmd, start_cmd, trigger_of
+    from .scan_runs import PROFILE_ENV, RECORD_ENV, TRIGGER_ENV, _off, dag_cmd, finish_cmd, phase_begin_cmd, phase_end_cmd, start_cmd, trigger_of
 
     env = os.environ if env is None else env
     profile = scan_profile.load(profile_path)
@@ -736,7 +736,8 @@ def head(profile_path: Path, nf_dir: Path, launch: Path | None, *, reproc: bool 
         for began, ended in pre_phases(env):
             _record(phase_begin_cmd, began)
             _record(phase_end_cmd, ended)
-        if run_id:
+        # an unrecorded run (`--only` without `$DT_RECOVERS`, `--reproc`) has no `scan_runs` row for its DAG to hang off
+        if run_id and not _off(env.get(RECORD_ENV)):
             backend.store_preview(run)
 
     stopped: list[int] = []
