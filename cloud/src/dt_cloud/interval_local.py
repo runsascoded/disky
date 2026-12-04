@@ -500,6 +500,24 @@ def compact_cmd(compact, gen, grace_s, jobs, compact_now, mem, store_root, threa
     print(json.dumps(doc, indent=1))
 
 
+@command("mirror")
+@option("-g", "--gen", help="The generation (`<store>/interval-store/GEN/`), followed to its newest successor; default the store's current")
+@option("-o", "--out", "store_root", required=True, help="The store: a dir or URL, the readers' INDEX_R2 root")
+@option("-w", "--work", help="Local work dir (default: a temporary one, removed after); the generation lands under `<work>/store/interval-store/GEN/`, a file already there at its size kept")
+def mirror_cmd(gen, store_root, work) -> None:
+    """Mirror what `add` (and its compaction) read of a generation (`reads`) into -w, `add`'s first step on its own: the
+    store's read speed (a race of the copy path) or a warmed work dir. Its progress and, off a URL store, its slowest
+    ranged slice go to stderr. Prints `{gen, source, files, bytes, fetched, s}`."""
+    store = Store(store_root)
+    if gen is not None:
+        _check_gen(gen)
+    gen = ic.resolve_gen(store, gen)
+    prefix = f"{PREFIX}/{gen}"
+    with workdir(work) as w:
+        got, _ = sl.read_gen(store, None, prefix, w / "store" / prefix, reads, label=f"mirror {gen}: read")
+    print(json.dumps({"gen": gen, **got}, indent=1))
+
+
 @command("current")
 @option("-o", "--out", "store_root", required=True, help="The store: a dir or URL, the readers' INDEX_R2 root")
 @option("-s", "--set", "to", help="Point the store at this generation instead (it must exist)")

@@ -3148,8 +3148,12 @@ class R2Source:
 def read_tree(src, prefix: str, dst: Path, *, keep: Callable[[str], bool] = lambda rel: True, want: dict[str, int] | None = None,
               workers: int = 8, label: str = "read", log: Callable[[str], None] = err) -> dict:
     """`prefix`'s files (those `keep(rel)` takes) from `src` (a `blobstore.Store` or `R2Source`) into `dst` (`dst/<rel>`;
-    a file already there with the same size is kept). `want`: the data bucket's listing of the same keys: refused
-    (`SystemExit`) when `src` lacks one of them or holds it with another size. Returns `{source, files, bytes, s}`."""
+    a file already there with the same size is kept): a `Store`'s through `blobstore.fetch` (a URL's in ranged slices),
+    an `R2Source`'s `workers` files at a time (boto3's own multipart download each). `want`: the data bucket's listing of
+    the same keys: refused (`SystemExit`) when `src` lacks one of them or holds it with another size. Returns `{source,
+    files, bytes, s}`."""
+    from .blobstore import Store, fetch
+
     t0 = monotonic()
     have = src.listing(prefix)
     rel = lambda k: k[len(prefix.rstrip("/")) + 1:]  # noqa: E731
@@ -3159,8 +3163,11 @@ def read_tree(src, prefix: str, dst: Path, *, keep: Callable[[str], bool] = lamb
             raise SystemExit(f"{label}: {src.root} lacks {len(bad)} of the data bucket's files under {prefix}/ (e.g. {bad[0]}): "
                              "it holds the readers' files only; read from gcs")
     todo = [(k, dst / rel(k)) for k, n in sorted(have.items()) if keep(rel(k)) and not ((dst / rel(k)).is_file() and (dst / rel(k)).stat().st_size == n)]
-    with ThreadPoolExecutor(workers) as ex:
-        list(ex.map(lambda kd: src.get(*kd), todo))
+    if isinstance(src, Store):
+        fetch(src, prefix.rstrip("/"), {rel(k): have[k] for k, _ in todo}, dst, label=label, log=log)
+    else:
+        with ThreadPoolExecutor(workers) as ex:
+            list(ex.map(lambda kd: src.get(*kd), todo))
     doc: dict[str, Any] = {"source": src.root, "files": sum(1 for k in have if keep(rel(k))), "bytes": sum(n for k, n in have.items() if keep(rel(k))),
            "fetched": sum(have[k] for k, _ in todo), "s": round(monotonic() - t0, 1)}
     log(f"{label}: {doc['files']} files, {doc['bytes'] / 2**30:.3f} GiB from {doc['source']} ({doc['fetched'] / 2**30:.3f} GiB fetched) in {doc['s']}s")

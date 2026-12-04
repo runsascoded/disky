@@ -571,6 +571,19 @@ def test_a_due_compaction_is_a_job_of_its_own(run, tmp_path, job_env):
     assert ([a["scan"] for a in out["added"]], out["gen"], out["compact"], len(job_env["jobs"].submitted)) == ([DATES[6]], "g.c001", None, 1)
 
 
+def test_mirror_copies_what_add_reads_of_the_current_generation(run, tmp_path):
+    """`interval-store mirror`: `add`'s read on its own (a race of the copy path, a warmed work dir): the store's current
+    generation, but what `add` never reads (`UNREAD`), under `-w`'s `store/`, and the read's record on stdout."""
+    root = run["store"] / ist.PREFIX
+    gen = json.loads((root / "CURRENT.json").read_text())["gen"]
+    want = {k: v for k, v in files(root / gen).items() if il.reads(k)}
+    res = CliRunner().invoke(il.mirror_cmd, ["-o", str(run["store"]), "-w", str(tmp_path / "w")], catch_exceptions=False)
+    assert res.exit_code == 0, res.output
+    assert ({**json.loads(res.stdout), "s": None}, files(tmp_path / "w" / "store" / ist.PREFIX / gen)) == (
+        {"gen": gen, "source": str(run["store"]), "files": len(want), "bytes": sum(map(len, want.values())), "fetched": None, "s": None}, want)
+    assert len(want) < len(files(root / gen))
+
+
 def test_a_compaction_job_not_submitted_leaves_the_scan_appended(run, tmp_path, job_env):
     """The backend refuses the job (past its retries): `add -J` exits 7 (`NOT_SUBMITTED`), the scan appended and
     published all the same, the lease released (no job will adopt it), `$DT_COMPACT_OUT` naming the error; the next

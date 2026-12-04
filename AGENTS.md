@@ -160,6 +160,8 @@ dt-cloud interval-store add [-g GEN] -L LAYOUT -s SCANS -o STORE  # Append every
                           # `interval-store compact -o STORE` (`run_compaction` over the store, mirrored into `-w`); its
                           # compaction lease (`<store>/interval-store/compacting.lease.json`) makes a later `add -J` exit 6
                           # (`COMPACTING`) without appending, a deferral the next `add` catches up
+                          # `interval-store mirror -o STORE [-g GEN] -w DIR`: `add`'s read alone (what it mirrors of the generation;
+                          # off R2/S3, like GCS, every file in 64 MiB ranged slices over 32 workers, its slowest slice logged)
 dt-cloud interval-store backfill-attribution -O NEW -o STORE [-s ROOT]  # The roster attribution table
                           # (specs/attr-interval-table.md): each scan's `attribution.parquet` (`path-index -a` writes it
                           # beside the sorts; key `(depth, path)`, change columns `user`, `source`, `evidence`) versioned

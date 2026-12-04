@@ -272,15 +272,21 @@ def mirror(store: Store, prefix: str, local: Path, keep: Callable[[str], bool] =
     listing = store.listing(prefix)
     todo = {k: n for k, n in listing.items() if keep(rel := k[len(prefix) + 1:]) and not ((dst := local / rel).is_file() and dst.stat().st_size == n)}
     log = lambda m: print(m, file=sys.stderr, flush=True)  # noqa: E731
-    keys = {k[len(prefix) + 1:]: n for k, n in todo.items()}
-    got = stage_files(store.uri(prefix), keys, local, label=f"mirror {prefix}", log=log)
+    fetch(store, prefix, {k[len(prefix) + 1:]: n for k, n in todo.items()}, local, label=f"mirror {prefix}", log=log)
+    return listing
+
+
+def fetch(store: Store, prefix: str, keys: dict[str, int], local: Path, *, label: str, log: Callable[[str], None]) -> dict:
+    """`keys` (`{rel: size}` under `store`'s `prefix`) copied into `local/<rel>` (`stage_files`), every one or it raises.
+    Returns the parallel pass's `stage_files` doc."""
+    got = stage_files(store.uri(prefix), keys, local, label=label, log=log)
     if got["failed"]:
         # A file that timed out under the parallel pass's contention (32 copies sharing the link: r2's 43 MiB
         # `census-end.parquet` failed every retry at 11 MB/s in all, 2026-11-18) gets the link to itself, one at a time.
-        got = stage_files(store.uri(prefix), {k: keys[k] for k in got["failed"]}, local, workers=1, label=f"mirror {prefix} (retry)", log=log)
-    if got["failed"]:
-        raise OSError(f"mirror {prefix}: {len(got['failed'])} files not copied, e.g. {got['failed'][0]}")
-    return listing
+        again = stage_files(store.uri(prefix), {k: keys[k] for k in got["failed"]}, local, workers=1, label=f"{label} (retry)", log=log)
+        if again["failed"]:
+            raise OSError(f"{label}: {len(again['failed'])} files not copied, e.g. {again['failed'][0]}")
+    return got
 
 
 #: Processes `stage_files` downloads in from GCS (spawned: none of them shares a GIL with the caller's threads; gcs's
@@ -440,13 +446,15 @@ def stage_files(root: str, keys: dict[str, int], dst: Path, *, workers: int = ST
     object's crc32c), then renamed into place.
 
     A `gs://` root downloads over the GCS JSON API (not a bucket mount) in `workers` spawned processes, each file in
-    `STAGE_SLICE` ranged GETs; others copy `workers` files at a time on threads (`Store.get`). A file whose copy still
-    fails after its retries is logged and left out (`failed`): a cache, so its reader reads it in place. Returns
-    `{files, bytes, s, failed}` (`files`, `bytes`: what was staged)."""
+    `STAGE_SLICE` ranged GETs; another URL (R2, S3) the same way on `workers` threads (`Store.read_range`); a local dir
+    copies `workers` files at a time (`Store.get`). A file whose copy still fails after its retries is logged and left out
+    (`failed`): a cache, so its reader reads it in place. Returns `{files, bytes, s, failed}` (`files`, `bytes`: what was
+    staged), sliced off a URL store with `slowest`: its slowest slice, `{key, lo, hi, s}`."""
     t0 = time.monotonic()
     rate = _Rate(label, len(keys), sum(keys.values()), log)
     failed: dict[str, str] = {}
     staged: list[str] = []
+    slowest: dict | None = None
 
     def part(key: str) -> Path:
         out = dst / key
@@ -465,9 +473,9 @@ def stage_files(root: str, keys: dict[str, int], dst: Path, *, workers: int = ST
 
     if scheme(root) == "gs":
         _stage_gcs(root, keys, part, land, fail, rate, workers)
+    elif (store := Store(root)).url:
+        slowest = _stage_slices(store, keys, part, land, fail, rate, workers)
     else:
-        store = Store(root)
-
         def one(kv: tuple[str, int]) -> None:
             key, size = kv
             try:
@@ -483,7 +491,75 @@ def stage_files(root: str, keys: dict[str, int], dst: Path, *, workers: int = ST
         with ThreadPoolExecutor(max(1, workers)) as ex:
             list(ex.map(one, sorted(keys.items())))
     rate.tick(final=True)
-    return {"files": len(staged), "bytes": sum(keys[k] for k in staged), "s": round(time.monotonic() - t0, 1), "failed": sorted(failed)}
+    return {"files": len(staged), "bytes": sum(keys[k] for k in staged), "s": round(time.monotonic() - t0, 1), "failed": sorted(failed),
+            **({"slowest": slowest} if slowest else {})}
+
+
+def _store_slice(store: Store, key: str, path: str, lo: int, hi: int) -> float:
+    """A `stage_files` worker off a URL store: bytes `[lo, hi)` of `key` (`Store.read_range`, retried as `Store.get`
+    is) written into `path` at `lo`. Returns its seconds, retries included."""
+    t0 = time.monotonic()
+    data = _retrying(lambda: store.read_range(key, lo, hi))
+    if len(data) != hi - lo:
+        raise OSError(f"{store.uri(key)} [{lo}, {hi}): {len(data)} bytes read")
+    with open(path, "r+b") as fh:
+        fh.seek(lo)
+        fh.write(data)
+    return time.monotonic() - t0
+
+
+def _stage_slices(store: Store, keys: dict[str, int], part: Callable[[str], Path], land: Callable[[str], None],
+                  fail: Callable[[str, BaseException], None], rate: _Rate, workers: int) -> dict | None:
+    """`stage_files` off a URL store other than GCS: every file's `STAGE_SLICE` slices over `workers` threads, as
+    `_stage_gcs`'s, so a slow stream holds up one slice, not a file. A file a stream each left a compacted generation's few
+    large files to R2's slowest: cw's appends onto c004 mirrored its 18 GiB in 29 and 36 min (in 2 min between them,
+    2026-12-04), c003's few hundred smaller files in about 1. A file whose slices all landed is `land`ed; any failure
+    `fail`s it and cancels its other slices. Returns the slowest slice that landed, `{key, lo, hi, s}` (None: none did)."""
+    from concurrent.futures import FIRST_COMPLETED, Future, wait
+
+    left: dict[str, int] = {}
+    slowest: dict | None = None
+    with ThreadPoolExecutor(max(1, workers)) as ex:
+        pending: dict[Future, tuple[str, int, int]] = {}
+        for key, size in sorted(keys.items()):
+            with open(part(key), "wb") as fh:
+                fh.truncate(size)
+            spans = [(lo, min(lo + STAGE_SLICE, size)) for lo in range(0, size, STAGE_SLICE)]
+            if not spans:
+                land(key)
+                rate.tick(1)
+                continue
+            left[key] = len(spans)
+            for lo, hi in spans:
+                pending[ex.submit(_store_slice, store, key, str(part(key)), lo, hi)] = (key, lo, hi)
+        while pending:
+            done, _ = wait(list(pending), timeout=STAGE_PROGRESS_S, return_when=FIRST_COMPLETED)
+            for f in done:
+                key, lo, hi = pending.pop(f)
+                if key not in left:  # already failed
+                    continue
+                if (e := f.exception()) is not None:
+                    del left[key]
+                    for g, (k, _, _) in pending.items():
+                        if k == key:
+                            g.cancel()
+                    fail(key, e)
+                    continue
+                if slowest is None or f.result() > slowest["s"]:
+                    slowest = {"key": key, "lo": lo, "hi": hi, "s": f.result()}
+                rate.tick(0, hi - lo)
+                left[key] -= 1
+                if left[key] == 0:
+                    del left[key]
+                    land(key)
+                    rate.tick(1)
+            rate.tick()
+    if slowest is not None:
+        n, s = slowest["hi"] - slowest["lo"], slowest["s"]
+        slowest["s"] = round(s, 1)
+        rate.log(f"{rate.label}: slowest slice {slowest['key']} [{slowest['lo']}, {slowest['hi']}) in {s:.1f}s "
+                 f"({n / max(s, 1e-3) / 1e6:,.1f} MB/s)")
+    return slowest
 
 
 def _stage_gcs(root: str, keys: dict[str, int], part: Callable[[str], Path], land: Callable[[str], None],
