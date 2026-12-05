@@ -2,9 +2,9 @@
  * the OP's pool rows and plot request over a month the quota changed in (hf's private allowance, raised by a grant
  * that later ends). The replies' side is a reply golden (`classes-schedule-sender`). */
 import { describe, expect, it } from 'vitest'
-import { cfgAt, type DigestCfg, imageRequest, type Quota, type QuotaRows, type QuotaScan, quotaAt, quotaNotice } from './index'
+import { cfgAt, type DigestCfg, imageRequest, opText, type Quota, type QuotaRows, type QuotaScan, quotaAt, quotaNotice } from './index'
 import { parseParams } from './codec'
-import { poolRows } from './pools'
+import { poolRows, quotaLine } from './pools'
 
 const TB = 1e12
 const t = (d: number, h = 0) => Date.UTC(2026, 9, d, h)
@@ -68,5 +68,26 @@ describe('the OP over a month its quota changed in', () => {
     expect([usage.quota, usage.changes, (usage.points as object[]).map(p => Object.keys(p))]).toEqual([
       { bytes: 200 * TB, name: '200 TB public' }, undefined, [['scan', 'bytes'], ['scan', 'bytes'], ['scan', 'bytes']],
     ])
+  })
+})
+
+describe('a quota\'s icon (hf: 🌎 public, 🔒 private)', () => {
+  const iconic: DigestCfg = { ...cfg, buckets: { org: { ...cfg.buckets.org, quotas: [{ ...pub, icon: ':earth_americas:' }, { ...priv, icon: ':lock:' }] } } }
+  const url = (s: string) => s.replace(/\]\([^)]*\)/g, '](<url>)')
+  it('sets the icon before the bucket\'s name in the OP\'s pool rows and weekly lines, not the quota in brackets', () => {
+    const op = opText(rows, '2026-10', iconic, { plotUrl: null, prevUrl: null }, parseParams('qs,pp,lp')).split('\n').map(url)
+    expect(op.filter(l => /:earth_americas:|:lock:/.test(l))).toEqual([
+      ':pool-chip-8-0: :earth_americas: [org](<url>) 22 T (+2.0) · 11% of 200T public',
+      ':pool-chip-8-0: :lock: [org](<url>) 60 T (+55.4) · 60.0% of 100T private (40.0 T free; 1T private from 10/25)',
+      ':arrow_deg80: [wk of 9/28](<url>): **+46.4 TB** · :earth_americas: [org](<url>) +1.0 · :lock: [org](<url>) +45.4',
+      ':arrow_deg60: [wk of 10/19](<url>) _(partial)_: **+11.0 TB** · :earth_americas: [org](<url>) +1.0 · :lock: [org](<url>) +10.0',
+    ])
+    // the plot keeps the bracketed names: its font draws no emoji
+    expect((imageRequest(rows, '2026-10', iconic, parseParams('qs,pp,lp')).pools as { name: string }[]).map(p => p.name))
+      .toEqual(['org (200T public)', 'org (100T private)'])
+  })
+  it('and in the quota line', () => {
+    expect(quotaLine(rows.rows[2], cfgAt(iconic, Date.UTC(2026, 9, 20, 8)), 90, 'circles', rows.rows)).toBe(
+      '*Quotas:* :large_yellow_circle: :lock: org 60.0% of 100T private (40.0 T free; 1T private from 10/25) · :large_green_circle: :earth_americas: org 11% of 200T public')
   })
 })

@@ -255,6 +255,13 @@ def test_quota_schedule():
         " · _as of 10/20 08:00Z_")
     assert D.alert_body(month, replace(cfg, quota_notice_days=3)) is None
 
+    # a quota's icon (the OP sets it before the bucket's name) rides `cfg_json`, an emoji shortcode only
+    icons = E.config_from_dict({**base, "buckets": {"org": {**org, "quota": [{**org["quota"][0], "icon": ":earth_americas:"}, org["quota"][1]]}}})
+    assert [q.get("icon") for q in E.cfg_json(icons)["buckets"]["org"]["quotas"]] == [":earth_americas:", None]
+    with pytest.raises(ValueError) as e:
+        E.config_from_dict({**base, "buckets": {"org": {"quota": {"bytes": "5 TB", "name": "5 TB", "icon": "🔒"}}}})
+    assert str(e.value) == "digest config buckets.org.quota.icon: expected an emoji shortcode (`:lock:`), got '🔒'"
+
     def refused(changes: list) -> str:
         with pytest.raises(ValueError) as e:
             E.config_from_dict({**base, "buckets": {"org": {"quota": {"bytes": "5 TB", "name": "5 TB", "changes": changes}}}})

@@ -140,9 +140,11 @@ function poolsText(m: QuotaRows, month: number, cfg0: DigestCfg, p: DigestParams
     const ms = pl.buckets.length > 1 ? shown(pl) : []
     return ms.length > 1 ? `: ${ms.map(([b, v]) => `${bucketLink(b, last, mtdSince, cfg)} ${grouped(v, 0)}`).join(', ')}` : ''
   }
+  // a quota's icon (`Quota.icon`: 🌎 public, 🔒 private) before its bucket's linked name
+  const icon = (pl: Pool): string => (pl.quota.icon ? `${pl.quota.icon} ` : '')
   const name = (pl: Pool): string => {
     const ms = pl.buckets.length > 1 ? shown(pl) : []
-    return ms.length === 1 ? bucketLink(ms[0][0], last, mtdSince, cfg) : poolLink(pl, last, mtdSince, cfg)
+    return icon(pl) + (ms.length === 1 ? bucketLink(ms[0][0], last, mtdSince, cfg) : poolLink(pl, last, mtdSince, cfg))
   }
   // a quota of exactly 100 of the unit, shown so (`of 100Ti`): its share already says the size (Ryan, 2026-11-30)
   const size = (pl: Pool, v: number): string =>
@@ -189,7 +191,8 @@ function poolsText(m: QuotaRows, month: number, cfg0: DigestCfg, p: DigestParams
     // each pool's name links its own diff over the week (a zone's, its bucket group's)
     const movers = rows.flatMap(({ p: pl }) => {
       const d = poolMoved(pl, prevEnd, end, cfg)
-      return Math.abs(d) >= WEEK_MOVER ? [`${poolLink(pl, end, ts(prevEnd), cfg, pl.name)} ${tb(d)}`] : []
+      const text = pl.quota.icon ? cfg.buckets[pl.buckets[0]]?.label || pl.buckets[0] : pl.name
+      return Math.abs(d) >= WEEK_MOVER ? [`${icon(pl)}${poolLink(pl, end, ts(prevEnd), cfg, text)} ${tb(d)}`] : []
     })
     const first = all.filter(b => (sizeOf(b, end, cfg) ?? 0) >= WEEK_MOVER && sizeOf(b, prevEnd, cfg) === undefined)
       .map(b => `new: ${bucketLink(b, end, ts(prevEnd), cfg)} ${grouped(sizeOf(b, end, cfg)!, 0)}`)

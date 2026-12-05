@@ -17,6 +17,12 @@ export interface Pool {
   shape: Shape
 }
 
+/** A pool as the OP's text names it: its quota's icon (`Quota.icon`) and its bucket's label (the icon says which of a
+ *  bucket's quotas it is: `🌎 open-athena`), else its `name` (`open-athena (252T public)`). The plot keeps `name`: its
+ *  font draws no emoji. */
+export const poolText = (p: Pool, cfg: DigestCfg): string =>
+  (p.quota.icon ? `${p.quota.icon} ${cfg.buckets[p.buckets[0]]?.label || p.buckets[0]}` : p.name)
+
 /** The config's pools: one per quota of each bucket without a zone, one per zone (its first member's quotas and shape),
  *  named by the zone (`08a`; `08a zone` only where a bucket's pool already goes by the bare name). */
 export function pools(cfg: DigestCfg): Pool[] {
@@ -232,6 +238,6 @@ export function poolRows(r: QuotaScan, cfg: DigestCfg, alertAt: number, mode: 'c
 
 /** The OP's quota line at scan `r`: `poolRows`, one clause each. */
 export function quotaLine(r: QuotaScan, cfg: DigestCfg, alertAt: number, mode: 'circles' | PoolMark = 'circles', seen: QuotaScan[] = []): string {
-  const clauses = poolRows(r, cfg, alertAt, mode, seen).map(({ p, mark: m, text }) => `${m}${p.name} ${text}`)
+  const clauses = poolRows(r, cfg, alertAt, mode, seen).map(({ p, mark: m, text }) => `${m}${poolText(p, cfg)} ${text}`)
   return clauses.length ? `*Quotas:* ${clauses.join(' · ')}` : ''
 }

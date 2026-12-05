@@ -13,7 +13,11 @@ export const MINUS = '−'
 export interface QuotaChange { at: string; bytes: number; name: string; short: string | null; why: string | null; known: string | null }
 /** `changes`: its schedule in time order (`digest.Quota.changes`): from each change's `at` on, the quota is that
  *  change's value; `bytes`/`name`/`short` are the value before the first. Absent: none. */
-export interface Quota { bytes: number; name: string; short: string | null; classes: number[]; changes?: QuotaChange[] }
+export interface Quota {
+  bytes: number; name: string; short: string | null; classes: number[]; changes?: QuotaChange[]
+  /** A Slack emoji set before the pool's bucket name in the OP (`digest.Quota.icon`: hf's `:earth_americas:` / `:lock:`); absent: none. */
+  icon?: string
+}
 
 const DAY_MS = 86400_000
 /** `DigestCfg.quota_notice_days`' default (`digest.DigestConfig.quota_notice_days`). */
@@ -26,7 +30,9 @@ export function quotaAt(q: Quota, t: number, notice = Infinity): Quota {
   if (!q.changes?.length) return q
   const cur = [...q.changes].reverse().find(c => Date.parse(c.at) <= t)
   const later = q.changes.filter(c => Date.parse(c.at) > t && (c.known == null || Date.parse(c.known) <= t) && Date.parse(c.at) - t <= notice)
-  return cur ? { bytes: cur.bytes, name: cur.name, short: cur.short, classes: q.classes, changes: later } : { ...q, changes: later }
+  return cur
+    ? { bytes: cur.bytes, name: cur.name, short: cur.short, classes: q.classes, changes: later, ...(q.icon ? { icon: q.icon } : {}) }
+    : { ...q, changes: later }
 }
 
 /** `cfg` with every quota as in force at `t` (ms), each one's `changes` those due within `quota_notice_days`

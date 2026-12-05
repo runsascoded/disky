@@ -105,7 +105,9 @@ class Quota:
     a change still to come is a known end (a grant's) or a raise. `at` resolves
     the value a scan is measured against. ``live``: where the provider states
     the quota now, `<source>:<key>` (`QUOTA_SOURCES`; `coreweave:US-EAST-02A`), which
-    `dt-cloud quota check` compares with the value in force; None: no source."""
+    `dt-cloud quota check` compares with the value in force; None: no source.
+    ``icon``: a Slack emoji the OP sets before the pool's bucket name (hf: `:earth_americas:` public, `:lock:`
+    private), where a bucket's quotas are pools of their own."""
 
     bytes: int
     name: str
@@ -113,6 +115,7 @@ class Quota:
     classes: tuple[int, ...] = ()
     changes: tuple[QuotaChange, ...] = ()
     live: str | None = None
+    icon: str | None = None
 
     def at(self, t: dt.datetime, notice: dt.timedelta | None = None) -> Quota:
         """The quota in force at ``t`` (the last change at or before it, else the first value), its ``changes`` the
@@ -125,7 +128,7 @@ class Quota:
                       if c.at > t and (c.known is None or c.known <= t) and (notice is None or c.at - t <= notice))
         if cur is None:
             return replace(self, changes=later)
-        return Quota(cur.bytes, cur.name, cur.short, self.classes, later, self.live)
+        return Quota(cur.bytes, cur.name, cur.short, self.classes, later, self.live, self.icon)
 
 
 @dataclass(frozen=True)
@@ -410,7 +413,9 @@ QUOTA_SOURCES = ("coreweave",)
 
 
 def _quota(where: str, q: Any) -> Quota:
-    q = _keys(where, q, {"bytes", "name", "short", "classes", "changes", "live"}, {"bytes", "name"})
+    q = _keys(where, q, {"bytes", "name", "short", "classes", "changes", "live", "icon"}, {"bytes", "name"})
+    if q.get("icon") is not None and not (isinstance(q["icon"], str) and re.fullmatch(r":[a-z0-9_+-]+:", q["icon"])):
+        raise ValueError(f"digest config {where}.icon: expected an emoji shortcode (`:lock:`), got {q['icon']!r}")
     live = q.get("live")
     if live is not None and not (isinstance(live, str) and live.partition(":")[0] in QUOTA_SOURCES and live.partition(":")[2]):
         raise ValueError(f"digest config {where}.live: expected `<source>:<key>`, a source one of {QUOTA_SOURCES}; got {live!r}")
@@ -423,7 +428,8 @@ def _quota(where: str, q: Any) -> Quota:
     changes = tuple(_change(f"{where}.changes[{i}]", c) for i, c in enumerate(ch))
     if any(a.at >= b.at for a, b in zip(changes, changes[1:])):
         raise ValueError(f"digest config {where}.changes: not in time order (each `at` after the one before)")
-    return Quota(parse_bytes(q["bytes"]), str(q["name"]), None if q.get("short") is None else str(q["short"]), tuple(cs), changes, live)
+    return Quota(parse_bytes(q["bytes"]), str(q["name"]), None if q.get("short") is None else str(q["short"]), tuple(cs), changes, live,
+                 q.get("icon"))
 
 
 def _change(where: str, c: Any) -> QuotaChange:
@@ -475,7 +481,7 @@ def _check_zones(buckets: dict[str, Bucket]) -> None:
 def config_from_dict(d: dict, base: DigestConfig | None = None) -> DigestConfig:
     """A config from a parsed YAML/JSON mapping, overlaid on ``base`` (default:
     the preset its ``template`` names). ``buckets`` map names to ``{label,
-    quota: {bytes, name, short, classes, changes: [{at, bytes, name, short, why, known}], live}, zone, path, shape}`` (``quota`` may be a list) (``bytes`` may be `910 TiB`), ``prices``
+    quota: {bytes, name, short, classes, changes: [{at, bytes, name, short, why, known}], live, icon}, zone, path, shape}`` (``quota`` may be a list) (``bytes`` may be `910 TiB`), ``prices``
     storage-class ids to $/GiB-month. Validated: unknown keys (at any level),
     a wrong-typed value, an unknown template or ``units``, or an out-of-range
     ``reply_hour`` raise ``ValueError``."""
@@ -870,7 +876,8 @@ def cfg_json(cfg: DigestConfig) -> dict:
                    "quotas": [{"bytes": q.bytes, "name": q.name, "short": q.short, "classes": list(q.classes),
                                **({"changes": [{"at": iso_at(c.at), "bytes": c.bytes, "name": c.name, "short": c.short, "why": c.why,
                                                 "known": None if c.known is None else iso_at(c.known)}
-                                               for c in q.changes]} if q.changes else {})} for q in b.quotas],
+                                               for c in q.changes]} if q.changes else {}),
+                               **({"icon": q.icon} if q.icon else {})} for q in b.quotas],
                    **({} if b.shape == "circle" else {"shape": b.shape})}
             for name, b in cfg.buckets.items()
         },
