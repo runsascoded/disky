@@ -271,16 +271,21 @@ export function opText(m: QuotaRows, month: number, cfg0: DigestCfg, p: DigestPa
   return lines.join('\n')
 }
 
+/** A quota change moving it less than this share isn't marked on the plot (hf's public 253 → 251.9 TB): its line barely
+ *  moves, and the replies already measure against it. */
+export const MARK_MIN_CHANGE = 0.05
+
 /** A quota schedule's changes within `[from, to)` (ms) as the plot's annotations (`/api/digest-image` `changes`): each
- *  `at`, labelled `<before> → <after>` by the quotas' short labels, then its `why`. */
+ *  `at`, labelled `<before> → <after>` by the quotas' short labels, then its `why`; one under `MARK_MIN_CHANGE`, none. */
 function changeMarks(qs: Quota[], from: number, to: number): { at: string; label: string }[] {
   const lab = (q: { short: string | null; bytes: number }) => q.short || qlabel(q.bytes)
   const out = new Map<string, { at: string; label: string }>()
   for (const q of qs) {
     for (const c of q.changes ?? []) {
       const t = Date.parse(c.at)
-      if (t < from || t >= to) continue
-      const label = `${lab(quotaAt(q, t - 1))} → ${lab(c)}${c.why ? ` · ${c.why}` : ''}`
+      const before = quotaAt(q, t - 1)
+      if (t < from || t >= to || Math.abs(c.bytes / before.bytes - 1) < MARK_MIN_CHANGE) continue
+      const label = `${lab(before)} → ${lab(c)}${c.why ? ` · ${c.why}` : ''}`
       out.set(`${c.at} ${label}`, { at: c.at, label })
     }
   }

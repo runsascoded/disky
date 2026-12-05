@@ -121,15 +121,17 @@ function frame(d: { from: number; to: number }, x0: number, w: number): Frame {
   return { left, pw, X: (t: number) => left + ((t - d.from) / (d.to - d.from)) * pw }
 }
 
-/** Each quota change inside the span (`QuotaMark`): a dashed rule across the panel at its time, its label at the panel's
- *  top beside it (left of it near the right edge), each later one a line lower. */
+/** Each quota change inside the span (`QuotaMark`): a dashed rule across the panel at its time, its label beside it at
+ *  the panel's foot (left of it near the right edge), clear of the quota line and its label at the top; each earlier
+ *  one a line higher. */
 function changeLines(cs: QuotaMark[] | undefined, d: { from: number; to: number }, f: Frame, y0: number, h: number): string[] {
   const out: string[] = []
-  ;(cs ?? []).filter(c => c.t >= d.from && c.t <= d.to).forEach((c, i) => {
+  const shown = (cs ?? []).filter(c => c.t >= d.from && c.t <= d.to)
+  shown.forEach((c, i) => {
     const x = f.X(c.t)
     out.push(`<line x1="${r1(x)}" x2="${r1(x)}" y1="${r1(y0)}" y2="${r1(y0 + h)}" stroke="${INK2}" stroke-width="1.5" stroke-dasharray="5 4"/>`)
     const right = x + 6 + interWidth(c.label, 11, 600) <= f.left + f.pw
-    out.push(text(right ? x + 6 : x - 6, y0 + 14 + 14 * i, c.label, 11, { fill: INK2, weight: 600, anchor: right ? 'start' : 'end' }))
+    out.push(text(right ? x + 6 : x - 6, y0 + h - 7 - 14 * (shown.length - 1 - i), c.label, 11, { fill: INK2, weight: 600, anchor: right ? 'start' : 'end' }))
   })
   return out
 }

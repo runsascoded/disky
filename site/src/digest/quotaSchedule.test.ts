@@ -63,6 +63,12 @@ describe('the OP over a month its quota changed in', () => {
         { at: '2026-10-25T00:00:00Z', label: '100T private → 1T private · the grant ends' },
       ],
     ])
+    // a change under `MARK_MIN_CHANGE` (public 200 → 199 TB) still measures its points, but draws no rule
+    const nudged: DigestCfg = { ...cfg, buckets: { org: { ...cfg.buckets.org, quotas: [{ ...pub, changes: [{ at: '2026-10-02T00:00:00Z', bytes: 199 * TB, name: '199 TB public', short: '199T public', why: null, known: null }] }, priv] } } }
+    const ni = imageRequest(rows, '2026-10', nudged, parseParams('qs,pp,lp'))
+    expect([(ni.pools as { points: object[] }[])[0].points[0], (ni.changes as { label: string }[]).map(c => c.label)]).toEqual([
+      { scan: '2026-10-01T0800', bytes: 20 * TB, quota: 200 * TB }, ['5T private → 100T private · a grant', '100T private → 1T private · the grant ends'],
+    ])
     // the usage plot over the primary's first quota, which has no schedule: no marks, no per-point quota
     const usage = imageRequest(rows, '2026-10', cfg)
     expect([usage.quota, usage.changes, (usage.points as object[]).map(p => Object.keys(p))]).toEqual([

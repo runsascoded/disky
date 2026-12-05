@@ -229,9 +229,14 @@ describe('digest PNG', () => {
       ...poolsInput(),
       pools: [
         { name: 'public', quota: 252 * T, points: [97, 97.2, 97.3].map((v, i) => ({ t: day(1 + 6 * i), bytes: v * T })) },
-        { name: 'private', quota: 100 * T, points: [{ t: day(1), bytes: 4.9 * T, quota: 5.1 * T }, { t: day(4), bytes: 80.8 * T, quota: 5.1 * T }, { t: day(7), bytes: 80.8 * T }, { t: day(13), bytes: 81 * T }] },
+        {
+          name: 'private', quota: 100 * T, points: [
+            { t: day(1), bytes: 0.8 * T, quota: 5.1 * T }, { t: day(2), bytes: 5.05 * T, quota: 5.1 * T }, { t: day(3), bytes: 0.77 * T, quota: 5.1 * T },
+            { t: day(4), bytes: 0.77 * T, quota: 5.1 * T }, { t: day(5), bytes: 80.8 * T }, { t: day(6), bytes: 80.8 * T },
+          ],
+        },
       ],
-      changes: [{ t: day(4, 13), label: '5.1T private → 100T private · HF grant' }],
+      changes: [{ t: day(4, 13), label: '5.1T private → 100T private · HF’s 100 TB grant' }],
     }), fonts, 1.5))
     await writeFile('tmp/digest-tiers-diff-sample.png', svgToPng(tiersSvg({ ...tiersInput(), diff: { root: diffRoot(data, 'delta', true, false, 'all')!.root, title: 'What changed — 10/1 → 10/17' } }), fonts, 1.5))
   })
