@@ -8,7 +8,47 @@ import { addDays, dayOf, fixed, grouped, md, MONTHS, pyRound } from './pyfmt'
 
 export const MINUS = '−'
 
-export interface Quota { bytes: number; name: string; short: string | null; classes: number[] }
+/** A quota's value from `at` (UTC, ISO 8601) on (`digest.QuotaChange`); `why`: what changed it, named beside the plot's
+ *  line at `at`; `known`: when it became known, before which no clause names it in advance (null: always). */
+export interface QuotaChange { at: string; bytes: number; name: string; short: string | null; why: string | null; known: string | null }
+/** `changes`: its schedule in time order (`digest.Quota.changes`): from each change's `at` on, the quota is that
+ *  change's value; `bytes`/`name`/`short` are the value before the first. Absent: none. */
+export interface Quota { bytes: number; name: string; short: string | null; classes: number[]; changes?: QuotaChange[] }
+
+const DAY_MS = 86400_000
+/** `DigestCfg.quota_notice_days`' default (`digest.DigestConfig.quota_notice_days`). */
+export const QUOTA_NOTICE_D = 30
+
+/** The quota in force at `t` (ms; `digest.Quota.at`): the last change at or before it, else the first value; its
+ *  `changes` the ones still to come within `notice` ms of `t` and already `known` at `t`. Resolve from the configured
+ *  quota, never a resolved one. */
+export function quotaAt(q: Quota, t: number, notice = Infinity): Quota {
+  if (!q.changes?.length) return q
+  const cur = [...q.changes].reverse().find(c => Date.parse(c.at) <= t)
+  const later = q.changes.filter(c => Date.parse(c.at) > t && (c.known == null || Date.parse(c.known) <= t) && Date.parse(c.at) - t <= notice)
+  return cur ? { bytes: cur.bytes, name: cur.name, short: cur.short, classes: q.classes, changes: later } : { ...q, changes: later }
+}
+
+/** `cfg` with every quota as in force at `t` (ms), each one's `changes` those due within `quota_notice_days`
+ *  (`digest.DigestConfig.quotas_at`): what a reply, the alert or the OP at a scan at `t` measures against. */
+export function cfgAt(cfg: DigestCfg, t: number): DigestCfg {
+  if (!Object.values(cfg.buckets).some(b => b.quotas.some(q => q.changes?.length))) return cfg
+  const notice = (cfg.quota_notice_days ?? QUOTA_NOTICE_D) * DAY_MS
+  const buckets = Object.fromEntries(Object.entries(cfg.buckets).map(([n, b]) => [n, { ...b, quotas: b.quotas.map(q => quotaAt(q, t, notice)) }]))
+  return { ...cfg, buckets }
+}
+
+/** SI quota label (`digest_quota._qlabel`): 1 PB → `1P`, 100 TB → `100T`. */
+export const qlabel = (b: number): string => (b >= 10 ** 15 ? `${b / 10 ** 15}P` : `${b / 10 ** 12}T`)
+
+/** A resolved quota's next change (`digest_quota._notice`), as a clause names it: `0.1T private from 2/10`; `''` when
+ *  none is due. */
+export function quotaNotice(q: Quota): string {
+  const c = q.changes?.[0]
+  if (!c) return ''
+  const d = new Date(Date.parse(c.at))
+  return `${c.short || qlabel(c.bytes)} from ${d.getUTCMonth() + 1}/${d.getUTCDate()}`
+}
 /** A pool's `runway-hue` mark (`digest.QUOTA_SHAPES`). */
 export type Shape = 'circle' | 'square' | 'diamond' | 'triangle' | 'star'
 /** `shape` absent: a circle (the job omits the default; bundles before it have none). */
@@ -27,6 +67,8 @@ export interface DigestCfg {
   icons_base: string
   /** A pool filling within this many days gets its rate and `≈Nd to full` (`digest.DigestConfig.runway_text_days`); absent: `RUNWAY_TEXT_D`. */
   runway_text_days?: number
+  /** A quota change this many days out or nearer is named and can raise the alert (`digest.DigestConfig.quota_notice_days`); absent: `QUOTA_NOTICE_D`. */
+  quota_notice_days?: number
 }
 
 /** What the page can vary (specs/slack-preview-page.md); `DEFAULT_PARAMS` is what the job posts. */

@@ -2,7 +2,7 @@
  * share per scan, buckets sharing a `zone` summed against the zone's quota (as `digest_quota._groups`), sorted by
  * pressure; and the OP's quota line. Pure; DOM-free. */
 import type { QuotaScan } from './quota'
-import { deg, diffUrl, type DigestCfg, type Quota, type Shape, span } from './common'
+import { deg, diffUrl, type DigestCfg, type Quota, quotaNotice, type Shape, span } from './common'
 import { encodeScan, scanTime } from '../scanSlug'
 import { fixed, grouped, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
@@ -221,10 +221,12 @@ export function poolRows(r: QuotaScan, cfg: DigestCfg, alertAt: number, mode: 'c
       m = poolMark(mode, rw, pct, v, p.shape)
       tail = runwayText(rw, cfg, rw.since != null ? poolUrl(p.buckets, r, rw.since, cfg) : undefined)
     }
-    if (pct < QUIET_PCT) return { p, v, pct, mark: m, tail, text: `${fixed(pct, 0)}% of ${p.quota.short ?? p.quota.name}${tail}` }
+    // a quota change due soon (`quotaNotice`; `cfg` resolved at `r`, `cfgAt`) as the replies name it
+    const n = quotaNotice(p.quota)
+    if (pct < QUIET_PCT) return { p, v, pct, mark: m, tail, text: `${fixed(pct, 0)}% of ${p.quota.short ?? p.quota.name}${n ? ` (${n})` : ''}${tail}` }
     const free = p.quota.bytes / u.bytes - v
     const room = free >= 0 ? `${fixed(free, 1)} ${u.short} free` : `${fixed(-free, 1)} ${u.short} over`
-    return { p, v, pct, mark: m, tail, text: `${fixed(pct, 1)}% of ${p.quota.short ?? p.quota.name} (${room})${tail}` }
+    return { p, v, pct, mark: m, tail, text: `${fixed(pct, 1)}% of ${p.quota.short ?? p.quota.name} (${room}${n ? `; ${n}` : ''})${tail}` }
   })
 }
 

@@ -79,17 +79,53 @@ UNITS = {"TiB": Units("TiB", TIB, "Ti"), "TB": Units("TB", 10**12, "T")}
 
 
 @dataclass(frozen=True)
+class QuotaChange:
+    """A quota's value from ``at`` (UTC) on: ``bytes``, ``name`` and ``short`` as `Quota`'s. ``why``: what changed it
+    (a grant, a contract's end), named beside the plot's line at ``at``. ``known``: when it became known (a grant's
+    date), before which no reply names it in advance (a re-rendered reply never announces what nobody knew yet); None:
+    always known."""
+
+    at: dt.datetime
+    bytes: int
+    name: str
+    short: str | None = None
+    why: str | None = None
+    known: dt.datetime | None = None
+
+
+@dataclass(frozen=True)
 class Quota:
     """A bucket's quota: ``bytes``, its long ``name`` (the OP + plot: `1 PB`)
     and an optional ``short`` label (the reply tail: `1P`; None → SI from
     ``bytes``, see `digest_quota._qlabel`). ``classes``: the storage-class ids it
     counts (`meta.json` `class_bytes`; Hugging Face's public allowance counts
-    class 1, its private one class 5); empty: every byte."""
+    class 1, its private one class 5); empty: every byte. ``changes``: its
+    schedule, in time order: from each change's ``at`` on, the quota is that
+    change's value (``bytes``/``name``/``short`` here: the value before the first);
+    a change still to come is a known end (a grant's) or a raise. `at` resolves
+    the value a scan is measured against. ``live``: where the provider states
+    the quota now, `<source>:<key>` (`QUOTA_SOURCES`; `coreweave:US-EAST-02A`), which
+    `dt-cloud quota check` compares with the value in force; None: no source."""
 
     bytes: int
     name: str
     short: str | None = None
     classes: tuple[int, ...] = ()
+    changes: tuple[QuotaChange, ...] = ()
+    live: str | None = None
+
+    def at(self, t: dt.datetime, notice: dt.timedelta | None = None) -> Quota:
+        """The quota in force at ``t`` (the last change at or before it, else the first value), its ``changes`` the
+        ones still to come within ``notice`` of ``t`` (None: every one) and already ``known`` at ``t``. Resolve from
+        the configured quota, never from a resolved one: the earlier values are gone."""
+        if not self.changes:
+            return self
+        cur = next((c for c in reversed(self.changes) if c.at <= t), None)
+        later = tuple(c for c in self.changes
+                      if c.at > t and (c.known is None or c.known <= t) and (notice is None or c.at - t <= notice))
+        if cur is None:
+            return replace(self, changes=later)
+        return Quota(cur.bytes, cur.name, cur.short, self.classes, later, self.live)
 
 
 @dataclass(frozen=True)
@@ -117,6 +153,12 @@ class Bucket:
     @property
     def quotas(self) -> tuple[Quota, ...]:
         return (self.quota, *self.more) if self.quota else ()
+
+    def at(self, t: dt.datetime, notice: dt.timedelta | None = None) -> Bucket:
+        """This bucket with each quota as in force at ``t`` (`Quota.at`)."""
+        if not any(q.changes for q in self.quotas):
+            return self
+        return replace(self, quota=self.quota.at(t, notice) if self.quota else None, more=tuple(q.at(t, notice) for q in self.more))
 
 
 @dataclass(frozen=True)
@@ -192,6 +234,9 @@ class DigestConfig:
     alert_days: float | None = None
     # quota: a pool filling within this many days gets its rate and `≈Nd to full` in the replies and the alert
     runway_text_days: float = 60
+    # quota: a scheduled quota change (`Quota.changes`) this many days out or nearer is named in the replies and the
+    # OP (`0.1T private from 2/10`), and raises the alert when the pool would be at or over `alert_pct` (else full) under it
+    quota_notice_days: float = 30
     quota_marks: str = "warning"
     params: str = ""
     preview: str | None = None
@@ -227,6 +272,14 @@ class DigestConfig:
         if not self.op_icon:
             return {"icon_emoji": ":calendar:"}
         return {"icon_url": self.op_icon if "://" in self.op_icon else f"{self.need('icons_base')}/{self.op_icon}"}
+
+    def quotas_at(self, t: dt.datetime) -> DigestConfig:
+        """This config with every quota as in force at ``t`` (`Quota.at`), each one's ``changes`` those due within
+        ``quota_notice_days``: what a reply or the alert at a scan at ``t`` measures against."""
+        if not any(q.changes for b in self.buckets.values() for q in b.quotas):
+            return self
+        notice = dt.timedelta(days=self.quota_notice_days)
+        return replace(self, buckets={n: b.at(t, notice) for n, b in self.buckets.items()})
 
     @property
     def primary_quota(self) -> Quota | None:
@@ -313,7 +366,7 @@ _SCALAR_TYPES: dict[str, tuple[type, ...]] = {
     "discord_state": (str,), "discord_webhook_env": (str, type(None)), "icons_base": (str,),
     "icons_dir": (str,), "op_icon": (str,), "plot_project": (str,), "plot_branch": (str,), "plot_base": (str,),
     "variant": (str,), "reply_hour": (int,), "provisional": (bool,), "primary": (str, type(None)),
-    "units": (str,), "alert_pct": (int, float, type(None)), "alert_days": (int, float, type(None)), "runway_text_days": (int, float), "quota_marks": (str,), "params": (str,),
+    "units": (str,), "alert_pct": (int, float, type(None)), "alert_days": (int, float, type(None)), "runway_text_days": (int, float), "quota_notice_days": (int, float), "quota_marks": (str,), "params": (str,),
     "preview": (str, type(None)), "pin": (bool,), "split_reply": (bool,), "backlinks": (bool,),
 }
 
@@ -352,12 +405,58 @@ def _bucket(name: str, b: dict | None) -> Bucket:
     return Bucket(b.get("label"), qs[0], b.get("zone"), b.get("path"), tuple(qs[1:]), shape)
 
 
+#: The live quota sources a quota's ``live`` may name (`quota_check.SOURCES` reads them).
+QUOTA_SOURCES = ("coreweave",)
+
+
 def _quota(where: str, q: Any) -> Quota:
-    q = _keys(where, q, {"bytes", "name", "short", "classes"}, {"bytes", "name"})
+    q = _keys(where, q, {"bytes", "name", "short", "classes", "changes", "live"}, {"bytes", "name"})
+    live = q.get("live")
+    if live is not None and not (isinstance(live, str) and live.partition(":")[0] in QUOTA_SOURCES and live.partition(":")[2]):
+        raise ValueError(f"digest config {where}.live: expected `<source>:<key>`, a source one of {QUOTA_SOURCES}; got {live!r}")
     cs = q.get("classes", [])
     if not isinstance(cs, list) or not all(isinstance(c, int) and not isinstance(c, bool) for c in cs):
         raise ValueError(f"digest config {where}.classes: expected a list of storage-class ids, got {cs!r}")
-    return Quota(parse_bytes(q["bytes"]), str(q["name"]), None if q.get("short") is None else str(q["short"]), tuple(cs))
+    ch = q.get("changes", [])
+    if not isinstance(ch, list):
+        raise ValueError(f"digest config {where}.changes: expected a list, got {ch!r}")
+    changes = tuple(_change(f"{where}.changes[{i}]", c) for i, c in enumerate(ch))
+    if any(a.at >= b.at for a, b in zip(changes, changes[1:])):
+        raise ValueError(f"digest config {where}.changes: not in time order (each `at` after the one before)")
+    return Quota(parse_bytes(q["bytes"]), str(q["name"]), None if q.get("short") is None else str(q["short"]), tuple(cs), changes, live)
+
+
+def _change(where: str, c: Any) -> QuotaChange:
+    c = _keys(where, c, {"at", "bytes", "name", "short", "why", "known"}, {"at", "bytes", "name"})
+    for k in ("short", "why"):
+        if c.get(k) is not None and not isinstance(c[k], str):
+            raise ValueError(f"digest config {where}.{k}: expected a string, got {c[k]!r}")
+    if not (b := parse_bytes(c["bytes"])) > 0:
+        raise ValueError(f"digest config {where}.bytes: a quota is more than 0 bytes")
+    known = None if c.get("known") is None else utc_at(f"{where}.known", c["known"])
+    return QuotaChange(utc_at(where, c["at"]), b, str(c["name"]), c.get("short"), c.get("why"), known)
+
+
+def utc_at(where: str, v: Any) -> dt.datetime:
+    """A change's ``at`` (or ``known``) as a UTC instant: a date (its midnight), a datetime (naive: UTC), or an ISO
+    8601 string (`2026-12-04`, `2026-12-04T13:35Z`)."""
+    if isinstance(v, dt.datetime):
+        t = v
+    elif isinstance(v, dt.date):
+        t = dt.datetime(v.year, v.month, v.day)
+    elif isinstance(v, str):
+        try:
+            t = dt.datetime.fromisoformat(v)
+        except ValueError:
+            raise ValueError(f"digest config {where if where.endswith('.known') else f'{where}.at'}: not an ISO 8601 date or time: {v!r}") from None
+    else:
+        raise ValueError(f"digest config {where if where.endswith('.known') else f'{where}.at'}: expected a date or time, got {v!r}")
+    return t.replace(tzinfo=dt.timezone.utc) if t.tzinfo is None else t.astimezone(dt.timezone.utc)
+
+
+def iso_at(t: dt.datetime) -> str:
+    """A change's ``at`` as `cfg_json` writes it (the site's `Date.parse` reads it): `2026-12-04T13:35:00Z`."""
+    return f"{t.astimezone(dt.timezone.utc):%Y-%m-%dT%H:%M:%S}Z"
 
 
 def _check_zones(buckets: dict[str, Bucket]) -> None:
@@ -376,7 +475,7 @@ def _check_zones(buckets: dict[str, Bucket]) -> None:
 def config_from_dict(d: dict, base: DigestConfig | None = None) -> DigestConfig:
     """A config from a parsed YAML/JSON mapping, overlaid on ``base`` (default:
     the preset its ``template`` names). ``buckets`` map names to ``{label,
-    quota: {bytes, name, short, classes}, zone, path, shape}`` (``quota`` may be a list) (``bytes`` may be `910 TiB`), ``prices``
+    quota: {bytes, name, short, classes, changes: [{at, bytes, name, short, why, known}], live}, zone, path, shape}`` (``quota`` may be a list) (``bytes`` may be `910 TiB`), ``prices``
     storage-class ids to $/GiB-month. Validated: unknown keys (at any level),
     a wrong-typed value, an unknown template or ``units``, or an out-of-range
     ``reply_hour`` raise ``ValueError``."""
@@ -398,6 +497,8 @@ def config_from_dict(d: dict, base: DigestConfig | None = None) -> DigestConfig:
         raise ValueError(f"digest config alert_pct: {d['alert_pct']} is not a percent (0–100]")
     if d.get("alert_days") is not None and not d["alert_days"] > 0:
         raise ValueError(f"digest config alert_days: {d['alert_days']} is not a positive number of days")
+    if "quota_notice_days" in d and not d["quota_notice_days"] > 0:
+        raise ValueError(f"digest config quota_notice_days: {d['quota_notice_days']} is not a positive number of days")
     if "runway_text_days" in d and not d["runway_text_days"] > 0:
         raise ValueError(f"digest config runway_text_days: {d['runway_text_days']} is not a positive number of days")
     if "quota_marks" in d and d["quota_marks"] not in QUOTA_MARKS:
@@ -758,19 +859,24 @@ PREVIEW_VERSION = 1
 
 def cfg_json(cfg: DigestConfig) -> dict:
     """The config fields the OP renders from (the site's `DigestCfg`): title, site, units, the primary and each
-    bucket's label, path, quotas and shape (absent: a circle), prices, and ``runway_text_days`` (absent: the default)."""
+    bucket's label, path, quotas (each one's ``changes`` when it has any) and shape (absent: a circle), prices, and
+    ``runway_text_days`` / ``quota_notice_days`` (absent: the default)."""
     u = cfg.unit
     return {
         "template": cfg.template, "title": cfg.title, "site_url": cfg.site_url, "host": cfg.host,
         "unit": {"name": u.name, "bytes": u.bytes, "short": u.short}, "primary": cfg.primary,
         "buckets": {
             name: {"label": b.label, "path": b.path, "zone": b.zone,
-                   "quotas": [{"bytes": q.bytes, "name": q.name, "short": q.short, "classes": list(q.classes)} for q in b.quotas],
+                   "quotas": [{"bytes": q.bytes, "name": q.name, "short": q.short, "classes": list(q.classes),
+                               **({"changes": [{"at": iso_at(c.at), "bytes": c.bytes, "name": c.name, "short": c.short, "why": c.why,
+                                                "known": None if c.known is None else iso_at(c.known)}
+                                               for c in q.changes]} if q.changes else {})} for q in b.quotas],
                    **({} if b.shape == "circle" else {"shape": b.shape})}
             for name, b in cfg.buckets.items()
         },
         "prices": dict(cfg.prices), "icons_base": cfg.icons_base,
         **({} if cfg.runway_text_days == DigestConfig.runway_text_days else {"runway_text_days": cfg.runway_text_days}),
+        **({} if cfg.quota_notice_days == DigestConfig.quota_notice_days else {"quota_notice_days": cfg.quota_notice_days}),
     }
 
 

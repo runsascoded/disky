@@ -179,6 +179,24 @@ describe('parseDigestRequest: pools', () => {
     })
     expect((parseDigestRequest({ ...pools, alert_pct: undefined }) as { alertPct: number }).alertPct).toBe(90)
   })
+  it('a quota schedule: a point measured against its own quota, and the changes (time-sorted) as marks', () => {
+    const r = parseDigestRequest({
+      ...pools,
+      pools: [{ name: 'private', quota: 100 * T, points: [{ scan: '2026-10-02', bytes: 50 * T }, { scan: '2026-10-01T1236', bytes: 4 * T, quota: 5 * T }] }],
+      changes: [{ at: '2026-10-25T00:00:00Z', label: '100Ti → 1Ti' }, { at: '2026-10-01T18:00:00Z', label: '5Ti → 100Ti · a grant' }],
+    }) as { pools: unknown; changes: unknown }
+    expect([r.pools, r.changes]).toEqual([
+      [{ name: 'private', quota: 100 * T, points: [{ t: Date.UTC(2026, 9, 1, 12, 36), bytes: 4 * T, quota: 5 * T }, { t: Date.UTC(2026, 9, 2), bytes: 50 * T }] }],
+      [{ t: Date.UTC(2026, 9, 1, 18), label: '5Ti → 100Ti · a grant' }, { t: Date.UTC(2026, 9, 25), label: '100Ti → 1Ti' }],
+    ])
+    const bad = 'changes: up to 8 [{at: ISO 8601, label}]'
+    expect([
+      parseDigestRequest({ ...pools, changes: [{ at: 'soon', label: 'x' }] }),
+      parseDigestRequest({ ...pools, changes: [{ at: '2026-10-25' }] }),
+      parseDigestRequest({ ...pools, changes: {} }),
+      parseDigestRequest({ ...pools, pools: [{ ...pools.pools[0], points: [{ scan: '2026-10-02', bytes: 1, quota: 0 }] }] }),
+    ]).toEqual([bad, bad, bad, 'pools: [{name, quota > 0, points: [{scan, bytes}]}]'])
+  })
   it('refuses no pools, a zero quota, a bad point, a bad alert share, or pools with no points at all', () => {
     const bad = 'pools: [{name, quota > 0, points: [{scan, bytes}]}]'
     expect([

@@ -188,6 +188,90 @@ def test_class_scoped_quotas():
     assert str(e.value) == "quota '253 TB public' counts storage classes [1], but the scan's meta.json has no class_bytes"
 
 
+def test_quota_schedule():
+    # a quota's `changes` (Hugging Face raised a private allowance mid-month, as a grant that ends later): each reply is
+    # measured against the quota in force at its scan, a change due within `quota_notice_days` closes its clause, and
+    # the alert fires when a pool would be over (or at `alert_pct` of) a quota due that soon
+    TB = 10**12
+    utc = dt.timezone.utc
+    org = {"label": "org", "path": "", "quota": [
+        {"bytes": "200 TB", "name": "200 TB public", "short": "200T public", "classes": [1]},
+        {"bytes": "5 TB", "name": "5 TB private", "short": "5T private", "classes": [5], "changes": [
+            {"at": "2026-10-02T12:00Z", "bytes": "100 TB", "name": "100 TB private", "short": "100T private", "why": "a grant"},
+            {"at": date(2026, 10, 25), "bytes": "1 TB", "name": "1 TB private", "short": "1T private", "why": "the grant ends"},
+        ]},
+    ]}
+    base = {"template": "quota", "title": "HF usage", "site_url": SITE, "icons_base": "https://icons.example.org", "primary": "org",
+            "units": "TB", "alert_pct": 90}
+    cfg = E.config_from_dict({**base, "buckets": {"org": org}})
+    priv = cfg.buckets["org"].more[0]
+    assert priv.changes == (
+        E.QuotaChange(dt.datetime(2026, 10, 2, 12, tzinfo=utc), 100 * TB, "100 TB private", "100T private", "a grant"),
+        E.QuotaChange(dt.datetime(2026, 10, 25, tzinfo=utc), TB, "1 TB private", "1T private", "the grant ends"),
+    )
+
+    def t(d: int, h: int = 0) -> dt.datetime:
+        return dt.datetime(2026, 10, d, h, tzinfo=utc)
+    # in force: the first value before the first change, each change's from its `at` on; `changes`: those still to come
+    # (within `notice`, when given)
+    assert [(q.bytes // TB, [c.bytes // TB for c in q.changes])
+            for q in (priv.at(t(1)), priv.at(t(2, 12)), priv.at(t(3), dt.timedelta(days=7)), priv.at(t(30)))] == [
+        (5, [100, 1]), (100, [1]), (100, []), (1, [])]
+    # the site renders the OP from the schedule too: `cfg_json` carries it (a quota without one, nothing)
+    qs = E.cfg_json(cfg)["buckets"]["org"]["quotas"]
+    assert [sorted(q) for q in qs] == [["bytes", "classes", "name", "short"], ["bytes", "changes", "classes", "name", "short"]]
+    assert qs[1]["changes"] == [
+        {"at": "2026-10-02T12:00:00Z", "bytes": 100 * TB, "name": "100 TB private", "short": "100T private", "why": "a grant", "known": None},
+        {"at": "2026-10-25T00:00:00Z", "bytes": TB, "name": "1 TB private", "short": "1T private", "why": "the grant ends", "known": None},
+    ]
+    # a change `known` only from a later day isn't named before it (a reply re-rendered later never announces it early)
+    late = E.config_from_dict({**base, "buckets": {"org": {**org, "quota": [org["quota"][0], {**org["quota"][1], "changes": [
+        org["quota"][1]["changes"][0], {**org["quota"][1]["changes"][1], "known": "2026-10-15"}]}]}}})
+    lq = late.buckets["org"].more[0]
+    assert [[c.bytes // TB for c in lq.at(x).changes] for x in (t(3), t(15), t(16))] == [[], [1], [1]]
+
+    def meta(pub: float, prv: float) -> dict:
+        cb = {"1": round(pub * TB), "5": round(prv * TB), "6": TB}
+        return {"total_bytes": sum(cb.values()), "total_objects": 9, "class_bytes": cb}
+
+    rows = D.rows_from_meta([("2026-10-01T0800", meta(20, 4.6)), ("2026-10-03T0800", meta(21, 50)), ("2026-10-20T0800", meta(22, 60))], "org", unit=TB)
+    month = D.Month(lead=[], rows=rows)
+
+    def bodies(c: E.DigestConfig) -> list[str]:
+        return [re.sub(r"\]\([^)]*\)", "](<url>)", D.reply(d, "sender", c).body) for d in D.day_rows(month, "sender", 0)]
+    assert bodies(cfg) == [
+        "10.0% of 200T public (180.0 T free), 92.0% of 5T private (0.4 T free; 100T private from 10/2) [↗︎](<url>)\n_as of 10/1 08:00Z_",
+        "10.5% of 200T public (179.0 T free), 50.0% of 100T private (50.0 T free; 1T private from 10/25) [↗︎](<url>)\n_as of 10/3 08:00Z_",
+        "11.0% of 200T public (178.0 T free), 60.0% of 100T private (40.0 T free; 1T private from 10/25) [↗︎](<url>)\n_as of 10/20 08:00Z_",
+    ]
+    # a change further out than `quota_notice_days` isn't named yet
+    assert bodies(replace(cfg, quota_notice_days=10))[1:] == [
+        "10.5% of 200T public (179.0 T free), 50.0% of 100T private (50.0 T free) [↗︎](<url>)\n_as of 10/3 08:00Z_",
+        "11.0% of 200T public (178.0 T free), 60.0% of 100T private (40.0 T free; 1T private from 10/25) [↗︎](<url>)\n_as of 10/20 08:00Z_",
+    ]
+    # 60% of 100T now, 6000% of the 1T due on 10/25: the alert names it; out of the notice window, nothing to alert on
+    assert re.sub(r"\]\([^)]*\)", "](<url>)", D.alert_body(month, cfg)) == (
+        "**Quota alert**: [org](<url>): 11.0% of 200T public (178.0 T free), 60.0% of 100T private (40.0 T free; 1T private from 10/25)"
+        " · _as of 10/20 08:00Z_")
+    assert D.alert_body(month, replace(cfg, quota_notice_days=3)) is None
+
+    def refused(changes: list) -> str:
+        with pytest.raises(ValueError) as e:
+            E.config_from_dict({**base, "buckets": {"org": {"quota": {"bytes": "5 TB", "name": "5 TB", "changes": changes}}}})
+        return str(e.value)
+    assert [refused(x) for x in (
+        [{"at": "2026-10-25", "bytes": "1 TB", "name": "1 TB"}, {"at": "2026-10-02", "bytes": "100 TB", "name": "100 TB"}],
+        [{"at": "soon", "bytes": "1 TB", "name": "1 TB"}],
+        [{"at": "2026-10-25", "bytes": 0, "name": "none"}],
+        [{"at": "2026-10-25", "bytes": "1 TB", "name": "1 TB", "until": "2026-11-01"}],
+    )] == [
+        "digest config buckets.org.quota.changes: not in time order (each `at` after the one before)",
+        "digest config buckets.org.quota.changes[0].at: not an ISO 8601 date or time: 'soon'",
+        "digest config buckets.org.quota.changes[0].bytes: a quota is more than 0 bytes",
+        "unknown digest config keys in buckets.org.quota.changes[0]: ['until']",
+    ]
+
+
 def test_tail_zone_shared_quota():
     # `hot-data` and `side-data` share zone `z8`'s 100 TiB: one clause, the zone's free;
     # `more-data` (no config) and the primary keep their own clauses, in meta order

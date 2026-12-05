@@ -122,15 +122,26 @@ BRIEF_MARKS = ("circles", "runway", "runway-hue", "arrow-chip")
 RUNWAY_MARKS = ("runway", "runway-hue", "arrow-chip")
 
 
+def _notice(q: Quota) -> str:
+    """A resolved quota's next change (`DigestConfig.quotas_at` keeps those due within ``quota_notice_days``), as a
+    clause names it: `0.1T private from 2/10`; `''` when none is due."""
+    if not q.changes:
+        return ""
+    c = q.changes[0]
+    return f"{c.short or _qlabel(c.bytes)} from {c.at.month}/{c.at.day}"
+
+
 def _quota_clause(tb: float, q: Quota, u: Units = UNITS["TiB"], brief: bool = False) -> str:
     """`NN.N% of <quota> (<n> Ti free)` (`over` past the quota); ``brief`` (`quota_marks: circles`): under
-    `QUIET_PCT`, just `NN% of <quota>`."""
+    `QUIET_PCT`, just `NN% of <quota>`. A change due soon (`_notice`) closes the parenthesis: `(<n> Ti free; 0.1T
+    private from 2/10)`, or opens one after a brief share."""
     qt = q.bytes / u.bytes
     pct = tb / qt * 100
+    n = _notice(q)
     if brief and pct < QUIET_PCT:
-        return f"{pct:.0f}% of {q.short or _qlabel(q.bytes)}"
+        return f"{pct:.0f}% of {q.short or _qlabel(q.bytes)}" + (f" ({n})" if n else "")
     room = f"{qt - tb:,.1f} {u.short} free" if tb <= qt else f"{tb - qt:,.1f} {u.short} over"
-    return f"{pct:.1f}% of {q.short or _qlabel(q.bytes)} ({room})"
+    return f"{pct:.1f}% of {q.short or _qlabel(q.bytes)} ({room}{f'; {n}' if n else ''})"
 
 
 def _bucket_clause(bucket: str, tb: float, scan: str, since: dt.datetime | None, cfg: DigestConfig, slug: str | None = None,
@@ -194,7 +205,9 @@ def _tail(day: DayRow, cfg: DigestConfig) -> str:
     ``zone`` collapse into one clause at the first one's position. A store of
     one configured bucket (hf: the whole org) drops the label, which would only
     repeat the store: its clause, then a trailing `[↗︎]` over-time link (`LINK_ARROW`). Under `RUNWAY_MARKS` each of
-    its quotas is a pool of its own (hf: public, private): its mark, brief clause and runway, joined by `_tail_sep`."""
+    its quotas is a pool of its own (hf: public, private): its mark, brief clause and runway, joined by `_tail_sep`.
+    Each quota is the one in force at the day's scan (`DigestConfig.quotas_at`)."""
+    cfg = cfg.quotas_at(scan_ts(day.scan))
     if len(cfg.buckets) <= 1 and not day.extra:
         b = cfg.buckets.get(cfg.primary)
         qs = b.quotas if b else ()
@@ -412,6 +425,19 @@ def _fill(g: list[tuple[str, float]], day: DayRow, cfg: DigestConfig) -> float |
     return max((_scoped(tb, classes, q) / (q.bytes / cfg.unit.bytes) * 100 for q in b.quotas), default=None) if b else None
 
 
+def _fill_after(g: list[tuple[str, float]], day: DayRow, cfg: DigestConfig) -> float | None:
+    """A group's fullest share under its quotas' next changes (a resolved config's, `DigestConfig.quotas_at`: those due
+    within ``quota_notice_days``); None when none is due."""
+    if len(g) > 1:
+        q = cfg.buckets[g[0][0]].quota
+        return sum(tb for _, tb in g) / (q.changes[0].bytes / cfg.unit.bytes) * 100 if q and q.changes else None
+    name, tb = g[0]
+    b = cfg.buckets.get(name)
+    classes = day.classes if name == cfg.primary else None
+    return max((_scoped(tb, classes, q) / (q.changes[0].bytes / cfg.unit.bytes) * 100 for q in (b.quotas if b else ()) if q.changes),
+               default=None)
+
+
 def _clauses(day: DayRow, cfg: DigestConfig, runway: bool = False) -> list[tuple[str, float | None, bool, Runway | None, str]]:
     """Each group's clause (`_bucket_clause` / `_zone_clause`), its fill (`_fill`), whether that is at or over
     ``cfg.alert_pct``, its runway (`quota_marks: runway`, or ``runway``: the alert's, under any marks; else None), and its shape (`Bucket.shape`: a zone's members
@@ -433,25 +459,29 @@ def shown_days(days: float) -> float:
     return days if not math.isfinite(days) else 0 if days < 1 else round(days)
 
 
-def _alerting(fill: float | None, r: Runway | None, cfg: DigestConfig) -> bool:
+def _alerting(fill: float | None, r: Runway | None, cfg: DigestConfig, after: float | None = None) -> bool:
     """Whether a quota group raises the quota alert: at or over ``cfg.alert_pct``, or within ``cfg.alert_days`` of full
     as the replies show its runway (`shown_days`: `≈3d` alerts at 3, so anything under 3.5 days; `_group_runway`: over
-    quota is 0 days, not filling never)."""
+    quota is 0 days, not filling never), or ``after`` (`_fill_after`: its share under a quota change due within
+    ``quota_notice_days``) at or over ``cfg.alert_pct`` (unset: 100)."""
     return ((cfg.alert_pct is not None and fill is not None and fill >= cfg.alert_pct)
-            or (cfg.alert_days is not None and r is not None and shown_days(r.days) <= cfg.alert_days))
+            or (cfg.alert_days is not None and r is not None and shown_days(r.days) <= cfg.alert_days)
+            or (after is not None and after >= (100 if cfg.alert_pct is None else cfg.alert_pct)))
 
 
 def alert_body(month: Month, cfg: DigestConfig) -> str | None:
-    """The quota alert reply's body: every group at or over ``cfg.alert_pct`` or within ``cfg.alert_days`` of full
-    (`_alerting`) as of the month's latest scan, once each, with its runway as the replies show it (`_runway_text`: rate,
+    """The quota alert reply's body: every group at or over ``cfg.alert_pct``, within ``cfg.alert_days`` of full, or
+    facing a quota change it would be over (`_alerting`) as of the month's latest scan (its quotas as then in force), once each, with its runway as the replies show it (`_runway_text`: rate,
     look-back window, days to full; none when flat, far off or already over, which its clause says), else None (no
     threshold, none raising it, or a closed month: the next month's thread carries it)."""
     if (cfg.alert_pct is None and cfg.alert_days is None) or month.closed:
         return None
     last = month.rows[-1]
     day = _row(last.date, last, None, seen=month.pre + month.lead + month.rows)
+    cfg = cfg.quotas_at(scan_ts(day.scan))
     over = [(c + (_runway_text(r, cfg, _pool_url([b for b, _ in g], day.scan, r.since, cfg, day.slug) if r.since else None) if r else ""), f)
-            for (c, f, _, r, _), g in zip(_clauses(day, cfg, runway=True), _groups(day, cfg)) if _alerting(f, r, cfg)]
+            for (c, f, _, r, _), g in zip(_clauses(day, cfg, runway=True), _groups(day, cfg))
+            if _alerting(f, r, cfg, _fill_after(g, day, cfg))]
     if cfg.quota_marks == "circles":
         over.sort(key=lambda c: -c[1])
     over = [c for c, _ in over]

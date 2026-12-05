@@ -2,7 +2,7 @@ import { compactQuietLines } from './compact'
 /** The `quota` digest template's OP: its text and its plot's `/api/digest-image` request, from the month's scans
  * (the job sends them: `QuotaTemplate.rows_json`; goldens: `./parity.test.ts`). The replies: `./quotaReply.ts`. Pure; DOM-free. */
 import { encodeScan, scanTime } from '../scanSlug'
-import { type BucketCfg, deg, diffUrl, type DigestCfg, type DigestParams, monthLinks, type OpLinks, type Quota, tb, weekOf, windowLabel, windowStart } from './common'
+import { type BucketCfg, cfgAt, deg, diffUrl, type DigestCfg, type DigestParams, monthLinks, type OpLinks, qlabel, type Quota, quotaAt, tb, weekOf, windowLabel, windowStart } from './common'
 import { type Pool, poolRows, pools, quotaLine, QUIET_PCT, shownMembers, used } from './pools'
 import { addDays, dayOf, fixed, grouped, hhmm, iso, md, mon3, monthYear, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
@@ -115,11 +115,13 @@ const poolMoved = (pl: Pool, a: QuotaScan, b: QuotaScan, cfg: DigestCfg): number
 const allBuckets = (r: QuotaScan, cfg: DigestCfg): string[] => [...(cfg.primary ? [cfg.primary] : []), ...Object.keys(r.extra)]
 const sum = (buckets: string[], r: QuotaScan, cfg: DigestCfg): number => buckets.reduce((t, b) => t + (sizeOf(b, r, cfg) ?? 0), 0)
 
-/** `layout: 'pools'`'s OP: the headline and weeks over every bucket, and a line per pool, its mark leading. */
-function poolsText(m: QuotaRows, month: number, cfg: DigestCfg, p: DigestParams, links: OpLinks): string {
+/** `layout: 'pools'`'s OP: the headline and weeks over every bucket, and a line per pool, its mark leading; each
+ *  quota as in force at the latest scan (`cfgAt`). */
+function poolsText(m: QuotaRows, month: number, cfg0: DigestCfg, p: DigestParams, links: OpLinks): string {
+  const last = m.rows[m.rows.length - 1]
+  const cfg = cfgAt(cfg0, ts(last))
   const site = cfg.site_url
   const u = cfg.unit
-  const last = m.rows[m.rows.length - 1]
   const b0 = base(m)
   const all = allBuckets(last, cfg)
   const mtdSince = b0 !== last ? ts(b0) : null
@@ -205,15 +207,17 @@ const CHIP_KEY = '_Color: days until full. Arrow: growth rate, the fastest over 
 /** A week's line names the pools that moved at least this much, in the config's unit. */
 export const WEEK_MOVER = 1
 
-/** The OP's markdown (`digest_quota.op_body`). */
-export function opText(m: QuotaRows, month: number, cfg: DigestCfg, p: DigestParams, links: OpLinks): string {
-  if (p.layout === 'pools') return poolsText(m, month, cfg, p, links)
+/** The OP's markdown (`digest_quota.op_body`): the headline against each quota as in force at the latest scan, a week's
+ *  line against those at its last scan (`cfgAt`). */
+export function opText(m: QuotaRows, month: number, cfg0: DigestCfg, p: DigestParams, links: OpLinks): string {
+  if (p.layout === 'pools') return poolsText(m, month, cfg0, p, links)
+  const rows = m.rows
+  const last = rows[rows.length - 1]
+  const cfg = cfgAt(cfg0, ts(last))
   const site = cfg.site_url
   const u = cfg.unit
   const qs = primaryQuotas(cfg)
-  const rows = m.rows
   const b0 = base(m)
-  const last = rows[rows.length - 1]
   const mdtb = last.tb - b0.tb
   const days = (ts(last) - ts(b0)) / 86400_000 || 1
   const mweekly = b0.tb ? ((((mdtb / b0.tb) * 100) * 7) / days) : 0
@@ -255,7 +259,7 @@ export function opText(m: QuotaRows, month: number, cfg: DigestCfg, p: DigestPar
     const link = diffUrl(end.scan, dlink(end), prevEnd !== end ? ts(prevEnd) : null, site)
     lines.push(
       `${code(`trend.${deg(wpct)}`)} [wk of ${md(mon)}](${link})${earlier}${partial}: ` +
-        `**${tb(wdtb)} ${u.name}** → ${grouped(end.tb, 0)} ${u.name}${quotas(end.tb, end.classes, qs, cfg)}`,
+        `**${tb(wdtb)} ${u.name}** → ${grouped(end.tb, 0)} ${u.name}${quotas(end.tb, end.classes, primaryQuotas(cfgAt(cfg0, ts(end))), cfg)}`,
     )
     prevEnd = end
   }
@@ -264,13 +268,35 @@ export function opText(m: QuotaRows, month: number, cfg: DigestCfg, p: DigestPar
   return lines.join('\n')
 }
 
-/** The plot's `/api/digest-image` request (`digest_quota.image_body`). */
-export function imageRequest(m: QuotaRows, month: number, cfg: DigestCfg, p: DigestParams): Record<string, unknown> {
-  const u = cfg.unit
+/** A quota schedule's changes within `[from, to)` (ms) as the plot's annotations (`/api/digest-image` `changes`): each
+ *  `at`, labelled `<before> → <after>` by the quotas' short labels, then its `why`. */
+function changeMarks(qs: Quota[], from: number, to: number): { at: string; label: string }[] {
+  const lab = (q: { short: string | null; bytes: number }) => q.short || qlabel(q.bytes)
+  const out = new Map<string, { at: string; label: string }>()
+  for (const q of qs) {
+    for (const c of q.changes ?? []) {
+      const t = Date.parse(c.at)
+      if (t < from || t >= to) continue
+      const label = `${lab(quotaAt(q, t - 1))} → ${lab(c)}${c.why ? ` · ${c.why}` : ''}`
+      out.set(`${c.at} ${label}`, { at: c.at, label })
+    }
+  }
+  return [...out.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+}
+
+/** The plot's `/api/digest-image` request (`digest_quota.image_body`). A point measured against a quota other than the
+ *  latest scan's (`Quota.changes`) carries its own `quota`; the changes inside the plot's span are its `changes`. */
+export function imageRequest(m: QuotaRows, month: number, cfg0: DigestCfg, p: DigestParams): Record<string, unknown> {
   const last = m.rows[m.rows.length - 1]
+  const cfg = cfgAt(cfg0, ts(last))
+  const u = cfg.unit
   const { start, seen, back } = window(m, month, p)
   const scans = [back, ...seen.filter(r => date(r) >= iso(start) && r !== back)]
   const q = primaryQuotas(cfg)[0]
+  const q0 = primaryQuotas(cfg0)[0]
+  // the span the card draws: from the window's first scan to the month's end
+  const mo = new Date(month)
+  const [spanFrom, spanTo] = [ts(scans[0]), Date.UTC(mo.getUTCFullYear(), mo.getUTCMonth() + 1, 1)]
   // the per-pool layout's map is every bucket's, as its headline is
   const scope = p.layout === 'pools' ? null : cfg.primary
   const body: Record<string, unknown> = {
@@ -279,27 +305,37 @@ export function imageRequest(m: QuotaRows, month: number, cfg: DigestCfg, p: Dig
     month: iso(month).slice(0, 7),
     from: iso(start),
     // each scan's object count too, when every one has it: the card draws it under the bytes (specs/done/change-metrics.md §10.1)
-    points: scans.map(r => ({
-      scan: r.scan, bytes: pyRound((q ? scoped(r.tb, r.classes, q) : r.tb) * u.bytes),
-      ...(scans.every(x => x.objs !== undefined) ? { objects: r.objs } : {}),
-    })),
+    points: scans.map(r => {
+      const qr = q0 && quotaAt(q0, ts(r)).bytes
+      return {
+        scan: r.scan, bytes: pyRound((q ? scoped(r.tb, r.classes, q) : r.tb) * u.bytes),
+        ...(scans.every(x => x.objs !== undefined) ? { objects: r.objs } : {}),
+        ...(q && qr !== q.bytes ? { quota: qr } : {}),
+      }
+    }),
     units: u.name,
   }
   if (q) body.quota = { bytes: q.bytes, name: q.name }
+  let marks = changeMarks(q0 ? [q0] : [], spanFrom, spanTo)
   if (p.plot === 'pools') {
-    // every pool's share of its quota over the same scans (a scan without the pool's buckets: no point)
+    // every pool's share of its quota over the same scans (a scan without the pool's buckets: no point), each scan's
+    // against the quota then in force (the configured pools, `pools(cfg0)`, align with the resolved ones)
     body.kind = 'pools'
     body.alert_pct = p.alertAt
     const all = pools(cfg)
-    body.pools = all.map(pl => ({
+    const configured = pools(cfg0)
+    body.pools = all.map((pl, i) => ({
       name: plotName(pl, all, cfg),
       quota: pl.quota.bytes,
       points: scans.flatMap(r => {
         const v = used(pl, r, cfg)
-        return v == null ? [] : [{ scan: r.scan, bytes: pyRound(v * u.bytes) }]
+        const qr = quotaAt(configured[i].quota, ts(r)).bytes
+        return v == null ? [] : [{ scan: r.scan, bytes: pyRound(v * u.bytes), ...(qr !== pl.quota.bytes ? { quota: qr } : {}) }]
       }),
     })).filter(pl => pl.points.length)
+    marks = changeMarks(configured.map(pl => pl.quota), spanFrom, spanTo)
   }
+  if (marks.length) body.changes = marks
   const from = p.diff === 'mtd' ? base(m) : back
   if (from !== last) {
     const s = `${md(dayOf(date(from)))} → ${md(dayOf(date(last)))}`

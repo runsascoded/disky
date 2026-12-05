@@ -824,6 +824,7 @@ def test_soft_steps_classification():
         "cf-usage": "side converges",
         "gcp-cost": "side",
         "soft-delete": "side",
+        "quota-check": "side checks",
         "access-requesters": "side",
         "access-jobs": "side converges",
         "vm-pack": "side converges",

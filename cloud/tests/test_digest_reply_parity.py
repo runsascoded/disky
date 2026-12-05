@@ -30,6 +30,13 @@ SOLO = replace(CW_EXAMPLE, buckets={"main-data": E.Bucket("main", E.Quota(910 * 
 #: One bucket, a quota per storage class (hf: public 1, private 5; 6 in neither), each its own pool under runway marks
 CLASSES = replace(CW_EXAMPLE, quota_marks="arrow-chip", reply_lines=True, buckets={"main-data": E.Bucket(
     "main", E.Quota(910 * TIB, "910 TiB public", "910Ti public", (1,)), more=(E.Quota(50 * TIB, "50 TiB private", "50Ti private", (5,)),))})
+#: CLASSES with the private quota on a schedule: raised on 11/2, falling on 11/20 (within `quota_notice_days` all month):
+#: each reply against its scan's quota, the next change named in each private clause, and the alert on the fall
+SCHEDULED = replace(CLASSES, alert_pct=90, buckets={"main-data": E.Bucket(
+    "main", E.Quota(910 * TIB, "910 TiB public", "910Ti public", (1,)), more=(E.Quota(50 * TIB, "50 TiB private", "50Ti private", (5,), (
+        E.QuotaChange(dt.datetime(2026, 11, 2, tzinfo=dt.timezone.utc), 200 * TIB, "200 TiB private", "200Ti private", "a grant"),
+        E.QuotaChange(dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc), 30 * TIB, "30 TiB private", "30Ti private", "the grant ends"),
+    )),))})
 #: A scan a day at 00, 06, 12 and 18Z from 10/28 to 11/5's 06Z: November's reply scans, its open day's provisional one;
 #: 11/2's 12Z is by hand, so its 18Z replies; 11/3 has no scan past 06Z, which stands in; `new-data` joins on 11/4.
 SCANS = [f"{d}T{h}01" for d in (f"2026-{m}" for m in ("10-28", "10-29", "10-30", "10-31", "11-01", "11-02", "11-03", "11-04"))
@@ -67,6 +74,7 @@ CASES = {
     "warning-body": (CFG, "body", False),
     "solo-sender": (SOLO, "sender", False),
     "classes-chip-sender": (CLASSES, "sender", False),
+    "classes-schedule-sender": (SCHEDULED, "sender", False),
     # the weekly style (r2's): a reply a week under the OP's sender, each day's `body` line over the `sender` day
     "warning-weekly": (CFG, "weekly", False),
     "runway-total-weekly": (replace(CFG, quota_marks="runway", total_headline=True), "weekly", True),
@@ -82,7 +90,7 @@ CASES = {
 
 def golden(name: str) -> dict:
     cfg, variant, closed = CASES[name]
-    data = _month(cfg.primary, solo=cfg is SOLO, closed=closed, classes=cfg is CLASSES)
+    data = _month(cfg.primary, solo=cfg is SOLO, closed=closed, classes=cfg is CLASSES or cfg is SCHEDULED)
     tpl = E.template(cfg)
     # the quota alert's body and its resolved note (`converge_slack`); no note without a threshold on an open month
     resolved = tpl.alert_resolved(data) if cfg.alert_pct is not None or cfg.alert_days is not None or closed else None

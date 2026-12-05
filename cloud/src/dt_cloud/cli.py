@@ -3941,6 +3941,34 @@ def digest_relink(
 
 
 
+@main.group("quota")
+def _quota() -> None:
+    """A digest config's quotas against where their providers state them (`quota_check`)."""
+
+
+@_quota.command("check")
+@option("-a", "--at", "at", help="Check the quotas in force at this ISO 8601 time (default now)")
+@option("-C", "--config", "config_path", type=Path, required=True, help="The deployment's digest config (`job/digest.yml`)")
+@option("-j", "--json", "as_json", is_flag=True, help="JSON rows, not the table")
+def _quota_check(at: str | None, config_path: Path, as_json: bool) -> None:
+    """Each quota in the config against its live source (`live: <source>:<key>`; `coreweave` reads
+    `$COREWEAVE_API_TOKEN`): its value in force now (`changes`), the source's, `ok` / `drift` / `missing` /
+    `unreadable` / `no source` (a quota naming none: Hugging Face serves no quota API), and its next scheduled
+    change. Read-only. Exit 1 on a drift or a quota the source no longer states, 3 when a source couldn't be read
+    (and nothing drifted), else 0."""
+    from . import digest as dg
+    from .quota_check import check, exit_code, rows_json, table
+
+    cfg = dg.load_config("quota", config_path)
+    now = dg.utc_at("--at", at) if at else dt.datetime.now(dt.timezone.utc)
+    rows = check(cfg, now)
+    sys.stdout.write(rows_json(rows) if as_json else table(rows, cfg))
+    for r in rows:
+        if r.status in ("drift", "missing", "unreadable"):
+            err(f"quota check: {r.pool} {r.quota}: {r.status}{f' ({r.detail})' if r.detail else ''}")
+    sys.exit(exit_code(rows))
+
+
 @main.group("emoji")
 def _emoji() -> None:
     """disky's emoji vocabulary (`emoji_vocab`, specs/emoji-vocabulary.md): its TS table, the `disky` pack's images,

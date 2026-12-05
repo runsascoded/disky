@@ -2122,6 +2122,29 @@ def soft_delete(ctx: Ctx, arg: str | None) -> None:
                fatal=False, warn="soft-delete reading failed (the scan's outputs stand; the site keeps the last one, dated)")
 
 
+@step("quota-check", core=False, soft=True, options={"config": str},
+      requires=primary_only("quota-check", "the quotas are the deployment's, checked once by its primary"),
+      side=True, checks=True, leaves="the digest's quotas not checked against their providers this run")
+def quota_check(ctx: Ctx, arg: str | None) -> None:
+    """Each digest quota against where its provider states it (`dt-cloud quota check -C`, `quota_check`): the config is
+    `options.quota-check.config`, else the digest step's (`options.digest.config`). A drift (the digest measures against
+    a quota the provider has since changed), a quota the source no longer states, or a source it couldn't read fails
+    the phase: a warn alert in the admin channel, the run unaffected. A quota naming no source (`live`; Hugging Face
+    serves none) is listed, never a failure. The source's credentials (`COREWEAVE_API_TOKEN`) go in
+    `options.quota-check.secrets`. Skipped on REPROC or with no config. Not core: a deployment whose quotas have a live
+    source lists it in `steps`."""
+    if ctx.reproc:
+        err("REPROC: skipping the quota check")
+        return
+    config = ctx.opt("quota-check", "config", None) or ctx.opt("digest", "config", None)
+    if not config:
+        err("quota-check: no options.quota-check.config (or options.digest.config): nothing to check")
+        return
+    with ctx.phase("quota-check"):
+        ctx.sh(["dt-cloud", "quota", "check", "-C", str(config)], fatal=False,
+               warn="quota check: a quota differs from its provider's, or its source was unreadable (the digest still measures against the config's)")
+
+
 @step("access-requesters", core=False, soft=True, options={"days": int, "depth": int, "mem": str, "threads": int, "hourly": int,
                                                          "attribute": bool},
       requires=primary_only("access-requesters", "the rollup is the deployment's, written once by its primary"),

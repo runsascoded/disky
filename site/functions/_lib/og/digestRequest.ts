@@ -1,11 +1,11 @@
 /** `POST /api/digest-image`'s request, validated (pure; `api/digest-image.ts` resolves a `usage` diff and renders):
  *
- *   {kind?: 'usage', title, note, month: 'YYYY-MM', from?: 'YYYY-MM-DD', today_at?: [p0, p1], points: [{scan, bytes, objects?}],
- *    quota?: {bytes, name}, diff?: {from, to, path, title}, units?: 'TiB' | 'TB'}
+ *   {kind?: 'usage', title, note, month: 'YYYY-MM', from?: 'YYYY-MM-DD', today_at?: [p0, p1], points: [{scan, bytes, objects?, quota?}],
+ *    quota?: {bytes, name}, changes?: [{at, label}], diff?: {from, to, path, title}, units?: 'TiB' | 'TB'}
  *     → `digestSvg`: the usage line against its quota, the object count under it when every point carries `objects`
  *       (specs/done/change-metrics.md §10.1), over the headline interval's diff map (the quota template)
- *   {kind: 'pools', title, note, month, from?, today_at?, alert_pct?, pools: [{name, quota, points: [{scan, bytes}]}],
- *    diff?, units?}
+ *   {kind: 'pools', title, note, month, from?, today_at?, alert_pct?, pools: [{name, quota, points: [{scan, bytes, quota?}]}],
+ *    changes?, diff?, units?}
  *     → `poolsSvg`: every quota pool's share of its quota (one line each, the quota a rule at 100%), over the diff map
  *       (the quota template's quota-pressure plot, specs/digest-quota-pressure.md)
  *   {kind: 'tiers', title, note, month, from?, tiers: [name, …] (bottom → top), points: [{scan, bytes: [per tier]}],
@@ -19,8 +19,12 @@
  * A body without `kind` is `usage` (the cw job's request predates the field). `from`: the OP window's first day
  * (specs/digest-rolling-window.md), before the month on all but its last days: the axis starts there (or at the
  * baseline scan before it), the latest scan sits at `todayAt` of the width, and the card shades the month. Without
- * it, the axis is the month. Either kind's `diff` is resolved by the endpoint (`buildDiff`). */
-import { type DigestPoint, type DigestUnits, MAX_POOLS, type PoolSeries, TIER_COLORS, type TierPoint } from './digestCard.js'
+ * it, the axis is the month. Either kind's `diff` is resolved by the endpoint (`buildDiff`).
+ *
+ * A quota schedule (`digest.Quota.changes`): a point's `quota` is the one in force at its scan when it isn't the
+ * card's (`usage`: the quota line steps; `pools`: its share is of that), and `changes` (`at`: an ISO 8601 instant) are
+ * drawn as labelled rules where they fall inside the span. */
+import { type DigestPoint, type DigestUnits, MAX_POOLS, type PoolSeries, type QuotaMark, TIER_COLORS, type TierPoint } from './digestCard.js'
 import { isScanId, scanTime } from '../../../src/scanSlug.js'
 
 /** The most tiers a card stacks (one default colour each). */
@@ -56,14 +60,33 @@ export type DigestRequest =
     kind: 'usage'
     points: DigestPoint[]
     quota: { bytes: number; name: string } | null
+    changes?: QuotaMark[]
     diff: DiffSpec | null
   }
   | Common & { kind: 'tiers'; tiers: { name: string; color: string }[]; points: TierPoint[]; diff: DiffSpec | null }
-  | Common & { kind: 'pools'; pools: PoolSeries[]; alertPct: number; diff: DiffSpec | null }
+  | Common & { kind: 'pools'; pools: PoolSeries[]; alertPct: number; changes?: QuotaMark[]; diff: DiffSpec | null }
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isBytes = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+
+/** The most quota changes a card marks. */
+export const MAX_CHANGES = 8
+const isQuota = (v: unknown): v is number => isBytes(v) && v > 0
+
+/** A request's `changes` (absent: none), or the 400's message. */
+function parseChanges(c: unknown): QuotaMark[] | string {
+  if (c === undefined) return []
+  const bad = `changes: up to ${MAX_CHANGES} [{at: ISO 8601, label}]`
+  if (!Array.isArray(c) || c.length > MAX_CHANGES) return bad
+  const out: QuotaMark[] = []
+  for (const x of c) {
+    const t = isObj(x) && typeof x.at === 'string' ? Date.parse(x.at) : NaN
+    if (!Number.isFinite(t) || typeof (x as Obj).label !== 'string') return bad
+    out.push({ t, label: (x as Obj).label as string })
+  }
+  return out.sort((a, b) => a.t - b.t)
+}
 
 /** A request's `diff` (absent: null), or the 400's message. */
 function parseDiff(d: unknown): DiffSpec | null | string {
@@ -120,6 +143,9 @@ export function parseDigestRequest(b: unknown): DigestRequest | string {
   }
   const diff = parseDiff(b.diff)
   if (typeof diff === 'string') return diff
+  const changes = parseChanges(b.changes)
+  if (typeof changes === 'string') return changes
+  const marks = changes.length ? { changes } : {}
   const part = b.part ?? 'whole'
   if (!(DIGEST_PARTS as readonly unknown[]).includes(part)) return `part: ${DIGEST_PARTS.map(x => `'${x}'`).join(' | ')}`
   if (part === 'map' && !diff) return 'part: map needs a diff'
@@ -150,26 +176,32 @@ export function parseDigestRequest(b: unknown): DigestRequest | string {
       }
       const pts: DigestPoint[] = []
       for (const p of pl.points) {
-        if (!isObj(p) || !isScanId(p.scan) || !isBytes(p.bytes)) return 'pools: [{name, quota > 0, points: [{scan, bytes}]}]'
-        pts.push({ t: scanTime(p.scan), bytes: p.bytes })
+        if (!isObj(p) || !isScanId(p.scan) || !isBytes(p.bytes) || !(p.quota === undefined || isQuota(p.quota))) {
+          return 'pools: [{name, quota > 0, points: [{scan, bytes}]}]'
+        }
+        pts.push({ t: scanTime(p.scan), bytes: p.bytes, ...(p.quota !== undefined ? { quota: p.quota as number } : {}) })
       }
       pools.push({ name: pl.name, quota: pl.quota, points: pts.sort((x, y) => x.t - y.t) })
     }
     if (!pools.some(pl => pl.points.length)) return 'pools: at least one point'
     const a = b.alert_pct ?? 90
     if (typeof a !== 'number' || !(a > 0 && a <= 100)) return 'alert_pct: (0, 100]'
-    return { kind, ...common, ...frame(pools.flatMap(pl => pl.points.map(p => p.t))), pools, alertPct: a, diff }
+    return { kind, ...common, ...frame(pools.flatMap(pl => pl.points.map(p => p.t))), pools, alertPct: a, ...marks, diff }
   }
   const points: DigestPoint[] = []
   for (const p of raw) {
     if (!isObj(p) || !isScanId(p.scan) || typeof p.bytes !== 'number') return 'points: [{scan, bytes}]'
     if (p.objects !== undefined && !(Number.isInteger(p.objects) && (p.objects as number) >= 0)) return 'points: objects, a count'
-    points.push({ t: scanTime(p.scan), bytes: p.bytes, ...(p.objects !== undefined ? { objects: p.objects as number } : {}) })
+    if (p.quota !== undefined && !isQuota(p.quota)) return 'points: quota, bytes > 0'
+    points.push({
+      t: scanTime(p.scan), bytes: p.bytes, ...(p.objects !== undefined ? { objects: p.objects as number } : {}),
+      ...(p.quota !== undefined ? { quota: p.quota as number } : {}),
+    })
   }
   // the object count is drawn only for a series that has it at every scan
   if (new Set(points.map(p => p.objects !== undefined)).size > 1) return 'points: objects on every point or none'
   points.sort((x, y) => x.t - y.t)
   const q = b.quota
   const quota = isObj(q) && typeof q.bytes === 'number' && typeof q.name === 'string' ? { bytes: q.bytes, name: q.name } : null
-  return { kind, ...common, ...frame(points.map(p => p.t)), points, quota, diff }
+  return { kind, ...common, ...frame(points.map(p => p.t)), points, quota, ...marks, diff }
 }

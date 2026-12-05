@@ -155,6 +155,28 @@ describe('poolsSvg', () => {
       'also: 04a 0%',
     ])
   })
+  it('a quota schedule: each point\'s share of the quota then in force, a labelled rule at each change in the span', () => {
+    // private: 4 of 5 Ti (80%), 6 of 5 (120%), then 80 of the 100 Ti granted on 10/10; the change's rule and label
+    // sit under the Monday ticks' labels, and the pool's label gives the latest quota
+    const d: PoolsCardInput = {
+      ...poolsInput(),
+      pools: [{ name: 'private', quota: 100 * T, points: [{ t: day(1), bytes: 4 * T, quota: 5 * T }, { t: day(7), bytes: 6 * T, quota: 5 * T }, { t: day(13), bytes: 80 * T }] }],
+      changes: [{ t: day(10), label: '5Ti → 100Ti · a grant' }, { t: day(31, 20), label: 'past the span' }],
+    }
+    const svg = poolsSvg(d)
+    expect(texts(svg)).toEqual([
+      'Usage — October 2026', 'example.org · TiB',
+      '0%', '25%', '50%', '75%', '100%',
+      'quota (each pool’s own)',
+      '10/5', '10/12', '10/19', '10/26',
+      '5Ti → 100Ti · a grant',
+      'private 80%', '(80 / 100)',
+    ])
+    // one rule, the in-span change's, across the panel (its x normalized)
+    expect([...svg.matchAll(/<line [^>]*stroke-dasharray="5 4"\/>/g)].map(m => m[0].replace(/x[12]="[\d.]+"/g, 'x="<x>"'))).toEqual([
+      '<line x="<x>" x="<x>" y1="60" y2="310" stroke="#c3c2b7" stroke-width="1.5" stroke-dasharray="5 4"/>',
+    ])
+  })
   it('a TB card gives its sizes in TB (the header names the unit; the labels don\'t repeat it)', () => {
     expect(texts(poolsSvg({ ...poolsInput(), units: 'TB' })).filter(s => s.startsWith('('))).toEqual(['(745 / 1,001)', '(97.3 / 110)', '(74.8 / 110)'])
   })
@@ -202,6 +224,15 @@ describe('digest PNG', () => {
     await writeFile('tmp/digest-tiers-sample.png', png)
     await writeFile('tmp/digest-tiers-sample-1.png', svgToPng(tiersSvg(tiersInput(1)), fonts, 1.5))  // a month's first scan
     await writeFile('tmp/digest-pools-sample.png', svgToPng(poolsSvg({ ...poolsInput(), diff: { root: diffRoot(data, 'delta', true, false, 'bucket')!.root, title: 'What changed in bucket — 9/30 → 10/14' } }), fonts, 1.5))
+    // a quota raised mid-span (a grant), its rule labelled: for a look at the annotation
+    await writeFile('tmp/digest-pools-change-sample.png', svgToPng(poolsSvg({
+      ...poolsInput(),
+      pools: [
+        { name: 'public', quota: 252 * T, points: [97, 97.2, 97.3].map((v, i) => ({ t: day(1 + 6 * i), bytes: v * T })) },
+        { name: 'private', quota: 100 * T, points: [{ t: day(1), bytes: 4.9 * T, quota: 5.1 * T }, { t: day(4), bytes: 80.8 * T, quota: 5.1 * T }, { t: day(7), bytes: 80.8 * T }, { t: day(13), bytes: 81 * T }] },
+      ],
+      changes: [{ t: day(4, 13), label: '5.1T private → 100T private · HF grant' }],
+    }), fonts, 1.5))
     await writeFile('tmp/digest-tiers-diff-sample.png', svgToPng(tiersSvg({ ...tiersInput(), diff: { root: diffRoot(data, 'delta', true, false, 'all')!.root, title: 'What changed — 10/1 → 10/17' } }), fonts, 1.5))
   })
 })
