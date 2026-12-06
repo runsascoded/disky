@@ -16,7 +16,9 @@ service running `serve` (infra `BatchEvents`), and on a terminal state it
 Both are idempotent and the thread's writers serialize on its lease, so the delivery after a head that did finish
 (the job already wrote both) changes nothing, and a redelivery is harmless.
 
-A static-names compaction's jobs do too (the same `events_topic`, every job `alert`): a failure or cancel alerts.
+A static-names compaction's jobs do too (the same `events_topic`, every job `alert`): a failure or cancel alerts, as
+does a coordinator's (`component` `static-names`, `stage` `coordinator`: the job a scan's `compact_cmd` submits to
+run `static-names runs merge` apart, labelled so by the deployment's submitter).
 An interval-store compaction's jobs publish to the same topic when the profile names it (`events_topic`,
 `interval_append.with_events`), labelled `events` (`append_runner.EVENTS_LABEL`); their ends go to `compaction`
 instead: the job that publishes the new generation's pointer (`catch-up`), on success, submits the catch-up append as
@@ -147,6 +149,8 @@ def catch_up_spec(job: Mapping) -> dict | None:
 
 #: A static-names compaction job's `component` label (`static_runner.StaticRunner.job`)
 STATIC_COMPONENT = "static-names"
+#: The `stage` label of the job running `static-names runs merge` apart from a scan (a deployment's `compact_cmd`)
+COORDINATOR = "coordinator"
 
 
 def compaction(attrs: Mapping[str, str], job: Mapping | None, submit: Callable[[dict, str, str, str], str],
@@ -173,6 +177,12 @@ def compaction(attrs: Mapping[str, str], job: Mapping | None, submit: Callable[[
             alert("fail", f"{component} R2 copy job {jid} (the generation compacted from {gen}) ended {state}: R2 lacks the new generation, "
                           "so R2's pointers don't name it (a candidate isn't promoted while R2 lacks a file of it). "
                           "Rerun the copy under a new job id: it skips what R2 already holds.")
+        elif component == STATIC_COMPONENT and labels.get("stage") == COORDINATOR:
+            # the job a scan's `compact_cmd` submits, not waited on: cw's failed seven times on a promote (12-05), unseen
+            alert("fail", f"static-names coordinator job {jid} ended {state}: the work it ran (`static-names runs merge`: the due carries, "
+                          "a compaction, its promote) didn't finish. Search keeps serving the current generation, which still takes each "
+                          "scan's append; each later scan with that work due submits another coordinator, failing the same way until its "
+                          "cause (this job's log) is fixed.")
         elif component == STATIC_COMPONENT:
             # cw's static-names compactions ran out of memory twice a day for days (2026-11-22..), unseen: their runs piled up
             alert("fail", f"static-names compaction job {jid} (generation {gen}) ended {state}: the generation isn't compacted. "

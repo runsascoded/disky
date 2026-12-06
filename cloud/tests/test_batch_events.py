@@ -157,6 +157,20 @@ def test_an_r2_copys_failure_alerts_as_one_and_its_success_does_nothing():
                                  "Rerun the copy under a new job id: it skips what R2 already holds.")])
 
 
+def test_a_coordinators_failure_alerts_as_one_and_its_success_does_nothing():
+    """The job a scan's `compact_cmd` submits (cw: `job/cw-static-submit.sh`), labelled by its submitter: no generation."""
+    job = compact_job("alert", profile=None)
+    labels = {k: v for k, v in job["labels"].items() if k != "gen"}
+    job["labels"] = {**labels, "component": "static-names", "purpose": "static-names", "stage": "coordinator"}
+    assert ended("SUCCEEDED", job) == (f"compaction {JOB} SUCCEEDED: nothing to do", [])
+    for state in ("FAILED", "CANCELLED"):
+        assert ended(state, job) == (f"compaction {JOB} {state}: alerted", [(
+            "alert", "fail", f"static-names coordinator job {JOB} ended {state}: the work it ran (`static-names runs merge`: the due "
+                             "carries, a compaction, its promote) didn't finish. Search keeps serving the current generation, which still "
+                             "takes each scan's append; each later scan with that work due submits another coordinator, failing the same "
+                             "way until its cause (this job's log) is fixed.")])
+
+
 def test_any_other_job_is_left_to_the_scan_path():
     head = compact_job()
     head["labels"] = {"app": "disky", "component": "scan"}
