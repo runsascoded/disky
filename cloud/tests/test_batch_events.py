@@ -4,7 +4,9 @@ import base64
 import json
 
 from dt_cloud import scan_runs
-from dt_cloud.batch_events import catch_up_id, catch_up_spec, compaction, handle, job_ref, scan_ended
+import pytest
+
+from dt_cloud.batch_events import catch_up_id, catch_up_spec, compaction, handle, job_ref, scan_ended, site_refresh
 from dt_cloud.d1_schema import table_ddl
 
 
@@ -147,6 +149,55 @@ def test_any_other_job_is_left_to_the_scan_path():
     unlabelled = compact_job()
     del unlabelled["labels"]["events"]
     assert [ended("SUCCEEDED", j) for j in (head, unlabelled, None)] == [(None, []), (None, []), (None, [])]
+
+
+
+# ── a site-dispatched job's end: its jobs route read with its own token ──
+
+
+def site_job(variables: dict, secrets: dict) -> dict:
+    """A plan-sweep job as `sweepBatchSpec` submits it with `BATCH_EVENTS_TOPIC` (only what `site_refresh` reads)."""
+    return {
+        "name": "projects/p/locations/us-east1/jobs/cw-sweep-real-20261206-063750z",
+        "taskGroups": [{"taskSpec": {"environment": {"variables": variables, "secretVariables": secrets}}}],
+    }
+
+
+SITE_VARS = {"SWEEP_BUCKET": "b", "SITE_URL": "https://cw.test/", "SITE_REFRESH": "/api/plan-sweep/jobs"}
+SITE_SECRETS = {"AWS_ACCESS_KEY_ID": "projects/p/secrets/k/versions/latest", "SITE_TOKEN": "projects/p/secrets/grant/versions/latest"}
+
+
+def refresh(job: dict | None, status: int = 200) -> tuple[str | None, list[tuple[str, str]]]:
+    gets: list[tuple[str, str]] = []
+
+    def get(url: str, token: str) -> int:
+        gets.append((url, token))
+        return status
+
+    return site_refresh(job, lambda ref: f"value of {ref}", get), gets
+
+
+def test_a_site_jobs_end_reads_its_route_with_its_own_token():
+    assert refresh(site_job(SITE_VARS, SITE_SECRETS)) == (
+        "site job cw-sweep-real-20261206-063750z: https://cw.test/api/plan-sweep/jobs read (200)",
+        [("https://cw.test/api/plan-sweep/jobs", "value of projects/p/secrets/grant/versions/latest")],
+    )
+
+
+def test_a_site_jobs_failed_read_is_redelivered():
+    with pytest.raises(RuntimeError, match=r"^https://cw\.test/api/plan-sweep/jobs: HTTP 503$"):
+        refresh(site_job(SITE_VARS, SITE_SECRETS), 503)
+
+
+def test_a_job_without_a_route_site_or_token_is_left_to_the_scan_path():
+    without = [
+        site_job({k: v for k, v in SITE_VARS.items() if k != "SITE_REFRESH"}, SITE_SECRETS),
+        site_job({k: v for k, v in SITE_VARS.items() if k != "SITE_URL"}, SITE_SECRETS),
+        site_job(SITE_VARS, {"AWS_ACCESS_KEY_ID": "projects/p/secrets/k/versions/latest"}),
+        compact_job(),
+        None,
+    ]
+    assert [refresh(j) for j in without] == [(None, [])] * 5
 
 
 # ── a scan head's end: its run reconciled, a cancel recorded `cancelled` ──

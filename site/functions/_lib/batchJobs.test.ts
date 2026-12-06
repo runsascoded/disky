@@ -63,3 +63,38 @@ describe('sweepBatchSpec: the plan-sweep executor’s job', () => {
     expect(JSON.stringify(spec)).toBe(JSON.stringify(SWEEP_SPEC))
   })
 })
+
+describe('sweepBatchSpec: Batch events', () => {
+  const TOPIC = 'projects/p/topics/cw-scan-events'
+  const withTopic = (): BatchConfig => ({ ...config(), eventsTopic: TOPIC, siteTokenSecret: 'cw-s3-job-grant' })
+  const task = (spec: unknown) => (spec as typeof SWEEP_SPEC).taskGroups[0].taskSpec.environment
+
+  it('with a topic and the job\'s site: publishes its state changes, and carries the route and token batch-events reads', () => {
+    const spec = sweepBatchSpec(withTopic(), 'job@p', 'run', 'bkt', { OP: 'undo', TARGET_RUN: 'r', SITE_URL: 'https://cw.test' }, {}, 'sweep-undo')
+    expect((spec as { notifications?: unknown }).notifications).toEqual([{ pubsubTopic: TOPIC, message: { type: 'JOB_STATE_CHANGED' } }])
+    expect(task(spec).variables).toEqual({
+      DATA_BUCKET: 'data', SWEEP_BUCKET: 'bkt', SWEEP_S3_ENDPOINT: 'https://s3',
+      AWS_DEFAULT_REGION: 'us-east-1', AWS_EC2_METADATA_DISABLED: 'true', DT_S3_ADDRESSING_STYLE: 'virtual',
+      SITE_REFRESH: '/api/plan-sweep/jobs', OP: 'undo', TARGET_RUN: 'r', SITE_URL: 'https://cw.test',
+    })
+    expect(task(spec).secretVariables).toEqual({
+      AWS_ACCESS_KEY_ID: 'projects/p/secrets/cw-s3-access-key-id/versions/latest',
+      AWS_SECRET_ACCESS_KEY: 'projects/p/secrets/cw-s3-secret-access-key/versions/latest',
+      SITE_TOKEN: 'projects/p/secrets/cw-s3-job-grant/versions/latest',
+    })
+  })
+
+  it('without a topic, or without the job\'s site: none of it', () => {
+    const cfg = withTopic()
+    for (const [c, env] of [[config(), { SITE_URL: 'https://cw.test' }], [cfg, {}]] as const) {
+      const spec = sweepBatchSpec(c, 'job@p', 'run', 'bkt', env, {}, 'sweep')
+      expect((spec as { notifications?: unknown }).notifications).toBeUndefined()
+      expect(task(spec).variables).toEqual({
+        DATA_BUCKET: 'data', SWEEP_BUCKET: 'bkt', SWEEP_S3_ENDPOINT: 'https://s3',
+        AWS_DEFAULT_REGION: 'us-east-1', AWS_EC2_METADATA_DISABLED: 'true', DT_S3_ADDRESSING_STYLE: 'virtual',
+        ...env,
+      })
+      expect(Object.keys(task(spec).secretVariables)).toEqual(['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'])
+    }
+  })
+})

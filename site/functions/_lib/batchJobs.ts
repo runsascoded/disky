@@ -67,17 +67,32 @@ export function batchTaskSpec(cfg: BatchConfig, jobSa: string, image: string, sc
   }, cfg.labels, component)
 }
 
+/** The route a plan-sweep job's end is reflected by (into D1, and its result posted to the plan's Slack thread). */
+export const PLAN_SWEEP_REFRESH = "/api/plan-sweep/jobs"
+
 /** The plan-sweep executor's job: `batchTaskSpec` on `SWEEP_IMAGE`, with the executor's S3 env and its store keys
  *  (`SWEEP_S3_SECRETS`). `bucket` is the bucket the executor acts on (`SWEEP_BUCKET`); `env` merges in per-job
- *  variables, `secrets` per-job Secret Manager refs; `component` the jobs' cost-attribution label. */
+ *  variables, `secrets` per-job Secret Manager refs; `component` the jobs' cost-attribution label.
+ *
+ *  With `BATCH_EVENTS_TOPIC` (`cfg.eventsTopic`) and the job's `SITE_URL`, the job publishes its state changes there
+ *  (`notifications`, `JOB_STATE_CHANGED`) and carries what `dt-cloud batch-events serve` reads on its terminal state:
+ *  `SITE_REFRESH` (the route, under `SITE_URL`) and `SITE_TOKEN` (the job grant, `SWEEP_SITE_TOKEN_SECRET`). So a run,
+ *  an undo or a purge is reflected as Batch reports its end, not when someone next reads the route. */
 export function sweepBatchSpec(cfg: BatchConfig, jobSa: string, script: string, bucket: string, env: Record<string, string> = {}, secrets: Record<string, string> = {}, component = "sweep"): unknown {
-  return batchTaskSpec(cfg, jobSa, cfg.image, script, {
+  const events = cfg.eventsTopic && env.SITE_URL ? cfg.eventsTopic : null
+  const spec = batchTaskSpec(cfg, jobSa, cfg.image, script, {
     SWEEP_BUCKET: bucket, SWEEP_S3_ENDPOINT: cfg.s3Endpoint,
     AWS_DEFAULT_REGION: "us-east-1",
     AWS_EC2_METADATA_DISABLED: "true",
     DT_S3_ADDRESSING_STYLE: "virtual",
+    ...(events ? { SITE_REFRESH: PLAN_SWEEP_REFRESH } : {}),
     ...env,
-  }, { ...secretBindings(cfg, cfg.s3Secrets, "SWEEP_S3"), ...secrets }, component)
+  }, {
+    ...secretBindings(cfg, cfg.s3Secrets, "SWEEP_S3"),
+    ...(events ? { SITE_TOKEN: secretRef(cfg, cfg.siteTokenSecret) } : {}),
+    ...secrets,
+  }, component)
+  return events ? { ...(spec as object), notifications: [{ pubsubTopic: events, message: { type: "JOB_STATE_CHANGED" } }] } : spec
 }
 
 /** Submit a Batch job; returns { ok, status, text } (caller maps errors). */

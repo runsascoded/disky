@@ -23,7 +23,12 @@ instead: the job that publishes the new generation's pointer (`catch-up`), on su
 its own Batch job (`catch_up_spec`: the compaction's image, account, machine and env, running `interval-store append
 -c -l`; its id the compaction's + `-catch-up`, so a redelivery meets it, 409, and starts no second); any compaction job
 failing or cancelled posts an alert (`disk-tree notify`'s channels). No clock: the scans deferred meanwhile go in when
-the compaction is done, not at the next scan. The service runs as the scan job's own
+the compaction is done, not at the next scan.
+
+A job the site dispatched publishes there too when the site names the topic (`BATCH_EVENTS_TOPIC`: a plan-sweep run,
+undo or purge, `sweepBatchSpec`), carrying `SITE_URL` + `SITE_REFRESH` and its `SITE_TOKEN` secret binding: its end
+reads that route with that token (`site_refresh`), which reflects the job into D1 and posts a run's result to its
+plan's Slack thread as Batch reports the end (the job's own exit-trap read comes while Batch still says RUNNING). The service runs as the scan job's own
 account (D1, the site token, the thread's state bucket, Batch reads), with the job's env (`SCAN_RUNS_PROFILE`,
 `D1_DB_ID`, the Cloudflare and Slack tokens).
 
@@ -182,6 +187,39 @@ def compaction(attrs: Mapping[str, str], job: Mapping | None, submit: Callable[[
     return f"compaction {jid} SUCCEEDED: catch-up {name} submitted"
 
 
+def site_refresh(job: Mapping | None, token: Callable[[str], str], get: Callable[[str, str], int]) -> str | None:
+    """A terminal change of a job the site dispatched and asked to hear about (its env's `SITE_URL` + `SITE_REFRESH`, its
+    `SITE_TOKEN` secret binding; `batchJobs.sweepBatchSpec`: a plan-sweep run, undo or purge): that route read with the
+    job's own token (`token(secret ref)` its value), which reflects the job's end into D1 and posts its result to the
+    plan's Slack thread. What it did, or None for any other job. `get(url, token)` is the response status; one
+    that isn't 2xx raises, so Pub/Sub redelivers (the route is idempotent)."""
+    task = (((job or {}).get("taskGroups") or [{}])[0].get("taskSpec") or {}).get("environment") or {}
+    env, secrets = task.get("variables") or {}, task.get("secretVariables") or {}
+    site, path, secret = env.get("SITE_URL"), env.get("SITE_REFRESH"), secrets.get("SITE_TOKEN")
+    if not (site and path and secret):
+        return None
+    url = site.rstrip("/") + path
+    status = get(url, token(secret))
+    if not 200 <= status < 300:
+        raise RuntimeError(f"{url}: HTTP {status}")
+    return f"site job {(job or {}).get('name', '?').rsplit('/', 1)[-1]}: {url} read ({status})"
+
+
+def site_get(url: str, token: str) -> int:
+    """A GET of `url` with `token` as its Bearer: the status."""
+    import requests
+
+    return requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=120).status_code
+
+
+def secret(resource: str) -> str:
+    """A Secret Manager version's value (`projects/…/secrets/…/versions/…`), as the service's account reads it."""
+    from .gcp import session
+    from .secrets import access
+
+    return access(resource, session())
+
+
 def post(env: Mapping[str, str], level: str, message: str) -> None:
     """`message` (a compaction's, naming its store) through `disk-tree notify`'s channels in `env` (`fail`: high
     priority), or stderr without one."""
@@ -217,15 +255,18 @@ def scan_ended(attrs: Mapping[str, str], sink: Sink, profile: Profile, lookup: C
 
 
 def converge(env: Mapping[str, str]) -> Act:
-    """The terminal-state action: an interval-store compaction's (`compaction`), else a scan head's (`scan_ended`),
-    then converge its scan thread (if it has one)."""
+    """The terminal-state action: an interval-store compaction's (`compaction`), a site-dispatched job's (`site_refresh`),
+    else a scan head's (`scan_ended`), then converge its scan thread (if it has one)."""
 
     def act(attrs: Mapping[str, str]) -> None:
         from .nominal import run
         from .scan_runs import batch_lookup, load_profile, sink_for
 
         if (ref := job_ref(attrs)) is not None:
-            did = compaction(attrs, batch_lookup(ref[0], ref[2], ref[1]), submit, partial(post, env))
+            job = batch_lookup(ref[0], ref[2], ref[1])
+            did = compaction(attrs, job, submit, partial(post, env))
+            if did is None:
+                did = site_refresh(job, secret, site_get)
             if did is not None:
                 err(f"batch-events: {did}")
                 return

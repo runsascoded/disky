@@ -49,6 +49,10 @@ export interface BatchEnv {
   SWEEP_S3_SECRETS?: string
   /** Cost-attribution labels (`k=v,…`) for the jobs' VMs and disks (`costLabels.ts`). Unset: none. */
   DISKY_LABELS?: string
+  /** The Pub/Sub topic (`projects/<p>/topics/<t>`) a plan-sweep job publishes its state changes to (infra `BatchEvents`:
+   *  `dt-cloud batch-events serve`), which reads the jobs route as Batch reports the job's end (`batchJobs.sweepBatchSpec`).
+   *  Unset: none, and a job's end is reflected by the next read of that route. */
+  BATCH_EVENTS_TOPIC?: string
 }
 
 export interface BatchConfig {
@@ -70,6 +74,8 @@ export interface BatchConfig {
   d1DbName: string
   /** `DISKY_LABELS`, parsed; each job adds its `component`. */
   labels?: Labels
+  /** `BATCH_EVENTS_TOPIC`. */
+  eventsTopic?: string
 }
 
 export type BatchKey = 'GCP_PROJECT' | 'BATCH_REGION' | 'DATA_BUCKET' | 'SWEEP_IMAGE' | 'SWEEP_SITE_TOKEN_SECRET' | 'CF_ACCOUNT_ID' | 'SWEEP_S3_ENDPOINT' | 'SWEEP_S3_SECRETS' | 'STORE' | 'D1_DB_ID'
@@ -96,6 +102,7 @@ export function batchConfig(env: BatchEnv, need: readonly BatchKey[]): BatchConf
     d1DbId: env.D1_DB_ID ?? '',
     d1DbName: env.D1_DB_NAME ?? '',
     labels: parseLabels(env.DISKY_LABELS),
+    ...(env.BATCH_EVENTS_TOPIC ? { eventsTopic: env.BATCH_EVENTS_TOPIC } : {}),
   }
   const field: Record<BatchKey, keyof BatchConfig> = {
     GCP_PROJECT: 'project', BATCH_REGION: 'region', DATA_BUCKET: 'dataBucket', SWEEP_IMAGE: 'image', SWEEP_SITE_TOKEN_SECRET: 'siteTokenSecret', CF_ACCOUNT_ID: 'cfAccountId', SWEEP_S3_ENDPOINT: 's3Endpoint', SWEEP_S3_SECRETS: 's3Secrets', STORE: 'store', D1_DB_ID: 'd1DbId',
