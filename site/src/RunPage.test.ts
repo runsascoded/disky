@@ -9,6 +9,7 @@ vi.mock('./plans', () => ({
   useRunDetail: () => ({ data: { run: { run_id: 'run', mode: 'real', started_ts: 100, finished_ts: 200, deleted_objects: 5 } } }),
   useExecJobs: () => ({ data: { jobs: [] } }),
   useRunFiles: () => [],
+  useSettleEnded: () => {},
 }))
 vi.mock('./RunProgress', () => ({ useRunHistories: () => [{ data: { samples: [] } }] }))
 vi.mock('./StagedRuns', () => ({ RunDetail: ({ run }: { run: { deleted_objects: number } }) => `${run.deleted_objects} deleted` }))
