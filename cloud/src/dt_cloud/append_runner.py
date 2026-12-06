@@ -1626,12 +1626,13 @@ class BatchRunner:
         self.log_every, self.clock = log_every, clock
 
     def __call__(self, name: str, spec: dict, wait: float | None = None) -> None:
-        """Submit, then poll until the job ends; `wait`: stop polling after that many seconds (`StillRunning`; the job runs on)."""
+        """Submit, then poll until the job ends; `wait`: stop polling after that many seconds (`StillRunning`; the job runs on,
+        so it is submitted as one nothing waits on: `batch.submit_job`'s `waited`)."""
         from .job_backend import resolve
         from .job_watch import LOG_LINES, JobWatch
 
         jobs = self.backend or resolve(region=self.p.region, project=self.p.project)
-        jobs.submit(spec, name)
+        jobs.submit(spec, name, waited=wait is None)
         self.log(f"submitted {name}")
         watch = JobWatch(name, logs=None if self.log_every is None else lambda: jobs.logs(name, LOG_LINES),
                          log_every=self.log_every or 0, clock=self.clock, log=self.log)

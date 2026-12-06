@@ -357,7 +357,7 @@ def submit(root: str, *, image: str, service_account: str, region: str, project:
     from .job_backend import resolve
 
     bucket = gcs_bucket(root)
-    resolve(region, project).submit(spec, jid, buckets=[bucket] if bucket else [], cross_region=cross_region, exists_ok=True,
+    resolve(region, project).submit(spec, jid, waited=False, buckets=[bucket] if bucket else [], cross_region=cross_region, exists_ok=True,
                                     retry_for=SUBMIT_RETRY_S)
     err(f"vm-pack: job {jid} [{region}] submitted for {gen} / {manifest}")
     return {**out, "submitted": True}

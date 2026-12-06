@@ -56,5 +56,5 @@ def test_every_batch_submit_checks_its_local_ssd_against_its_machine(monkeypatch
     monkeypatch.setattr(batch, "check_spec", lambda spec, what: None)
     monkeypatch.setattr(batch, "session", lambda: pytest.fail("posted"))
     with pytest.raises(ValueError) as e:
-        batch.submit_job(_spec("n2-highmem-32", 375, 375), "drill-1", "us-east1", "p")
+        batch.submit_job(_spec("n2-highmem-32", 375, 375), "drill-1", "us-east1", "p", waited=True)
     assert str(e.value) == "Batch job drill-1: n2-highmem-32 takes 4, 8, 16, 24 local SSDs (1500, 3000, 6000, 9000 GB), not 2 (750 GB)"

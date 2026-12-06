@@ -61,11 +61,11 @@ class JobBackend(Protocol):
     #: How a message names one of its jobs (`Batch job`, `local job`).
     what: str
 
-    def submit(self, spec: dict, job_id: str, *, buckets: Sequence[str] = (), cross_region: bool | None = None,
+    def submit(self, spec: dict, job_id: str, *, waited: bool, buckets: Sequence[str] = (), cross_region: bool | None = None,
                exists_ok: bool = False, retry_for: float = 0) -> str:
         """Create the job `job_id` from a Batch job spec; returns its id. `exists_ok`: a job of that id already there
-        counts as submitted. `buckets` / `cross_region` / `retry_for` are `batch.submit_job`'s (a backend with no
-        region or network ignores them)."""
+        counts as submitted. `waited` / `buckets` / `cross_region` / `retry_for` are `batch.submit_job`'s (a backend with
+        no region, network or Batch events ignores them)."""
         ...
 
     def status(self, job_id: str) -> JobStatus: ...
@@ -89,11 +89,11 @@ class GcpBatch:
     def __init__(self, region: str | None = None, project: str | None = None):
         self.region, self.project = region, project
 
-    def submit(self, spec: dict, job_id: str, *, buckets: Sequence[str] = (), cross_region: bool | None = None,
+    def submit(self, spec: dict, job_id: str, *, waited: bool, buckets: Sequence[str] = (), cross_region: bool | None = None,
                exists_ok: bool = False, retry_for: float = 0) -> str:
         from . import batch
 
-        return batch.submit_job(spec, job_id, self.region, self.project, buckets=buckets, cross_region=cross_region,
+        return batch.submit_job(spec, job_id, self.region, self.project, waited=waited, buckets=buckets, cross_region=cross_region,
                                 exists_ok=exists_ok, retry_for=retry_for)
 
     def status(self, job_id: str) -> JobStatus:
@@ -592,11 +592,11 @@ class Local:
 
     # ── the interface ──
 
-    def submit(self, spec: dict, job_id: str, *, buckets: Sequence[str] = (), cross_region: bool | None = None,
+    def submit(self, spec: dict, job_id: str, *, waited: bool = False, buckets: Sequence[str] = (), cross_region: bool | None = None,
                exists_ok: bool = False, retry_for: float = 0) -> str:
         """Refused before anything is written: a bad id (Batch's rule, `batch.check_job_id`), a spec without its cost
         labels (`cost_labels.check_spec`, as on Batch: `deployment` is the tenant), anything `container_runs` refuses.
-        `buckets`, `cross_region` and `retry_for` don't apply here."""
+        `waited`, `buckets`, `cross_region` and `retry_for` don't apply here (a local job publishes no Batch events)."""
         from .batch import check_job_id
         from .cost_labels import check_spec
 

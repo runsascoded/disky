@@ -115,3 +115,92 @@ def test_live_labelled():
     assert live_labelled(jobs, {"nf-session": "s1"}) == ["a", "b"]
     assert live_labelled(jobs, {"nf-session": "s1", "deployment": "cw-s3"}) == ["a"]
     assert live_labelled(jobs, {"nf-session": "s3"}) == []
+
+
+# ── a job nothing waits on alerts through its own Batch events (`unalerted`) ──
+
+TOPIC = [{"pubsubTopic": "projects/p/topics/d-scan-events", "message": {"type": "JOB_STATE_CHANGED"}}]
+NOTIFIED = "Batch notifications (JOB_STATE_CHANGED to the events topic)"
+LABELLED = "an `events` label (`alert` or `catch-up`)"
+
+
+def detached(component: str = "vm-pack", events: str | None = "alert", notifications: list | None = TOPIC) -> dict:
+    labels = {"app": "disky", "deployment": "d", "component": component, **({"events": events} if events else {})}
+    return {"labels": labels, "allocationPolicy": {"labels": labels}, **({"notifications": notifications} if notifications is not None else {})}
+
+
+def test_unalerted_names_what_a_detached_jobs_failure_lacks():
+    from dt_cloud.batch import unalerted
+
+    assert [unalerted(spec) for spec in (
+        detached(),
+        detached(events="catch-up"),
+        detached("scan", events=None),  # a scan head: `batch_events.scan_ended` records its end
+        detached(events=None),
+        detached(notifications=None),
+        detached(events=None, notifications=None),
+        detached("scan", events=None, notifications=None),
+        detached(events="no"),
+        detached(notifications=[{"pubsubTopic": "projects/p/topics/t", "message": {"type": "TASK_STATE_CHANGED"}}]),
+        detached(notifications=[{"message": {"type": "JOB_STATE_CHANGED"}}]),
+    )] == [
+        None,
+        None,
+        None,
+        LABELLED,
+        NOTIFIED,
+        f"{NOTIFIED} and {LABELLED}",
+        NOTIFIED,
+        LABELLED,
+        NOTIFIED,
+        NOTIFIED,
+    ]
+
+
+class Posted:
+    """`batch.session()` taking each POST (Batch's answer: the job named as asked)."""
+
+    def __init__(self):
+        self.posts: list[str] = []
+
+    def __call__(self):
+        return self
+
+    def post(self, url, json, params):
+        self.posts.append(params["job_id"])
+        return self
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return {"name": f"projects/p/locations/us-east1/jobs/{self.posts[-1]}"}
+
+
+NOTE = "note: Batch job {}: detached and alerts no one on failure (pass waited / carry notifications + events)"
+
+
+def test_a_detached_job_that_alerts_no_one_is_noted_and_still_submitted(monkeypatch, capsys):
+    """Stage 1 of the guard: noted on stderr, not refused, so no deployment's pipeline breaks when it merges this."""
+    from dt_cloud import batch
+
+    net = Posted()
+    monkeypatch.setattr(batch, "session", net)
+    names = [batch.submit_job(spec, jid, "us-east1", "p", waited=waited) for spec, jid, waited in (
+        (detached(events=None), "silent", False),
+        (detached("scan", events=None, notifications=None), "silent-head", False),
+        (detached(events=None, notifications=None), "watched", True),
+        (detached(), "alerting", False),
+        (detached("scan", events=None), "head", False),
+    )]
+    assert (names, net.posts) == (["silent", "silent-head", "watched", "alerting", "head"],) * 2
+    assert capsys.readouterr().err.splitlines() == [NOTE.format("silent"), NOTE.format("silent-head")]
+
+
+def test_every_submit_states_whether_it_is_waited_on():
+    """No default: a caller that doesn't say is a `TypeError` (and mypy's error) before anything is checked or posted."""
+    from dt_cloud import batch
+
+    with pytest.raises(TypeError) as e:
+        batch.submit_job(detached(), "j", "us-east1", "p")  # type: ignore[call-arg]
+    assert str(e.value) == "submit_job() missing 1 required keyword-only argument: 'waited'"

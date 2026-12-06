@@ -129,8 +129,8 @@ class Backend:
     def __init__(self, clock: Clock, states: list[tuple[str, dict]], logs: list[str]):
         self.clock, self.states, self._logs, self.submitted = clock, iter(states), logs, []
 
-    def submit(self, spec, name):
-        self.submitted.append(name)
+    def submit(self, spec, name, *, waited):
+        self.submitted.append((name, waited))
 
     def status(self, name):
         state, tasks = next(self.states)
@@ -138,6 +138,19 @@ class Backend:
 
     def logs(self, name, limit):
         return self._logs
+
+
+def test_batch_runner_declares_whether_it_waits_on_the_job(monkeypatch):
+    """`batch.submit_job`'s `waited`: a job polled to its end is waited on; one given up on after `wait` s (a merge's or a
+    compaction's `0`) runs on with nothing waiting, so it is submitted as detached."""
+    clock = Clock()
+    monkeypatch.setattr(ar.time, "sleep", lambda s: None)
+    backend = Backend(clock, [("SUCCEEDED", {"SUCCEEDED": 1})], [])
+    run = ar.BatchRunner(ar.Profile(region="r", project="p"), lambda m: None, backend=backend, log_every=None, clock=clock)
+    run("sn-anchors-x", {})
+    with pytest.raises(ar.StillRunning):
+        run("sn-merge-x", {}, wait=0)
+    assert backend.submitted == [("sn-anchors-x", True), ("sn-merge-x", False)]
 
 
 def test_batch_runner_puts_the_waited_jobs_state_in_the_stage_detail(monkeypatch):

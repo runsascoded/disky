@@ -23,9 +23,14 @@ An interval-store compaction's jobs publish to the same topic when the profile n
 `interval_append.with_events`), labelled `events` (`append_runner.EVENTS_LABEL`); their ends go to `compaction`
 instead: the job that publishes the new generation's pointer (`catch-up`), on success, submits the catch-up append as
 its own Batch job (`catch_up_spec`: the compaction's image, account, machine and env, running `interval-store append
--c -l`; its id the compaction's + `-catch-up`, so a redelivery meets it, 409, and starts no second); any compaction job
-failing or cancelled posts an alert (`disk-tree notify`'s channels). No clock: the scans deferred meanwhile go in when
-the compaction is done, not at the next scan.
+-c -l`; its id the compaction's + `-catch-up`, so a redelivery meets it, 409, and starts no second; itself labelled
+`alert` on the same topic, so its own failure alerts); any compaction job failing or cancelled posts an alert
+(`disk-tree notify`'s channels). No clock: the scans deferred meanwhile go in when the compaction is done, not at the
+next scan.
+
+Any other job labelled `events` (`alert` or `catch-up`) publishing there alerts on a failure or cancel too (`catch_all`:
+its component, id and stage), so a new job nothing waits on needs only the label and the topic, no edit here: that is
+what `batch.submit_job` asks of a job submitted with `waited=False` (`batch.unalerted`).
 
 A job the site dispatched publishes there too when the site names the topic (`BATCH_EVENTS_TOPIC`: a plan-sweep run,
 undo or purge, `sweepBatchSpec`), carrying `SITE_URL` + `SITE_REFRESH`: its end reads that route (`site_refresh`), which
@@ -108,6 +113,8 @@ JOB_NAME_RE = re.compile(r"projects/(?P<project>[^/]+)/locations/(?P<region>[^/]
 #: The catch-up's command (`interval_append.append_cmd`): every published scan the store doesn't hold yet, in order.
 CATCH_UP_CMD = "dt-cloud interval-store append -c -l"
 CATCH_UP_SUFFIX = "-catch-up"
+#: The catch-up job's `stage` label (`catch_up_spec`)
+CATCH_UP_STAGE = "catch-up"
 
 
 def job_ref(attrs: Mapping[str, str]) -> tuple[str, str, str] | None:
@@ -125,9 +132,9 @@ def catch_up_spec(job: Mapping) -> dict | None:
     """The catch-up append's Batch job, from the compaction job `job` (Batch's own record of it): its image (also the
     stages', `$INTERVAL_STORE_IMAGE`), account, machine, mounts and env (secrets included; its own run facts, `DT_JOB_*`,
     dropped), one task, no retry, running `CATCH_UP_CMD`; labelled as it was (cost labels included) but `stage`
-    `catch-up` and no `events` (its end asks nothing), and no `notifications`. None when the job names no
-    `$INTERVAL_STORE_PROFILE` to append with."""
-    from .append_runner import EVENTS_LABEL
+    `catch-up` and `events` `alert`, publishing to the compaction's own `notifications`: nothing waits on it, so its
+    failure alerts here (`compaction`). None when the job names no `$INTERVAL_STORE_PROFILE` to append with."""
+    from .append_runner import ALERT, EVENTS_LABEL
     from .interval_append import ENV, PROFILE_ENV
     from .maint_runs import FACT_ENV
 
@@ -142,67 +149,108 @@ def catch_up_spec(job: Mapping) -> dict | None:
                                       "volumes": list(c.get("volumes") or [])}}]
     ts["environment"] = {**env, "variables": variables}
     ts["maxRetryCount"] = 0
-    labels = {k: v for k, v in (job.get("labels") or {}).items() if k != EVENTS_LABEL} | {"stage": "catch-up"}
+    labels = dict(job.get("labels") or {}) | {"stage": CATCH_UP_STAGE, EVENTS_LABEL: ALERT}
     return {"taskGroups": [{"taskCount": 1, "parallelism": 1, "taskSpec": ts}], "allocationPolicy": deepcopy(job["allocationPolicy"]),
-            "labels": labels, "logsPolicy": deepcopy(job.get("logsPolicy") or {"destination": "CLOUD_LOGGING"})}
+            "labels": labels, "logsPolicy": deepcopy(job.get("logsPolicy") or {"destination": "CLOUD_LOGGING"}),
+            "notifications": deepcopy(job.get("notifications") or [])}
 
 
 #: A static-names compaction job's `component` label (`static_runner.StaticRunner.job`)
 STATIC_COMPONENT = "static-names"
 #: The `stage` label of the job running `static-names runs merge` apart from a scan (a deployment's `compact_cmd`)
 COORDINATOR = "coordinator"
+#: The `stage`s of a compaction's own jobs (`append_runner.Runner.compact_jobs`, `promote_jobs`' pointers,
+#: `candidate_r2_job`; `interval_compact_job.STAGE`). `compaction` speaks for these, a static-names coordinator and an
+#: interval-store catch-up; any other job of those components labelled `events` is `catch_all`'s.
+COMPACT_STAGES = frozenset({"compact", "compact-r2"})
+
+
+def job_title(labels: Mapping[str, str]) -> str:
+    """An alert's title for a job: its `component` (`Batch` without one), then its `stage` when it has one
+    (`static-names coordinator`, `interval-store catch-up`, `vm-pack`)."""
+    return " ".join(v for v in (labels.get("component") or "Batch", labels.get("stage")) if v)
 
 
 def compaction(attrs: Mapping[str, str], job: Mapping | None, submit: Callable[[dict, str, str, str], str],
-               alert: Callable[[str, str], None]) -> str | None:
+               alert: Callable[[str, str, str], None]) -> str | None:
     """A terminal change of an interval-store or static-names compaction job (labels `component` `interval-store` /
-    `static-names`, `events` `catch-up` / `alert`): what it did (see the module doc), or None for any other job (a scan
-    head's: `converge`). `submit(spec, id, region, project)` creates a Batch job (a 409 counts as created);
-    `alert(level, message)` posts."""
+    `static-names`, `events` `catch-up` / `alert`, `stage` one of `COMPACT_STAGES`), a static-names coordinator's or an
+    interval-store catch-up's: what it did (see the module doc), or None for any other job (`catch_all`, a site job's,
+    a scan head's: `converge`). `submit(spec, id, region, project)` creates a Batch job (a 409 counts as created);
+    `alert(level, title, message)` posts (`job_title`)."""
     from .append_runner import ALERT, CATCH_UP, EVENTS_LABEL
     from .interval_append import COMPONENT
 
     labels = (job or {}).get("labels") or {}
-    event = labels.get(EVENTS_LABEL)
+    event, stage, component = labels.get(EVENTS_LABEL), labels.get("stage"), labels.get("component")
     ref = job_ref(attrs)
-    component = labels.get("component")
-    if job is None or ref is None or component not in (COMPONENT, STATIC_COMPONENT) or event not in (CATCH_UP, ALERT):
+    ours = stage in COMPACT_STAGES or (component, stage) in ((STATIC_COMPONENT, COORDINATOR), (COMPONENT, CATCH_UP_STAGE))
+    if job is None or ref is None or component not in (COMPONENT, STATIC_COMPONENT) or event not in (CATCH_UP, ALERT) or not ours:
         return None
     project, region, jid = ref
     state = attrs.get("NewJobState")
     gen = labels.get("gen") or "?"
+    fail = partial(alert, "fail", job_title(labels))
     if state != "SUCCEEDED":
-        if labels.get("stage") == "compact-r2":
+        if stage == "compact-r2":
             # the compacted generation (a candidate's, or a promoted one's) to R2: GCS holds it whole
-            alert("fail", f"{component} R2 copy job {jid} (the generation compacted from {gen}) ended {state}: R2 lacks the new generation, "
-                          "so R2's pointers don't name it (a candidate isn't promoted while R2 lacks a file of it). "
-                          "Rerun the copy under a new job id: it skips what R2 already holds.")
-        elif component == STATIC_COMPONENT and labels.get("stage") == COORDINATOR:
+            fail(f"{component} R2 copy job {jid} (the generation compacted from {gen}) ended {state}: R2 lacks the new generation, "
+                 "so R2's pointers don't name it (a candidate isn't promoted while R2 lacks a file of it). "
+                 "Rerun the copy under a new job id: it skips what R2 already holds.")
+        elif stage == COORDINATOR:
             # the job a scan's `compact_cmd` submits, not waited on: cw's failed seven times on a promote (12-05), unseen
-            alert("fail", f"static-names coordinator job {jid} ended {state}: the work it ran (`static-names runs merge`: the due carries, "
-                          "a compaction, its promote) didn't finish. Search keeps serving the current generation, which still takes each "
-                          "scan's append; each later scan with that work due submits another coordinator, failing the same way until its "
-                          "cause (this job's log) is fixed.")
+            fail(f"static-names coordinator job {jid} ended {state}: the work it ran (`static-names runs merge`: the due carries, "
+                 "a compaction, its promote) didn't finish. Search keeps serving the current generation, which still takes each "
+                 "scan's append; each later scan with that work due submits another coordinator, failing the same way until its "
+                 "cause (this job's log) is fixed.")
+        elif stage == CATCH_UP_STAGE:
+            # submitted here on the compaction's success and not waited on: until 12-06 its failure alerted no one
+            fail(f"interval-store catch-up job {jid} (after generation {gen}'s compaction) ended {state}: the new generation doesn't "
+                 "hold the scans deferred while it compacted yet. They go in with the next scan's append anyway (`interval-store "
+                 "append -c`: every published scan the store doesn't hold, in order), unless what failed this one fails that too: "
+                 "this job's log says why.")
+            return f"catch-up {jid} {state}: alerted"
         elif component == STATIC_COMPONENT:
             # cw's static-names compactions ran out of memory twice a day for days (2026-11-22..), unseen: their runs piled up
-            alert("fail", f"static-names compaction job {jid} (generation {gen}) ended {state}: the generation isn't compacted. "
-                          "Its runs keep piling up (each scan's anchors and drill read them all); while the compaction is due, "
-                          "the next scan's append submits it again.")
+            fail(f"static-names compaction job {jid} (generation {gen}) ended {state}: the generation isn't compacted. "
+                 "Its runs keep piling up (each scan's anchors and drill read them all); while the compaction is due, "
+                 "the next scan's append submits it again.")
         else:
-            alert("fail", f"interval-store compaction job {jid} (generation {gen}) ended {state}: the generation isn't compacted. "
-                          "Appends wait on the compaction lease until it lapses; while the compaction is due, the next append submits it again.")
+            fail(f"interval-store compaction job {jid} (generation {gen}) ended {state}: the generation isn't compacted. "
+                 "Appends wait on the compaction lease until it lapses; while the compaction is due, the next append submits it again.")
         return f"compaction {jid} {state}: alerted"
+    if stage == CATCH_UP_STAGE:
+        return f"catch-up {jid} SUCCEEDED: nothing to do"
     if component == STATIC_COMPONENT:
         return f"compaction {jid} SUCCEEDED: nothing to do"
     if event == ALERT:
         return f"compaction {jid} SUCCEEDED: a step before the pointer's, nothing to do"
     spec = catch_up_spec(job)
     if spec is None:
-        alert("warn", f"interval-store compaction {jid} (generation {gen}) published, but its job names no $INTERVAL_STORE_PROFILE: "
-                      "no catch-up submitted; the scans it deferred go in with the next scan's append")
+        alert("warn", job_title(labels), f"interval-store compaction {jid} (generation {gen}) published, but its job names no "
+                                         "$INTERVAL_STORE_PROFILE: no catch-up submitted; the scans it deferred go in with the next scan's append")
         return f"compaction {jid} SUCCEEDED: no profile, alerted"
     name = submit(spec, catch_up_id(jid), region, project)
     return f"compaction {jid} SUCCEEDED: catch-up {name} submitted"
+
+
+def catch_all(attrs: Mapping[str, str], job: Mapping | None, alert: Callable[[str, str, str], None]) -> str | None:
+    """A terminal change of any other job labelled `events` (`alert` or `catch-up`: what `batch.unalerted` asks of a job
+    nothing waits on): its failure or cancel alerts, `<component> job <id> (stage <stage>) ended <STATE>` (without a
+    `stage`, `<component> job <id> ended <STATE>`) under its `job_title`; its success needs nothing. None for a job
+    without the label, or a scan head's (`scan_ended` records its end)."""
+    from .append_runner import ALERT, CATCH_UP, EVENTS_LABEL
+    from .batch import SCAN_COMPONENT
+
+    labels = (job or {}).get("labels") or {}
+    ref = job_ref(attrs)
+    if job is None or ref is None or labels.get(EVENTS_LABEL) not in (ALERT, CATCH_UP) or labels.get("component") == SCAN_COMPONENT:
+        return None
+    jid, state, stage = ref[2], attrs.get("NewJobState"), labels.get("stage")
+    if state == "SUCCEEDED":
+        return f"job {jid} SUCCEEDED: nothing to do"
+    alert("fail", job_title(labels), f"{labels.get('component') or 'Batch'} job {jid}" + (f" (stage {stage})" if stage else "") + f" ended {state}")
+    return f"job {jid} {state}: alerted"
 
 
 #: The routes a site job may name as its `SITE_REFRESH` (`batchJobs.PLAN_SWEEP_REFRESH`).
@@ -245,12 +293,12 @@ def site_get(url: str, token: str) -> int:
     return requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=120).status_code
 
 
-def post(env: Mapping[str, str], level: str, message: str) -> None:
-    """`message` (a compaction's, naming its store) through `disk-tree notify`'s channels in `env` (`fail`: high
-    priority), or stderr without one."""
+def post(env: Mapping[str, str], level: str, title: str, message: str) -> None:
+    """`message` (a job's end, naming it) titled `title` (its `job_title`) through `disk-tree notify`'s channels in `env`
+    (`fail`: high priority), or stderr without one."""
     from disk_tree.notify import push
 
-    title = f"{'❌' if level == 'fail' else '⚠️'} compaction"
+    title = f"{'❌' if level == 'fail' else '⚠️'} {title}"
     chans = push.configured(env)
     if not chans:
         err(f"batch-events: alert (no channel configured): {title}: {message}")
@@ -263,7 +311,7 @@ def submit(spec: dict, job_id: str, region: str, project: str) -> str:
     """`batch.submit_job`, a 409 counting as submitted (a redelivery meets the job it already created)."""
     from .batch import submit_job
 
-    return submit_job(spec, job_id, region=region, project=project, exists_ok=True)
+    return submit_job(spec, job_id, region=region, project=project, waited=False, exists_ok=True)
 
 
 def scan_ended(attrs: Mapping[str, str], sink: Sink, profile: Profile, lookup: Callable[[str, str], Mapping | None], now: int) -> None:
@@ -280,8 +328,8 @@ def scan_ended(attrs: Mapping[str, str], sink: Sink, profile: Profile, lookup: C
 
 
 def converge(env: Mapping[str, str]) -> Act:
-    """The terminal-state action: an interval-store compaction's (`compaction`), a site-dispatched job's (`site_refresh`),
-    else a scan head's (`scan_ended`), then converge its scan thread (if it has one)."""
+    """The terminal-state action: a compaction's (`compaction`), a site-dispatched job's (`site_refresh`), any other job
+    labelled `events` (`catch_all`), else a scan head's (`scan_ended`), then converge its scan thread (if it has one)."""
 
     def act(attrs: Mapping[str, str]) -> None:
         from .nominal import run
@@ -292,6 +340,8 @@ def converge(env: Mapping[str, str]) -> Act:
             did = compaction(attrs, job, submit, partial(post, env))
             if did is None:
                 did = site_refresh(job, site_origins(env.get("SITE_ORIGINS")), env.get("SITE_TOKEN"), site_get)
+            if did is None:
+                did = catch_all(attrs, job, partial(post, env))
             if did is not None:
                 err(f"batch-events: {did}")
                 return

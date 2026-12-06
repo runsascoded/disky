@@ -162,7 +162,7 @@ def task_cmd(dry_run: bool, stage: str, scan: str) -> None:
     except HTTPError as error:
         if error.response.status_code != 404:
             raise
-        submit_job(spec, name, region)
+        submit_job(spec, name, region, waited=True)  # `wait_jobs` below: its failure fails this command
         err(f"scan task submitted: {name} [{region}]")
     else:
         if not compatible(existing, spec):

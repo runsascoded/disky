@@ -1405,6 +1405,7 @@ def batch_group() -> None:
 @option("-p", "--project", help="GCP project (default: `$GCP_PROJECT` / ADC's)")
 @option("-r", "--retry-for", type=float, default=0, help="Retry a 429, a 5xx or a connection failure with exponential backoff for up to this many seconds, then exit 1 (needs -e)")
 @option("-t", "--time-id", is_flag=True, help="JOB_ID is a strftime template over the current UTC time (e.g. `scan-%Y%m%d`: one job per UTC day)")
+@option("-w", "--waited", is_flag=True, help="The caller (or the person running it) waits on the job's end and reports its failure; without it the job is detached, and must alert through its own Batch events (notifications + an `events` label)")
 @option("-X", "--cross-region", is_flag=True, help="Submit a job that runs outside the region of a bucket it mounts or names (`-b`); also `$BATCH_CROSS_REGION=1`")
 @argument("job_id")
 @argument("spec_file", type=File("r"))
@@ -1416,6 +1417,7 @@ def batch_submit(
     project: str | None,
     retry_for: float,
     time_id: bool,
+    waited: bool,
     cross_region: bool,
     job_id: str,
     spec_file,
@@ -1429,6 +1431,11 @@ def batch_submit(
     the location of a bucket it mounts (gcsfuse volumes) or names (`-b`) is refused (`batch.check_region`: its reads and
     writes there are billed as inter-region transfer) unless `-X`; a bucket whose location can't be read is noted on
     stderr and not checked.
+
+    A job is detached unless `-w` says the caller, or the person running it, waits on its end: a detached job's failure
+    reaches someone only through its own Batch events (`batch.unalerted`: `notifications` publishing `JOB_STATE_CHANGED`
+    to the deployment's events topic, and an `events: alert` label; a scan head, component `scan`, needs only the
+    notifications), and one without them is noted on stderr.
 
     An idempotent submit (a scheduled one): `-t` names the job for its period (`batch.job_id_at`), `-e` counts that job
     already existing as done, and `-r` retries transient failures, which the id makes safe: a retry after an answer lost
@@ -1447,7 +1454,7 @@ def batch_submit(
             raise UsageError(str(e)) from e
     spec = label_batch_spec(json.load(spec_file), component)
     try:
-        print(submit_job(spec, job_id, batch_region(region, "pass -L/--region"), project, buckets=buckets,
+        print(submit_job(spec, job_id, batch_region(region, "pass -L/--region"), project, waited=waited, buckets=buckets,
                          cross_region=cross_region or None, exists_ok=exists_ok, retry_for=retry_for))
     except SubmitFailed as e:
         print(e, file=sys.stderr)
@@ -3191,7 +3198,7 @@ def job_submit_listing(
     jobs = []
     for region, rb in by_region.items():
         spec = listing_job_spec(date, rb, machine=machine, procs=procs, threads=threads, region=region, legacy=old)
-        name = submit_job(spec, region=region, cross_region=cross_region or None)
+        name = submit_job(spec, region=region, waited=wait, cross_region=cross_region or None)
         err(f"submitted {name} [{region}]: {len(rb)} bucket task(s) on {machine}")
         print(name)
         jobs.append((name, region))
@@ -3250,7 +3257,7 @@ def job_submit_reviewed(
         raise UsageError("job name mode must match --for-real")
     if submit:
         region = spec["allocationPolicy"]["location"]["allowedLocations"][0].removeprefix("regions/")
-        print(submit_job(spec, name, region))
+        print(submit_job(spec, name, region, waited=False))
     else:
         print(json.dumps(spec, indent=2))
 

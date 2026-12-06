@@ -140,7 +140,9 @@ def submit(p: Profile, store_root: str, gen: str, manifest: str, why: str, *, po
         return {**out, "submitted": False, "held": ar.busy_record(e)}
     buckets = [b for b in (gs_bucket(p.bucket), gs_bucket(p.scratch) if p.scratch else None) if b]
     try:
-        (backend or resolve(region=p.region, project=p.project)).submit(spec, jid, buckets=buckets, exists_ok=True, retry_for=SUBMIT_RETRY_S)
+        # not waited on: its failure alerts only through the profile's `events_topic` (`job_spec`)
+        (backend or resolve(region=p.region, project=p.project)).submit(spec, jid, waited=False, buckets=buckets, exists_ok=True,
+                                                                        retry_for=SUBMIT_RETRY_S)
     except BaseException as e:
         # no job will adopt it: appends would wait out its `COMPACT_START_S` (`compaction_holds` asks no backend)
         take.release()

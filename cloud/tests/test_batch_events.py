@@ -6,7 +6,8 @@ import json
 from dt_cloud import scan_runs
 import pytest
 
-from dt_cloud.batch_events import catch_up_id, catch_up_spec, compaction, handle, job_ref, scan_ended, site_origins, site_refresh
+from dt_cloud.batch import unalerted
+from dt_cloud.batch_events import catch_all, catch_up_id, catch_up_spec, compaction, handle, job_ref, post, scan_ended, site_origins, site_refresh
 from dt_cloud.d1_schema import table_ddl
 
 
@@ -89,7 +90,7 @@ def ended(state: str, job: dict | None) -> tuple[str | None, list]:
         return jid
 
     attrs = {**changed(state, JOB), "JobName": f"projects/123/locations/r/jobs/{JOB}"}
-    return compaction(attrs, job, submit, lambda level, message: calls.append(("alert", level, message))), calls
+    return compaction(attrs, job, submit, lambda level, title, message: calls.append(("alert", level, title, message))), calls
 
 
 def test_job_ref_and_catch_up_id():
@@ -111,10 +112,31 @@ def test_the_catch_up_runs_the_append_in_the_compactions_image_account_and_env()
             "computeResource": {"cpuMilli": "32000", "memoryMib": "246400"}, "maxRetryCount": 0, "maxRunDuration": "57600s",
         }}],
         "allocationPolicy": {"instances": [{"policy": {"machineType": "n2-highmem-32"}}], "labels": {"app": "disky", "component": "interval-store"}},
-        "labels": {"app": "disky", "deployment": "d", "component": "interval-store", "purpose": "interval-store", "stage": "catch-up", "gen": "g3-c001"},
+        "labels": {"app": "disky", "deployment": "d", "component": "interval-store", "purpose": "interval-store", "stage": "catch-up", "gen": "g3-c001",
+                   "events": "alert"},
         "logsPolicy": {"destination": "CLOUD_LOGGING"},
+        "notifications": [{"pubsubTopic": "projects/p/topics/t", "message": {"type": "JOB_STATE_CHANGED"}}],
     }
     assert catch_up_spec(compact_job(profile=None)) is None
+
+
+def test_the_catch_up_alerts_through_the_compactions_topic():
+    """Nothing waits on the catch-up (`batch_events.submit`, `waited=False`): it carries what `batch.unalerted` asks of
+    such a job, the compaction's own topic and an `events: alert` label."""
+    assert unalerted(catch_up_spec(compact_job())) is None
+
+
+def test_a_catch_ups_failure_alerts_as_one_and_its_success_does_nothing():
+    """Not the compaction's words ("the generation isn't compacted": it is): the deferred scans are what's behind."""
+    job = {**catch_up_spec(compact_job()), "name": f"projects/123/locations/r/jobs/{JOB}"}
+    assert ended("SUCCEEDED", job) == (f"catch-up {JOB} SUCCEEDED: nothing to do", [])
+    for state in ("FAILED", "CANCELLED"):
+        assert ended(state, job) == (f"catch-up {JOB} {state}: alerted", [(
+            "alert", "fail", "interval-store catch-up", f"interval-store catch-up job {JOB} (after generation g3-c001's compaction) ended {state}: "
+                                                        "the new generation doesn't hold the scans deferred while it compacted yet. They go in "
+                                                        "with the next scan's append anyway (`interval-store append -c`: every published scan "
+                                                        "the store doesn't hold, in order), unless what failed this one fails that too: this "
+                                                        "job's log says why.")])
 
 
 def test_a_compactions_end_submits_the_catch_up_or_alerts():
@@ -125,10 +147,10 @@ def test_a_compactions_end_submits_the_catch_up_or_alerts():
     for state in ("FAILED", "CANCELLED"):
         for event in ("catch-up", "alert"):
             assert ended(state, compact_job(event)) == (f"compaction {JOB} {state}: alerted", [(
-                "alert", "fail", f"interval-store compaction job {JOB} (generation g3-c001) ended {state}: the generation isn't compacted. "
+                "alert", "fail", "interval-store compact", f"interval-store compaction job {JOB} (generation g3-c001) ended {state}: the generation isn't compacted. "
                                  "Appends wait on the compaction lease until it lapses; while the compaction is due, the next append submits it again.")])
     assert ended("SUCCEEDED", compact_job(profile=None)) == (f"compaction {JOB} SUCCEEDED: no profile, alerted", [(
-        "alert", "warn", f"interval-store compaction {JOB} (generation g3-c001) published, but its job names no $INTERVAL_STORE_PROFILE: "
+        "alert", "warn", "interval-store compact", f"interval-store compaction {JOB} (generation g3-c001) published, but its job names no $INTERVAL_STORE_PROFILE: "
                          "no catch-up submitted; the scans it deferred go in with the next scan's append")])
 
 
@@ -138,7 +160,7 @@ def test_a_static_names_compactions_failure_alerts_and_its_success_does_nothing(
     assert ended("SUCCEEDED", job) == (f"compaction {JOB} SUCCEEDED: nothing to do", [])
     for state in ("FAILED", "CANCELLED"):
         assert ended(state, job) == (f"compaction {JOB} {state}: alerted", [(
-            "alert", "fail", f"static-names compaction job {JOB} (generation 2026-10-15cw-c003) ended {state}: the generation isn't compacted. "
+            "alert", "fail", "static-names compact", f"static-names compaction job {JOB} (generation 2026-10-15cw-c003) ended {state}: the generation isn't compacted. "
                              "Its runs keep piling up (each scan's anchors and drill read them all); while the compaction is due, "
                              "the next scan's append submits it again.")])
 
@@ -152,7 +174,7 @@ def test_an_r2_copys_failure_alerts_as_one_and_its_success_does_nothing():
                                                                              "a step before the pointer's, nothing to do"), [])
         for state in ("FAILED", "CANCELLED"):
             assert ended(state, job) == (f"compaction {JOB} {state}: alerted", [(
-                "alert", "fail", f"{component} R2 copy job {JOB} (the generation compacted from {gen}) ended {state}: R2 lacks the new "
+                "alert", "fail", f"{component} compact-r2", f"{component} R2 copy job {JOB} (the generation compacted from {gen}) ended {state}: R2 lacks the new "
                                  "generation, so R2's pointers don't name it (a candidate isn't promoted while R2 lacks a file of it). "
                                  "Rerun the copy under a new job id: it skips what R2 already holds.")])
 
@@ -165,7 +187,7 @@ def test_a_coordinators_failure_alerts_as_one_and_its_success_does_nothing():
     assert ended("SUCCEEDED", job) == (f"compaction {JOB} SUCCEEDED: nothing to do", [])
     for state in ("FAILED", "CANCELLED"):
         assert ended(state, job) == (f"compaction {JOB} {state}: alerted", [(
-            "alert", "fail", f"static-names coordinator job {JOB} ended {state}: the work it ran (`static-names runs merge`: the due "
+            "alert", "fail", "static-names coordinator", f"static-names coordinator job {JOB} ended {state}: the work it ran (`static-names runs merge`: the due "
                              "carries, a compaction, its promote) didn't finish. Search keeps serving the current generation, which still "
                              "takes each scan's append; each later scan with that work due submits another coordinator, failing the same "
                              "way until its cause (this job's log) is fixed.")])
@@ -177,6 +199,58 @@ def test_any_other_job_is_left_to_the_scan_path():
     unlabelled = compact_job()
     del unlabelled["labels"]["events"]
     assert [ended("SUCCEEDED", j) for j in (head, unlabelled, None)] == [(None, []), (None, []), (None, [])]
+
+
+# ── any other job labelled `events`: the catch-all ──
+
+
+def caught(state: str, job: dict | None) -> tuple[str | None, list]:
+    calls: list = []
+    attrs = {**changed(state, JOB), "JobName": f"projects/123/locations/r/jobs/{JOB}"}
+    return catch_all(attrs, job, lambda level, title, message: calls.append((level, title, message))), calls
+
+
+def events_job(component: str, events: str | None = "alert", **labels: str) -> dict:
+    """Batch's record of a job nothing waits on (only what `catch_all` reads)."""
+    return {"name": f"projects/123/locations/r/jobs/{JOB}", "notifications": compact_job()["notifications"],
+            "labels": {"app": "disky", "deployment": "d", "component": component, **({"events": events} if events else {}), **labels}}
+
+
+def test_any_other_events_jobs_failure_alerts_with_its_component_id_and_stage():
+    """A job `compaction` doesn't speak for (another component, or another stage of its components) alerts through the
+    catch-all: a new detached job needs only the label and the topic (`batch.unalerted`), no edit here."""
+    vm_pack, merge = events_job("vm-pack"), events_job("interval-store", stage="merge", gen="g3-c001")
+    caught_up = events_job("access", "catch-up", stage="ingest")
+    assert [ended("FAILED", j) for j in (vm_pack, merge, caught_up)] == [(None, [])] * 3
+    for state in ("FAILED", "CANCELLED"):
+        assert [caught(state, j) for j in (vm_pack, merge, caught_up)] == [
+            (f"job {JOB} {state}: alerted", [("fail", "vm-pack", f"vm-pack job {JOB} ended {state}")]),
+            (f"job {JOB} {state}: alerted", [("fail", "interval-store merge", f"interval-store job {JOB} (stage merge) ended {state}")]),
+            (f"job {JOB} {state}: alerted", [("fail", "access ingest", f"access job {JOB} (stage ingest) ended {state}")]),
+        ]
+    assert [caught("SUCCEEDED", j) for j in (vm_pack, merge, caught_up)] == [(f"job {JOB} SUCCEEDED: nothing to do", [])] * 3
+
+
+def test_the_catch_all_leaves_unlabelled_jobs_and_scan_heads_alone():
+    """A scan head is `scan_ended`'s (its run reconciled, its thread converged), whatever its labels."""
+    assert [caught("FAILED", j) for j in (events_job("vm-pack", None), events_job("scan"), events_job("scan", None), None)] == [(None, [])] * 4
+
+
+def test_an_alert_is_titled_by_its_jobs_component_and_stage(monkeypatch):
+    """Not "compaction" for every alert: a coordinator's, a catch-up's or any other job's names it."""
+    from disk_tree.notify import push
+
+    from dt_cloud import batch_events
+
+    sent, logged = [], []
+    monkeypatch.setattr(push, "send", lambda notice, chans, env, post: sent.append((notice, chans)) or [(c, None) for c in chans])
+    monkeypatch.setattr(batch_events, "err", logged.append)  # bound to the import's stderr: neither capsys nor capfd sees it
+    post({"DISKY_NOTIFY": "slack", "SLACK_BOT_TOKEN": "t", "SLACK_ALERT_CHANNEL": "C"}, "fail", "static-names coordinator", "it failed")
+    post({}, "warn", "interval-store compact", "no profile")
+    assert (sent, logged) == ([(push.Notice("❌ static-names coordinator", "it failed", priority=1), ["slack"])], [
+        "batch-events: alert: slack: sent",
+        "batch-events: alert (no channel configured): ⚠️ interval-store compact: no profile",
+    ])
 
 
 

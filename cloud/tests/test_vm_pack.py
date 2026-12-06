@@ -327,7 +327,7 @@ def test_submit_once_per_pack(tmp_path, monkeypatch):
     assert V.submit(str(root), dry_run=True, environ=LABELS, **JOB) == {**head, "spec": spec}
     assert calls == []
     assert V.submit(str(root), cross_region=True, environ=LABELS, **JOB) == {**head, "submitted": True}
-    assert calls == [(spec, jid, "us-east1", "p", {"buckets": [], "cross_region": True, "exists_ok": True, "retry_for": 300})]
+    assert calls == [(spec, jid, "us-east1", "p", {"waited": False, "buckets": [], "cross_region": True, "exists_ok": True, "retry_for": 300})]
     pointer = {"gen": GEN, "manifest": "2026-11-13T1734.m001.json", "key": "k"}
     (root / V.POINTER).parent.mkdir()
     (root / V.POINTER).write_text(json.dumps(pointer))

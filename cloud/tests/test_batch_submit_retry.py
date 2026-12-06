@@ -68,7 +68,7 @@ def clock():
 
 def submit(net: Batch, clock: Clock, monkeypatch, **kw) -> str:
     monkeypatch.setattr(batch, "session", net)
-    return submit_job(SPEC, "scan-20261108", None, "p", sleep=clock.sleep, clock=clock, **kw)
+    return submit_job(SPEC, "scan-20261108", None, "p", waited=True, sleep=clock.sleep, clock=clock, **kw)
 
 
 def post(**kw) -> tuple:
@@ -191,7 +191,7 @@ def test_a_retry_needs_an_id_and_exists_ok(monkeypatch, clock, job_id, exists_ok
     net = Batch(200)
     monkeypatch.setattr(batch, "session", net)
     with pytest.raises(ValueError) as e:
-        submit_job(SPEC, job_id, None, "p", exists_ok=exists_ok, retry_for=60, sleep=clock.sleep, clock=clock)
+        submit_job(SPEC, job_id, None, "p", waited=True, exists_ok=exists_ok, retry_for=60, sleep=clock.sleep, clock=clock)
     assert (str(e.value), net.posts) == (
         f"Batch job {job_id or '(unnamed)'}: a retried submit needs a job id and exists_ok: without them, a retry after a "
         "lost answer starts a second job", [])
@@ -225,7 +225,7 @@ def _cli(monkeypatch, tmp_path, *args: str, job_id: str = "scan-%Y%m%d"):
 def test_cli_names_the_job_for_the_day_and_retries(monkeypatch, tmp_path):
     r, calls = _cli(monkeypatch, tmp_path, "-t", "-e", "-r", "1800")
     assert (r.exit_code, r.stdout) == (0, "scan-20261108\n")
-    assert calls == [("scan-20261108", "my-region", "p", {"buckets": (), "cross_region": None, "exists_ok": True, "retry_for": 1800})]
+    assert calls == [("scan-20261108", "my-region", "p", {"waited": False, "buckets": (), "cross_region": None, "exists_ok": True, "retry_for": 1800})]
 
 
 def test_cli_without_t_takes_the_id_literally(monkeypatch, tmp_path):

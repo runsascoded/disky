@@ -104,7 +104,7 @@ def test_submit_job_refuses_before_the_network(monkeypatch):
     monkeypatch.setattr(gcp, "session", no_network)
     monkeypatch.setattr(batch, "session", no_network)
     with pytest.raises(MissingCostLabels) as e:
-        batch.submit_job({"labels": FULL, "allocationPolicy": {}}, "race-1", "us-east1", "p")
+        batch.submit_job({"labels": FULL, "allocationPolicy": {}}, "race-1", "us-east1", "p", waited=True)
     assert str(e.value) == f"Batch job race-1 allocationPolicy.labels: missing app, deployment, component {HINT}"
 
 
@@ -127,7 +127,7 @@ def test_submit_job_posts_a_labelled_spec(monkeypatch):
 
     monkeypatch.setattr(batch, "session", Session)
     spec = {"labels": FULL, "allocationPolicy": {"labels": FULL}}
-    assert batch.submit_job(spec, "race-1", "us-east1", "p") == "race-1"
+    assert batch.submit_job(spec, "race-1", "us-east1", "p", waited=True) == "race-1"
     assert posted == [("https://batch.googleapis.com/v1/projects/p/locations/us-east1/jobs", spec, {"job_id": "race-1"})]
 
 
@@ -253,7 +253,7 @@ def _submit_cli(monkeypatch, tmp_path, *args):
     from dt_cloud import batch
 
     posted = []
-    monkeypatch.setattr(batch, "submit_job", lambda spec, job_id, region, project, buckets, cross_region, exists_ok, retry_for: posted.append((spec, job_id, region, project)) or job_id)
+    monkeypatch.setattr(batch, "submit_job", lambda spec, job_id, region, project, waited, buckets, cross_region, exists_ok, retry_for: posted.append((spec, job_id, region, project, waited)) or job_id)
     spec = tmp_path / "spec.json"
     spec.write_text(json.dumps({
         "taskGroups": [{"taskSpec": {"runnables": [{"container": {"imageUri": "img", "commands": ["true"]}}],
@@ -275,13 +275,20 @@ def test_batch_submit_cli_round_trip(labeled, monkeypatch, tmp_path):
                                      "environment": {"variables": {"X": "1", "DISKY_LABELS": "app=disky, deployment=gcs", "SCAN_ID": "2026-10-25T0700"}}}}],
         "allocationPolicy": {"instances": [{"policy": {"machineType": "n2-standard-4"}}], "labels": {"purpose": "race", **want}},
         "labels": {"purpose": "race", **want},
-    }, "sn-race-1", "us-east1", "proj")]
+    }, "sn-race-1", "us-east1", "proj", False)]
+
+
+def test_batch_submit_cli_is_detached_unless_w(labeled, monkeypatch, tmp_path):
+    """The shell's jobs are detached by default (`batch.submit_job`'s `waited=False`: they must alert through their own
+    Batch events); `-w` / `--waited` says a caller or a person waits on the end."""
+    runs = [_submit_cli(monkeypatch, tmp_path, "-c", "race", "-L", "us-east1", *flag) for flag in ([], ["-w"], ["--waited"])]
+    assert [(r.exit_code, [waited for *_, waited in posted]) for r, posted in runs] == [(0, [False]), (0, [True]), (0, [True])]
 
 
 def test_batch_submit_cli_region_is_the_deployments(labeled, monkeypatch, tmp_path):
     """No `-L`: `$BATCH_REGION` (the tests' is `my-region`); neither is an error (`test_batch_region.py`)."""
     r, posted = _submit_cli(monkeypatch, tmp_path, "-c", "analysis")
-    assert (r.exit_code, [(job_id, region, project) for _, job_id, region, project in posted]) == (0, [("sn-race-1", "my-region", None)])
+    assert (r.exit_code, [(job_id, region, project) for _, job_id, region, project, _ in posted]) == (0, [("sn-race-1", "my-region", None)])
 
 
 def test_batch_submit_cli_refuses_unlabelled(monkeypatch, tmp_path):

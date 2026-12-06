@@ -134,7 +134,7 @@ def test_cli_submit_resume_and_failure(monkeypatch, mode, state, expected_code):
         return spec
 
     monkeypatch.setattr(gcp, "batch_job", existing)
-    monkeypatch.setattr(batch, "submit_job", lambda s, n, r: calls.append(("submit", s, n, r)))
+    monkeypatch.setattr(batch, "submit_job", lambda s, n, r, waited: calls.append(("submit", s, n, r, waited)))
 
     def wait(jobs, interval, log):
         calls.append(("wait", jobs, interval))
@@ -147,7 +147,7 @@ def test_cli_submit_resume_and_failure(monkeypatch, mode, state, expected_code):
         assert loads(result.output) == {"job": name, "shape": SHAPES["compute"], "labels": spec["labels"]}
         assert calls == []
     else:
-        assert calls == ([("submit", spec, name, "my-region")] if mode == "new" else []) + [("wait", [(name, "my-region")], 15)]
+        assert calls == ([("submit", spec, name, "my-region", True)] if mode == "new" else []) + [("wait", [(name, "my-region")], 15)]
         assert logs == [f"scan task {'submitted' if mode == 'new' else 'resumed'}: {name} [my-region]"]
         assert result.output.splitlines() == ([f"{name}: FAILED"] if state == "FAILED" else [])
 

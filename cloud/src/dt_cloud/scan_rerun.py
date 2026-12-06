@@ -109,5 +109,5 @@ def rerun_cmd(by: str | None, profile_path: str | None, d1: str | None, dry_run:
         print(json.dumps(spec, indent=1))
         err(f"scan-run rerun: would submit {job_id} in {run['region']}: {', '.join(steps)} of {scan} (recovering {run['run_id']})")
         return
-    print(submit_job(spec, job_id, region=run["region"], project=profile.project))
+    print(submit_job(spec, job_id, region=run["region"], project=profile.project, waited=False))
     err(f"scan-run rerun: {', '.join(steps)} of {scan}, recovering {run['run_id']}")

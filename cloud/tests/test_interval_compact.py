@@ -540,7 +540,7 @@ def test_a_due_compaction_is_a_job_of_its_own(run, tmp_path, job_env):
     assert ([a["scan"] for a in out["added"]], out["gen"], out["compact"]) == ([DATES[5]], "g", sub)
     assert why is not None
     assert json.loads(job_env["out"].read_text()) == sub
-    assert job_env["jobs"].submitted == [(JID, job_spec(store), {"buckets": ["b-data", "b-scratch"], "exists_ok": True, "retry_for": 300})]
+    assert job_env["jobs"].submitted == [(JID, job_spec(store), {"waited": False, "buckets": ["b-data", "b-scratch"], "exists_ok": True, "retry_for": 300})]
     assert lease_record(store) == {"holder": JID, "ttl_s": ar.COMPACT_START_S, "region": "us-east1", "gen": "g"}
     # nothing compacted here: no successor, the pointer where it was
     assert (sorted(p.name for p in root.iterdir() if p.is_dir()), json.loads((root / "CURRENT.json").read_text())) == (["g"], {"gen": "g"})
