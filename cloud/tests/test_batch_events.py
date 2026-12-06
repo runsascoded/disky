@@ -143,6 +143,20 @@ def test_a_static_names_compactions_failure_alerts_and_its_success_does_nothing(
                              "the next scan's append submits it again.")])
 
 
+def test_an_r2_copys_failure_alerts_as_one_and_its_success_does_nothing():
+    """A compacted generation's R2 copy (`compact-r2`: the compaction's own, or a candidate's that `adopt` submitted)."""
+    for component, gen in (("static-names", "2026-10-15cw-c004"), ("interval-store", "g3-c001")):
+        job = compact_job("alert", profile=None)
+        job["labels"] = {**job["labels"], "component": component, "purpose": component, "stage": "compact-r2", "gen": gen}
+        assert ended("SUCCEEDED", job) == (f"compaction {JOB} SUCCEEDED: " + ("nothing to do" if component == "static-names" else
+                                                                             "a step before the pointer's, nothing to do"), [])
+        for state in ("FAILED", "CANCELLED"):
+            assert ended(state, job) == (f"compaction {JOB} {state}: alerted", [(
+                "alert", "fail", f"{component} R2 copy job {JOB} (the generation compacted from {gen}) ended {state}: R2 lacks the new "
+                                 "generation, so R2's pointers don't name it (a candidate isn't promoted while R2 lacks a file of it). "
+                                 "Rerun the copy under a new job id: it skips what R2 already holds.")])
+
+
 def test_any_other_job_is_left_to_the_scan_path():
     head = compact_job()
     head["labels"] = {"app": "disky", "component": "scan"}

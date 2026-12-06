@@ -185,6 +185,11 @@ class StillRunning(Exception):
     """A job outlived the wait given for it (it keeps running; nothing is cancelled)."""
 
 
+class JobFailed(RuntimeError):
+    """A job ended FAILED, CANCELLED or being deleted (`BatchRunner`): what a stage's job failing raises, apart from the
+    run's own errors (`LeaseLost`, a poll that kept failing)."""
+
+
 class Superseded(Exception):
     """A merge's inputs are no longer consecutive runs of the newest manifest: nothing to publish."""
 
@@ -1581,6 +1586,14 @@ def job_id(prefix: str, stage: str, scan_id: str, now: datetime | None = None) -
     return f"{prefix}-{stage}-{scan_id.lower().replace('t', '-')}-{t}"
 
 
+def candidate_job_id(prefix: str, stage: str, gen: str) -> str:
+    """`<prefix>-<stage>-<gen>` (the generation as a label: `.` → `-`): one id per candidate generation, so a job of it
+    already submitted is found by its name, never started twice. A `ValueError` for an id Batch would refuse."""
+    from .batch import check_job_id
+
+    return check_job_id(f"{prefix}-{stage}-{label(gen)}")
+
+
 #: A poll of a Batch job that fails transiently (`transient`) is retried this many times in a row, backing off from the
 #: poll delay up to `POLL_RETRY_MAX_S`, before the stage fails (2026-10-22: one `ConnectionResetError` polling a 7 h
 #: compaction failed its submitter's stage and dropped the coordinator lease).
@@ -1644,7 +1657,7 @@ class BatchRunner:
                 if st.state == "SUCCEEDED":
                     return
                 if st.state in ("FAILED", "DELETION_IN_PROGRESS", "CANCELLED"):
-                    raise RuntimeError(f"{jobs.what} {name}: {st.state}")
+                    raise JobFailed(f"{jobs.what} {name}: {st.state}")
                 time.sleep(delay if wait is None else max(0.0, min(delay, wait - (monotonic() - t0))))
                 delay = min(delay * 2, self.max_delay)
         finally:
@@ -2308,6 +2321,43 @@ class Runner:
         pointer, then the R2 copy's), `scan` its newest."""
         raise NotImplementedError
 
+    def candidate_r2_job(self, scan: str, old: str, new: str) -> tuple[str, dict] | None:
+        """The job copying candidate `new` (compacted from `old`) to R2 (`compact-r2 -N`: `publish_r2_candidate`), under
+        its one id (`candidate_job_id`), `scan` the candidate's newest; None when the store has none (`heal_r2` then
+        leaves a failed promote to raise)."""
+        return None
+
+    def heal_r2(self, scan: str, old: str, new: str, failed: JobFailed) -> bool:
+        """After candidate `new`'s promote job failed (`failed`): whether to leave it unpromoted for now rather than raise.
+        `promote_gen` refuses while R2 lacks a file of the candidate (its compaction's R2 copy failed: cw's 12-04 fold), and
+        this run, without the R2 credentials, can't tell that refusal from another failure. So the candidate's R2 copy
+        (`candidate_r2_job`, idempotent: what R2 holds is skipped), by its one id:
+        - not submitted yet: submitted (not waited on); the next run's promote finds R2 whole. True.
+        - running: the next run's promote, then. True.
+        - FAILED (or cancelled): its own Batch events alerted; it awaits a retry by hand, under a new id. True: later runs
+          don't alert the same cause again.
+        - SUCCEEDED: R2 holds the candidate, so the promote failed for another reason, which nobody has been told. False."""
+        if (job := self.candidate_r2_job(scan, old, new)) is None:
+            return False
+        name, spec = job
+        ended = (self.job_ended or job_ended(self.p.project))(name, self.p.region)
+        if ended is None:
+            self.log(f"adopt: {failed}; {new}'s R2 copy {name} is still running: a later run promotes {new}")
+            return True
+        if ended == f"{name} gone":
+            try:
+                self.run_job(name, spec, wait=0)
+            except StillRunning:
+                pass
+            self.log(f"adopt: {failed}; submitted {name}, {new}'s R2 copy (`promote` refuses while R2 lacks a file of it): "
+                     f"a later run promotes {new}")
+            return True
+        if ended.endswith(" SUCCEEDED"):
+            self.log(f"adopt: {failed}, though {new}'s R2 copy {name} succeeded")
+            return False
+        self.log(f"adopt: {failed}; {new}'s R2 copy {name} ended {ended.rsplit(' ', 1)[-1]}: awaiting a retry by hand (under a new id)")
+        return True
+
     def catch_up(self, new: str, through: str) -> list[str]:
         """Append to candidate `new` every published scan through `through` it lacks (`run(through, catch_up=True)`), under
         its own coordinator lease (`coordinator_prefix`), its compaction deferred (a candidate is never folded). Returns
@@ -2327,8 +2377,9 @@ class Runner:
         lease (the one its appends hold: retried every `poll_s` while one runs, `wait_s` in all) and, when nothing landed
         meanwhile, runs `promote_jobs` to their end under it; when something did, the lease is let go and the next round
         catches that up. Returns `{from, gen, rounds, appended, promoted}`, `promoted` false once `rounds` or `wait_s` ran
-        out, or when another coordinator holds the candidate's lease (it is adopting it); a later `adopt` resumes. None
-        when there's no whole candidate."""
+        out, when another coordinator holds the candidate's lease (it is adopting it), or when a promote job failed and
+        `heal_r2` (the candidate's R2 copy) leaves it to a later run; a later `adopt` resumes. A promote job failing
+        otherwise raises. None when there's no whole candidate."""
         self.follow()
         old = self.p.gen
         if (new := self.whole_candidate()) is None:
@@ -2370,9 +2421,14 @@ class Runner:
                     self.log(f"adopt: {old} gained {len(lack)} scan{'s' * (len(lack) != 1)} meanwhile ({lack[0]} … {lack[-1]}): catching up again")
                     continue
                 self.check_lease = check
+                scan = self.gen_scans(new)[-1]
                 try:
-                    for name, spec in self.promote_jobs(self.gen_scans(new)[-1], old, new):
+                    for name, spec in self.promote_jobs(scan, old, new):
                         self.stage(f"promote {new}: {spec['labels']['stage']}", lambda name=name, spec=spec: self.run_job(name, spec, wait=None))
+                except JobFailed as e:
+                    if not self.heal_r2(scan, old, new, e):
+                        raise
+                    return done(i, False)
                 finally:
                     self.check_lease = None
             self.cfg = self.with_gen(new)

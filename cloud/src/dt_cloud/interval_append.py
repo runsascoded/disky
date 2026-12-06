@@ -1057,9 +1057,10 @@ class Runner(ar.Runner):
                                                               *duckdb_args(self.p.machine_for("compact"))], r2=r2)]
         if not r2:
             out.append(self.job("compact-r2", scan, 1, "interval_append", ["compact-r2", *(["-N"] if self.candidate else [])], r2=True, mount=False))
-        if self.p.events_topic and not self.candidate:
-            # the last job publishes the new generation's pointer: its success is the catch-up's cue
-            out = [(n, with_events(s, self.p.events_topic, ar.CATCH_UP if i == len(out) - 1 else ar.ALERT, self.profile_ref))
+        if self.p.events_topic:
+            # the last job publishes the new generation's pointer: its success is the catch-up's cue. A candidate's publishes
+            # no pointer (its promote, by hand, does): each of its jobs only alerts on a failure
+            out = [(n, with_events(s, self.p.events_topic, ar.CATCH_UP if i == len(out) - 1 and not self.candidate else ar.ALERT, self.profile_ref))
                    for i, (n, s) in enumerate(out)]
         return out
 

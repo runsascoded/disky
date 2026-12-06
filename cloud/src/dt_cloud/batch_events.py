@@ -168,7 +168,12 @@ def compaction(attrs: Mapping[str, str], job: Mapping | None, submit: Callable[[
     state = attrs.get("NewJobState")
     gen = labels.get("gen") or "?"
     if state != "SUCCEEDED":
-        if component == STATIC_COMPONENT:
+        if labels.get("stage") == "compact-r2":
+            # the compacted generation (a candidate's, or a promoted one's) to R2: GCS holds it whole
+            alert("fail", f"{component} R2 copy job {jid} (the generation compacted from {gen}) ended {state}: R2 lacks the new generation, "
+                          "so R2's pointers don't name it (a candidate isn't promoted while R2 lacks a file of it). "
+                          "Rerun the copy under a new job id: it skips what R2 already holds.")
+        elif component == STATIC_COMPONENT:
             # cw's static-names compactions ran out of memory twice a day for days (2026-11-22..), unseen: their runs piled up
             alert("fail", f"static-names compaction job {jid} (generation {gen}) ended {state}: the generation isn't compacted. "
                           "Its runs keep piling up (each scan's anchors and drill read them all); while the compaction is due, "

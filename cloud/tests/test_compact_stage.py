@@ -110,7 +110,8 @@ def test_compact_jobs_run_long_on_standard_vms():
 
 def test_compact_jobs_publish_their_ends_when_the_profile_names_a_topic():
     """#82 (2): with `events_topic`, the compaction's jobs name it in `notifications`, the last (the pointer's) labelled
-    `events: catch-up`, and carry the run's profile for the catch-up; a candidate's (`-N`) and a topicless profile's don't."""
+    `events: catch-up`, and carry the run's profile for the catch-up; a candidate's (`-N`) only alerts (it publishes no
+    pointer, so nothing to catch up); a topicless profile's publish nothing."""
     topic = "projects/p/topics/d-scan-events"
 
     def ends(r):
@@ -121,7 +122,7 @@ def test_compact_jobs_publish_their_ends_when_the_profile_names_a_topic():
     r.profile_ref = "/app/job/interval-store.json"
     assert ends(r) == [("compact", "catch-up", [{"pubsubTopic": topic, "message": {"type": "JOB_STATE_CHANGED"}}], "/app/job/interval-store.json")]
     r.candidate = True
-    assert ends(r) == [("compact", None, None, None)]
+    assert ends(r) == [("compact", "alert", [{"pubsubTopic": topic, "message": {"type": "JOB_STATE_CHANGED"}}], "/app/job/interval-store.json")]
     assert ends(IvFake(["2026-08-03"], compact_level=1).runner(merge_wait=None)) == [("compact", None, None, None)]
 
 
@@ -158,7 +159,8 @@ def test_static_compact_jobs_split_by_account():
 
 def test_static_compact_jobs_publish_their_ends_when_the_profile_names_a_topic():
     """With `events_topic`, every static-names compaction job names it in `notifications`, labelled `events: alert` (a
-    failure alerts; nothing follows a success); a candidate's and a topicless profile's don't."""
+    failure alerts; nothing follows a success), a candidate's too (cw's 12-04 candidate fold failed its R2 copy unseen);
+    a topicless profile's don't."""
     topic = "projects/p/topics/d-scan-events"
 
     def ends(r):
@@ -170,7 +172,7 @@ def test_static_compact_jobs_publish_their_ends_when_the_profile_names_a_topic()
     note = [{"pubsubTopic": topic, "message": {"type": "JOB_STATE_CHANGED"}}]
     assert ends(r) == [("compact", "alert", note), ("compact-r2", "alert", note)]
     r.candidate = True
-    assert ends(r) == [("compact", None, None), ("compact-r2", None, None)]
+    assert ends(r) == [("compact", "alert", note), ("compact-r2", "alert", note)]
 
 
 def test_a_candidate_runners_compact_jobs_pass_n():

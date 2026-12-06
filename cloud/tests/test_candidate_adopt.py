@@ -60,6 +60,9 @@ class World:
         self.busy: dict[str, int] = {}
         self.on_busy = lambda: None
         self.sleeps: list[float] = []
+        #: The promote job fails (`JobFailed`: R2 lacks a file of the candidate, which the coordinator can't see).
+        self.refuse = False
+        self.logs: list[str] = []
 
     def land(self, scan: str) -> None:
         """A scan's append to the source (as a scan's own step makes it)."""
@@ -68,7 +71,7 @@ class World:
         self.keys[f"{P}/{OLD}/manifests/{scan}.json"] = {"date": scan, "runs": [*runs, _run(scan)]}
         self.published.append(scan)
 
-    def runner(self, **kw) -> Mini:
+    def runner(self, cls: type[Mini] | None = None, **kw) -> Mini:
         store = SimpleNamespace(exists=lambda k: k in self.keys, read_json=lambda k: self.keys[k])
 
         @contextmanager
@@ -87,13 +90,18 @@ class World:
 
         def run_job(name: str, spec: dict, wait: float | None = None) -> None:
             self.events.append(("job", name, wait))
+            if "new" not in spec:
+                # the candidate's R2 copy, submitted and not waited on (as `BatchRunner` with `wait=0`)
+                raise ar.StillRunning(f"Batch job {name}: still running after 0s")
+            if self.refuse:
+                raise ar.JobFailed(f"Batch job {name}: FAILED")
             self.keys[f"{P}/{spec['old']}/{ar.SUCCESSOR}"] = {"gen": spec["new"]}
 
         cfg = Profile(name="t", layouts=("x/{id}",), gen=OLD, project="proj", region="r", image="img", sa="sa", bucket="b", scratch="s", hex_runs="off")
-        r = Mini(cfg=cfg, exists=lambda k: k in self.keys, count=lambda p, s: 0, read_json=lambda k: self.keys[k],
-                 published=lambda layouts, start: [s for s in self.published if s >= start], run_job=run_job, prepare=lambda d: None,
-                 prune=lambda d: None, list_keys=lambda prefix: [k for k in self.keys if k.startswith(prefix)], merge=False, log=lambda m: None,
-                 coordination=lease, **kw)
+        r = (cls or Mini)(cfg=cfg, exists=lambda k: k in self.keys, count=lambda p, s: 0, read_json=lambda k: self.keys[k],
+                          published=lambda layouts, start: [s for s in self.published if s >= start], run_job=run_job, prepare=lambda d: None,
+                          prune=lambda d: None, list_keys=lambda prefix: [k for k in self.keys if k.startswith(prefix)], merge=False,
+                          log=self.logs.append, coordination=lease, **kw)
         r.store, r.events = self.keys, self.events
         return r
 
@@ -187,6 +195,74 @@ def test_the_static_promote_jobs():
                            ("compact-r2", "copy@proj", _py("static_merge", "compact-r2", "-g", GEN, mount=False))]
     r.cfg = replace(r.cfg, r2_sa=r.cfg.sa)
     assert commands(r) == [("promote", "build@proj", _py("static_merge", "promote", "-r", f"{GEN}.c001", mount=False))]
+
+
+class Healing(Mini):
+    """`Mini` whose candidate has an R2 copy job (`candidate_r2_job`)."""
+
+    def candidate_r2_job(self, scan: str, old: str, new: str) -> tuple[str, dict]:
+        return ar.candidate_job_id(self.job_prefix, "compact-r2", new), {"labels": {"stage": "compact-r2"}}
+
+
+COPY = "t-compact-r2-g-c001"
+REFUSED = f"Batch job t-promote-{NEW}: FAILED"
+
+
+@pytest.mark.parametrize("copy, jobs, last", [
+    (f"{COPY} gone", [("job", COPY, 0)],
+     f"adopt: {REFUSED}; submitted {COPY}, {NEW}'s R2 copy (`promote` refuses while R2 lacks a file of it): a later run promotes {NEW}"),
+    (None, [], f"adopt: {REFUSED}; {NEW}'s R2 copy {COPY} is still running: a later run promotes {NEW}"),
+    (f"{COPY} FAILED", [], f"adopt: {REFUSED}; {NEW}'s R2 copy {COPY} ended FAILED: awaiting a retry by hand (under a new id)"),
+    (f"{COPY} CANCELLED", [], f"adopt: {REFUSED}; {NEW}'s R2 copy {COPY} ended CANCELLED: awaiting a retry by hand (under a new id)"),
+])
+def test_a_failed_promote_leaves_the_candidate_to_its_r2_copy(copy, jobs, last):
+    """The promote job failed (`promote_gen` refuses while R2 lacks a file of the candidate: cw's 12-04 fold copied none of
+    it, and seven coordinators failed on it): the candidate's R2 copy, by its one id, submitted when there's none yet (not
+    waited on); while it runs, or once it failed (its own Batch events alerted), nothing more. Unpromoted, nothing raised:
+    a later run's promote finds R2 whole."""
+    w = World([S1, S2], [])
+    w.refuse = True
+    asked: list = []
+    r = w.runner(Healing, job_ended=lambda name, region: asked.append((name, region)) or copy)
+    assert w.adopt(r) == {"from": OLD, "gen": NEW, "rounds": 1, "appended": [], "promoted": False}
+    assert (w.events, asked, w.logs[-1], r.p.gen) == ([("lock", P), ("job", f"t-promote-{NEW}", None), *jobs, ("unlock", P)], [(COPY, "r")], last, OLD)
+
+
+@pytest.mark.parametrize("cls", [Mini, Healing])
+def test_a_failed_promote_with_nothing_to_copy_raises(cls):
+    """`Mini` has no R2 copy job; `Healing`'s succeeded, so R2 holds the candidate and its promote failed for another
+    reason, which nobody has been told: raised, the source's lease let go, the runner still on the source."""
+    w = World([S1, S2], [])
+    w.refuse = True
+    r = w.runner(cls, job_ended=lambda name, region: f"{name} SUCCEEDED")
+    with pytest.raises(ar.JobFailed) as e:
+        w.adopt(r)
+    assert (str(e.value), w.events, r.p.gen) == (REFUSED, [("lock", P), ("job", f"t-promote-{NEW}", None), ("unlock", P)], OLD)
+
+
+def test_a_candidates_job_id_is_its_generation_as_a_label():
+    assert ar.candidate_job_id("sn", "compact-r2", "2026-10-15cw.c005") == "sn-compact-r2-2026-10-15cw-c005"
+    with pytest.raises(ValueError) as e:
+        ar.candidate_job_id("sn", "compact-r2", "x" * 50)
+    assert str(e.value) == (f"Batch job id 'sn-compact-r2-{'x' * 50}': at most 63 characters, a lowercase letter first, then lowercase "
+                            "letters, digits and '-', not ending in '-'")
+
+
+def test_the_static_candidates_r2_copy_job():
+    """`compact-r2 -g SOURCE -N` as the R2 account, named for the candidate; with the profile's `events_topic`, its failure
+    alerts (`events: alert`)."""
+    topic = "projects/p/topics/d-scan-events"
+    r = _static_runner(1)
+
+    def copy():
+        name, s = r.candidate_r2_job("2026-10-10", GEN, f"{GEN}.c001")
+        return (name, s["labels"]["stage"], s["allocationPolicy"]["serviceAccount"]["email"],
+                s["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["commands"][1], s["labels"].get("events"), s.get("notifications"))
+
+    job = (f"sn-compact-r2-{GEN}-c001", "compact-r2", "copy@proj", _py("static_merge", "compact-r2", "-g", GEN, "-N", mount=False))
+    assert copy() == (*job, None, None)
+    r.cfg = replace(r.cfg, events_topic=topic)
+    assert copy() == (*job, "alert", [{"pubsubTopic": topic, "message": {"type": "JOB_STATE_CHANGED"}}])
 
 
 def test_another_adopter_holding_the_candidate_stands_this_one_down():

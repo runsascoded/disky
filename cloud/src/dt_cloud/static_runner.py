@@ -165,9 +165,9 @@ class Runner(ar.Runner):
         if not r2:
             out.append(self.job("compact-r2", scan, 1, "static_merge", ["compact-r2", "-g", self.cfg.gen, *(["-N"] if self.candidate else [])], r2=True,
                                 mount=False))
-        if self.cfg.events_topic and not self.candidate:
+        if self.cfg.events_topic:
             # each job's end reaches `batch-events serve`, which alerts on a failure or cancel (nothing follows a success: the
-            # next run appends to the new generation by its successor record)
+            # next run appends to the new generation by its successor record, or `adopt` catches a candidate up)
             from .interval_append import with_events
 
             out = [(n, with_events(s, self.cfg.events_topic, ar.ALERT, None)) for n, s in out]
@@ -180,6 +180,16 @@ class Runner(ar.Runner):
             return [self.job("promote", scan, 1, "static_merge", ["promote", "-r", new], r2=True, mount=False)]
         return [self.job("promote", scan, 1, "static_merge", ["promote", new], mount=False),
                 self.job("compact-r2", scan, 1, "static_merge", ["compact-r2", "-g", old], r2=True, mount=False)]
+
+    def candidate_r2_job(self, scan: str, old: str, new: str) -> tuple[str, dict]:
+        """`static_merge compact-r2 -g OLD -N` as the R2 account, named `sn-compact-r2-<new>`; its failure alerts through
+        the profile's `events_topic`, as the compaction's jobs do."""
+        _, spec = self.job("compact-r2", scan, 1, "static_merge", ["compact-r2", "-g", old, "-N"], r2=True, mount=False)
+        if self.cfg.events_topic:
+            from .interval_append import with_events
+
+            spec = with_events(spec, self.cfg.events_topic, ar.ALERT, None)
+        return ar.candidate_job_id(self.job_prefix, "compact-r2", new), spec
 
     def with_gen(self, gen: str) -> Profile:
         return replace(self.cfg, gen=gen)
