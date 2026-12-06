@@ -6,11 +6,14 @@ import { RUN_DIR, sqliteD1 } from './testD1'
 afterEach(() => vi.unstubAllGlobals())
 
 it.each([
-  ['RUNNING', 0, [], null, 'review'],
+  // The job's exit trap reads the route between the summary's write and Batch's terminal state: a clean summary settles
+  // the run then (the executor exits 0 next); one with failed deletions waits for Batch's verdict
+  ['RUNNING', 0, [{ run_id: 'cw-sweep-real-test', ok: true }], 200, 'review'],
+  ['RUNNING', 1, [], null, 'review'],
   ['SUCCEEDED', 0, [{ run_id: 'cw-sweep-real-test', ok: true }], 200, 'review'],
   ['SUCCEEDED', 1, [{ run_id: 'cw-sweep-real-test', ok: false }], 200, ''],
   ['FAILED', 0, [{ run_id: 'cw-sweep-real-test', ok: false }], 200, ''],
-] as const)('reflects terminal outcome honestly: %s, %i failed deletions', async (state, failures, expected, finished, digest) => {
+] as const)('reflects the outcome honestly: %s, %i failed deletions', async (state, failures, expected, finished, digest) => {
   const { db, raw } = await sqliteD1()
   raw.exec(`INSERT INTO plans (id,name,created_by,created_ts) VALUES (1,'review','actor',1);
     INSERT INTO deletion_runs (run_id,plan_id,${RUN_DIR},scan,head,exec_head,actor,mode,started_ts,log_dir,plan_digest)

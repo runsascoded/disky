@@ -3,9 +3,14 @@
  * so `/slack/actions` shares it; specs/done/staged-slack.md). The Batch job writes
  * only gs:// artifacts; a run's `<mode>-summary.json` fills in its
  * `deletion_runs` totals + `deletion_bands` (idempotent — only while
- * finished_ts IS NULL). Final reflection requires a terminal provider outcome
- * and checks deletion failures. A task's early exit-hook poll may precede that
- * outcome; the next job poll completes reflection.
+ * finished_ts IS NULL). A clean summary (no failed deletion) is reflected as
+ * soon as it exists, while Batch still reports the job RUNNING: `plan-sweep
+ * execute` writes it last and then exits 0, and the job never retries
+ * (`maxRetryCount: 0`). The job's exit trap pings the site in that moment, and
+ * nothing else may read this route for hours, so waiting for Batch's terminal
+ * state left a finished run open (and unannounced) until someone opened /staged.
+ * A summary with failed deletions waits for the terminal outcome (the job exits
+ * 1); a terminal job with no summary closes with the empty digest.
  */
 import type { D1Database } from "@cloudflare/workers-types"
 import type { BatchConfig } from "./batchConfig.js"
@@ -149,8 +154,9 @@ export async function listBatchJobs(cfg: BatchConfig, token: string): Promise<Ba
 export const sweepJobs = (jobs: BatchJob[], cfg: Pick<BatchConfig, "store">): BatchJob[] => jobs.filter(j => sweepJobNameRe(cfg).test(j.name)).slice(0, 20)
 export const jobIdOf = (j: BatchJob): string => j.name.slice(j.name.lastIndexOf("/") + 1)
 
-/** Reflect every in-progress run that has finished (summary present, or Batch
- * terminal without one) plus terminal undo/purge ops. Returns the runs this
+/** Reflect every in-progress run that has finished (a clean summary present, one
+ * with failed deletions once Batch is terminal, or Batch terminal without one)
+ * plus terminal undo/purge ops. Returns the runs this
  * call finished — the caller announces them. A run that ended without a
  * summary reviewed nothing: its `plan_digest` becomes the empty digest, so a
  * failed dry-run never opens the real gate. */
@@ -168,9 +174,9 @@ export async function reflectRuns(cfg: BatchConfig, db: D1Database, token: strin
     const terminal = TERMINAL.has(j.status?.state ?? "")
     await mirrorProgress(cfg, db, token, jobId, j.taskGroups?.[0]?.taskSpec?.environment?.variables?.SWEEP_BUCKET ?? primary)
     const summary = await readSummary(cfg, token, jobId, mode)
-    if (summary && terminal) {
+    if (summary && (terminal || summary.delete_failed === 0)) {
       await reflect(db, jobId, mode, summary, shape.scheme, primary)
-      const ok = j.status?.state === 'SUCCEEDED' && summary.delete_failed === 0
+      const ok = (!terminal || j.status?.state === 'SUCCEEDED') && summary.delete_failed === 0
       if (!ok) await db.prepare("UPDATE deletion_runs SET plan_digest = '' WHERE run_id = ?").bind(jobId).run()
       done.push({ run_id: jobId, ok })
     } else if (terminal) {
