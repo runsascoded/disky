@@ -3,7 +3,7 @@ import { planDigest, realRun, type RunRow } from '../functions/_lib/plans'
 import {
   attemptOnly, itemsDigest, reusableDryRun, totalsLowerBound,
   commonBucketPrefix, deletedBuckets, type DeletionRun, EXEC_CAPS, elapsed, elapsedDetails, type ExecJob, fmtDur, expectedOf, joinRuns, localStamp, loggedOf, plannedOf, runControls,
-  progressEstimate, type ProgressFile, progressFromSamples, runDirHref, runFileHref, runFilesRel, runIdTime, runJobId, runLabel, SETTLE_S, sumProgress, undoStatus, verifyRun, viewActive, viewBuckets, viewSettling, viewState,
+  progressEstimate, type ProgressFile, progressFromSamples, runDirHref, runFileHref, runFilesRel, runIdTime, runJobId, runLabel, SETTLE_S, sumProgress, undoStatus, verifyRun, viewActive, viewBuckets, viewSettling, viewState, viewUnsettled,
 } from './runs'
 
 const GCS_JOB = 'gcs-sweep-real-20260928-120000z'
@@ -41,13 +41,14 @@ describe('viewSettling — an ended job whose run row has no totals yet', () => 
       view({ finished_ts: null }, null),
       view({ finished_ts: null }, { created: undefined }),
     ]
-    expect(cases.map(v => [viewSettling(v, end + 30), viewSettling(v, end + SETTLE_S), viewActive(v, end + SETTLE_S)])).toEqual([
-      [true, false, false],
-      [true, false, false],
-      [false, false, false],
-      [false, false, true],
-      [false, false, false],
-      [false, false, false],
+    // `viewUnsettled` (first): the same with no clock, what has the page re-read the rows after a fresh jobs list
+    expect(cases.map(v => [viewUnsettled(v), viewSettling(v, end + 30), viewSettling(v, end + SETTLE_S), viewActive(v, end + SETTLE_S)])).toEqual([
+      [true, true, false, false],
+      [true, true, false, false],
+      [false, false, false, false],
+      [false, false, false, true],
+      [false, false, false, false],
+      [true, false, false, false],
     ])
   })
 })

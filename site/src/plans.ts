@@ -1,4 +1,5 @@
 import { type QueryClient, useMutation, type UseMutationOptions, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect } from 'react'
 import { getCurrentScan } from './owners'
 import { DEFAULT_STORE } from './stores'
 import { type DeletionRun, EXEC_CAPS, type ExecCaps, type ExecJob } from './runs'
@@ -314,6 +315,18 @@ export const runActionOptions = (qc: QueryClient): UseMutationOptions<unknown, E
 
 export function useRunAction() {
   return useMutation(runActionOptions(useQueryClient()))
+}
+
+/** Re-read the plan and run rows once per fresh jobs list (`jobsAt`, its `dataUpdatedAt`) that shows a run its job has
+ *  ended but whose row, as last read, is still open (`unsettled`: `runs.viewUnsettled`). Reading the jobs list is what
+ *  records an ended job's totals (`/api/plan-sweep/jobs`), so the page's reads of the rows, made beside it, can come
+ *  from before: a finished run shown open, with zero totals and its elapsed time still counting. */
+export function useSettleEnded(unsettled: boolean, jobsAt: number) {
+  const qc = useQueryClient()
+  useEffect(() => {
+    if (!unsettled || !jobsAt) return
+    for (const key of [['plans'], ['run-detail'], ['run-analytics']]) void qc.invalidateQueries({ queryKey: key })
+  }, [qc, unsettled, jobsAt])
 }
 
 /** The executor's recent jobs (live state from Batch); `configured` false =

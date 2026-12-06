@@ -152,11 +152,14 @@ export const viewLive = (v: RunView): boolean => LIVE_STATES.has(v.job?.state ??
 /** How long after its job ends a run with no final totals in its row still counts as settling (`viewSettling`). */
 export const SETTLE_S = 600
 
-/** A run whose job has ended but whose row has no `finished_ts` yet: the jobs route records its totals as it lists the
- *  ended job, after the page last read the row. Until they arrive it keeps its live display (progress, not zeros) and
- *  the page keeps polling; past `SETTLE_S` after the job's end it stops waiting. */
+/** A run whose job has ended but whose row, as the page last read it, has no `finished_ts`: the jobs route records its
+ *  totals as it lists the ended job, so the read of the row can predate them (`useSettleEnded` re-reads it). */
+export const viewUnsettled = (v: RunView): boolean => !!v.job && !!v.run && !v.run.finished_ts && !viewLive(v)
+
+/** An unsettled run (`viewUnsettled`) within `SETTLE_S` of its job's end: it keeps its live display (progress, not
+ *  zeros) and the page keeps polling; past that it stops waiting. */
 export function viewSettling(v: RunView, now: number): boolean {
-  if (!v.job || !v.run || v.run.finished_ts || viewLive(v) || !v.job.created) return false
+  if (!viewUnsettled(v) || !v.job?.created) return false
   const end = Date.parse(v.job.created) / 1000 + (v.job.run_secs ?? 0)
   return now - end < SETTLE_S
 }

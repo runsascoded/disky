@@ -3,9 +3,9 @@ import { useDocTitle } from './title'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { SiteNav } from './SiteNav'
 import { SiteKbd } from './SiteKbd'
-import { CAPS, useExecJobs, useRunDetail, useRunFiles } from './plans'
+import { CAPS, useExecJobs, useRunDetail, useRunFiles, useSettleEnded } from './plans'
 import { RunDetail } from './StagedRuns'
-import { joinRuns, progressFromSamples, runFilesRel, runLabel, sumProgress, viewBuckets, viewLive, viewState, type PlanSummaryFile, type ProgressFile } from './runs'
+import { joinRuns, progressFromSamples, runFilesRel, runLabel, sumProgress, viewBuckets, viewLive, viewState, viewUnsettled, type PlanSummaryFile, type ProgressFile } from './runs'
 import { useRunHistories } from './RunProgress'
 import { useUnits } from './units'
 import { fmtBytesPrecise } from './types'
@@ -19,6 +19,7 @@ export function RunPage() {
   const run = detail.data?.run
   const view = run ? joinRuns([run], jobs.data?.jobs ?? []).find(v => v.run?.run_id === run.run_id) : null
   const live = !!run && !run.finished_ts && (!view?.job || viewLive(view))
+  useSettleEnded(!!view && viewUnsettled(view), jobs.dataUpdatedAt)
   const dir = run?.log_dir ? runFilesRel(run.log_dir) : null
   const [planQ] = useRunFiles<PlanSummaryFile>(dir ? [`${dir}plan-summary.json`] : [], live, { untilPresent: true })
   const buckets = view ? viewBuckets(view) : []

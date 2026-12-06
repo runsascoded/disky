@@ -40,10 +40,10 @@ import { useCanStage, useIdent } from './auth'
 import { applyLedger } from './ledgerOverlay'
 import { useOwnerIndex, useOwners } from './owners'
 import { useRowSelection, useRowSelectionKeys } from './rowSelection'
-import { CAPS, useDispatch, useExecJobs, usePrefixHistory, useRunAction, useRunFiles, useScanDeletions, useStagedPlan, useUnstage } from './plans'
+import { CAPS, useDispatch, useExecJobs, usePrefixHistory, useRunAction, useRunFiles, useScanDeletions, useSettleEnded, useStagedPlan, useUnstage } from './plans'
 import type { EmptiedBatch, StagedItem } from './plans'
 import { addBatchDeletion } from './batchDeletion'
-import { itemsDigest, joinRuns, LIVE_STATES, reusableDryRun, runFilesRel, viewBuckets, viewLive, viewSettling, type ProgressFile } from './runs'
+import { itemsDigest, joinRuns, LIVE_STATES, reusableDryRun, runFilesRel, viewBuckets, viewLive, viewSettling, viewUnsettled, type ProgressFile } from './runs'
 import { PrefixRecovery } from './PrefixRecovery'
 import { liveTargetOf, prefixExecution } from './prefixExecution'
 import type { PrefixExecution, RunItems } from './prefixExecution'
@@ -222,6 +222,7 @@ export function StagedPage() {
     || views.some(v => viewLive(v) || v.ops.some(o => LIVE_STATES.has(o.state)) || (v.run && !v.run.finished_ts && !v.job)
       || viewSettling(v, Math.floor(Date.now() / 1000)))
   useEffect(() => setLive(anyLive), [anyLive])
+  useSettleEnded(views.some(viewUnsettled), jobs.dataUpdatedAt)
   const history = usePrefixHistory(plan?.id ?? null, anyLive)
   const liveRuns = views.filter(v => v.run?.mode === 'real' && v.run.plan_id === plan?.id && !v.run.finished_ts && (!v.job || viewLive(v)) && v.run.log_dir)
   // Each live run's pinned item set: a row is in a run by this, not by sharing its bucket.
