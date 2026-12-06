@@ -1867,7 +1867,8 @@ def r2_copy(bucket: str, objs: list, *, workers: int = 8, dry_run: bool = False,
     skipping objects already there with the same size and md5. An object R2 throttles is copied again, whole
     (`publish.copy_retrying`); any other failure raises. Returns `{objects, copied, bytes, s}` (`keys` too on a dry run: what
     would be copied). `local_root`: upload the builder's existing files after checking their size and md5 against
-    GCS, avoiding another download of the generation. Without it, stream from GCS."""
+    GCS, avoiding another download of the generation; a key it has no file for (one written straight to the store: a
+    candidate's `candidate.json`) is streamed from GCS. Without it, stream from GCS."""
     from . import publish as pub
 
     s3, r2 = pub.r2_client(), pub.r2_bucket()
@@ -1880,8 +1881,7 @@ def r2_copy(bucket: str, objs: list, *, workers: int = 8, dry_run: bool = False,
 
     def one(o):
         source = bucket
-        if local_root is not None:
-            path = local_root / o.key
+        if local_root is not None and (path := local_root / o.key).exists():
             if path.stat().st_size != o.size or o.md5 is None or pub.file_md5(path) != o.md5:
                 raise ValueError(f"{path}: local output differs from its published source object")
             source = str(local_root.resolve())
