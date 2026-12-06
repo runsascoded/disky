@@ -262,7 +262,8 @@ PYTHONPATH=/stage/src python3 -u -m dt_cloud.${MODULE:-static_names} $KIND $MOUN
 }
 EOF
   if [ -n "${DRY:-}" ]; then cat "$spec"; rm -f "$spec"; exit 0; fi
-  dt-cloud batch submit -c static-names -p "$PROJECT" -L "$REGION" "$JOB_ID" "$spec" >&2  # refuses a spec without the cost labels
+  # refuses a spec without the cost labels; `-w`: `wait_job` below waits on its end, and exits nonzero on a failure
+  dt-cloud batch submit -c static-names -p "$PROJECT" -L "$REGION" -w "$JOB_ID" "$spec" >&2
   rm -f "$spec"
   echo "submitted $JOB_ID (src ${SRC:-}, $TASKS tasks on $MACHINE $MODEL)" >&2
   wait_job "$JOB_ID"

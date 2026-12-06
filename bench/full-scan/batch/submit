@@ -41,7 +41,8 @@ print(json.dumps({
 PY
 )
 bucket=${out#gs://}; bucket=${bucket%%/*}
-cmd=(dt-cloud batch submit -c full-scan-bench -L "$region" -b oa-gcs-usage-dvx -b "$bucket" "$job" -)
+# `-w`: a bench someone runs by hand and reads the results of (OUT), not a pipeline job: it alerts no one
+cmd=(dt-cloud batch submit -c full-scan-bench -L "$region" -b oa-gcs-usage-dvx -b "$bucket" -w "$job" -)
 if [ -n "$dry" ]; then
   echo "$spec"
   echo "would upload: git archive HEAD:bench/full-scan → $src; $in/{queries,answers}.jsonl → $out/inputs/" >&2
