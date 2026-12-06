@@ -2328,9 +2328,10 @@ class Runner:
         return None
 
     def heal_r2(self, scan: str, old: str, new: str, failed: JobFailed) -> bool:
-        """After candidate `new`'s promote job failed (`failed`): whether to leave it unpromoted for now rather than raise.
-        `promote_gen` refuses while R2 lacks a file of the candidate (its compaction's R2 copy failed: cw's 12-04 fold), and
-        this run, without the R2 credentials, can't tell that refusal from another failure. So the candidate's R2 copy
+        """After candidate `new`'s promote job failed (`failed`) with GCS unmoved (`old` has no successor record): whether to
+        leave it unpromoted for now rather than raise. `promote_gen` refuses while R2 lacks a file of the candidate (its
+        compaction's R2 copy failed: cw's 12-04 fold), and this run, without the R2 credentials, can't tell that refusal
+        from another failure. So the candidate's R2 copy
         (`candidate_r2_job`, idempotent: what R2 holds is skipped), by its one id:
         - not submitted yet: submitted (not waited on); the next run's promote finds R2 whole. True.
         - running: the next run's promote, then. True.
@@ -2421,12 +2422,15 @@ class Runner:
                     self.log(f"adopt: {old} gained {len(lack)} scan{'s' * (len(lack) != 1)} meanwhile ({lack[0]} … {lack[-1]}): catching up again")
                     continue
                 self.check_lease = check
-                scan = self.gen_scans(new)[-1]
+                scan, stage = self.gen_scans(new)[-1], None
                 try:
                     for name, spec in self.promote_jobs(scan, old, new):
-                        self.stage(f"promote {new}: {spec['labels']['stage']}", lambda name=name, spec=spec: self.run_job(name, spec, wait=None))
+                        stage = spec["labels"]["stage"]
+                        self.stage(f"promote {new}: {stage}", lambda name=name, spec=spec: self.run_job(name, spec, wait=None))
                 except JobFailed as e:
-                    if not self.heal_r2(scan, old, new, e):
+                    # healed only while GCS hasn't moved (no successor record yet): a failure after it did (the R2 pointers',
+                    # in its own job or `promote -r`'s) raises, since no later run would move R2's pointers
+                    if stage != "promote" or self.exists(f"{self.store_prefix}/{old}/{SUCCESSOR}") or not self.heal_r2(scan, old, new, e):
                         raise
                     return done(i, False)
                 finally:

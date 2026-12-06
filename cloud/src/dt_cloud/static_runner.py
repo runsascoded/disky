@@ -175,11 +175,18 @@ class Runner(ar.Runner):
 
     def promote_jobs(self, scan: str, old: str, new: str) -> list[tuple[str, dict]]:
         """`static_merge promote -r` as one job when the stages' account holds the R2 credentials (`merge_r2`); else
-        `promote` (GCS) as the stages' account, then `compact-r2 -g OLD` as the R2 account (the chain's pointers, last)."""
+        `promote` (GCS) as the stages' account, then `compact-r2 -g OLD` as the R2 account (the chain's pointers, last; its
+        failure alerts through the profile's `events_topic`)."""
         if self.merge_r2():
             return [self.job("promote", scan, 1, "static_merge", ["promote", "-r", new], r2=True, mount=False)]
-        return [self.job("promote", scan, 1, "static_merge", ["promote", new], mount=False),
-                self.job("compact-r2", scan, 1, "static_merge", ["compact-r2", "-g", old], r2=True, mount=False)]
+        pointers = self.job("compact-r2", scan, 1, "static_merge", ["compact-r2", "-g", old], r2=True, mount=False)
+        if self.cfg.events_topic:
+            # GCS has promoted by the time it runs, and no later run submits it again: its failure is for a human (it alerts
+            # once). `promote` itself has none: its refusal (`adopt`'s `heal_r2`) would alert every run
+            from .interval_append import with_events
+
+            pointers = (pointers[0], with_events(pointers[1], self.cfg.events_topic, ar.ALERT, None))
+        return [self.job("promote", scan, 1, "static_merge", ["promote", new], mount=False), pointers]
 
     def candidate_r2_job(self, scan: str, old: str, new: str) -> tuple[str, dict]:
         """`static_merge compact-r2 -g OLD -N` as the R2 account, named `sn-compact-r2-<new>`; its failure alerts through

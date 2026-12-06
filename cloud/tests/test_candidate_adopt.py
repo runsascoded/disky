@@ -62,6 +62,8 @@ class World:
         self.sleeps: list[float] = []
         #: The promote job fails (`JobFailed`: R2 lacks a file of the candidate, which the coordinator can't see).
         self.refuse = False
+        #: The promote job fails after GCS moved (`promote -r`'s R2 pointers).
+        self.fail_after = False
         self.logs: list[str] = []
 
     def land(self, scan: str) -> None:
@@ -90,12 +92,17 @@ class World:
 
         def run_job(name: str, spec: dict, wait: float | None = None) -> None:
             self.events.append(("job", name, wait))
+            if spec.get("pointers"):
+                # the R2 account's job moving R2's pointers after the GCS promote, failing
+                raise ar.JobFailed(f"Batch job {name}: FAILED")
             if "new" not in spec:
                 # the candidate's R2 copy, submitted and not waited on (as `BatchRunner` with `wait=0`)
                 raise ar.StillRunning(f"Batch job {name}: still running after 0s")
             if self.refuse:
                 raise ar.JobFailed(f"Batch job {name}: FAILED")
             self.keys[f"{P}/{spec['old']}/{ar.SUCCESSOR}"] = {"gen": spec["new"]}
+            if self.fail_after:
+                raise ar.JobFailed(f"Batch job {name}: FAILED")
 
         cfg = Profile(name="t", layouts=("x/{id}",), gen=OLD, project="proj", region="r", image="img", sa="sa", bucket="b", scratch="s", hex_runs="off")
         r = (cls or Mini)(cfg=cfg, exists=lambda k: k in self.keys, count=lambda p, s: 0, read_json=lambda k: self.keys[k],
@@ -193,6 +200,12 @@ def test_the_static_promote_jobs():
     r = _static_runner(1)
     assert commands(r) == [("promote", "build@proj", _py("static_merge", "promote", f"{GEN}.c001", mount=False)),
                            ("compact-r2", "copy@proj", _py("static_merge", "compact-r2", "-g", GEN, mount=False))]
+    topic = "projects/p/topics/d-scan-events"
+    r.cfg = replace(r.cfg, events_topic=topic)
+    # the R2 pointers' job alerts on a failure (GCS has promoted: no later run submits it again); `promote` doesn't (its
+    # refusal is `adopt`'s to heal, each run)
+    assert [(s["labels"]["stage"], s["labels"].get("events"), s.get("notifications")) for _, s in r.promote_jobs("2026-10-10", GEN, f"{GEN}.c001")] == [
+        ("promote", None, None), ("compact-r2", "alert", [{"pubsubTopic": topic, "message": {"type": "JOB_STATE_CHANGED"}}])]
     r.cfg = replace(r.cfg, r2_sa=r.cfg.sa)
     assert commands(r) == [("promote", "build@proj", _py("static_merge", "promote", "-r", f"{GEN}.c001", mount=False))]
 
@@ -238,6 +251,31 @@ def test_a_failed_promote_with_nothing_to_copy_raises(cls):
     with pytest.raises(ar.JobFailed) as e:
         w.adopt(r)
     assert (str(e.value), w.events, r.p.gen) == (REFUSED, [("lock", P), ("job", f"t-promote-{NEW}", None), ("unlock", P)], OLD)
+
+
+class TwoJobs(Healing):
+    """`Healing` whose promote is two jobs: `promote` (GCS), then the R2 account's, moving R2's pointers."""
+
+    def promote_jobs(self, scan: str, old: str, new: str) -> list[tuple[str, dict]]:
+        return [*super().promote_jobs(scan, old, new), (f"t-pointers-{new}", {"labels": {"stage": "compact-r2"}, "pointers": True})]
+
+
+@pytest.mark.parametrize("cls, jobs, failed", [
+    (Healing, [f"t-promote-{NEW}"], REFUSED),
+    (TwoJobs, [f"t-promote-{NEW}", f"t-pointers-{NEW}"], f"Batch job t-pointers-{NEW}: FAILED"),
+])
+def test_a_failure_after_gcs_promoted_raises_and_copies_nothing(cls, jobs, failed):
+    """GCS moved (the source's successor record written), then R2's pointers failed: in `promote -r`'s own job, or in the
+    R2 account's job after `promote`. Raised, no R2 copy looked up or submitted: the next run follows the successor and
+    finds no candidate, so nothing else would move R2's pointers (its readers would stay on the source, which gets no
+    appends)."""
+    w = World([S1, S2], [])
+    w.fail_after = cls is Healing
+    r = w.runner(cls, job_ended=lambda name, region: pytest.fail(f"{name} looked up"))
+    with pytest.raises(ar.JobFailed) as e:
+        w.adopt(r)
+    assert (str(e.value), w.events, w.keys[f"{P}/{OLD}/{ar.SUCCESSOR}"]) == (
+        failed, [("lock", P), *(("job", j, None) for j in jobs), ("unlock", P)], {"gen": NEW})
 
 
 def test_a_candidates_job_id_is_its_generation_as_a_label():
