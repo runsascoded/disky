@@ -6,7 +6,7 @@ import json
 from dt_cloud import scan_runs
 import pytest
 
-from dt_cloud.batch_events import catch_up_id, catch_up_spec, compaction, handle, job_ref, scan_ended, site_refresh
+from dt_cloud.batch_events import catch_up_id, catch_up_spec, compaction, handle, job_ref, scan_ended, site_origins, site_refresh
 from dt_cloud.d1_schema import table_ddl
 
 
@@ -152,52 +152,67 @@ def test_any_other_job_is_left_to_the_scan_path():
 
 
 
-# ── a site-dispatched job's end: its jobs route read with its own token ──
+# ── a site-dispatched job's end: an allowed route on an allowed origin, read with the service's own token ──
 
 
-def site_job(variables: dict, secrets: dict) -> dict:
+def site_job(variables: dict) -> dict:
     """A plan-sweep job as `sweepBatchSpec` submits it with `BATCH_EVENTS_TOPIC` (only what `site_refresh` reads)."""
     return {
         "name": "projects/p/locations/us-east1/jobs/cw-sweep-real-20261206-063750z",
-        "taskGroups": [{"taskSpec": {"environment": {"variables": variables, "secretVariables": secrets}}}],
+        "taskGroups": [{"taskSpec": {"environment": {"variables": variables, "secretVariables": {"SITE_TOKEN": "projects/p/secrets/any/versions/latest"}}}}],
     }
 
 
 SITE_VARS = {"SWEEP_BUCKET": "b", "SITE_URL": "https://cw.test/", "SITE_REFRESH": "/api/plan-sweep/jobs"}
-SITE_SECRETS = {"AWS_ACCESS_KEY_ID": "projects/p/secrets/k/versions/latest", "SITE_TOKEN": "projects/p/secrets/grant/versions/latest"}
+ORIGINS = site_origins("https://cw.test, https://dev.cw.test/")
 
 
-def refresh(job: dict | None, status: int = 200) -> tuple[str | None, list[tuple[str, str]]]:
+def refresh(job: dict | None, origins: frozenset[str] = ORIGINS, token: str | None = "service token", status: int = 200) -> tuple[str | None, list[tuple[str, str]]]:
     gets: list[tuple[str, str]] = []
 
-    def get(url: str, token: str) -> int:
-        gets.append((url, token))
+    def get(url: str, tok: str) -> int:
+        gets.append((url, tok))
         return status
 
-    return site_refresh(job, lambda ref: f"value of {ref}", get), gets
+    return site_refresh(job, origins, token, get), gets
 
 
-def test_a_site_jobs_end_reads_its_route_with_its_own_token():
-    assert refresh(site_job(SITE_VARS, SITE_SECRETS)) == (
+def test_site_origins_parses_the_allowlist():
+    assert site_origins("https://cw.test, https://dev.cw.test/,") == frozenset({"https://cw.test", "https://dev.cw.test"})
+    assert site_origins(None) == frozenset()
+
+
+def test_a_site_jobs_end_reads_its_route_with_the_services_token():
+    assert refresh(site_job(SITE_VARS)) == (
         "site job cw-sweep-real-20261206-063750z: https://cw.test/api/plan-sweep/jobs read (200)",
-        [("https://cw.test/api/plan-sweep/jobs", "value of projects/p/secrets/grant/versions/latest")],
+        [("https://cw.test/api/plan-sweep/jobs", "service token")],
     )
 
 
 def test_a_site_jobs_failed_read_is_redelivered():
     with pytest.raises(RuntimeError, match=r"^https://cw\.test/api/plan-sweep/jobs: HTTP 503$"):
-        refresh(site_job(SITE_VARS, SITE_SECRETS), 503)
+        refresh(site_job(SITE_VARS), status=503)
 
 
-def test_a_job_without_a_route_site_or_token_is_left_to_the_scan_path():
-    without = [
-        site_job({k: v for k, v in SITE_VARS.items() if k != "SITE_REFRESH"}, SITE_SECRETS),
-        site_job({k: v for k, v in SITE_VARS.items() if k != "SITE_URL"}, SITE_SECRETS),
-        site_job(SITE_VARS, {"AWS_ACCESS_KEY_ID": "projects/p/secrets/k/versions/latest"}),
-        compact_job(),
-        None,
+def test_anything_the_service_doesnt_allow_is_refused_with_nothing_sent():
+    name = "site job cw-sweep-real-20261206-063750z"
+    assert [
+        refresh(site_job({**SITE_VARS, "SITE_URL": "https://evil.test"})),
+        refresh(site_job({**SITE_VARS, "SITE_REFRESH": "/api/admin/history"})),
+        refresh(site_job({k: v for k, v in SITE_VARS.items() if k != "SITE_URL"})),
+        refresh(site_job(SITE_VARS), origins=frozenset()),
+        refresh(site_job(SITE_VARS), token=None),
+    ] == [
+        (f"{name}: refused https://evil.test/api/plan-sweep/jobs: origin not in SITE_ORIGINS", []),
+        (f"{name}: refused https://cw.test/api/admin/history: route not allowed", []),
+        (f"{name}: refused (no SITE_URL)/api/plan-sweep/jobs: origin not in SITE_ORIGINS", []),
+        (f"{name}: refused https://cw.test/api/plan-sweep/jobs: origin not in SITE_ORIGINS", []),
+        (f"{name}: refused https://cw.test/api/plan-sweep/jobs: no SITE_TOKEN", []),
     ]
-    assert [refresh(j) for j in without] == [(None, [])] * 5
+
+
+def test_a_job_naming_no_route_is_left_to_the_scan_path():
+    assert [refresh(j) for j in (site_job({k: v for k, v in SITE_VARS.items() if k != "SITE_REFRESH"}), compact_job(), None)] == [(None, [])] * 3
 
 
 # ── a scan head's end: its run reconciled, a cancel recorded `cancelled` ──

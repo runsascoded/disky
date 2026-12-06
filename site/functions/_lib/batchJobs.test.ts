@@ -66,10 +66,10 @@ describe('sweepBatchSpec: the plan-sweep executor’s job', () => {
 
 describe('sweepBatchSpec: Batch events', () => {
   const TOPIC = 'projects/p/topics/cw-scan-events'
-  const withTopic = (): BatchConfig => ({ ...config(), eventsTopic: TOPIC, siteTokenSecret: 'cw-s3-job-grant' })
+  const withTopic = (): BatchConfig => ({ ...config(), eventsTopic: TOPIC })
   const task = (spec: unknown) => (spec as typeof SWEEP_SPEC).taskGroups[0].taskSpec.environment
 
-  it('with a topic and the job\'s site: publishes its state changes, and carries the route and token batch-events reads', () => {
+  it('with a topic and the job\'s site: publishes its state changes, and names the route batch-events reads (no token: the service uses its own)', () => {
     const spec = sweepBatchSpec(withTopic(), 'job@p', 'run', 'bkt', { OP: 'undo', TARGET_RUN: 'r', SITE_URL: 'https://cw.test' }, {}, 'sweep-undo')
     expect((spec as { notifications?: unknown }).notifications).toEqual([{ pubsubTopic: TOPIC, message: { type: 'JOB_STATE_CHANGED' } }])
     expect(task(spec).variables).toEqual({
@@ -80,7 +80,6 @@ describe('sweepBatchSpec: Batch events', () => {
     expect(task(spec).secretVariables).toEqual({
       AWS_ACCESS_KEY_ID: 'projects/p/secrets/cw-s3-access-key-id/versions/latest',
       AWS_SECRET_ACCESS_KEY: 'projects/p/secrets/cw-s3-secret-access-key/versions/latest',
-      SITE_TOKEN: 'projects/p/secrets/cw-s3-job-grant/versions/latest',
     })
   })
 

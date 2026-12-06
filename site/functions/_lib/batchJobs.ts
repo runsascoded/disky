@@ -75,9 +75,9 @@ export const PLAN_SWEEP_REFRESH = "/api/plan-sweep/jobs"
  *  variables, `secrets` per-job Secret Manager refs; `component` the jobs' cost-attribution label.
  *
  *  With `BATCH_EVENTS_TOPIC` (`cfg.eventsTopic`) and the job's `SITE_URL`, the job publishes its state changes there
- *  (`notifications`, `JOB_STATE_CHANGED`) and carries what `dt-cloud batch-events serve` reads on its terminal state:
- *  `SITE_REFRESH` (the route, under `SITE_URL`) and `SITE_TOKEN` (the job grant, `SWEEP_SITE_TOKEN_SECRET`). So a run,
- *  an undo or a purge is reflected as Batch reports its end, not when someone next reads the route. */
+ *  (`notifications`, `JOB_STATE_CHANGED`) and names the route `dt-cloud batch-events serve` reads on its terminal state
+ *  (`SITE_REFRESH`, under `SITE_URL`), with the service's own token and only on its allowed origins and routes. So a
+ *  run, an undo or a purge is reflected as Batch reports its end, not when someone next reads the route. */
 export function sweepBatchSpec(cfg: BatchConfig, jobSa: string, script: string, bucket: string, env: Record<string, string> = {}, secrets: Record<string, string> = {}, component = "sweep"): unknown {
   const events = cfg.eventsTopic && env.SITE_URL ? cfg.eventsTopic : null
   const spec = batchTaskSpec(cfg, jobSa, cfg.image, script, {
@@ -87,11 +87,7 @@ export function sweepBatchSpec(cfg: BatchConfig, jobSa: string, script: string, 
     DT_S3_ADDRESSING_STYLE: "virtual",
     ...(events ? { SITE_REFRESH: PLAN_SWEEP_REFRESH } : {}),
     ...env,
-  }, {
-    ...secretBindings(cfg, cfg.s3Secrets, "SWEEP_S3"),
-    ...(events ? { SITE_TOKEN: secretRef(cfg, cfg.siteTokenSecret) } : {}),
-    ...secrets,
-  }, component)
+  }, { ...secretBindings(cfg, cfg.s3Secrets, "SWEEP_S3"), ...secrets }, component)
   return events ? { ...(spec as object), notifications: [{ pubsubTopic: events, message: { type: "JOB_STATE_CHANGED" } }] } : spec
 }
 
