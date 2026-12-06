@@ -3094,8 +3094,6 @@ kbd { font: inherit; font-size: 11px; padding: 0 4px; border: 1px solid var(--li
       dd { margin: 0; overflow-wrap: anywhere; }
     }
     table.runs { margin-top: 2px; font-size: 12.5px; tr.total td { font-weight: 600; } }
-    // a table wider than the panel (a long prefix) scrolls by itself, not the panel
-    table { display: block; overflow-x: auto; max-width: 100%; }
     .rd-checks { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 5px;
       li { display: flex; align-items: baseline; gap: 10px; }
       .check-status { min-width: 90px; font-weight: 650; }
