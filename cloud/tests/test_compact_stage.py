@@ -425,6 +425,18 @@ def test_promote_checks_r2_for_what_the_appends_copied(tmp_path, monkeypatch):
         [*base, f"{gp}/{newest}", *(k for k in keys if k.startswith(f"{run}served/"))])
 
 
+def test_the_static_promote_checks_r2_for_its_runs_served_files_only(monkeypatch):
+    """`static_merge promote -r` asks R2 for each run's `R2_SERVED` files, what `r2_publish` copies: a run merged into a
+    candidate while it caught up keeps its census and drill state on GCS alone (cw's c005, 12-06: 5 such files refused
+    the promote, `static-names/<gen>/deltas/<run>/anchors/census-end.parquet` first)."""
+    from dt_cloud import static_merge as sm
+
+    got: dict[str, object] = {}
+    monkeypatch.setattr(ar, "promote_gen", lambda store, prefix, gen, **kw: (got.update(gen=gen, **kw), {"gen": gen})[1])
+    res = CliRunner().invoke(sm.cli, ["promote", "-r", "-b", "data", "g.c001"], catch_exceptions=False)
+    assert (res.exit_code, got) == (0, {"gen": "g.c001", "r2_bucket": "data", "served": sn.R2_SERVED})
+
+
 def test_a_promoting_compaction_refuses_a_candidate(tmp_path):
     """The scheduled (promoting) compaction of `g` won't replace a waiting candidate `g.c001`."""
     _, store_dir, store, _ = _candidate(tmp_path)

@@ -595,10 +595,13 @@ def compact_cmd(anchor_tasks, bucket, chunk_rows, fold_tasks, gen, keep, measure
 @argument("gen")
 def promote_cmd(bucket, to_r2, gen) -> None:
     """Point prod at candidate generation GEN (`compact -N`): its source's `successor.json`, then `static-names/CURRENT.json`
-    (when it named the source), then with `-r` the R2 copy's. Refused unless GEN holds every scan its source does."""
+    (when it named the source), then with `-r` the R2 copy's. Refused unless GEN holds every scan its source does, and with
+    `-r` unless R2 holds GEN's base and, of each run appended since, the files the Worker reads (`R2_SERVED`, what
+    `r2_publish` copies: a run's census and drill state stay on GCS)."""
     from .blobstore import Store
+    from .static_names import R2_SERVED
 
-    print(json.dumps(ar.promote_gen(Store(f"gs://{bucket}"), PREFIX, gen, r2_bucket=bucket if to_r2 else None), indent=1))
+    print(json.dumps(ar.promote_gen(Store(f"gs://{bucket}"), PREFIX, gen, r2_bucket=bucket if to_r2 else None, served=R2_SERVED), indent=1))
 
 
 @cli.command("compact-r2")
