@@ -2215,6 +2215,38 @@ def access_jobs(ctx: Ctx, arg: str | None) -> None:
                fatal=False, warn="job tables missing or their job not submitted (a later run resubmits every missing day in its window)")
 
 
+def _egress_check(p: ScanProfile) -> list[str]:
+    mine = [] if p.opts("egress").get("projects") else [f"store {p.store}: egress: options.egress.projects names no project to read"]
+    return primary_only("egress", "the egress tables are the deployment's, written once by its primary")(p) + mine
+
+
+@step("egress", core=False, soft=True, options={"projects": list, "days": int},
+      requires=_egress_check,
+      side=True, converges=True, leaves="the previous days' VM egress not read or not attributed: a later run's step does every day in its window")
+def egress(ctx: Ctx, arg: str | None) -> None:
+    """What the VMs in `options.egress.projects` sent out of the cloud, and which jobs sent it (specs/vm-egress.md): for
+    each of the `options.egress.days` (default 2) UTC days before the scan's, `dt-cloud egress hosts -s` (Monitoring's
+    `vm_flow` per instance and hour, into `<data>/egress/hosts/<day>.parquet`; a day already there is left), then
+    `dt-cloud egress attribute -s` against the job tables `access-jobs` writes (`<data>/access/jobs`, into
+    `<data>/egress/attributed/<day>.parquet`; redone when they land after it, so a day missing its tables now is
+    attributed by a later run). Reads Monitoring only: the job's account needs `monitoring.viewer` on each project.
+    Skipped on REPROC; never fatal. Not core: a deployment opts in (`steps`)."""
+    if ctx.reproc:
+        err("REPROC: skipping the egress tables")
+        return
+    import datetime as dt
+
+    scan_day = dt.date.fromisoformat(ctx.date)
+    days = [(scan_day - dt.timedelta(days=k)).isoformat() for k in range(int(ctx.opt("egress", "days", 2)), 0, -1)]
+    root = f"{ctx.data_uri}/egress"
+    projects = [a for p in ctx.opt("egress", "projects") for a in ("-p", str(p))]
+    with ctx.phase("egress"):
+        ctx.sh(["dt-cloud", "egress", "hosts", "-s", "-r", root, *projects, *days],
+               fatal=False, warn="VM egress not read (a Monitoring read came back short; a later run reads every missing day in its window)")
+        ctx.sh(["dt-cloud", "egress", "attribute", "-s", "-r", root, "-j", f"{ctx.data_uri}/access/jobs", *days],
+               fatal=False, warn="VM egress not attributed (`dt-cloud egress attribute -s` backfills; a later run redoes its window)")
+
+
 def _vm_pack_check(p: ScanProfile) -> list[str]:
     from .vm_pack import batch_problems
 

@@ -827,6 +827,7 @@ def test_soft_steps_classification():
         "quota-check": "side checks",
         "access-requesters": "side",
         "access-jobs": "side converges",
+        "egress": "side converges",
         "vm-pack": "side converges",
         "run-cost": "side",
     }
@@ -2082,6 +2083,29 @@ def test_access_jobs_submits_the_deployments_image_for_the_days_before_the_scan(
                                "-e MARIN_MIRROR_BUDGET_GB=5 2026-10-14 2026-10-15"]
     none = ctx(tmp_path, {**env, "REPROC": "1"}, steps=["access-jobs"], options={**NL_OPTS, "access-jobs": {"batch": batch}})
     S.access_jobs(none, None)
+    assert none.sh_impl.calls == []
+
+
+def test_egress_reads_and_attributes_the_days_before_the_scan(tmp_path, env):
+    """`egress` (listed in `steps`): `dt-cloud egress hosts -s` from each of `projects`, then `egress attribute -s`
+    against the job tables `access-jobs` writes, both under the data store, for the `days` (default 2) UTC days before
+    the scan's; a profile naming no project is refused; REPROC: nothing run."""
+    c = ctx(tmp_path, env, steps=["egress"], options={**NL_OPTS, "egress": {"projects": ["p1", "p2"]}})
+    S.egress(c, None)
+    assert c.sh_impl.calls == [
+        "dt-cloud egress hosts -s -r <tmp>/data/egress -p p1 -p p2 2026-10-14 2026-10-15",
+        "dt-cloud egress attribute -s -r <tmp>/data/egress -j <tmp>/data/access/jobs 2026-10-14 2026-10-15",
+    ]
+    c = ctx(tmp_path, env, steps=["egress"], options={**NL_OPTS, "egress": {"projects": ["p1"], "days": 1}})
+    S.egress(c, None)
+    assert c.sh_impl.calls == [
+        "dt-cloud egress hosts -s -r <tmp>/data/egress -p p1 2026-10-15",
+        "dt-cloud egress attribute -s -r <tmp>/data/egress -j <tmp>/data/access/jobs 2026-10-15",
+    ]
+    bare = ctx(tmp_path, env, options=NL_OPTS).profile  # not enabling it: a profile that does is refused at parse
+    assert S.STEPS["egress"].requires(bare) == [f"store {bare.store}: egress: options.egress.projects names no project to read"]
+    none = ctx(tmp_path, {**env, "REPROC": "1"}, steps=["egress"], options={**NL_OPTS, "egress": {"projects": ["p1"]}})
+    S.egress(none, None)
     assert none.sh_impl.calls == []
 
 
