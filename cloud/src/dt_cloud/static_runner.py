@@ -188,6 +188,13 @@ class Runner(ar.Runner):
             pointers = (pointers[0], with_events(pointers[1], self.cfg.events_topic, ar.ALERT, None))
         return [self.job("promote", scan, 1, "static_merge", ["promote", new], mount=False), pointers]
 
+    def alerting(self, spec: dict) -> dict:
+        if not self.cfg.events_topic:
+            return spec
+        from .interval_append import with_events
+
+        return with_events(spec, self.cfg.events_topic, ar.ALERT, None)
+
     def candidate_r2_job(self, scan: str, old: str, new: str) -> tuple[str, dict]:
         """`static_merge compact-r2 -g OLD -N` as the R2 account, named `sn-compact-r2-<new>`; its failure alerts through
         the profile's `events_topic`, as the compaction's jobs do."""

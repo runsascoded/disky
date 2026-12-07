@@ -89,6 +89,37 @@ def test_carries_and_folds_are_labelled_upkeep():
     assert seen == [("compact", "fold", "fold"), ("merge", "carry", "carry"), ("r2", None, None)]
 
 
+def test_a_carry_nothing_waits_on_alerts_through_the_profiles_topic():
+    """A carry submitted with a finite `merge_wait` runs on unwatched past it (`StillRunning`), so with the profile's
+    `events_topic` it publishes its end labelled `events: alert` (`batch_events.catch_all`); one waited on to its end
+    (`merge_wait` None) reports its own failure, and a topicless profile's publishes nothing. Both stores' runners."""
+    topic = "projects/p/topics/d-scan-events"
+    notes = [{"pubsubTopic": topic, "message": {"type": "JOB_STATE_CHANGED"}}]
+    seen: list[tuple] = []
+
+    def run(f: IvFake, wait: float | None) -> None:
+        job = f.run_job
+
+        def spy(name: str, spec: dict, wait: float | None = None) -> None:
+            if spec["labels"]["stage"] == "merge":
+                seen.append((wait, spec["labels"].get("events"), spec.get("notifications")))
+            job(name, spec, wait)
+        f.run_job = spy
+        _two_l0(f)
+        f.runner(merge_wait=wait).carries()
+
+    run(IvFake(["2026-08-03"], compact_level=None, events_topic=topic), 0)
+    run(IvFake(["2026-08-03"], compact_level=None, events_topic=topic), None)
+    run(IvFake(["2026-08-03"], compact_level=None), 0)
+    assert seen == [(0, "alert", notes), (None, None, None), (0, None, None)]
+    sr = _static_runner(None)
+    _, spec = sr.merge_job("2026-10-10")
+    plain = sr.alerting(spec)
+    sr.cfg = replace(sr.cfg, events_topic=topic)
+    published = sr.alerting(spec)
+    assert (plain, published["labels"], published["notifications"]) == (spec, {**spec["labels"], "events": "alert"}, notes)
+
+
 def test_compact_jobs_run_long_on_standard_vms():
     """Both stores' `compact` job: STANDARD even on a spot profile (a reclaimed fold restarts from zero), no retries, and
     `LONG_RUN_S` rather than `MAX_RUN_S`; the interval store's folds `compact_jobs` sorts at a time (`-j`); `compact-r2` and

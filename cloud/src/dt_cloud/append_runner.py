@@ -2322,6 +2322,12 @@ class Runner:
         pointer, then the R2 copy's), `scan` its newest."""
         raise NotImplementedError
 
+    def alerting(self, spec: dict) -> dict:
+        """`spec`, a job nothing may wait on to its end (a carry past `merge_wait`), publishing its end to the profile's
+        events topic labelled `alert` (`batch_events.catch_all` alerts on its failure; `batch.unalerted`), when the
+        store's profile names one; else unchanged (the default: a store with no events topic)."""
+        return spec
+
     def candidate_r2_job(self, scan: str, old: str, new: str) -> tuple[str, dict] | None:
         """The job copying candidate `new` (compacted from `old`) to R2 (`compact-r2 -N`: `publish_r2_candidate`), under
         its one id (`candidate_job_id`), `scan` the candidate's newest; None when the store has none (`heal_r2` then
@@ -2480,6 +2486,9 @@ class Runner:
             elif merges:
                 desc = "; ".join(f"{len(ins)} runs → {out['key']} (level {out['level']})" for ins, out in merges)
                 name, spec = self.merge_job(m["date"], long=merge_is_long(merges, self.long_merge_rows))
+                if self.merge_wait is not None:
+                    # past `merge_wait` nothing waits on it (`StillRunning` below): its own Batch events alert on its failure
+                    spec = self.alerting(spec)
                 upkeep(spec, "carry")
                 # its status record's holder (`StatusMirror`)
                 spec["taskGroups"][0]["taskSpec"]["environment"]["variables"][JOB_NAME_VAR] = name
