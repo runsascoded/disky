@@ -3247,7 +3247,9 @@ def job_submit_reviewed(
 ) -> None:
     """Explicit XML dispatch; callers must stop any overlapping old executor. Nothing waits on the job: it publishes its
     end to the events topic its template's job did (the site's sweep jobs name `BATCH_EVENTS_TOPIC`), labelled `events:
-    alert`, so a failed deletion alerts (`batch_events.catch_all`); a template naming none submits with a note
+    alert`. Its env is the template's, so a template naming `SITE_REFRESH` (the site's sweep jobs, beside that topic)
+    has its end read through that route (`batch_events.site_refresh`: the run reflected, its result posted to the plan's
+    thread); one without, `batch_events.catch_all` alerts on its failure. A template naming no topic submits with a note
     (`batch.unalerted`)."""
     from .append_runner import ALERT
     from .batch import submit_job

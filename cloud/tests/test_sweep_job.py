@@ -121,7 +121,8 @@ def test_wait_drained_requires_stop_and_valid_summary(tmp_path):
 
 def test_a_submitted_reviewed_job_alerts_through_its_templates_topic(template, tmp_path, monkeypatch):
     """`job submit-reviewed --submit`: nothing waits on the deletion job, so it publishes its end to the topic its template's
-    job did, labelled `events: alert` (`batch_events.catch_all`); a template naming no topic submits it as built."""
+    job did, labelled `events: alert` (read through the template's `SITE_REFRESH` when it names one, else
+    `batch_events.catch_all`); a template naming no topic submits it as built."""
     from click.testing import CliRunner
 
     from dt_cloud import batch
