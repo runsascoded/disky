@@ -1,4 +1,6 @@
 """Histogram history preserves every cell while unchanged cells open no new versions."""
+import os
+import time
 from pathlib import Path
 
 import duckdb
@@ -7,6 +9,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from dt_cloud import age_store as age
+from dt_cloud.append_runner import GRACE_S
 from dt_cloud.blobstore import Store
 from dt_cloud.interval_export import export_scan, store_gen
 
@@ -58,6 +61,26 @@ def test_append_compact_and_zero_bytes(tmp_path: Path) -> None:
     assert store_gen(Store(str(dst)), None) != "g"
     assert [age.covered(str(dst), scan) for scan in ("2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04")] == [True, True, True, False]
     assert age.update(str(src), LAYOUT, str(dst), "g", tmp_path / "repeat")["added"] == []
+
+
+def test_compacted_predecessor_pruned_by_the_targets_times(tmp_path: Path) -> None:
+    """An update appends over a fresh local mirror of the store, but a predecessor's age is the target's: once its
+    successor's `compaction.json` there is past the grace, the predecessor goes (all but its `successor.json`)."""
+    src, dst = tmp_path / "source", tmp_path / "age"
+    for scan in ("2026-10-01", "2026-10-02", "2026-10-03"):
+        source(src, scan, [("", 0, 10, 2)])
+    age.update(str(src), LAYOUT, str(dst), "g", tmp_path / "build", through="2026-10-01")
+    age.update(str(src), LAYOUT, str(dst), "g", tmp_path / "compact", through="2026-10-02", compact="every:1s")
+    store = Store(str(dst))
+    succ = store_gen(store, None)
+    assert succ != "g"
+    old = time.time() - 2 * GRACE_S
+    for key in store.listing(f"interval-store/{succ}"):
+        os.utime(dst / key, (old, old))
+    age.update(str(src), LAYOUT, str(dst), "g", tmp_path / "append")
+    assert store_gen(store, None) == succ
+    assert list(store.listing("interval-store/g")) == ["interval-store/g/successor.json"]
+    assert age.covered(str(dst), "2026-10-03")
 
 
 def test_failed_verification_publishes_nothing(tmp_path: Path, monkeypatch) -> None:

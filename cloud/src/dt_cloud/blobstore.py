@@ -266,13 +266,19 @@ class Store:
         return out
 
 
-def mirror(store: Store, prefix: str, local: Path, keep: Callable[[str], bool] = lambda rel: True) -> dict[str, int]:
+def mirror(store: Store, prefix: str, local: Path, keep: Callable[[str], bool] = lambda rel: True, *, times: bool = False) -> dict[str, int]:
     """`prefix` (a generation) copied into `local` (files already there with the same size are kept; `keep(rel)` false:
-    not copied), `stage_files`' parallel copies, every one or it raises; returns the whole listing."""
+    not copied), `stage_files`' parallel copies, every one or it raises; returns the whole listing. `times`: each copy
+    then carries the store's write time (`Store.mtimes`), so a prune run over the copy (as a store of its own) ages a
+    file as the store does, not from when it was copied."""
     listing = store.listing(prefix)
     todo = {k: n for k, n in listing.items() if keep(rel := k[len(prefix) + 1:]) and not ((dst := local / rel).is_file() and dst.stat().st_size == n)}
     log = lambda m: print(m, file=sys.stderr, flush=True)  # noqa: E731
     fetch(store, prefix, {k[len(prefix) + 1:]: n for k, n in todo.items()}, local, label=f"mirror {prefix}", log=log)
+    if times:
+        for k, t in store.mtimes(prefix).items():
+            if (dst := local / k[len(prefix) + 1:]).is_file():
+                os.utime(dst, (t, t))
     return listing
 
 

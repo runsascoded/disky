@@ -167,7 +167,9 @@ def update(
     current = ic.current(target)
     # An interrupted first publication can leave data without a current pointer. Rebuild that unpublished
     # generation locally; mirroring its partial files would make the native builder refuse the retry.
-    before = mirror(target, "interval-store", local / "interval-store") if current else target.listing("interval-store")
+    # The append runs over the mirror as its store, so its prunes read the mirror's write times: they carry the target's
+    # (`times`), or every compacted predecessor looks seconds old, is kept for the grace, and is never deleted here.
+    before = mirror(target, "interval-store", local / "interval-store", times=True) if current else target.listing("interval-store")
     have: set[str] = set()
     if current:
         from .append_runner import latest_key, scans_of
