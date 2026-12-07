@@ -262,14 +262,19 @@ def site_origins(raw: str | None) -> frozenset[str]:
     return frozenset(o.strip().rstrip("/") for o in (raw or "").split(",") if o.strip())
 
 
-def site_refresh(job: Mapping | None, origins: frozenset[str], token: str | None, get: Callable[[str, str], int]) -> str | None:
+def site_refresh(job: Mapping | None, origins: frozenset[str], token: str | None, get: Callable[[str, str], int],
+                 state: str | None = None, warn: Callable[[str], None] | None = None) -> str | None:
     """A terminal change of a job the site dispatched and asked to hear about (its env's `SITE_REFRESH`, under its
     `SITE_URL`; `batchJobs.sweepBatchSpec`: a plan-sweep run, undo or purge): that route read with the service's own
     `token` (`SITE_TOKEN`), which reflects the job's end into D1 and posts its result to the plan's Slack thread. Only an
     origin in `origins` (`SITE_ORIGINS`) and a route in `SITE_ROUTES`: the job's spec is whatever its creator wrote, so
     anything else, or no allowlist or token here, is refused (logged, not redelivered) with nothing sent. What it did, or
     None for a job naming no route (a scan head's). `get(url, token)` is the response status; one that isn't 2xx raises,
-    so Pub/Sub redelivers (the route is idempotent)."""
+    so Pub/Sub redelivers (the route is idempotent).
+
+    A refusal is a job whose end the site never records, whatever its `state` (a success's D1 row stays stale too):
+    `warn` says so, naming the job, the reason and, when it is a known one, the route to read by hand. Never the job's
+    own origin or an unknown route: those are whatever its creator wrote."""
     env = ((((job or {}).get("taskGroups") or [{}])[0].get("taskSpec") or {}).get("environment") or {}).get("variables") or {}
     path = env.get("SITE_REFRESH")
     if not path:
@@ -279,6 +284,9 @@ def site_refresh(job: Mapping | None, origins: frozenset[str], token: str | None
     if path not in SITE_ROUTES or origin not in origins or not token:
         why = ("route not allowed" if path not in SITE_ROUTES else "origin not in SITE_ORIGINS" if origin not in origins
                else "no SITE_TOKEN")
+        if warn is not None:
+            read = f"read {path} on its site by hand" if path in SITE_ROUTES else "check the job against the site by hand"
+            warn(f"site job {name} ended {state or '?'}, but its refresh was refused ({why}): the site hasn't recorded its end; {read}")
         return f"site job {name}: refused {origin or '(no SITE_URL)'}{path}: {why}"
     status = get(origin + path, token)
     if not 200 <= status < 300:
@@ -339,7 +347,8 @@ def converge(env: Mapping[str, str]) -> Act:
             job = batch_lookup(ref[0], ref[2], ref[1])
             did = compaction(attrs, job, submit, partial(post, env))
             if did is None:
-                did = site_refresh(job, site_origins(env.get("SITE_ORIGINS")), env.get("SITE_TOKEN"), site_get)
+                did = site_refresh(job, site_origins(env.get("SITE_ORIGINS")), env.get("SITE_TOKEN"), site_get,
+                                   attrs.get("NewJobState"), partial(post, env, "warn", "site job"))
             if did is None:
                 did = catch_all(attrs, job, partial(post, env))
             if did is not None:

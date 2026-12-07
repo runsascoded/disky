@@ -313,6 +313,26 @@ def test_anything_the_service_doesnt_allow_is_refused_with_nothing_sent():
     ]
 
 
+def test_a_refused_refresh_warns_whatever_the_jobs_state():
+    """The site never records a refused job's end (a success's D1 row stays stale too): the service warns, naming the
+    route to read only when it's a known one, never the job's own origin."""
+    warned: list[str] = []
+    name = "cw-sweep-real-20261206-063750z"
+    for job, state, kw in ((site_job(SITE_VARS), "FAILED", {"token": None}),
+                           (site_job({**SITE_VARS, "SITE_URL": "https://evil.test"}), "SUCCEEDED", {}),
+                           (site_job({**SITE_VARS, "SITE_REFRESH": "/api/admin/history"}), "CANCELLED", {})):
+        site_refresh(job, kw.get("origins", ORIGINS), kw.get("token", "service token"), lambda url, tok: 200, state, warned.append)
+    site_refresh(site_job(SITE_VARS), ORIGINS, "service token", lambda url, tok: 200, "FAILED", warned.append)
+    assert warned == [
+        f"site job {name} ended FAILED, but its refresh was refused (no SITE_TOKEN): the site hasn't recorded its end; "
+        "read /api/plan-sweep/jobs on its site by hand",
+        f"site job {name} ended SUCCEEDED, but its refresh was refused (origin not in SITE_ORIGINS): the site hasn't recorded "
+        "its end; read /api/plan-sweep/jobs on its site by hand",
+        f"site job {name} ended CANCELLED, but its refresh was refused (route not allowed): the site hasn't recorded its end; "
+        "check the job against the site by hand",
+    ]
+
+
 def test_a_job_naming_no_route_is_left_to_the_scan_path():
     assert [refresh(j) for j in (site_job({k: v for k, v in SITE_VARS.items() if k != "SITE_REFRESH"}), compact_job(), None)] == [(None, [])] * 3
 
