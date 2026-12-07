@@ -29,6 +29,7 @@ def run(body: bytes, fail: bool = False) -> tuple[int, list[dict]]:
         seen.append(dict(attrs))
         if fail:
             raise RuntimeError("D1 down")
+        return "acted"
 
     return handle(body, act), seen
 
@@ -53,6 +54,37 @@ def test_a_body_that_isnt_a_push_is_refused():
     assert run(b"not json") == (400, [])
     assert run(json.dumps({"nope": 1}).encode()) == (400, [])
     assert run(json.dumps({"message": {"data": "!!"}}).encode()) == (400, [])
+
+
+def test_each_delivery_logs_what_its_action_did(monkeypatch):
+    """The action's own line: a job another handler answered (`catch_all`'s "nothing to do") isn't logged as reconciled."""
+    from dt_cloud import batch_events
+
+    logged = []
+    monkeypatch.setattr(batch_events, "err", logged.append)  # bound to the import's stderr: neither capsys nor capfd sees it
+    assert handle(push(changed("SUCCEEDED")), lambda attrs: "job x SUCCEEDED: nothing to do") == 204
+    assert handle(push(changed("RUNNING"), mid="m2"), lambda attrs: "unreached") == 204
+    assert logged == [
+        "batch-events: message m1: projects/p/locations/r/jobs/gcs-usage-snapshot-abc JOB_STATE_CHANGED → SUCCEEDED: job x SUCCEEDED: nothing to do",
+        "batch-events: message m2: projects/p/locations/r/jobs/gcs-usage-snapshot-abc JOB_STATE_CHANGED → RUNNING: nothing to do",
+    ]
+
+
+def test_converge_says_which_handler_answered(monkeypatch):
+    """An `events` job's end is `catch_all`'s line (nothing reconciled); a scan head's is the profile's reconcile, and a
+    thread converge only when the profile names one."""
+    from dt_cloud import batch_events
+
+    head = "cw-usage-snapshot-20261207-06"
+    jobs = {JOB: events_job("static-names", stage="merge", gen="g-c005"), head: {"labels": {"app": "disky", "component": "scan"}}}
+    ended = []
+    monkeypatch.setattr(scan_runs, "batch_lookup", lambda project, name, region: jobs[name])
+    monkeypatch.setattr(scan_runs, "load_profile", lambda path: scan_runs.parse_profile({"name": "test", "project": "p"}))
+    monkeypatch.setattr(scan_runs, "sink_for", lambda dry_run, sqlite, d1: None)
+    monkeypatch.setattr(batch_events, "scan_ended", lambda attrs, sink, profile, lookup, now: ended.append(attrs["JobUID"]))
+    act = batch_events.converge({})
+    merge, scan = ({**changed("SUCCEEDED", j), "JobName": f"projects/123/locations/r/jobs/{j}"} for j in (JOB, head))
+    assert ([act(merge), act(scan)], ended) == ([f"job {JOB} SUCCEEDED: nothing to do", "reconciled"], [head])
 
 
 # ── an interval-store compaction's end (#82): the catch-up, or an alert ──

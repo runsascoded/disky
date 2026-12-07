@@ -70,8 +70,9 @@ err = partial(print, file=sys.stderr, flush=True)
 #: The states after which a job runs nothing more.
 TERMINAL = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
 
-#: What a terminal change does: given the message's attributes (`JobUID`, `JobName`, `NewJobState`, …).
-Act = Callable[[Mapping[str, str]], None]
+#: What a terminal change does, given the message's attributes (`JobUID`, `JobName`, `NewJobState`, …): a line saying
+#: what it did, which `handle` logs.
+Act = Callable[[Mapping[str, str]], str]
 
 
 def envelope(body: bytes) -> tuple[dict[str, str], bytes, str | None]:
@@ -100,11 +101,11 @@ def handle(body: bytes, act: Act) -> int:
         err(f"batch-events: {what}: nothing to do")
         return 204
     try:
-        act(attrs)
+        did = act(attrs)
     except Exception as e:  # noqa: BLE001 — logged and redelivered
         err(f"batch-events: {what}: {type(e).__name__}: {e}")
         return 500
-    err(f"batch-events: {what}: reconciled, thread converged")
+    err(f"batch-events: {what}: {did}")
     return 204
 
 
@@ -337,9 +338,10 @@ def scan_ended(attrs: Mapping[str, str], sink: Sink, profile: Profile, lookup: C
 
 def converge(env: Mapping[str, str]) -> Act:
     """The terminal-state action: a compaction's (`compaction`), a site-dispatched job's (`site_refresh`), any other job
-    labelled `events` (`catch_all`), else a scan head's (`scan_ended`), then converge its scan thread (if it has one)."""
+    labelled `events` (`catch_all`), else a scan head's (`scan_ended`), then converge its scan thread (if it has one).
+    Its line is the handler's that answered, else `reconciled` (`, thread converged` when the profile names one)."""
 
-    def act(attrs: Mapping[str, str]) -> None:
+    def act(attrs: Mapping[str, str]) -> str:
         from .nominal import run
         from .scan_runs import batch_lookup, load_profile, sink_for
 
@@ -352,15 +354,16 @@ def converge(env: Mapping[str, str]) -> Act:
             if did is None:
                 did = catch_all(attrs, job, partial(post, env))
             if did is not None:
-                err(f"batch-events: {did}")
-                return
+                return did
         profile = load_profile(None)
         if not profile.project:
             raise ValueError("the profile names no project")
         sink = sink_for(False, None, None)
         scan_ended(attrs, sink, profile, partial(batch_lookup, profile.project), int(time.time()))
-        if profile.nominal:
-            err(run(profile.nominal, env, profile.project, execute=True, sink=sink))  # and each reply's link (`thread_url`)
+        if not profile.nominal:
+            return "reconciled"
+        err(run(profile.nominal, env, profile.project, execute=True, sink=sink))  # and each reply's link (`thread_url`)
+        return "reconciled, thread converged"
 
     return act
 
