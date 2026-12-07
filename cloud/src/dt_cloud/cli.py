@@ -1435,7 +1435,7 @@ def batch_submit(
     A job is detached unless `-w` says the caller, or the person running it, waits on its end: a detached job's failure
     reaches someone only through its own Batch events (`batch.unalerted`: `notifications` publishing `JOB_STATE_CHANGED`
     to the deployment's events topic, and an `events: alert` label; a scan head, component `scan`, needs only the
-    notifications), and one without them is noted on stderr.
+    notifications), and one without them is refused (`batch.Unalerted`).
 
     An idempotent submit (a scheduled one): `-t` names the job for its period (`batch.job_id_at`), `-e` counts that job
     already existing as done, and `-r` retries transient failures, which the id makes safe: a retry after an answer lost
