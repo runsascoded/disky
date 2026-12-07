@@ -23,6 +23,7 @@ from click.testing import CliRunner
 from test_interval_append import _rows, combine
 from test_interval_store import V2_FROM, _scan_rows, _universe, _write
 
+from conftest import tree_mem
 from dt_cloud import extras as ex
 from dt_cloud import interval_append as ia
 from dt_cloud import interval_attribution as iat
@@ -89,7 +90,7 @@ def write_world(root: Path, *, sidecars: bool = False) -> list[dict]:
 
 
 def build(root: Path, store: Path, work: Path, *extra: str, gen: str = "g", through: str | None = None) -> dict:
-    args = ["-g", gen, "-L", LAYOUT, "-s", str(root), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-g", gen, "-L", LAYOUT, "-s", str(root), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", tree_mem(),
             *(["-t", through] if through else []), *extra]
     res = CliRunner().invoke(il.build_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
@@ -97,7 +98,7 @@ def build(root: Path, store: Path, work: Path, *extra: str, gen: str = "g", thro
 
 
 def add(root: Path, store: Path, work: Path, *extra: str, gen: str = "g") -> dict:
-    args = ["-g", gen, "-L", LAYOUT, "-s", str(root), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", "1GB", *extra]
+    args = ["-g", gen, "-L", LAYOUT, "-s", str(root), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", tree_mem(), *extra]
     res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
     return json.loads(res.stdout)
@@ -334,7 +335,7 @@ def test_backfill_from_an_opened_table_is_a_fresh_build(world, stores):
     tmp = stores["tmp"]
     store = tmp / "opened"
     res = CliRunner().invoke(iat.backfill_attribution_cmd, ["-g", "g", "-O", "g.a1", "-o", str(store), "-s", str(world["root"]), "-r", str(RG), "-p", "2",
-                                                           "-M", "1GB", "-w", str(tmp / "w-backfill")], catch_exceptions=False)
+                                                           "-M", tree_mem(), "-w", str(tmp / "w-backfill")], catch_exceptions=False)
     assert res.exit_code == 0, res.output
     new = store / ist.PREFIX / "g.a1"
     fresh = stores["fresh"]
@@ -364,7 +365,7 @@ def test_backfill_refuses_a_map_the_runs_disagree_with(world, stores, tmp_path):
     shutil.copytree(stores["tmp"] / "opened-base", store)
     add(world["root"], store, tmp_path / "w-add", "-A")
     res = CliRunner().invoke(iat.backfill_attribution_cmd, ["-g", "g", "-O", "g.a1", "-o", str(store), "-s", str(root), "-r", str(RG), "-p", "2",
-                                                           "-M", "1GB", "-w", str(tmp_path / "w")])
+                                                           "-M", tree_mem(), "-w", str(tmp_path / "w")])
     # `b1`'s range: the one whose `[lo, hi)` over `(depth, path)` holds (1, 'b1')
     ranges = json.loads((store / ist.PREFIX / "g" / "ranges.json").read_text())["ranges"]
     i = next(r["i"] for r in ranges if (r["lo"] is None or tuple(r["lo"]) <= (1, "b1")) and (r["hi"] is None or (1, "b1") < tuple(r["hi"])))
@@ -485,7 +486,7 @@ def add_at_budgets(root: Path, tmp: Path, layout: str, budgets: tuple[str, ...],
     out = {}
     for b in budgets:
         said: list[str] = []
-        args = ["-g", "g", "-L", layout, "-s", str(root), "-o", str(tmp / b), "-r", str(RG), "-p", "2", "-M", "1GB"]
+        args = ["-g", "g", "-L", layout, "-s", str(root), "-o", str(tmp / b), "-r", str(RG), "-p", "2", "-M", tree_mem()]
         res = CliRunner().invoke(il.build_cmd, [*args, "-w", str(tmp / f"w{b}"), "-k", "3", "-t", through, *build_args], catch_exceptions=False)
         assert res.exit_code == 0, res.output
         with monkeypatch.context() as m:

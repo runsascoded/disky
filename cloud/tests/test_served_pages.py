@@ -21,6 +21,7 @@ from test_interval_append import _views_equal
 from test_interval_level import _add, _build, _cli, _newest_runs
 from test_interval_local import BASE, DATES, RG, world  # noqa: F401 — the shared scans
 
+from conftest import tree_mem
 from dt_cloud import interval_level as ilv
 from dt_cloud import interval_store as ist
 from dt_cloud import static_names as sn
@@ -146,7 +147,7 @@ def test_a_compaction_and_a_backfill_page_only_the_level_sort(world, leveled, pl
     store = tmp_path / "b" / "store"
     shutil.copytree(plain["store"], store)
     before = _parquets(store)
-    _cli(ilv.backfill_cmd, ["-g", "g", "-o", str(store), "-w", str(tmp_path / "b" / "w"), "-r", str(RG), "-p", "2", "-M", "1GB"])
+    _cli(ilv.backfill_cmd, ["-g", "g", "-o", str(store), "-w", str(tmp_path / "b" / "w"), "-r", str(RG), "-p", "2", "-M", tree_mem()])
     gen = store / ist.PREFIX / "g"
     assert [_paged(d) for d in _dirs(gen, [r.name for r in _newest_runs(gen)])] == _want(2, level=True)
     assert {k: v for k, v in _parquets(store).items() if f"/{ilv.LEVEL}." not in k} == before
@@ -156,7 +157,7 @@ def test_cut_s_writes_a_sort_by_the_rule(plain, tmp_path):
     """The staged path's `cut -s <sort>`, as `cut_gen` cuts it: the file the generation holds, byte for byte."""
     out = tmp_path / "cut"
     store = plain["store"]
-    res = CliRunner().invoke(ist.cli, ["cut", "-b", str(store), "-g", "g", "-m", str(store), "-o", str(out), "-T", str(tmp_path / "t"), "-p", "2", "-M", "1GB", "-U",
+    res = CliRunner().invoke(ist.cli, ["cut", "-b", str(store), "-g", "g", "-m", str(store), "-o", str(out), "-T", str(tmp_path / "t"), "-p", "2", "-M", tree_mem(), "-U",
                                        "-r", str(RG), "-s", "path"], catch_exceptions=False)
     assert res.exit_code == 0, res.output
     assert _paged(out / "served") == {"path": False}
@@ -238,7 +239,7 @@ def test_the_plan_charges_each_sorts_pages(leveled, monkeypatch, tmp_path):
     monkeypatch.setattr(tm.Budget, "cut", cut)
     gen = leveled["gen"]
     scans = json.loads((gen / "scans.json").read_text())
-    tree = tm.Budget.measure(sn.mem_bytes("1GB"))
+    tree = tm.Budget.measure(sn.mem_bytes(tree_mem()))
     con = duckdb.connect()
     ist.cut_gen(con, gen, scans, rg_rows=RG, jobs=2, tree=tree, served=tmp_path / "served")
     has_gen, churn = ist.has_generation(scans), ist.has_churn(scans)

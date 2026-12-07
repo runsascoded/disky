@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
+from conftest import tree_mem
 from dt_cloud import interval_backfill as ib
 from dt_cloud import interval_compact as ic
 from dt_cloud import interval_export as ie
@@ -102,7 +103,7 @@ def world(tmp_path_factory):
 
 
 def _build(world: Path, store: Path, work: Path, layout: str, through: int, gen: str = "g") -> dict:
-    args = ["-g", gen, "-L", layout, "-s", str(world), "-o", str(store), "-w", str(work), "-k", "2", "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-g", gen, "-L", layout, "-s", str(world), "-o", str(store), "-w", str(work), "-k", "2", "-r", str(RG), "-p", "2", "-M", tree_mem(),
             "-t", SCANS[through]]
     res = CliRunner().invoke(il.build_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
@@ -110,7 +111,7 @@ def _build(world: Path, store: Path, work: Path, layout: str, through: int, gen:
 
 
 def _add(world: Path, store: Path, work: Path, layout: str, through: int, gen: str = "g") -> dict:
-    args = ["-g", gen, "-L", layout, "-s", str(world), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", "1GB", "-t", SCANS[through]]
+    args = ["-g", gen, "-L", layout, "-s", str(world), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", tree_mem(), "-t", SCANS[through]]
     res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
     return json.loads(res.stdout)
@@ -201,7 +202,7 @@ def test_sub_ranges_append_the_same_bytes_at_any_budget(world, tmp_path, monkeyp
 def test_compaction_keeps_generation(on, tmp_path):
     out = tmp_path / "g.c001"
     shutil.copytree(on["gen"], tmp_path / "g")
-    ic.compact_gen(tmp_path / "g", out, tmp_path / "w", gen="g", new_gen="g.c001", level=None, rg_rows=RG, threads=2, mem="1GB")
+    ic.compact_gen(tmp_path / "g", out, tmp_path / "w", gen="g", new_gen="g.c001", level=None, rg_rows=RG, threads=2, mem=tree_mem())
     assert _versions(out) == _through(5)
     assert json.loads((out / "scans.json").read_text())["generation"] is True
     assert _columns(out / "served" / "path.parquet") == ist.served_schema("path", True, churn=True).names
@@ -212,7 +213,7 @@ def test_compaction_refuses_a_generation_borrowing_its_ranges(on, tmp_path):
     shutil.copytree(on["gen"], tmp_path / "g")
     (tmp_path / "g" / "ranges.json").unlink()
     with pytest.raises(SystemExit) as e:
-        ic.compact_gen(tmp_path / "g", tmp_path / "g.c001", tmp_path / "w", gen="g", new_gen="g.c001", level=None, rg_rows=RG, threads=2, mem="1GB")
+        ic.compact_gen(tmp_path / "g", tmp_path / "g.c001", tmp_path / "w", gen="g", new_gen="g.c001", level=None, rg_rows=RG, threads=2, mem=tree_mem())
     assert (str(e.value), (tmp_path / "g.c001").exists()) == (
         "g: no ranges.json: a staged build's generation borrowing its ranges and base from another (its `ranges_gen`) can't be "
         "compacted in place; backfill-generation -R makes a self-contained one", False)
@@ -279,7 +280,7 @@ def test_off_has_no_generation_anywhere(world, off, tmp_path):
 
 
 def _backfill(store: Path, work: Path, world: Path, to: str = "g2", *extra: str) -> dict:
-    args = ["-o", str(store), "-O", to, "-s", str(world), "-l", LISTING, "-w", str(work), "-r", str(RG), "-p", "2", "-M", "1GB", *extra]
+    args = ["-o", str(store), "-O", to, "-s", str(world), "-l", LISTING, "-w", str(work), "-r", str(RG), "-p", "2", "-M", tree_mem(), *extra]
     res = CliRunner().invoke(ib.backfill_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
     return json.loads(res.stdout)

@@ -12,6 +12,7 @@ import pytest
 from click.testing import CliRunner
 from test_interval_local import BASE, DATES, LAYOUT, RG, world  # noqa: F401 — the shared scans
 
+from conftest import tree_mem
 from dt_cloud import interval_level as ilv
 from dt_cloud import interval_local as il
 from dt_cloud import interval_store as ist
@@ -24,7 +25,7 @@ def _cli(cmd, args: list[str]) -> dict:
 
 
 def _common(world, store: Path, work: Path, gen: str) -> list[str]:  # noqa: F811
-    return ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", "1GB"]
+    return ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", tree_mem()]
 
 
 def _build(world, store: Path, work: Path, *extra: str, gen: str = "g", through: str = DATES[BASE - 1]) -> dict:  # noqa: F811
@@ -101,7 +102,7 @@ def test_backfill_adds_exactly_the_sort_and_appends_carry_it(world, leveled, tmp
     gen = store / ist.PREFIX / "g"
     assert not _level(gen).exists()
     before = {p.relative_to(gen).as_posix(): p.read_bytes() for p in gen.rglob("*") if p.is_file()}
-    doc = _cli(ilv.backfill_cmd, ["-g", "g", "-o", str(store), "-w", str(tmp_path / "wl"), "-r", str(RG), "-p", "2", "-M", "1GB"])
+    doc = _cli(ilv.backfill_cmd, ["-g", "g", "-o", str(store), "-w", str(tmp_path / "wl"), "-r", str(RG), "-p", "2", "-M", tree_mem()])
     after = {p.relative_to(gen).as_posix(): p.read_bytes() for p in gen.rglob("*") if p.is_file()}
     added = sorted(set(after) - set(before))
     runs = [f"deltas/{d}" for d in DATES[BASE:-1]]

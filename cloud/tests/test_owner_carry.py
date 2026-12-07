@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import index_footer as fx
 from dt_cloud import interval_append as ia
@@ -205,7 +206,8 @@ def _world(tmp_path: Path) -> tuple[Path, Store]:
     return store_dir, store
 
 
-KW = dict(threads=2, mem="1GB", log=lambda m: None, now=0.0, force=True, policy=ar.NEVER)
+def compact_kw() -> dict:
+    return dict(threads=2, mem=tree_mem(), log=lambda m: None, now=0.0, force=True, policy=ar.NEVER)
 
 
 def test_the_copy_lands_before_the_pointer_and_again_after_the_r2_copy(d1, tmp_path, monkeypatch):
@@ -225,7 +227,7 @@ def test_the_copy_lands_before_the_pointer_and_again_after_the_r2_copy(d1, tmp_p
             return super().copy(old, new)
 
     monkeypatch.setattr(ar, "r2_publish_gen", lambda *a, **kw: (events.append("r2"), {"objects": 1, "copied": 1, "bytes": 1, "s": 0})[1])
-    doc = ar.run_compaction(Spy(str(store_dir)), ic.compactor(RG), "g", store_dir, tmp_path / "w", r2_bucket="b", carry=Traced(now=lambda: 9, log=lambda m: None), **KW)
+    doc = ar.run_compaction(Spy(str(store_dir)), ic.compactor(RG), "g", store_dir, tmp_path / "w", r2_bucket="b", carry=Traced(now=lambda: 9, log=lambda m: None), **compact_kw())
     assert events == ["copy g g.c001", ar.SUCCESSOR, ar.CURRENT, "r2", "copy g g.c001"]
     assert (doc["compact"]["owner_carry"], d1.rows(NEW)) == ({"rows": 3, "changed": 0}, [(s, f"{{}}{s}", 9) for s in SCANS[:3]])
     assert ar.current(store, ist.PREFIX) == "g.c001"
@@ -238,7 +240,7 @@ def test_an_unreachable_d1_stops_before_the_fold(d1, tmp_path):
     spy = replace(c, fold=lambda *a, **kw: (folds.append(kw["gen"]), c.fold(*a, **kw))[1])
     d1.fail = down
     with pytest.raises(RuntimeError) as e:
-        ar.run_compaction(store, spy, "g", store_dir, tmp_path / "w", carry=carry(), **KW)
+        ar.run_compaction(store, spy, "g", store_dir, tmp_path / "w", carry=carry(), **compact_kw())
     assert str(e.value) == "D1 query gave no answer after 4 tries"
     assert (folds, _gens(store_dir), ar.current(store, ist.PREFIX), (store_dir / ist.PREFIX / "g" / ar.SUCCESSOR).exists()) == ([], ["g"], "g", False)
 
@@ -248,11 +250,11 @@ def test_a_d1_failure_at_the_pointer_moves_nothing_and_a_rerun_finishes(d1, tmp_
     d1.seed(OLD, SCANS)
     d1.fail = lambda sql: down(sql) if sql.startswith("INSERT") and f"scan > '{SCANS[15]}'" in sql else None
     with pytest.raises(RuntimeError):
-        ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w1", carry=carry(), **KW)
+        ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w1", carry=carry(), **compact_kw())
     assert (ar.current(store, ist.PREFIX), (store_dir / ist.PREFIX / "g" / ar.SUCCESSOR).exists()) == ("g", False)
     assert [r[0] for r in d1.rows(NEW)] == SCANS[:16]
     d1.fail = lambda sql: None
-    doc = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w2", carry=carry(), **KW)
+    doc = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w2", carry=carry(), **compact_kw())
     assert (doc["compact"]["gen"], ar.current(store, ist.PREFIX), [r[0] for r in d1.rows(NEW)]) == ("g.c001", "g.c001", SCANS)
 
 
@@ -260,7 +262,7 @@ def test_a_failed_repeat_after_the_pointer_is_logged_not_fatal(d1, tmp_path, mon
     store_dir, store = _world(tmp_path)
     d1.seed(OLD, SCANS[:2])
     monkeypatch.setattr(ar, "r2_publish_gen", lambda *a, **kw: (setattr(d1, "fail", down), {"objects": 1, "copied": 1, "bytes": 1, "s": 0})[1])
-    doc = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w", r2_bucket="b", carry=carry(), **KW)
+    doc = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w", r2_bucket="b", carry=carry(), **compact_kw())
     assert (doc["compact"]["owner_carry"], ar.current(store, ist.PREFIX)) == ({"error": "RuntimeError: D1 query gave no answer after 4 tries"}, "g.c001")
 
 
@@ -268,7 +270,7 @@ def test_a_candidate_touches_no_d1_and_promote_carries_it(d1, tmp_path):
     store_dir, store = _world(tmp_path)
     d1.seed(OLD, SCANS[:2])
     d1.fail = down
-    doc = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w", promote=False, carry=carry(), **KW)
+    doc = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w", promote=False, carry=carry(), **compact_kw())
     assert (doc["compact"]["candidate"], len(d1.sql), "owner_carry" in doc["compact"]) == (True, 0, False)
     log: list[str] = []
     with pytest.raises(RuntimeError):
@@ -294,14 +296,14 @@ def test_a_compaction_superseded_after_the_copy_keeps_the_rows_for_the_next(d1, 
                 add(world, store_dir, tmp_path / "wr", "-t", DATES[3], "-C", "none")
             super().write_text(key, text)
 
-    doc = ar.run_compaction(Racing(str(store_dir)), ic.compactor(RG), "g", store_dir, tmp_path / "w", carry=carry(), **KW)
+    doc = ar.run_compaction(Racing(str(store_dir)), ic.compactor(RG), "g", store_dir, tmp_path / "w", carry=carry(), **compact_kw())
     assert ("superseded" in doc["compact"], ar.current(Store(str(store_dir)), ist.PREFIX), [r[0] for r in d1.rows(NEW)], len(d1.rows(OLD))) == (True, "g", SCANS[:2], 2)
 
 
 def test_retirement_deletes_the_tag_with_the_generation_past_its_grace(d1, tmp_path):
     store_dir, store = _world(tmp_path)
     d1.seed(OLD, SCANS[:2])
-    kept = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w1", carry=carry(), **KW)
+    kept = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w1", carry=carry(), **compact_kw())
     assert ([(p["gen"], p["deleted"]) for p in kept["predecessors"]], len(d1.rows(OLD)), len(d1.rows(NEW))) == ([("g", 0)], 2, 2)
 
     # A D1 failure at the delete keeps the generation's files, so the next prune finds it and deletes both.
@@ -318,7 +320,7 @@ def test_retirement_deletes_the_tag_with_the_generation_past_its_grace(d1, tmp_p
 def test_retirement_runs_in_the_compaction_jobs_prune_phase(d1, tmp_path):
     store_dir, store = _world(tmp_path)
     d1.seed(OLD, SCANS[:2])
-    doc = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w", carry=carry(), **{**KW, "now": 1e12})
+    doc = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w", carry=carry(), **{**compact_kw(), "now": 1e12})
     assert ([(p["gen"], p["owner_rows"]) for p in doc["predecessors"]], d1.rows(OLD), len(d1.rows(NEW))) == ([("g", 2)], [], 2)
 
 
@@ -337,13 +339,13 @@ def test_without_the_setting_the_job_and_the_generation_are_what_they_were(d1, t
 
     d1.fail = down
     plain_dir, plain = _world(tmp_path / "plain")
-    doc = ar.run_compaction(plain, ic.compactor(RG), "g", plain_dir, tmp_path / "plain" / "w", **KW)
+    doc = ar.run_compaction(plain, ic.compactor(RG), "g", plain_dir, tmp_path / "plain" / "w", **compact_kw())
     assert (d1.sql, "owner_carry" in doc["compact"], [("owner_rows" in p) for p in doc["predecessors"]]) == ([], False, [False])
 
     d1.fail = lambda sql: None
     d1.seed(OLD, SCANS[:2])
     carried_dir, carried = _world(tmp_path / "carried")
-    ar.run_compaction(carried, ic.compactor(RG), "g", carried_dir, tmp_path / "carried" / "w", carry=carry(), **KW)
+    ar.run_compaction(carried, ic.compactor(RG), "g", carried_dir, tmp_path / "carried" / "w", carry=carry(), **compact_kw())
     # A scan's entry names its source's path, under each world's own `tmp_path`; a served sort's sidecar records its
     # wall time (`s`), compared without it.
     gen_of = lambda d: d / ist.PREFIX / "g.c001"  # noqa: E731
@@ -361,7 +363,7 @@ def test_the_flags_build_the_carry_and_only_they_do(monkeypatch):
     monkeypatch.setattr(ia, "Store", lambda root: root)
     monkeypatch.setattr(ar, "run_compaction", lambda *a, **kw: (got.__setitem__("compact", kw["carry"]), {"gen": "g"})[1])
     monkeypatch.setattr(ar, "promote_gen", lambda *a, **kw: (got.__setitem__("promote", kw["carry"]), {"gen": "g"})[1])
-    compact = ["compact", "-b", "data", "-g", "g", "-R", "g", "-S", "scratch", "-m", "/m", "-T", "/t", "-M", "1GB", "-N"]
+    compact = ["compact", "-b", "data", "-g", "g", "-R", "g", "-S", "scratch", "-m", "/m", "-T", "/t", "-M", tree_mem(), "-N"]
     for args, want in (([*compact], None), ([*compact, "-O"], OwnerCarry)):
         got.clear()
         res = CliRunner().invoke(ia.cli, args, catch_exceptions=False)

@@ -80,6 +80,17 @@ def pytest_collection_modifyitems(config, items):
         item.add_marker(pytest.mark.xdist_group(f"{name}#{i // (XDIST_CHUNK_SLOW if slow else XDIST_CHUNK)}"))
 
 
+def tree_mem(extra_mib: int = 1024) -> str:
+    """`-M` for an entry run in this process that takes `-M` over its whole process tree (`tree_mem.Budget`): this
+    process's resident bytes now, plus `extra_mib`. The budget counts this process's own pages on purpose (`base`: `-M`
+    sizes the box), and under xdist this process is a worker that has run other tests already, so a fixed `-M` left
+    DuckDB a share that depended on the worker's history (`interval-store add -M 1GB` refused, `TooSmall`, in a worker
+    at 593 MiB: 2026-12-07). Read when the entry is invoked, never at import."""
+    from dt_cloud.tree_mem import own_bytes
+
+    return f"{(own_bytes() >> 20) + extra_mib}MiB"
+
+
 @pytest.fixture
 def d1_db() -> sqlite3.Connection:
     return replay([schema_file().read_text()])

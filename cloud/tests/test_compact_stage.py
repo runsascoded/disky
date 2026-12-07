@@ -13,6 +13,7 @@ import pytest
 
 from click.testing import CliRunner
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import interval_compact as ic
 from dt_cloud import interval_store as ist
@@ -272,7 +273,7 @@ def test_run_compaction_interval(tmp_path):
         add(world, store_dir, tmp_path / "wa", "-t", d, "-C", "none")
     store = Store(str(store_dir))
     c = ic.compactor(RG)
-    kw = dict(threads=2, mem="1GB", log=lambda m: None, now=0.0)
+    kw = dict(threads=2, mem=tree_mem(), log=lambda m: None, now=0.0)
     assert ar.run_compaction(store, c, "g", store_dir, tmp_path / "w1", policy=ar.parse_policy("x", "every:3s"), **kw) == {
         "gen": "g", "why": None, "compact": None, "predecessors": []}
     doc = ar.run_compaction(store, c, "g", store_dir, tmp_path / "w2", policy=ar.parse_policy("x", "every:2s"), **kw)
@@ -315,10 +316,10 @@ def test_run_compaction_static(fixture, tmp_path):  # noqa: F811
     with _small_groups():
         _build(root, scans, store_dir, tmp_path / "wb", through=ids[2])
         res = CliRunner().invoke(sl.add_cmd, ["-g", "g", "-L", _layout(scans), "-s", str(root), "-o", str(store_dir), "-w", str(tmp_path / "wa"),
-                                              "-p", "2", "-M", "1GB", "-t", ids[3]], catch_exceptions=False)
+                                              "-p", "2", "-M", tree_mem(), "-t", ids[3]], catch_exceptions=False)
         assert res.exit_code == 0, res.output
         doc = ar.run_compaction(Store(str(store_dir)), sk.compactor(), "g", store_dir, tmp_path / "w1", policy=ar.NEVER, force=True, threads=2,
-                                mem="1GB", log=lambda m: None)
+                                mem=tree_mem(), log=lambda m: None)
     assert (doc["why"], doc["compact"]["gen"], doc["compact"]["current"], doc["predecessors"]) == ("forced (-K)", "g.c001", True, [])
     assert json.loads((store_dir / sn.PREFIX / "CURRENT.json").read_text()) == {"gen": "g.c001"}
     assert sorted(p.name for p in (store_dir / sn.PREFIX).iterdir()) == ["CURRENT.json", "g", "g.c001"]
@@ -352,7 +353,7 @@ def test_compaction_superseded_by_an_append_during_the_fold(tmp_path):
     store = Store(str(store_dir))
     ar.set_current(store, ist.PREFIX, "g")
     logs: list[str] = []
-    kw = dict(threads=2, mem="1GB", log=logs.append, now=0.0, force=True, policy=ar.NEVER)
+    kw = dict(threads=2, mem=tree_mem(), log=logs.append, now=0.0, force=True, policy=ar.NEVER)
     race = _racing(ic.compactor(RG), lambda: add(world, store_dir, tmp_path / "wr", "-t", DATES[4], "-C", "none"))
     doc = ar.run_compaction(store, race, "g", store_dir, tmp_path / "w1", **kw)
     newest, runs = ar.store_newest_runs(store, f"{ist.PREFIX}/g")
@@ -379,7 +380,7 @@ def test_compaction_rolls_back_when_an_append_lands_with_its_successor(tmp_path)
             super().write_text(key, text)
 
     doc = ar.run_compaction(Racing(str(store_dir)), ic.compactor(RG), "g", store_dir, tmp_path / "w1",
-                            threads=2, mem="1GB", log=lambda m: None, now=0.0, force=True, policy=ar.NEVER)
+                            threads=2, mem=tree_mem(), log=lambda m: None, now=0.0, force=True, policy=ar.NEVER)
     newest, runs = ar.store_newest_runs(Store(str(store_dir)), f"{ist.PREFIX}/g")
     assert (doc["compact"]["superseded"], ar.run_scans(runs)[-1]) == (newest, DATES[3])
     assert (_gens(store_dir), (store_dir / ist.PREFIX / "g" / ar.SUCCESSOR).exists(), ar.current(Store(str(store_dir)), ist.PREFIX)) == (["g"], False, "g")
@@ -397,7 +398,7 @@ def _candidate(tmp_path):
         add(world, store_dir, tmp_path / "wa", "-t", d, "-C", "none")
     store = Store(str(store_dir))
     ar.set_current(store, ist.PREFIX, "g")
-    doc = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w1", threads=2, mem="1GB", log=lambda m: None, now=0.0, force=True,
+    doc = ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w1", threads=2, mem=tree_mem(), log=lambda m: None, now=0.0, force=True,
                             policy=ar.NEVER, promote=False)
     return world, store_dir, store, doc
 
@@ -472,7 +473,7 @@ def test_a_promoting_compaction_refuses_a_candidate(tmp_path):
     """The scheduled (promoting) compaction of `g` won't replace a waiting candidate `g.c001`."""
     _, store_dir, store, _ = _candidate(tmp_path)
     with pytest.raises(SystemExit) as e:
-        ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w2", threads=2, mem="1GB", log=lambda m: None, now=0.0, force=True,
+        ar.run_compaction(store, ic.compactor(RG), "g", store_dir, tmp_path / "w2", threads=2, mem=tree_mem(), log=lambda m: None, now=0.0, force=True,
                           policy=ar.NEVER)
     assert str(e.value) == f"{store.root}/{ist.PREFIX}/g.c001: a candidate generation (`compact -N`): promote it or delete it before compacting g again"
     assert ((store_dir / ist.PREFIX / "g" / ar.SUCCESSOR).exists(), ar.current(store, ist.PREFIX)) == (False, "g")

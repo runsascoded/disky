@@ -18,6 +18,7 @@ from click.testing import CliRunner
 from test_interval_append import _rows
 from test_interval_store import V2_FROM, _scan_rows, _universe, _write
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import interval_compact as ic
 from dt_cloud import interval_compact_job as icj
@@ -58,7 +59,7 @@ def make_world(root: Path, owned: bool) -> dict:
 
 
 def build(world, store: Path, work: Path, gen: str, through: str) -> dict:
-    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", tree_mem(),
             "-t", through]
     res = CliRunner().invoke(il.build_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
@@ -66,7 +67,7 @@ def build(world, store: Path, work: Path, gen: str, through: str) -> dict:
 
 
 def add(world, store: Path, work: Path, *extra: str) -> dict:
-    args = ["-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", "1GB", "-C", str(LEVEL), *extra]
+    args = ["-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", tree_mem(), "-C", str(LEVEL), *extra]
     res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
     return json.loads(res.stdout)
@@ -316,7 +317,7 @@ def test_sub_ranges_fold_the_whole_ranges_bytes(run, tmp_path):
     assert straddled & cuts
 
     def fold(out: str, budget: int) -> dict[str, bytes]:
-        ic.fold_gen(gen_dir, tmp_path / out, tmp_path / f"work-{out}", gen="g", runs=runs, rg_rows=RG, threads=2, mem="1GB", budget=budget)
+        ic.fold_gen(gen_dir, tmp_path / out, tmp_path / f"work-{out}", gen="g", runs=runs, rg_rows=RG, threads=2, mem=tree_mem(), budget=budget)
         return _timeless(tmp_path / out)
 
     whole, split = fold("whole", 1 << 62), fold("split", 1)
@@ -414,7 +415,7 @@ def test_a_url_store_compacts_as_a_local_one(run, tmp_path, monkeypatch):
     name = f"{tmp_path.name}-{run['owned']}"
     url = f"memory://{name}/store"
     world = run["world"]
-    args = ["-g", "g", "-L", LAYOUT, "-s", str(world["root"]), "-o", url, "-w", str(tmp_path / "wb"), "-k", "3", "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-g", "g", "-L", LAYOUT, "-s", str(world["root"]), "-o", url, "-w", str(tmp_path / "wb"), "-k", "3", "-r", str(RG), "-p", "2", "-M", tree_mem(),
             "-t", DATES[BASE - 1]]
     assert CliRunner().invoke(il.build_cmd, args, catch_exceptions=False).exit_code == 0
     out = add(world, url, tmp_path / "work", "-t", DATES[5])
@@ -547,7 +548,7 @@ def test_a_due_compaction_is_a_job_of_its_own(run, tmp_path, job_env):
 
     # the next scan's append, while the job holds the generation: deferred, nothing appended, nothing submitted
     before = files(root)
-    args = ["-L", LAYOUT, "-s", str(run["world"]["root"]), "-o", str(store), "-w", str(tmp_path / "work"), "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-L", LAYOUT, "-s", str(run["world"]["root"]), "-o", str(store), "-w", str(tmp_path / "work"), "-r", str(RG), "-p", "2", "-M", tree_mem(),
             "-C", str(LEVEL), "-t", DATES[6], "-J", job_env["profile"]]
     res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
     since = json.loads((root / ar.COMPACT_LEASE).read_text())["since"]
@@ -559,7 +560,7 @@ def test_a_due_compaction_is_a_job_of_its_own(run, tmp_path, job_env):
 
     # the job's task, adopting the lease written for it: what `add` compacting in place publishes, the lease released
     res = CliRunner(env={"DT_JOB_NAME": JID}).invoke(il.compact_cmd, ["-o", str(store), "-g", "g", "-C", str(LEVEL), "-j", "2", "-r", str(RG),
-                                                                       "-w", str(tmp_path / "job"), "-M", "1GB", "-p", "2"], catch_exceptions=False)
+                                                                       "-w", str(tmp_path / "job"), "-M", tree_mem(), "-p", "2"], catch_exceptions=False)
     assert res.exit_code == 0, res.output
     doc = json.loads(res.stdout)
     assert (doc["gen"], doc["why"], doc["compact"]["gen"], doc["compact"]["current"]) == ("g", why, "g.c001", True)
@@ -592,7 +593,7 @@ def test_a_compaction_job_not_submitted_leaves_the_scan_appended(run, tmp_path, 
     shutil.copytree(run["tmp"] / "before-c001", store)
     root = store / ist.PREFIX
     job_env["jobs"].refuse = RuntimeError("Batch job iv-compact: 503 Service Unavailable")
-    args = ["-L", LAYOUT, "-s", str(run["world"]["root"]), "-o", str(store), "-w", str(tmp_path / "work"), "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-L", LAYOUT, "-s", str(run["world"]["root"]), "-o", str(store), "-w", str(tmp_path / "work"), "-r", str(RG), "-p", "2", "-M", tree_mem(),
             "-C", str(LEVEL), "-t", DATES[5], "-J", job_env["profile"]]
     res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
     why = ar.due_in(root / "g", LEVEL)

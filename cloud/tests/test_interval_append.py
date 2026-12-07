@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 import pytest
 from test_interval_store import V2_FROM, _scan_rows, _slice_oracle, _universe, _write
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import interval_append as ia
 from dt_cloud import interval_churn as ich
@@ -525,7 +526,7 @@ def _ivstore(laid: Path, tmp_path: Path, cls=ar.LocalRunStore, **kw) -> ar.Local
 
 
 def _ivmerge(store, tmp_path, build=None, **kw) -> dict:
-    c = ia.carry("g", RANGES["k"], threads=2, mem="1GB", rg_rows=RG)
+    c = ia.carry("g", RANGES["k"], threads=2, mem=tree_mem(), rg_rows=RG)
     if build:
         c = ar.Carry(build=build(c.build), missing=c.missing)
     return ar.merge_pending(store, c, store.root, tmp=tmp_path / "work", owner="test", now=lambda: NOW, log=lambda m: None, **kw)

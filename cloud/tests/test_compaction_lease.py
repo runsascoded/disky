@@ -9,6 +9,7 @@ from datetime import timedelta
 
 import pytest
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import interval_compact as ic
 from dt_cloud import interval_store as ist
@@ -188,7 +189,7 @@ def test_run_compaction_holds_the_lease_through_the_fold(tmp_path, monkeypatch):
         during.append({k: v for k, v in _record(lease).items() if k not in ("at", "since")})
         return c.fold(*a, **kw)
 
-    kw = dict(threads=2, mem="1GB", log=lambda m: None, now=0.0, force=True, policy=ar.NEVER)
+    kw = dict(threads=2, mem=tree_mem(), log=lambda m: None, now=0.0, force=True, policy=ar.NEVER)
     doc = ar.run_compaction(store, replace(c, fold=fold), "g", store_dir, tmp_path / "w1", lease=ar.LocalLeaseFile(lease), **kw)
     assert (doc["compact"]["gen"], during, lease.exists()) == (
         "g.c001", [{"owner": "<owner>", "holder": "iv-compact-1", "ttl_s": ar.COORD_TTL_S, "gen": "g"}], False)

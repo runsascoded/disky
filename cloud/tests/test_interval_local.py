@@ -18,6 +18,7 @@ from click.testing import CliRunner
 from test_interval_append import _rows, _views_equal, build_full, combine
 from test_interval_store import V2_FROM, _scan_rows, _universe, _write
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import blobstore as bs
 from dt_cloud import interval_append as ia
@@ -49,7 +50,7 @@ def world(tmp_path_factory):
 
 
 def _build(world, store: Path | str, work: Path, gen: str = "g") -> dict:
-    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", tree_mem(),
             "-t", DATES[BASE - 1]]
     res = CliRunner().invoke(il.build_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
@@ -57,7 +58,7 @@ def _build(world, store: Path | str, work: Path, gen: str = "g") -> dict:
 
 
 def _add(world, store: Path | str, work: Path, gen: str = "g", *extra: str) -> dict:
-    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", "1GB", *extra]
+    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", tree_mem(), *extra]
     res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
     return json.loads(res.stdout)
@@ -459,7 +460,7 @@ def test_a_scan_naming_owners_is_refused_by_an_unowned_generation(tmp_path):
     _build(world, store, tmp_path / "work-build")
     gen = store / ist.PREFIX / "g"
     before = {p.relative_to(gen).as_posix(): p.read_bytes() for p in sorted(gen.rglob("*")) if p.is_file()}
-    args = ["-g", "g", "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(tmp_path / "work-add"), "-r", str(RG), "-p", "2", "-M", "1GB"]
+    args = ["-g", "g", "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(tmp_path / "work-add"), "-r", str(RG), "-p", "2", "-M", tree_mem()]
     res = CliRunner().invoke(il.add_cmd, args)
     msg = (f"{owned}: names owners (`usr`), but the generation has no owner axis (`scans.json` `\"slices\": false`); "
            "its owners need a new base generation (`interval-store build`)")
@@ -487,7 +488,7 @@ def test_the_staged_stages_agree_on_an_unowned_generation(unowned, tmp_path):
     (prefix / "scans.json").write_text(json.dumps({k: v for k, v in scans.items() if k != "slices"}, indent=1) + "\n")
     shutil.copy(gen / "ranges.json", prefix / "ranges.json")
     k = json.loads((gen / "ranges.json").read_text())["k"]
-    common = ["-b", str(store), "-g", "g", "-o", str(tmp_path / "out"), "-T", str(tmp_path / "tmp"), "-p", "2", "-M", "1GB"]
+    common = ["-b", str(store), "-g", "g", "-o", str(tmp_path / "out"), "-T", str(tmp_path / "tmp"), "-p", "2", "-M", tree_mem()]
     every = ",".join(str(i) for i in range(k))
     stages = [
         ["build-ranges", *common, "-r", every],

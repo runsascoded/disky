@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import interval_append as ia
 from dt_cloud import interval_compact as ic
@@ -238,7 +239,7 @@ def test_a_store_listing_no_sizes_refuses_bytes():
 
 
 def _add(world, store: Path, work: Path, *extra: str) -> dict:
-    args = ["-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", "1GB", *extra]
+    args = ["-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", tree_mem(), *extra]
     res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
     return json.loads(res.stdout)
