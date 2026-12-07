@@ -2998,11 +2998,13 @@ def access_attribute_cmd(data_bucket: str | None, root: str | None, skip_unchang
 @option("-r", "--root", default=None, help="Output root (default `gs://$DATA_BUCKET/access/jobs`): `<root>/<day>/{workers,tasks}.parquet`")
 @option("-s", "--secret", "secret_items", multiple=True, help="VAR=SECRET (a Secret Manager secret in the project) into the job (repeatable)")
 @option("-S", "--no-spot", is_flag=True, help="A standard VM, not spot")
+@option("-t", "--events-topic", help="The deployment's Batch events topic (projects/<p>/topics/<t>): the job publishes its end there, labelled `events: alert`, so its failure alerts")
 @option("-X", "--cross-region", is_flag=True, help="Allow the root's bucket outside the job's region")
 @argument("days", nargs=-1, required=True)
 def access_jobs_cmd(service_account: str | None, data_bucket: str | None, env_items: tuple[str, ...], image: str,
                     region: str | None, machine: str | None, dry_run: bool, project: str | None, root: str | None,
-                    secret_items: tuple[str, ...], no_spot: bool, cross_region: bool, days: tuple[str, ...]) -> None:
+                    secret_items: tuple[str, ...], no_spot: bool, events_topic: str | None, cross_region: bool,
+                    days: tuple[str, ...]) -> None:
     """Submit the deployment's job-table image (`access_jobs.py`) as its own Batch job for those of DAYS (YYYY-MM-DD)
     not yet written: each day's hourly workers (internal address) and tasks, the VM → job leg of attributing requests
     (`specs/access-job-attribution.md`). Not waited on; none missing, no job. Exit 3 when a day other than the newest is
@@ -3023,7 +3025,7 @@ def access_jobs_cmd(service_account: str | None, data_bucket: str | None, env_it
         raise SystemExit(f"access jobs: need {', '.join(missing)}")
     out = submit(root, days, image=image, service_account=service_account or "", region=region or "", project=project or "",
                  machine=machine or MACHINE, spot=not no_spot, env=pairs(env_items, "-e"), secrets=pairs(secret_items, "-s"),
-                 cross_region=cross_region, dry_run=dry_run)
+                 cross_region=cross_region, events_topic=events_topic, dry_run=dry_run)
     print(json.dumps(out, indent=2 if dry_run else None))
     if out["overdue"]:
         err(f"access jobs: {', '.join(out['overdue'])} still missing (an earlier job failed or left them uncovered)")
@@ -3243,11 +3245,19 @@ def job_submit_reviewed(
     submit: bool,
     source: str,
 ) -> None:
-    """Explicit XML dispatch; callers must stop any overlapping old executor."""
+    """Explicit XML dispatch; callers must stop any overlapping old executor. Nothing waits on the job: it publishes its
+    end to the events topic its template's job did (the site's sweep jobs name `BATCH_EVENTS_TOPIC`), labelled `events:
+    alert`, so a failed deletion alerts (`batch_events.catch_all`); a template naming none submits with a note
+    (`batch.unalerted`)."""
+    from .append_runner import ALERT
     from .batch import submit_job
+    from .interval_append import with_events
     from .sweep_job import reviewed_job_spec
 
-    spec = reviewed_job_spec(json.loads(template.read_text()), source, plan, out, image, workers, max_rate, for_real, buckets, after_run, bucket_workers=bucket_workers, exclude_runs=exclude_runs, pacing=pacing, min_soft_delete_days=min_soft_delete_days)
+    described = json.loads(template.read_text())
+    spec = reviewed_job_spec(described, source, plan, out, image, workers, max_rate, for_real, buckets, after_run, bucket_workers=bucket_workers, exclude_runs=exclude_runs, pacing=pacing, min_soft_delete_days=min_soft_delete_days)
+    if topic := next((n.get("pubsubTopic") for n in described.get("notifications") or [] if n.get("pubsubTopic")), None):
+        spec = with_events(spec, topic, ALERT, None)
     if not re.fullmatch(r"gcs-sweep-(real|dry)-\d{8}-\d{6}z", name):
         raise UsageError("job name must use the site's gcs-sweep-(real|dry)-YYYYMMDD-HHMMSSz format")
     expected = f"gs://{spec['taskGroups'][0]['taskSpec']['environment']['variables']['DATA_BUCKET']}/sweep/runs/{name}"

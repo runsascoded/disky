@@ -27,7 +27,9 @@ def rerun_spec(job: Mapping, *, scan: str, gen: str, parent: str, steps: Sequenc
     runnable and resources, its allocation policy, labels and logs policy (nothing Batch fills in: no name, uid, status or
     times), the head's command given `--only <step>` each, and in its env the scan's identity (`SNAP_ID`, `SCAN_ID`, `GEN`),
     the run it recovers (`$DT_RECOVERS` = ``parent``), `DT_TRIGGER=manual` and who (``by``: `$DT_TRIGGER_BY`). The head
-    stamps its own job start and run id (`DT_RUN_ID` is dropped). Secrets stay the job's references; never a value."""
+    stamps its own job start and run id (`DT_RUN_ID` is dropped). Secrets stay the job's references; never a value. The
+    head's `notifications` too: nothing waits on the re-run, and `batch-events serve` records its end as a head's
+    (`batch.unalerted`)."""
     groups = job["taskGroups"]
     if len(groups) != 1 or len(groups[0]["taskSpec"]["runnables"]) != 1:
         raise ValueError("the scan's head job has one task group of one runnable")
@@ -48,7 +50,8 @@ def rerun_spec(job: Mapping, *, scan: str, gen: str, parent: str, steps: Sequenc
     task = {k: deepcopy(v) for k, v in src.items() if k not in ("runnables", "environment")}
     task.update(runnables=[runnable], environment=environment, maxRetryCount=0)
     return {"taskGroups": [{"taskCount": 1, "taskSpec": task}], "allocationPolicy": deepcopy(job["allocationPolicy"]),
-            "labels": deepcopy(job.get("labels", {})), "logsPolicy": deepcopy(job.get("logsPolicy") or {"destination": "CLOUD_LOGGING"})}
+            "labels": deepcopy(job.get("labels", {})), "logsPolicy": deepcopy(job.get("logsPolicy") or {"destination": "CLOUD_LOGGING"}),
+            **({"notifications": deepcopy(n)} if (n := job.get("notifications")) else {})}
 
 
 def rerun_job_id(head_job: str, now: dt.datetime) -> str:

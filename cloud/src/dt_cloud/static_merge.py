@@ -921,7 +921,9 @@ def race_cmd(adopt, image, job_name, name, through, dry_run) -> None:
         print(json.dumps(spec, indent=1))
         return
     err(f"race: {jid} races {job['name'].rsplit('/', 1)[-1]} on {image} from {through}" + (" (first finisher wins)" if adopt else ""))
-    print(submit_job(spec, jid, waited=False))
+    # waited: a race is a hand-run experiment whose operator reads its end (`-a` publishes only a winner); `race_spec`
+    # drops the raced job's events, so a lost race never alerts as a failed compaction
+    print(submit_job(spec, jid, waited=True))
 
 
 @cli.command("race-adopt")

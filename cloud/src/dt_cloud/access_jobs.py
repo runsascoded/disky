@@ -30,7 +30,7 @@ SPOT_RETRIES = 2
 SUBMIT_RETRY_S = 300
 #: What the step's `options.access-jobs.batch` may name, and each one's type.
 BATCH_KEYS: dict[str, type] = {"image": str, "service_account": str, "region": str, "project": str, "machine": str,
-                               "spot": bool, "env": dict, "secrets": dict, "cross_region": bool}
+                               "spot": bool, "env": dict, "secrets": dict, "cross_region": bool, "events_topic": str}
 
 
 def written(store: Store, day: str) -> bool:
@@ -92,11 +92,12 @@ def job_spec(root: str, days: Sequence[str], *, image: str, service_account: str
 
 def submit(root: str, days: Sequence[str], *, image: str, service_account: str, region: str, project: str,
            machine: str = MACHINE, spot: bool = True, env: Mapping[str, str] | None = None,
-           secrets: Mapping[str, str] | None = None, cross_region: bool = False, dry_run: bool = False,
-           environ: Mapping[str, str] | None = None, now: dt.datetime | None = None) -> dict:
+           secrets: Mapping[str, str] | None = None, cross_region: bool = False, events_topic: str | None = None,
+           dry_run: bool = False, environ: Mapping[str, str] | None = None, now: dt.datetime | None = None) -> dict:
     """Submit the job for `days`' missing ones (`plan`); none missing: no job. Through the deployment's job backend
     (`job_backend.resolve`; on Batch, `batch.submit_job`: cost labels; a `gs://` root's bucket region checked against
-    the job's unless `cross_region`; a job of that id already there counts as submitted). Not waited on. Returns `{missing, overdue, job?, submitted?, spec? (dry_run)}`."""
+    the job's unless `cross_region`; a job of that id already there counts as submitted). Not waited on. Returns `{missing, overdue, job?, submitted?, spec? (dry_run)}`.
+    `events_topic`: the deployment's Batch events topic (`projects/<p>/topics/<t>`), which the job publishes its end to labelled `events: alert` (`interval_append.with_events`; `batch_events.catch_all` alerts on its failure): nothing waits on it, so without one its failure reaches no one (`batch.unalerted`)."""
     missing, overdue = plan(root, days)
     out: dict = {"missing": missing, "overdue": overdue}
     if not missing:
@@ -108,6 +109,11 @@ def submit(root: str, days: Sequence[str], *, image: str, service_account: str, 
     jid = job_id(deployment_labels(environ)["deployment"], missing, now or dt.datetime.now(dt.timezone.utc))
     spec = job_spec(root, missing, image=image, service_account=service_account, region=region, project=project,
                     machine=machine, spot=spot, env=env, secrets=secrets, environ=environ)
+    if events_topic:
+        from .append_runner import ALERT
+        from .interval_append import with_events
+
+        spec = with_events(spec, events_topic, ALERT, None)
     out["job"] = jid
     if dry_run:
         return {**out, "spec": spec}
@@ -124,7 +130,7 @@ def submit_args(batch: Mapping[str, object]) -> list[str]:
     """The step's `options.access-jobs.batch` (`BATCH_KEYS`) as `dt-cloud access jobs`'s flags."""
     if bad := sorted(set(batch) - set(BATCH_KEYS)):
         raise ValueError(f"options.access-jobs.batch: unknown {', '.join(bad)} (known: {', '.join(BATCH_KEYS)})")
-    flags = {"image": "-i", "service_account": "-a", "region": "-L", "project": "-P", "machine": "-m"}
+    flags = {"image": "-i", "service_account": "-a", "region": "-L", "project": "-P", "machine": "-m", "events_topic": "-t"}
     args: list[str] = []
     for k, f in flags.items():
         if batch.get(k) is not None:

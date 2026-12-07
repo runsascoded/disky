@@ -51,6 +51,14 @@ def test_rerun_spec_is_the_head_with_only_and_the_run_it_recovers():
     assert HEAD["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["commands"] == ["scan", "head", "/app/job/profiles/cw.yml"]
 
 
+def test_rerun_spec_keeps_the_heads_notifications():
+    """Nothing waits on a re-run: like its head, it publishes its end to the scan events (`batch_events.scan_ended`)."""
+    notes = [{"pubsubTopic": "projects/p/topics/cw-scan-events", "message": {"type": "JOB_STATE_CHANGED"}}]
+    plain = R.rerun_spec(HEAD, scan=SCAN, gen="G", parent=UID, steps=["digest"])
+    spec = R.rerun_spec({**HEAD, "notifications": notes}, scan=SCAN, gen="G", parent=UID, steps=["digest"])
+    assert spec == {**plain, "notifications": notes}
+
+
 def test_rerun_spec_refuses_a_job_that_isnt_a_head():
     job = {**HEAD, "taskGroups": [{"taskSpec": {"runnables": [{"container": {"entrypoint": "bash", "commands": ["job/cw-run.sh"]}}]}}]}
     with pytest.raises(ValueError) as e:

@@ -2321,7 +2321,7 @@ def test_vm_pack_batch_profile_check():
         return str(e.value)
     assert [problems(b) for b in ({"machin": "x"}, {"spot": "no", "ssd_gb": True, "env": {"A": 1}}, ["x"])] == [
         "profile: options.vm-pack.batch.machin: unknown key (known: image, service_account, region, project, machine, spot, "
-        "ssd_gb, memory_mib, env, secrets, cross_region)",
+        "ssd_gb, memory_mib, env, secrets, cross_region, events_topic)",
         "profile:\n  options.vm-pack.batch.spot: true or false\n  options.vm-pack.batch.ssd_gb: an integer\n"
         "  options.vm-pack.batch.env: a mapping of strings",
         "profile: options.vm-pack.batch: a mapping",

@@ -336,14 +336,26 @@ def test_submit_once_per_pack(tmp_path, monkeypatch):
     assert [V.gcs_bucket(r) for r in ("gs://b/p", "packs", "s3://b", "r2://b", "/a/dir")] == ["b", "packs", None, None, None]
 
 
+def test_a_pack_job_naming_the_events_topic_alerts_on_its_failure(tmp_path):
+    """Nothing waits on it: with `events_topic` its end publishes there, labelled `events: alert` (`batch_events.catch_all`)."""
+    topic = "projects/p/topics/d-scan-events"
+    root = store(tmp_path / "s", {"2026-11-13T1734.m001.json": []})
+    spec = V.job_spec(str(root), gen=GEN, environ=LABELS, **JOB)
+    out = V.submit(str(root), dry_run=True, events_topic=topic, environ=LABELS, **JOB)["spec"]
+    assert (out["labels"], out["notifications"], {k: v for k, v in out.items() if k not in ("labels", "notifications")}) == (
+        {**spec["labels"], "events": "alert"}, [{"pubsubTopic": topic, "message": {"type": "JOB_STATE_CHANGED"}}],
+        {k: v for k, v in spec.items() if k != "labels"})
+
+
 def test_submit_args():
     assert V.submit_args({}) == []
     assert V.submit_args({"image": "i", "service_account": "sa", "region": "r", "project": "p", "machine": "m", "ssd_gb": 0,
                           "memory_mib": 9, "spot": False, "cross_region": True, "env": {"B": "2", "A": "1"},
-                          "secrets": {"S": "s"}}) == [
-        "-i", "i", "-a", "sa", "-L", "r", "-P", "p", "-m", "m", "-d", "0", "-M", "9", "-S", "-X", "-e", "A=1", "-e", "B=2", "-s", "S=s"]
+                          "secrets": {"S": "s"}, "events_topic": "projects/p/topics/t"}) == [
+        "-i", "i", "-a", "sa", "-L", "r", "-P", "p", "-m", "m", "-d", "0", "-M", "9", "-t", "projects/p/topics/t", "-S", "-X",
+        "-e", "A=1", "-e", "B=2", "-s", "S=s"]
     assert V.submit_args({"spot": True, "cross_region": False}) == []
     with pytest.raises(ValueError) as e:
         V.submit_args({"mem": 1})
     assert str(e.value) == ("options.vm-pack.batch: unknown mem (known: image, service_account, region, project, machine, spot, "
-                            "ssd_gb, memory_mib, env, secrets, cross_region)")
+                            "ssd_gb, memory_mib, env, secrets, cross_region, events_topic)")
