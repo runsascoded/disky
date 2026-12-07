@@ -162,7 +162,8 @@ dt-cloud interval-store add [-g GEN] -L LAYOUT -s SCANS -o STORE  # Append every
                           # `interval-store prune -o STORE [-n] [-j]`: `add`'s two prunes alone, by the store's own write times
                           # (folded runs, compacted predecessors past `-G`), the plan first checked against the pointer, each
                           # due generation's successor chain and every manifest the grace keeps (a failure deletes nothing, exit 1);
-                          # `-n` lists it: a cleanup reviewed, then run on purpose
+                          # `-n` lists it: a cleanup reviewed, then run on purpose. A real one deletes only what it planned and
+                          # holds the compaction lease meanwhile (another holder: exit 6, nothing deleted)
                           # `-J PROFILE` (scan step: `options.interval-store.compact_job.profile`): that compaction is a Batch
                           # job of its own instead (`interval_compact_job`: the staged path's `compact` stage spec, one id per
                           # generation and newest manifest, not waited on, its failure a `batch-events` alert), whose task is

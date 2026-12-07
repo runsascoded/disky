@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import shutil
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable, Callable
+from collections.abc import Callable, Collection, Iterable
 from itertools import accumulate
 from pathlib import Path
 from threading import Lock
@@ -534,6 +534,6 @@ def carry_markers(store: Store, old: str, into: str, files: Iterable[str] | None
 
 
 def prune_predecessors(store: Store, gen: str, *, now: float, grace_s: float = ar.GRACE_S, dry_run: bool = False,
-                       log: Callable[[str], None] = err) -> list[dict]:
+                       only: Collection[str] | None = None, log: Callable[[str], None] = err) -> list[dict]:
     """`append_runner.prune_predecessors` over this store."""
-    return ar.prune_predecessors(store, PREFIX, gen, now=now, grace_s=grace_s, dry_run=dry_run, log=log)
+    return ar.prune_predecessors(store, PREFIX, gen, now=now, grace_s=grace_s, dry_run=dry_run, only=only, log=log)

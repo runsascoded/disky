@@ -457,6 +457,62 @@ def test_prune_deletes_a_compacted_predecessor_and_refuses_a_broken_chain(world,
     assert ar.current(bs.Store(str(store)), ist.PREFIX) == "g.c001"
 
 
+def test_prune_deletes_only_the_generations_it_planned(world, tmp_path, monkeypatch):
+    """g → g.c001 → g.c002, only g past the grace when `prune` plans; g.c001's grace then ends before the delete (the
+    store changed between plan and delete): only g goes, g.c001 is kept for the next prune ("not in the plan")."""
+    import os
+
+    store = tmp_path / "store"
+    _build(world, store, tmp_path / "work-build")
+    _add(world, store, tmp_path / "work-1", "g", "-t", DATES[5], "-K", "-G", "600")
+    _add(world, store, tmp_path / "work-2", "g", "-t", DATES[7], "-K", "-G", "600")
+    root = store / ist.PREFIX
+    assert ar.current(bs.Store(str(store)), ist.PREFIX) == "g.c002"
+    _age(store, 2 * 600)
+    last = root / "g.c002" / ar.COMPACTION
+    os.utime(last)
+    mid = _files(root / "g.c001")
+    doomed = {k: n for k, n in _files(root / "g").items() if k != ar.SUCCESSOR}
+    plan = il.ic.prune_predecessors
+
+    def then_ages(store_, gen, **kw):
+        out = plan(store_, gen, **kw)
+        if kw.get("dry_run"):
+            t = last.stat().st_mtime - 2 * 600
+            os.utime(last, (t, t))
+        return out
+
+    monkeypatch.setattr(il.ic, "prune_predecessors", then_ages)
+    code, done = _prune(store)
+    assert (code, done["problems"], done["deleted"]) == (0, [], len(doomed))
+    assert [(p["gen"], p["into"], p["due"], p["deleted"]) for p in done["predecessors"]] == [("g.c001", "g.c002", False, 0), ("g", "g.c001", True, len(doomed))]
+    assert (_files(root / "g.c001"), sorted(_files(root / "g"))) == (mid, [ar.SUCCESSOR])
+
+
+def test_prune_refuses_while_another_holds_the_compaction_lease(world, tmp_path):
+    """Another holder's live compaction lease: `prune` exits 6 (`COMPACTING`) and deletes nothing (`-n` still lists);
+    released, `prune` deletes and leaves no lease behind."""
+    from datetime import datetime, timezone
+
+    from dt_cloud import interval_compact_job as icj
+
+    store = tmp_path / "store"
+    _build(world, store, tmp_path / "work-build")
+    _add(world, store, tmp_path / "work", "g", "-K", "-G", "600")
+    _age(store, 2 * 600)
+    held = ar.CoordinatorLease(icj.lease(str(store)), holder="other-compaction", now=lambda: datetime.now(timezone.utc),
+                               extra=ar.compaction_extra("g.c001"), what="compaction lease", log=lambda m: None)
+    held.take()
+    before = _files(store)
+    res = CliRunner().invoke(il.prune_cmd, ["-o", str(store), "-G", "600", "-j"], catch_exceptions=False)
+    assert (res.exit_code, res.stdout, _files(store)) == (ar.COMPACTING, "", before)
+    code, plan = _prune(store, "-n")
+    assert (code, [p["gen"] for p in plan["predecessors"] if p["due"]], _files(store)) == (0, ["g"], before)
+    held.release()
+    code, done = _prune(store)
+    assert (code, done["problems"], sorted(_files(store / ist.PREFIX / "g")), (store / ist.PREFIX / ar.COMPACT_LEASE).exists()) == (0, [], [ar.SUCCESSOR], False)
+
+
 # ── A generation without the owner axis ────────────────────────────────────
 
 

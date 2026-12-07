@@ -552,9 +552,11 @@ def prune_store(store: Store, gen: str, *, now: float, grace_s: float = ar.GRACE
       generation compacted from it;
     - no folded run is listed by a manifest the grace keeps, and each lies inside a run the newest manifest lists.
 
-    Then (unless `dry_run`) the folded runs' files go, exactly those planned, and the due generations (their markers
-    carried first, as `add` does). Returns the plan: `{store, gen, current, grace_s, dry_run, folded, predecessors,
-    problems, objects, bytes, deleted}` (`objects` / `bytes`: everything due; `deleted`: objects deleted)."""
+    Then (unless `dry_run`) exactly what was checked goes: the planned folded runs' files, and of the generations, only
+    the planned due ones (`only`: one that became due since, a compaction or a grace ending between plan and delete, is
+    kept for the next prune), their markers carried first as `add` does. Returns the plan: `{store, gen, current,
+    grace_s, dry_run, folded, predecessors, problems, objects, bytes, deleted}` (`objects` / `bytes`: everything due;
+    `deleted`: objects deleted; after a delete, `predecessors` is what that pass found and did)."""
     prefix = f"{PREFIX}/{gen}"
     gs = GenStore(store, prefix)
     cur = ic.current(store)
@@ -587,7 +589,7 @@ def prune_store(store: Store, gen: str, *, now: float, grace_s: float = ar.GRACE
         return doc
     if folded["keys"]:
         gs.delete(folded["keys"])
-    done = ic.prune_predecessors(store, gen, now=now, grace_s=grace_s, log=log)
+    done = ic.prune_predecessors(store, gen, now=now, grace_s=grace_s, only={p["gen"] for p in due}, log=log)
     doc["deleted"] = len(folded["keys"]) + sum(p["deleted"] for p in done)
     doc["predecessors"] = done
     return doc
@@ -604,11 +606,26 @@ def prune_cmd(gen, grace_s, as_json, dry_run, store_root) -> None:
     generation's carries folded, and the generations compacted into it, each past the grace (`prune_store`). The plan is
     checked against what readers can reach first (the pointer, every due generation's successor chain, every manifest
     the grace keeps); a failed check deletes nothing, exit 1. `-n` lists it and deletes nothing: a cleanup reviewed,
-    then run on purpose, not as a side effect of a scan. Each run and generation goes to stderr as it's planned."""
+    then run on purpose, not as a side effect of a scan. Each run and generation goes to stderr as it's planned.
+
+    A real prune holds the store's compaction lease (`<store>/interval-store/compacting.lease.json`) from plan to delete,
+    so no compaction (`compact`, `add -J`'s job) changes the chain under it and `add -J` defers its appends meanwhile;
+    while another holds it, exit 6 (`COMPACTING`), nothing deleted. A one-machine `add` (no `-J`) takes no lease on the
+    store, so the prune can't see one: it is safe beside it (an append never relists a folded run or touches a
+    predecessor, and only the planned keys go), but is best run outside the deployment's scan window."""
     store = Store(store_root)
     if gen is not None:
         _check_gen(gen)
-    doc = prune_store(store, ic.resolve_gen(store, gen), now=sl.now(), grace_s=grace_s, dry_run=dry_run)
+    gen = ic.resolve_gen(store, gen)
+    if dry_run:
+        doc = prune_store(store, gen, now=sl.now(), grace_s=grace_s)
+    else:
+        try:
+            with ar.compaction_lease(icj.lease(store_root), gen, log=err):
+                doc = prune_store(store, gen, now=sl.now(), grace_s=grace_s, dry_run=False)
+        except ar.Busy as e:
+            err(f"prune: {e}")
+            sys.exit(ar.COMPACTING)
     if as_json:
         print(json.dumps(doc, indent=1))
     else:
