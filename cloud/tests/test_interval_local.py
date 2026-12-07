@@ -379,6 +379,84 @@ def test_add_prunes_the_folded_runs_after_the_grace(world, tmp_path):
         assert combine([_rows(gen, t), *(_rows(gen / k, t) for k in sorted(live))], t) == combine([_rows(full, t)], t)
 
 
+def _age(root: Path, s: float) -> None:
+    """Every file under `root` written `s` seconds earlier than it was."""
+    import os
+
+    for p in root.rglob("*"):
+        if p.is_file():
+            t = p.stat().st_mtime - s
+            os.utime(p, (t, t))
+
+
+def _files(root: Path) -> dict[str, int]:
+    return {p.relative_to(root).as_posix(): p.stat().st_size for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def _prune(store: Path, *extra: str) -> tuple[int, dict]:
+    res = CliRunner().invoke(il.prune_cmd, ["-o", str(store), "-G", "600", "-j", *extra], catch_exceptions=False)
+    return res.exit_code, json.loads(res.stdout)
+
+
+def test_prune_lists_then_deletes_exactly_the_folded_runs(world, tmp_path):
+    """Four scans appended one `add -n` at a time (its prune reports, deletes nothing), every file then aged past the
+    grace: `prune -n` plans exactly the run dirs the newest manifest's runs folded (but `FOLDED_RETAIN`), deletes
+    nothing; `prune` then deletes exactly that plan, and the newest manifest's runs are untouched."""
+    store = tmp_path / "store"
+    _build(world, store, tmp_path / "work-build")
+    for s in world["scans"][BASE:]:
+        _add(world, store, tmp_path / "work", "g", "-t", s["id"], "-n")
+    gen = store / ist.PREFIX / "g"
+    _age(store, 2 * 600)
+    newest = json.loads(sorted((gen / "manifests").iterdir(), key=lambda p: ar.parse_manifest(p.name))[-1].read_text())
+    live = sorted(r["key"] for r in newest["runs"])
+    folded = sorted(f"deltas/{p.name}" for p in (gen / "deltas").iterdir() if f"deltas/{p.name}" not in live)
+    doomed = sorted(k for k in _files(gen) if k.startswith(tuple(f"{r}/" for r in folded))
+                    and not k.split("/", 2)[2].startswith(ia.FOLDED_RETAIN))
+    before = _files(store)
+    code, plan = _prune(store, "-n")
+    assert (code, plan["gen"], plan["current"], plan["problems"], plan["predecessors"], plan["deleted"]) == (0, "g", "g", [], [], 0)
+    assert ([r["key"] for r in plan["folded"]["runs"]], plan["objects"], plan["bytes"]) == (folded, len(doomed), sum(before[f"{ist.PREFIX}/g/{k}"] for k in doomed))
+    assert len(folded) >= 2
+    assert _files(store) == before
+    code, done = _prune(store)
+    assert (code, done["problems"], done["deleted"]) == (0, [], len(doomed))
+    assert _files(store) == {k: n for k, n in before.items() if k.removeprefix(f"{ist.PREFIX}/g/") not in doomed}
+    assert [k for k in live if not (gen / k).is_dir()] == []
+
+
+def test_prune_deletes_a_compacted_predecessor_and_refuses_a_broken_chain(world, tmp_path):
+    """A generation compacted (`add -K`), every file then aged past the grace: `prune -n` plans the predecessor (all but
+    its `successor.json`) and deletes nothing; with its `successor.json` naming another generation, `prune` refuses
+    (exit 1, the chain named) and deletes nothing; restored, `prune` deletes exactly the plan."""
+    store = tmp_path / "store"
+    _build(world, store, tmp_path / "work-build")
+    _add(world, store, tmp_path / "work", "g", "-K", "-G", "600")
+    _age(store, 2 * 600)
+    old = store / ist.PREFIX / "g"
+    succ = old / ar.SUCCESSOR
+    doomed = {k: n for k, n in _files(old).items() if k != ar.SUCCESSOR}
+    before = _files(store)
+    code, plan = _prune(store, "-n")
+    [p] = plan["predecessors"]
+    assert (code, plan["gen"], plan["current"], plan["problems"], plan["folded"]["runs"], plan["deleted"]) == (0, "g.c001", "g.c001", [], [], 0)
+    assert ({k: v for k, v in p.items() if k != "age_s"}, plan["objects"], plan["bytes"]) == (
+        {"gen": "g", "into": "g.c001", "objects": len(doomed), "bytes": sum(doomed.values()), "due": True, "deleted": 0},
+        len(doomed), sum(doomed.values()))
+    assert _files(store) == before
+    good = succ.read_text()
+    succ.write_text(json.dumps({"gen": "g.c009"}))
+    for extra in (("-n",), ()):
+        code, refused = _prune(store, *extra)
+        assert (code, refused["problems"], refused["deleted"]) == (1, ["g: its successor chain g → g.c009 doesn't run through g.c001 (compacted from it) to g.c001"], 0)
+    succ.write_text(good)
+    assert _files(store) == before
+    code, done = _prune(store)
+    assert (code, done["problems"], done["deleted"]) == (0, [], len(doomed))
+    assert _files(old) == {ar.SUCCESSOR: len(good)}
+    assert ar.current(bs.Store(str(store)), ist.PREFIX) == "g.c001"
+
+
 # ── A generation without the owner axis ────────────────────────────────────
 
 

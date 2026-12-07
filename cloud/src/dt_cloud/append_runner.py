@@ -2677,7 +2677,8 @@ def prune_predecessors(store, prefix: str, gen: str, *, now: float, grace_s: flo
                        retire: Callable[[str], int] | None = None, log: Callable[[str], None] = err) -> list[dict]:
     """Each generation `gen` was compacted from (its `compaction.json`'s `from`, and theirs while unpruned), deleted from
     `store` once its successor's `compaction.json` is `grace_s` old — but for its `successor.json` — unless the pointer
-    names it. One record per predecessor still holding files: `{gen, objects, bytes, age_s, deleted}`. `retire`
+    names it. One record per predecessor still holding files: `{gen, into, objects, bytes, age_s, due, deleted}` (`into`:
+    the generation compacted from it; `due`: past the grace and not current, so deleted unless `dry_run`). `retire`
     (`owner_carry`): called with each generation about to go, first, so a failure leaves its files for the next prune to
     find (`owner_rows`: what it deleted)."""
     # The chain first (a pruned generation's `compaction.json` goes with it), newest first, to the first pruned one.
@@ -2695,7 +2696,7 @@ def prune_predecessors(store, prefix: str, gen: str, *, now: float, grace_s: flo
     for g, old, mt, files in found:
         age = now - mt
         go = age >= grace_s and old != cur
-        rec = {"gen": old, "objects": len(files), "bytes": sum(files.values()), "age_s": round(age), "deleted": 0}
+        rec = {"gen": old, "into": g, "objects": len(files), "bytes": sum(files.values()), "age_s": round(age), "due": go, "deleted": 0}
         if go and not dry_run:
             if retire is not None:
                 rec["owner_rows"] = retire(old)

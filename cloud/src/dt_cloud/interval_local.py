@@ -43,6 +43,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
@@ -538,3 +539,89 @@ def current_cmd(store_root, to) -> None:
         raise SystemExit(f"{store.root}/{PREFIX}: several generations and no {ic.CURRENT}: name one with `-s`")
     else:
         err(f"{store.root}/{PREFIX}: no generation")
+
+
+def prune_store(store: Store, gen: str, *, now: float, grace_s: float = ar.GRACE_S, dry_run: bool = True,
+                log: Callable[[str], None] = err) -> dict:
+    """`gen`'s two prunes on their own, by `store`'s own write times (what `add` runs after each publish): the runs its
+    carries folded (`prune_folded`) and the generations compacted into it (`prune_predecessors`). The plan is checked
+    first, and nothing is deleted when a check fails (`problems`):
+
+    - `CURRENT.json` names `gen` (when there is one);
+    - each generation due to go is one `gen`'s successor chain (`successor.json`s) leads from to `gen`, through the
+      generation compacted from it;
+    - no folded run is listed by a manifest the grace keeps, and each lies inside a run the newest manifest lists.
+
+    Then (unless `dry_run`) the folded runs' files go, exactly those planned, and the due generations (their markers
+    carried first, as `add` does). Returns the plan: `{store, gen, current, grace_s, dry_run, folded, predecessors,
+    problems, objects, bytes, deleted}` (`objects` / `bytes`: everything due; `deleted`: objects deleted)."""
+    prefix = f"{PREFIX}/{gen}"
+    gs = GenStore(store, prefix)
+    cur = ic.current(store)
+    folded = ar.prune_folded(gs, now=now, grace_s=grace_s, retain=ia.FOLDED_RETAIN, dry_run=True, log=log)
+    kept = [*folded["grace"], *([folded["manifest"]] if folded["manifest"] else [])]
+    runs_of = {m: [r["key"] for r in gs.read_json(m)["runs"]] for m in kept}
+    newest = [ar.run_span(r) for r in runs_of.get(folded["manifest"], [])]
+    problems = []
+    if cur is not None and cur != gen:
+        problems.append(f"{ic.CURRENT} names {cur}, not {gen}")
+    for run in folded["runs"]:
+        if holders := [m for m in kept if run["key"] in runs_of[m]]:
+            problems.append(f"folded run {run['key']} is listed by kept manifest {', '.join(holders)}")
+        span = ar.run_span(run["key"])
+        if span is None or not any(s is not None and s[0] <= span[0] and span[1] <= s[1] for s in newest):
+            problems.append(f"folded run {run['key']} lies inside no run of the newest manifest {folded['manifest']}")
+    preds = ic.prune_predecessors(store, gen, now=now, grace_s=grace_s, dry_run=True, log=log)
+    for p in preds:
+        if not p["due"]:
+            continue
+        path = ic.chain(store, p["gen"])
+        if path[1:2] != [p["into"]] or path[-1] != gen:
+            problems.append(f"{p['gen']}: its successor chain {' → '.join(path)} doesn't run through {p['into']} (compacted from it) to {gen}")
+    due = [p for p in preds if p["due"]]
+    doc = {"store": store.root, "gen": gen, "current": cur, "grace_s": grace_s, "dry_run": dry_run,
+           "folded": {k: v for k, v in folded.items() if k != "keys"}, "predecessors": preds, "problems": problems,
+           "objects": folded["objects"] + sum(p["objects"] for p in due), "bytes": folded["bytes"] + sum(p["bytes"] for p in due),
+           "deleted": 0}
+    if problems or dry_run:
+        return doc
+    if folded["keys"]:
+        gs.delete(folded["keys"])
+    done = ic.prune_predecessors(store, gen, now=now, grace_s=grace_s, log=log)
+    doc["deleted"] = len(folded["keys"]) + sum(p["deleted"] for p in done)
+    doc["predecessors"] = done
+    return doc
+
+
+@command("prune")
+@option("-g", "--gen", help="The generation (`<store>/interval-store/GEN/`), followed to its newest successor; default the store's current")
+@option("-G", "--grace-s", default=ar.GRACE_S, type=IntRange(min=ar.MIN_GRACE_S), help=f"Keep a superseded manifest's runs, and a compacted generation, this many seconds (default {ar.GRACE_S}, at least {ar.MIN_GRACE_S})")
+@option("-j", "--json", "as_json", is_flag=True, help="Print the whole plan as JSON (each run, generation, check and total)")
+@option("-n", "--dry-run", is_flag=True, help="List what would be deleted, checked; delete nothing")
+@option("-o", "--out", "store_root", required=True, help="The store: a dir or URL, the readers' INDEX_R2 root")
+def prune_cmd(gen, grace_s, as_json, dry_run, store_root) -> None:
+    """The store's prunes alone, by its own write times, as `add` runs them after a publish: the runs the current
+    generation's carries folded, and the generations compacted into it, each past the grace (`prune_store`). The plan is
+    checked against what readers can reach first (the pointer, every due generation's successor chain, every manifest
+    the grace keeps); a failed check deletes nothing, exit 1. `-n` lists it and deletes nothing: a cleanup reviewed,
+    then run on purpose, not as a side effect of a scan. Each run and generation goes to stderr as it's planned."""
+    store = Store(store_root)
+    if gen is not None:
+        _check_gen(gen)
+    doc = prune_store(store, ic.resolve_gen(store, gen), now=sl.now(), grace_s=grace_s, dry_run=dry_run)
+    if as_json:
+        print(json.dumps(doc, indent=1))
+    else:
+        verb = "would delete" if dry_run or doc["problems"] else "deleted"
+        gens = [p for p in doc["predecessors"] if p["due"]]
+        print(f"{doc['store']}/{PREFIX}: {doc['gen']} (current: {doc['current']}); {verb} {len(gens)} generations, "
+              f"{len(doc['folded']['runs'])} folded runs: {doc['objects']:,} objects, {doc['bytes']:,} B")
+        for p in doc["predecessors"]:
+            print(f"  generation {p['gen']} → {p['into']} ({p['age_s']:,} s ago): {p['objects']:,} objects, {p['bytes']:,} B, "
+                  + ("due" if p["due"] else "kept"))
+        for r in doc["folded"]["runs"]:
+            print(f"  folded {r['key']}: {r['objects']:,} objects, {r['bytes']:,} B")
+        print(f"  manifests kept: {', '.join([*doc['folded']['grace'], *([doc['folded']['manifest']] if doc['folded']['manifest'] else [])]) or 'none'}")
+        print("  checks: " + ("; ".join(doc["problems"]) if doc["problems"] else "pass"))
+    if doc["problems"]:
+        sys.exit(1)
