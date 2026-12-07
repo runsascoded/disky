@@ -6,8 +6,10 @@ attributed to the jobs that ran there. Generic: the projects and the roster are 
   projects, into `<root>/hosts/<day>.parquet` (`HOSTS_SCHEMA`). Read by `resource.label.instance_id` and named from
   `UPTIME`'s `instance_name`: grouping by `metadata.system_labels.name` drops each instance's last hour (1.1% of a
   day's bytes, measured). A response carrying `executionErrors` (a read that came back short) is read again, then
-  fails the day; so does an instance `UPTIME` doesn't name (a short read can also be silent: the names are read again
-  first). A day is read only once it ended `LAG` ago.
+  fails the day. A short read can also be silent, so the rows must sum exactly to the same series read by zone alone
+  (else both are read again, then the day fails), and the names are read again until two reads agree; an instance
+  still unnamed then (a VM that lived minutes, with no `uptime` series) keeps its rows with `host` null, unless such
+  instances hold over `UNNAMED_MAX` of the day's bytes. A day is read only once it ended `LAG` ago.
 - `attribute` (phase 2): a day's hosts joined to a scheduler's job tables (`access_jobs`: `<jobs>/<day>/{workers,
   tasks}.parquet`; a host is a worker's `gce_instance_name`, a worker's bytes split between its tasks by their samples
   that hour, as `access_attribute` splits requests) into `<root>/attributed/<day>.parquet` (`ATTRIBUTED_COLUMNS`):
@@ -40,6 +42,9 @@ HOUR = dt.timedelta(hours=1)
 LAG = dt.timedelta(hours=2)
 #: Reads of one series set before a short one (`executionErrors`, or names missing) fails the day.
 TRIES = 3
+#: The most of a day's bytes its unnamed instances (no `uptime` series, the names stable across reads) may hold before
+#: the day fails as a short read.
+UNNAMED_MAX = 0.01
 RETRY_S = 10.0
 #: A written attribution's parquet key-value metadata: its inputs (`{key: size}`, JSON).
 INPUTS_KEY = "disky.inputs"
@@ -87,6 +92,8 @@ def uptime_filter() -> str:
 
 
 EGRESS_GROUP = ("resource.label.zone", "resource.label.instance_id", "metric.label.remote_country")
+#: The same series summed by zone alone: what the per-instance rows must add up to (`whole_flows`).
+ZONE_GROUP = ("resource.label.zone",)
 UPTIME_GROUP = ("resource.label.instance_id", "metric.label.instance_name")
 
 #: `(project, params) -> pages`: one `timeSeries.list` read, every page (`gcp.pages`); tests pass recorded pages.
@@ -99,11 +106,32 @@ def monitoring_reader(project: str, params: dict) -> list[dict]:
     return pages(f"https://monitoring.googleapis.com/v3/projects/{project}/timeSeries", **dict(params))
 
 
+#: HTTP statuses a read is tried again on (Monitoring answered a whole-day read with a 500 once, 2026-12-07).
+TRANSIENT = (429, 500, 502, 503, 504)
+
+
+def transient(e: BaseException) -> bool:
+    """A failure worth reading again: a transient HTTP status, or the connection dropped."""
+    import requests
+
+    if isinstance(e, requests.HTTPError):
+        return getattr(e.response, "status_code", None) in TRANSIENT
+    return isinstance(e, (requests.ConnectionError, requests.Timeout))
+
+
 def read_whole(read: Reader, project: str, params: dict, *, what: str, tries: int = TRIES,
                sleep: Callable[[float], None] = time.sleep) -> list[dict]:
-    """`read`'s pages, read again while any carries `executionErrors`; `ShortRead` after `tries`."""
+    """`read`'s pages, read again while any carries `executionErrors` or the read fails transiently (`transient`);
+    `ShortRead` after `tries` short reads, the last failure re-raised after `tries` failed ones."""
     for n in range(tries):
-        got = read(project, params)
+        try:
+            got = read(project, params)
+        except Exception as e:
+            if not transient(e) or n + 1 == tries:
+                raise
+            err(f"egress: {project} {what}: read {n + 1}/{tries} failed ({e})")
+            sleep(RETRY_S * 2 ** n)
+            continue
         errors = [e for p in got for e in p.get("executionErrors") or []]
         if not errors:
             return got
@@ -142,30 +170,76 @@ def instance_names(pages: list[dict]) -> dict[str, str]:
     return names
 
 
-def project_rows(read: Reader, project: str, day: dt.date, *, tries: int = TRIES,
-                 sleep: Callable[[float], None] = time.sleep) -> list[dict]:
-    """`project`'s rows of `day` (`HOSTS_SCHEMA`), every instance named (the names read again while any is missing)."""
+def zone_bytes(pages: list[dict], day: dt.date) -> dict[str, int]:
+    """`{zone: bytes}` of `day`'s hours from series grouped by zone alone (`ZONE_GROUP`)."""
     lo, hi = day_bounds(day)
-    flows = egress_bytes(read_whole(read, project, series_params(egress_filter(), EGRESS_GROUP, lo, hi), what="vm_flow",
-                                    tries=tries, sleep=sleep), day)
-    ids = {iid for (_, _, iid, _) in flows}
-    names: dict[str, str] = {}
+    out: dict[str, int] = defaultdict(int)
+    for p in pages:
+        for s in p.get("timeSeries") or []:
+            for pt in s.get("points") or []:
+                if lo <= _ts(pt["interval"]["endTime"]) - HOUR < hi:
+                    out[s["resource"]["labels"]["zone"]] += int(pt["value"].get("int64Value", 0))
+    return {z: b for z, b in out.items() if b}
+
+
+def whole_flows(read: Reader, project: str, day: dt.date, *, tries: int = TRIES,
+                sleep: Callable[[float], None] = time.sleep) -> dict[tuple[dt.datetime, str, str, str | None], int]:
+    """`egress_bytes` of `project`'s `day`, checked against the same series summed by zone alone: a per-instance read
+    can come back short with no `executionErrors` (as an `uptime` read did), so the rows must sum to each zone's total
+    exactly, else both are read again; `ShortRead` after `tries`."""
+    lo, hi = day_bounds(day)
     for n in range(tries):
-        names = instance_names(read_whole(read, project, series_params(uptime_filter(), UPTIME_GROUP, lo, hi),
-                                          what="uptime", tries=tries, sleep=sleep))
-        if not (unnamed := sorted(ids - names.keys())):
-            break
-        err(f"egress: {project} uptime: read {n + 1}/{tries} names {len(ids) - len(unnamed)} of {len(ids)} instances")
+        flows = egress_bytes(read_whole(read, project, series_params(egress_filter(), EGRESS_GROUP, lo, hi), what="vm_flow",
+                                        tries=tries, sleep=sleep), day)
+        zones = zone_bytes(read_whole(read, project, series_params(egress_filter(), ZONE_GROUP, lo, hi), what="vm_flow by zone",
+                                      tries=tries, sleep=sleep), day)
+        got: dict[str, int] = defaultdict(int)
+        for (_, zone, _, _), b in flows.items():
+            got[zone] += b
+        if dict(got) == zones:
+            return flows
+        err(f"egress: {project} vm_flow: read {n + 1}/{tries}: rows sum to {sum(got.values()):,} bytes, the zones to {sum(zones.values()):,}")
         if n + 1 < tries:
             sleep(RETRY_S * 2 ** n)
+    raise ShortRead(f"{project} {day}: vm_flow rows sum to {sum(got.values()):,} bytes, its zones to {sum(zones.values()):,}, after {tries} reads")
+
+
+def project_rows(read: Reader, project: str, day: dt.date, *, tries: int = TRIES,
+                 sleep: Callable[[float], None] = time.sleep) -> list[dict]:
+    """`project`'s rows of `day` (`HOSTS_SCHEMA`), each instance named from `UPTIME`. While any instance with egress
+    is unnamed, the names are read again until two reads in a row name the same instances (a short read, silent or
+    not, answers differently each time). A VM that lived for minutes can have egress and no `uptime` series at all
+    (12-06: one, 813 KB in one hour); once the names are stable, its rows stay, `host` null, unless the unnamed bytes
+    pass `UNNAMED_MAX` of the day's, which fails the day (`ShortRead`)."""
+    lo, hi = day_bounds(day)
+    flows = whole_flows(read, project, day, tries=tries, sleep=sleep)
+    ids = {iid for (_, _, iid, _) in flows}
+    names: dict[str, str] = {}
+    prev: dict[str, str] | None = None
+    for n in range(tries + 1):
+        names = instance_names(read_whole(read, project, series_params(uptime_filter(), UPTIME_GROUP, lo, hi),
+                                          what="uptime", tries=tries, sleep=sleep))
+        unnamed = sorted(ids - names.keys())
+        if not unnamed or names == prev:
+            break
+        err(f"egress: {project} uptime: read {n + 1}: names {len(ids) - len(unnamed)} of {len(ids)} instances")
+        prev = names
+        if n < tries:
+            sleep(RETRY_S * 2 ** n)
     else:
-        raise ShortRead(f"{project} {day}: {len(unnamed)} instance(s) with egress and no name (e.g. {unnamed[0]})")
-    return [{"hour": hour, "project": project, "zone": zone, "instance_id": iid, "host": names[iid], "country": country, "bytes": b}
+        raise ShortRead(f"{project} {day}: uptime named {len(ids) - len(unnamed)} of {len(ids)} instances, differently each of {tries + 1} reads")
+    if unnamed:
+        lost = sum(b for (_, _, iid, _), b in flows.items() if iid not in names)
+        total = sum(flows.values())
+        if lost > UNNAMED_MAX * total:
+            raise ShortRead(f"{project} {day}: {len(unnamed)} instance(s) with no name hold {lost:,} of {total:,} bytes (over {UNNAMED_MAX:.0%})")
+        err(f"egress: {project} {day}: {len(unnamed)} instance(s) with no uptime series ({lost:,} bytes; e.g. {unnamed[0]}): host left null")
+    return [{"hour": hour, "project": project, "zone": zone, "instance_id": iid, "host": names.get(iid), "country": country, "bytes": b}
             for (hour, zone, iid, country), b in flows.items()]
 
 
 def _sort_key(r: Mapping) -> tuple:
-    return (r["hour"], r["project"], r["zone"], r["host"], r["instance_id"], r["country"] or "")
+    return (r["hour"], r["project"], r["zone"], r["host"] or "", r["instance_id"], r["country"] or "")
 
 
 def hosts_key(day: dt.date) -> str:

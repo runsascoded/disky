@@ -47,22 +47,40 @@ FLOWS = [
 NAMES = [{"timeSeries": [named("111", "t1v-n-aaaa-w-0"), named("222", "iris-controller")]}]
 
 
-class Reader:
-    """A recorded `timeSeries.list`: each read of a metric answers the next of its `answers` (the last repeats)."""
+def zone(z: str, *points: dict) -> dict:
+    return {"resource": {"type": "gce_instance", "labels": {"zone": z}}, "metric": {"labels": {}}, "points": list(points)}
 
-    def __init__(self, answers: dict[str, list[list[dict]]]):
+
+# the same series summed by zone alone: what the per-instance rows must add up to
+ZONES = [{"timeSeries": [zone("us-central2-b", point(at(-1), 7), point(at(0), 103), point(at(1), 50), point(at(24), 9)),
+                         zone("us-central1-a", point(at(23), 40))]}]
+BY_ID, BY_ZONE, NAMED = (E.VM_FLOW, E.EGRESS_GROUP), (E.VM_FLOW, E.ZONE_GROUP), (E.UPTIME, E.UPTIME_GROUP)
+
+
+class Reader:
+    """A recorded `timeSeries.list`: each read of a (metric, grouping) answers the next of its `answers` (the last
+    repeats); `reads` the reads in order, as `(project, (metric, grouping), start, end)`."""
+
+    def __init__(self, answers: dict[tuple[str, tuple[str, ...]], list[list[dict]]]):
         self.answers, self.reads = answers, []
 
     def __call__(self, project: str, params: dict) -> list[dict]:
-        metric = E.VM_FLOW if E.VM_FLOW in params["filter"] else E.UPTIME
-        self.reads.append((project, metric, params["aggregation.groupByFields"], params["interval.startTime"], params["interval.endTime"]))
-        n = sum(1 for r in self.reads if r[1] == metric) - 1
-        got = self.answers[metric]
+        key = (E.VM_FLOW if E.VM_FLOW in params["filter"] else E.UPTIME, tuple(params["aggregation.groupByFields"]))
+        self.reads.append((project, key, params["interval.startTime"], params["interval.endTime"]))
+        n = sum(1 for r in self.reads if r[1] == key) - 1
+        got = self.answers[key]
         return got[min(n, len(got) - 1)]
+
+    def keys(self) -> list[tuple[str, tuple[str, ...]]]:
+        return [r[1] for r in self.reads]
+
+
+def reader(by_id=None, by_zone=None, named_=None) -> Reader:
+    return Reader({BY_ID: by_id or [FLOWS], BY_ZONE: by_zone or [ZONES], NAMED: named_ or [NAMES]})
 
 
 def test_project_rows_reads_by_instance_and_names_from_uptime():
-    read = Reader({E.VM_FLOW: [FLOWS], E.UPTIME: [NAMES]})
+    read = reader()
     rows = E.project_rows(read, "proj", DAY, sleep=lambda s: None)
     assert sorted(rows, key=E._sort_key) == [
         {"hour": at(0), "project": "proj", "zone": "us-central2-b", "instance_id": "111", "host": "t1v-n-aaaa-w-0", "country": "Canada", "bytes": 3},
@@ -70,23 +88,75 @@ def test_project_rows_reads_by_instance_and_names_from_uptime():
         {"hour": at(1), "project": "proj", "zone": "us-central2-b", "instance_id": "111", "host": "t1v-n-aaaa-w-0", "country": "United States", "bytes": 50},
         {"hour": at(23), "project": "proj", "zone": "us-central1-a", "instance_id": "222", "host": "iris-controller", "country": None, "bytes": 40},
     ]
-    assert read.reads == [
-        ("proj", E.VM_FLOW, list(E.EGRESS_GROUP), "2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z"),
-        ("proj", E.UPTIME, list(E.UPTIME_GROUP), "2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z"),
-    ]
+    assert read.reads == [("proj", key, "2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z") for key in (BY_ID, BY_ZONE, NAMED)]
 
 
 def test_a_short_read_is_read_again_then_refused():
     short = [{"timeSeries": [], "executionErrors": [{"code": 13, "message": "partial"}]}]
     sleeps: list[float] = []
-    read = Reader({E.VM_FLOW: [short, FLOWS], E.UPTIME: [[{"timeSeries": [named("111", "t1v-n-aaaa-w-0")]}], NAMES]})
+    read = reader(by_id=[short, FLOWS], named_=[[{"timeSeries": [named("111", "t1v-n-aaaa-w-0")]}], NAMES])
     rows = E.project_rows(read, "proj", DAY, sleep=sleeps.append)
     # vm_flow read twice (the first short), uptime twice (the first naming one of the two instances)
-    assert ([r[1] for r in read.reads], sleeps, len(rows)) == ([E.VM_FLOW, E.VM_FLOW, E.UPTIME, E.UPTIME], [E.RETRY_S, E.RETRY_S], 4)
+    assert (read.keys(), sleeps, len(rows)) == ([BY_ID, BY_ID, BY_ZONE, NAMED, NAMED], [E.RETRY_S, E.RETRY_S], 4)
     with pytest.raises(E.ShortRead, match=r"^proj vm_flow: incomplete after 3 reads$"):
-        E.project_rows(Reader({E.VM_FLOW: [short], E.UPTIME: [NAMES]}), "proj", DAY, sleep=lambda s: None)
-    with pytest.raises(E.ShortRead, match=r"^proj 2026-12-05: 1 instance\(s\) with egress and no name \(e\.g\. 222\)$"):
-        E.project_rows(Reader({E.VM_FLOW: [FLOWS], E.UPTIME: [[{"timeSeries": [named("111", "a")]}]]}), "proj", DAY, sleep=lambda s: None)
+        E.project_rows(reader(by_id=[short]), "proj", DAY, sleep=lambda s: None)
+
+
+def test_an_instance_uptime_never_names_keeps_its_rows_unless_it_holds_too_much():
+    """A VM that lived minutes can have egress and no `uptime` series: once two reads name the same instances, its
+    rows stay with `host` null, unless the unnamed bytes pass `UNNAMED_MAX` of the day's. Names that change on every
+    read are a short read: the day fails."""
+    brief = [*FLOWS, {"timeSeries": [flow("us-central1-a", "333", "US", point(at(5), 1))]}]
+    zones = [{"timeSeries": [*ZONES[0]["timeSeries"][:1], zone("us-central1-a", point(at(23), 40), point(at(5), 1))]}]
+    read = reader(by_id=[brief], by_zone=[zones])
+    rows = E.project_rows(read, "proj", DAY, sleep=lambda s: None)
+    assert (read.keys(), [r for r in rows if r["instance_id"] == "333"]) == (
+        [BY_ID, BY_ZONE, NAMED, NAMED],
+        [{"hour": at(5), "project": "proj", "zone": "us-central1-a", "instance_id": "333", "host": None, "country": "US", "bytes": 1}],
+    )
+    with pytest.raises(E.ShortRead, match=r"^proj 2026-12-05: 1 instance\(s\) with no name hold 40 of 193 bytes \(over 1%\)$"):
+        E.project_rows(reader(named_=[[{"timeSeries": [named("111", "a")]}]]), "proj", DAY, sleep=lambda s: None)
+    flapping = [[{"timeSeries": [named("111", "a")]}], [{"timeSeries": [named("222", "b")]}]] * 2
+    with pytest.raises(E.ShortRead, match=r"^proj 2026-12-05: uptime named 1 of 2 instances, differently each of 4 reads$"):
+        E.project_rows(reader(named_=flapping), "proj", DAY, sleep=lambda s: None)
+
+
+def test_a_transient_failure_is_read_again_and_anything_else_raises():
+    import requests
+
+    def failing(status: int):
+        r = requests.Response()
+        r.status_code = status
+        return requests.HTTPError(f"{status}", response=r)
+
+    class Flaky(Reader):
+        def __init__(self, fails: list[BaseException]):
+            super().__init__({BY_ID: [FLOWS], BY_ZONE: [ZONES], NAMED: [NAMES]})
+            self.fails = fails
+
+        def __call__(self, project: str, params: dict) -> list[dict]:
+            if self.fails:
+                raise self.fails.pop(0)
+            return super().__call__(project, params)
+
+    sleeps: list[float] = []
+    rows = E.project_rows(Flaky([failing(500), requests.ConnectionError("reset")]), "proj", DAY, sleep=sleeps.append)
+    assert (sleeps, len(rows)) == ([E.RETRY_S, 2 * E.RETRY_S], 4)
+    with pytest.raises(requests.HTTPError, match="^403$"):
+        E.project_rows(Flaky([failing(403)]), "proj", DAY, sleep=lambda s: None)
+    with pytest.raises(requests.HTTPError, match="^503$"):
+        E.project_rows(Flaky([failing(503)] * 3), "proj", DAY, sleep=lambda s: None)
+
+
+def test_a_silently_short_vm_flow_read_is_caught_by_the_zone_totals():
+    """A per-instance read missing a series with no `executionErrors` sums short of the zones: both are read again."""
+    silent = [{"timeSeries": FLOWS[0]["timeSeries"]}]  # instance 222 (us-central1-a) left out, nothing flagged
+    sleeps: list[float] = []
+    read = reader(by_id=[silent, FLOWS])
+    rows = E.project_rows(read, "proj", DAY, sleep=sleeps.append)
+    assert (read.keys(), sleeps, sum(r["bytes"] for r in rows)) == ([BY_ID, BY_ZONE, BY_ID, BY_ZONE, NAMED], [E.RETRY_S], 193)
+    with pytest.raises(E.ShortRead, match=r"^proj 2026-12-05: vm_flow rows sum to 153 bytes, its zones to 193, after 3 reads$"):
+        E.project_rows(reader(by_id=[silent]), "proj", DAY, sleep=lambda s: None)
 
 
 def test_an_instance_named_two_ways_raises():
@@ -95,7 +165,7 @@ def test_an_instance_named_two_ways_raises():
 
 
 def test_hosts_day_writes_the_day_once_it_is_complete(tmp_path):
-    read = Reader({E.VM_FLOW: [FLOWS], E.UPTIME: [NAMES]})
+    read = reader()
     early = at(24) + E.LAG - dt.timedelta(minutes=1)
     assert E.hosts_day(str(tmp_path), DAY, ["proj"], now=early, read=read) == {"day": "2026-12-05", "status": "incomplete"}
     assert read.reads == []
@@ -125,6 +195,8 @@ HOSTS = [
     {"hour": at(1), "project": "proj", "zone": "z", "instance_id": "1", "host": "t1v-a-w-0", "country": "US", "bytes": 10},
     # not a worker: the scheduler's controller
     {"hour": at(0), "project": "proj", "zone": "z", "instance_id": "2", "host": "iris-controller", "country": None, "bytes": 7},
+    # an instance `uptime` never named (host null): never joined, not even to a worker row with no instance name
+    {"hour": at(0), "project": "proj", "zone": "z", "instance_id": "3", "host": None, "country": "US", "bytes": 5},
 ]
 WORKERS = pa.schema([("hour", pa.timestamp("us")), ("worker_id", pa.string()), ("tpu_name", pa.string()), ("gce_instance_name", pa.string()),
                      ("zone", pa.string()), ("address", pa.string()), ("device_variant", pa.string())])
@@ -135,12 +207,14 @@ H0, H1 = dt.datetime(2026, 12, 5, 0), dt.datetime(2026, 12, 5, 1)
 
 def jobs_tables(jobs: Path) -> None:
     w = lambda h, wid: {"hour": h, "worker_id": wid, "tpu_name": "t1v-a", "gce_instance_name": "t1v-a-w-0", "zone": "z", "address": "10.0.0.1:1", "device_variant": "v4-8"}
-    write(jobs / "2026-12-05/workers.parquet", [w(H0, "wk-1"), w(H0, "wk-2"), w(H1, "wk-2")], WORKERS)
+    nameless = {**w(H0, "wk-x"), "tpu_name": "t1v-x", "gce_instance_name": None}
+    write(jobs / "2026-12-05/workers.parquet", [w(H0, "wk-1"), w(H0, "wk-2"), w(H1, "wk-2"), nameless], WORKERS)
     t = lambda h, tid, owner, job, wid, n: {"hour": h, "task_id": tid, "owner": owner, "job": job, "attempt_id": 0, "worker_id": wid, "n_samples": n}
     write(jobs / "2026-12-05/tasks.parquet", [
         t(H0, "a", "Ada.L@example.edu", "/Ada.L@example.edu/train/train-r1", "wk-1", 30),
         t(H0, "b", "bob", "/bob/eval", "wk-2", 10),
         t(H1, "c", "bob", "/bob/eval", "wk-2", 0),  # no samples: no share
+        t(H0, "d", "carol", "/carol/x", "wk-x", 5),  # on the worker with no instance name: gets nothing
     ], TASKS)
 
 
@@ -153,15 +227,15 @@ def test_attribute_splits_a_host_hour_between_its_tasks_and_conserves_bytes(tmp_
     write(root / "hosts/2026-12-05.parquet", HOSTS, E.hosts_schema())
     # before the job tables land: every row `no-roster`
     out = E.attribute_day(str(root), str(jobs), DAY)
-    assert out == {"day": "2026-12-05", "status": "written", "rows": 3, "bytes": 1017.0, "share": {"no-roster": 1.0}}
+    assert out == {"day": "2026-12-05", "status": "written", "rows": 4, "bytes": 1022.0, "share": {"no-roster": 1.0}}
     assert [(r["host"], r["via"], r["bytes"]) for r in attributed(root)] == [
-        ("iris-controller", "no-roster", 7.0), ("t1v-a-w-0", "no-roster", 1000.0), ("t1v-a-w-0", "no-roster", 10.0),
+        ("iris-controller", "no-roster", 7.0), ("t1v-a-w-0", "no-roster", 1000.0), (None, "no-roster", 5.0), ("t1v-a-w-0", "no-roster", 10.0),
     ]
     assert E.attribute_day(str(root), str(jobs), DAY, skip_unchanged=True)["status"] == "unchanged"
     jobs_tables(jobs)
     out = E.attribute_day(str(root), str(jobs), DAY, skip_unchanged=True)  # the inputs changed: redone
-    assert out == {"day": "2026-12-05", "status": "written", "rows": 4, "bytes": 1017.0,
-                   "share": {"host": round(7 / 1017, 4), "task": round(1000 / 1017, 4), "worker": round(10 / 1017, 4)}}
+    assert out == {"day": "2026-12-05", "status": "written", "rows": 5, "bytes": 1022.0,
+                   "share": {"host": round(12 / 1022, 4), "task": round(1000 / 1022, 4), "worker": round(10 / 1022, 4)}}
     base = {"project": "proj", "zone": "z"}
     assert attributed(root) == [
         {"hour": at(0), **base, "instance_id": "2", "host": "iris-controller", "country": None, "node": None, "variant": None,
@@ -170,6 +244,8 @@ def test_attribute_splits_a_host_hour_between_its_tasks_and_conserves_bytes(tmp_
          "owner": "ada-l", "job": "train-r1", "via": "task", "bytes": 750.0},
         {"hour": at(0), **base, "instance_id": "1", "host": "t1v-a-w-0", "country": "US", "node": "t1v-a", "variant": "v4-8",
          "owner": "bob", "job": "eval", "via": "task", "bytes": 250.0},
+        {"hour": at(0), **base, "instance_id": "3", "host": None, "country": "US", "node": None, "variant": None,
+         "owner": None, "job": None, "via": "host", "bytes": 5.0},
         {"hour": at(1), **base, "instance_id": "1", "host": "t1v-a-w-0", "country": "US", "node": "t1v-a", "variant": "v4-8",
          "owner": None, "job": None, "via": "worker", "bytes": 10.0},
     ]
