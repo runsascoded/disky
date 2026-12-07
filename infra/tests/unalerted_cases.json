@@ -1,0 +1,275 @@
+[
+  {
+    "name": "alerting",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "vm-pack",
+        "events": "alert"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "vm-pack",
+          "events": "alert"
+        }
+      },
+      "notifications": [
+        {
+          "pubsubTopic": "projects/p/topics/d-scan-events",
+          "message": {
+            "type": "JOB_STATE_CHANGED"
+          }
+        }
+      ]
+    },
+    "why": null
+  },
+  {
+    "name": "catch-up",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "vm-pack",
+        "events": "catch-up"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "vm-pack",
+          "events": "catch-up"
+        }
+      },
+      "notifications": [
+        {
+          "pubsubTopic": "projects/p/topics/d-scan-events",
+          "message": {
+            "type": "JOB_STATE_CHANGED"
+          }
+        }
+      ]
+    },
+    "why": null
+  },
+  {
+    "name": "scan head notified",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "scan"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "scan"
+        }
+      },
+      "notifications": [
+        {
+          "pubsubTopic": "projects/p/topics/d-scan-events",
+          "message": {
+            "type": "JOB_STATE_CHANGED"
+          }
+        }
+      ]
+    },
+    "why": null
+  },
+  {
+    "name": "no events label",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "vm-pack"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "vm-pack"
+        }
+      },
+      "notifications": [
+        {
+          "pubsubTopic": "projects/p/topics/d-scan-events",
+          "message": {
+            "type": "JOB_STATE_CHANGED"
+          }
+        }
+      ]
+    },
+    "why": "an `events` label (`alert` or `catch-up`)"
+  },
+  {
+    "name": "no notifications",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "vm-pack",
+        "events": "alert"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "vm-pack",
+          "events": "alert"
+        }
+      }
+    },
+    "why": "Batch notifications (JOB_STATE_CHANGED to the events topic)"
+  },
+  {
+    "name": "neither",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "vm-pack"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "vm-pack"
+        }
+      }
+    },
+    "why": "Batch notifications (JOB_STATE_CHANGED to the events topic) and an `events` label (`alert` or `catch-up`)"
+  },
+  {
+    "name": "scan head unnotified",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "scan"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "scan"
+        }
+      }
+    },
+    "why": "Batch notifications (JOB_STATE_CHANGED to the events topic)"
+  },
+  {
+    "name": "unknown events value",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "vm-pack",
+        "events": "no"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "vm-pack",
+          "events": "no"
+        }
+      },
+      "notifications": [
+        {
+          "pubsubTopic": "projects/p/topics/d-scan-events",
+          "message": {
+            "type": "JOB_STATE_CHANGED"
+          }
+        }
+      ]
+    },
+    "why": "an `events` label (`alert` or `catch-up`)"
+  },
+  {
+    "name": "task state only",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "vm-pack",
+        "events": "alert"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "vm-pack",
+          "events": "alert"
+        }
+      },
+      "notifications": [
+        {
+          "pubsubTopic": "projects/p/topics/t",
+          "message": {
+            "type": "TASK_STATE_CHANGED"
+          }
+        }
+      ]
+    },
+    "why": "Batch notifications (JOB_STATE_CHANGED to the events topic)"
+  },
+  {
+    "name": "no topic",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "vm-pack",
+        "events": "alert"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "vm-pack",
+          "events": "alert"
+        }
+      },
+      "notifications": [
+        {
+          "message": {
+            "type": "JOB_STATE_CHANGED"
+          }
+        }
+      ]
+    },
+    "why": "Batch notifications (JOB_STATE_CHANGED to the events topic)"
+  },
+  {
+    "name": "empty notifications",
+    "spec": {
+      "labels": {
+        "app": "disky",
+        "deployment": "d",
+        "component": "vm-pack",
+        "events": "alert"
+      },
+      "allocationPolicy": {
+        "labels": {
+          "app": "disky",
+          "deployment": "d",
+          "component": "vm-pack",
+          "events": "alert"
+        }
+      },
+      "notifications": []
+    },
+    "why": "Batch notifications (JOB_STATE_CHANGED to the events topic)"
+  },
+  {
+    "name": "no labels",
+    "spec": {},
+    "why": "Batch notifications (JOB_STATE_CHANGED to the events topic) and an `events` label (`alert` or `catch-up`)"
+  }
+]

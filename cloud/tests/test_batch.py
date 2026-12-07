@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pytest
 
 from dt_cloud.batch import fleet_buckets, listing_dir, listing_job_spec, listing_regions
@@ -129,32 +132,18 @@ def detached(component: str = "vm-pack", events: str | None = "alert", notificat
     return {"labels": labels, "allocationPolicy": {"labels": labels}, **({"notifications": notifications} if notifications is not None else {})}
 
 
-def test_unalerted_names_what_a_detached_jobs_failure_lacks():
+#: The cases infra's twin (`infra/gcp/gcp_jobs.py` `unalerted`, which a cron's body is checked by) asserts too
+#: (`infra/tests/test_cron_alerts.py`): a change to either function fails one of the suites.
+UNALERTED_CASES = json.loads((Path(__file__).resolve().parents[2] / "infra" / "tests" / "unalerted_cases.json").read_text())
+
+
+@pytest.mark.parametrize("case", UNALERTED_CASES, ids=[c["name"] for c in UNALERTED_CASES])
+def test_unalerted_names_what_a_detached_jobs_failure_lacks(case):
+    """A scan head needs only the notifications (`batch_events.scan_ended` records its end); any other job also an
+    `events` label `batch_events` alerts on."""
     from dt_cloud.batch import unalerted
 
-    assert [unalerted(spec) for spec in (
-        detached(),
-        detached(events="catch-up"),
-        detached("scan", events=None),  # a scan head: `batch_events.scan_ended` records its end
-        detached(events=None),
-        detached(notifications=None),
-        detached(events=None, notifications=None),
-        detached("scan", events=None, notifications=None),
-        detached(events="no"),
-        detached(notifications=[{"pubsubTopic": "projects/p/topics/t", "message": {"type": "TASK_STATE_CHANGED"}}]),
-        detached(notifications=[{"message": {"type": "JOB_STATE_CHANGED"}}]),
-    )] == [
-        None,
-        None,
-        None,
-        LABELLED,
-        NOTIFIED,
-        f"{NOTIFIED} and {LABELLED}",
-        NOTIFIED,
-        LABELLED,
-        NOTIFIED,
-        NOTIFIED,
-    ]
+    assert unalerted(case["spec"]) == case["why"]
 
 
 class Posted:

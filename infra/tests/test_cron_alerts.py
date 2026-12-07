@@ -18,22 +18,16 @@ EVENTS = "an `events` label (`alert` or `catch-up`)"
 INGEST = {**FULL, "component": "access-ingest"}
 
 
-@pytest.mark.parametrize("spec, why", [
-    ({"labels": FULL, "notifications": NOTIFIED}, None),
-    ({"labels": FULL}, NOTIFICATIONS),
-    ({"labels": FULL, "notifications": [{"pubsubTopic": TOPIC, "message": {"type": "TASK_STATE_CHANGED"}}]}, NOTIFICATIONS),
-    ({"labels": FULL, "notifications": [{"message": {"type": "JOB_STATE_CHANGED"}}]}, NOTIFICATIONS),
-    ({"labels": INGEST, "notifications": NOTIFIED}, EVENTS),
-    ({"labels": {**INGEST, "events": "alert"}, "notifications": NOTIFIED}, None),
-    ({"labels": {**INGEST, "events": "catch-up"}, "notifications": NOTIFIED}, None),
-    ({"labels": {**INGEST, "events": "yes"}, "notifications": NOTIFIED}, EVENTS),
-    ({"labels": INGEST}, f"{NOTIFICATIONS} and {EVENTS}"),
-    ({}, f"{NOTIFICATIONS} and {EVENTS}"),
-])
-def test_unalerted_names_what_a_job_lacks(spec, why):
+#: The cases `dt_cloud.batch.unalerted` asserts too (`cloud/tests/test_batch.py`): a change to either twin fails one of
+#: the suites.
+UNALERTED_CASES = json.loads((Path(__file__).parent / "unalerted_cases.json").read_text())
+
+
+@pytest.mark.parametrize("case", UNALERTED_CASES, ids=[c["name"] for c in UNALERTED_CASES])
+def test_unalerted_names_what_a_job_lacks(case):
     """A scan head needs only the notifications (`batch-events serve` records its end); any other job also an `events`
-    label that service alerts on. As `dt_cloud.batch.unalerted` says, word for word."""
-    assert unalerted(spec) == why
+    label that service alerts on."""
+    assert unalerted(case["spec"]) == case["why"]
 
 
 def test_notify_adds_the_notifications():
