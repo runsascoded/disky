@@ -11,10 +11,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gcp"))
 from gcp_jobs import Adopt, BatchSubmitCron
-from test_cron_labels import FULL, Mocks, submitter
+from test_cron_labels import FULL, NOTIFIED, TOPIC, Mocks, submitter
 
 SPEC = {"taskGroups": [], "allocationPolicy": {"serviceAccount": {"email": "job@p"}}}
 LABELLED = {"taskGroups": [], "allocationPolicy": {"serviceAccount": {"email": "job@p"}, "labels": FULL}, "labels": FULL}
+POSTED = {**LABELLED, "notifications": NOTIFIED}
 SCRIPT = "#!/usr/bin/env bash\ndt-cloud batch submit -t -e -r 1800 scan-%Y%m%d \"$spec\"\n"
 
 
@@ -25,7 +26,7 @@ def cron(tmp_path: Path, levels: list[str]) -> BatchSubmitCron:
     return BatchSubmitCron(
         "daily", project="p", region="us-east1", job="daily-submit", trigger="daily", schedule="0 7 * * *",
         submitter=sub, script=script, sa_email="job@p", image="img:latest", env={"SLACK_ALERT_CHANNEL": "C1"},
-        secret_env={"SLACK_BOT_TOKEN": "bot-token"}, adopt=Adopt(False),
+        secret_env={"SLACK_BOT_TOKEN": "bot-token"}, notify=[TOPIC], adopt=Adopt(False),
     )
 
 
@@ -45,7 +46,7 @@ def test_the_cron_runs_a_job_that_submits_the_rendered_spec(tmp_path, monkeypatc
             "commands": ["bash", "-c", SCRIPT],
             "resources": {"limits": {"cpu": "1000m", "memory": "1Gi"}},
             "envs": [
-                {"name": "BATCH_SPEC", "value": json.dumps(LABELLED, sort_keys=True)},
+                {"name": "BATCH_SPEC", "value": json.dumps(POSTED, sort_keys=True)},
                 {"name": "DISKY_LABELS", "value": "app=disky,deployment=gcs"},
                 {"name": "SLACK_ALERT_CHANNEL", "value": "C1"},
                 {"name": "SLACK_BOT_TOKEN", "valueSource": {"secretKeyRef": {"secret": "bot-token", "version": "latest"}}},
@@ -80,13 +81,13 @@ def test_a_spec_the_stack_rendered_itself_is_handed_over_as_is(tmp_path, monkeyp
     script.write_text(SCRIPT)
     c = BatchSubmitCron(
         "daily", project="p", region="us-east1", job="daily-submit", trigger="daily", schedule="0 7 * * *",
-        submitter=LABELLED, script=script, sa_email="job@p", image="img:latest", secret_env={}, adopt=Adopt(False),
+        submitter=LABELLED, script=script, sa_email="job@p", image="img:latest", secret_env={}, notify=[TOPIC], adopt=Adopt(False),
     )
 
     def check(_):
         envs = mocks.resources["daily-submit"][1]["template"]["template"]["containers"][0]["envs"]
         assert envs == [
-            {"name": "BATCH_SPEC", "value": json.dumps(LABELLED, sort_keys=True)},
+            {"name": "BATCH_SPEC", "value": json.dumps(POSTED, sort_keys=True)},
             {"name": "DISKY_LABELS", "value": "app=disky,deployment=gcs"},
         ]
 
@@ -116,7 +117,7 @@ def dispatchable(tmp_path: Path) -> BatchSubmitCron:
         "daily", project="p", region="us-east1", job="daily-submit", trigger="daily", schedule="0 7 * * *",
         submitter=sub, script=script, sa_email="job@p", image="img:latest", env={"SLACK_ALERT_CHANNEL": "C1"},
         secret_env={"SLACK_BOT_TOKEN": "bot-token"}, overridable=["DT_TRIGGER"], dispatchers={"site": "serviceAccount:site@p"},
-        adopt=Adopt(False),
+        notify=[TOPIC], adopt=Adopt(False),
     )
 
 

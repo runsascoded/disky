@@ -622,7 +622,10 @@ class BatchCron(ComponentResource):
     truth: the deployment's tracked `job/*-submit.sh`. The cron calls Batch as
     `sa_email`, which the spec's own `allocationPolicy.serviceAccount` should
     match. A body whose job or allocation policy lacks the stack's cost labels
-    is refused (`check_cron_labels`), before any resource is declared.
+    is refused (`check_cron_labels`), before any resource is declared, and so
+    is one whose failure would alert no one (`alerting_spec`): `notify` (the
+    stack's `BatchEvents` topic) is added to the body, else `silent_because`
+    says why the job may fail unheard.
     """
 
     def __init__(
@@ -639,9 +642,11 @@ class BatchCron(ComponentResource):
         adopt: Adopt,
         existing: bool = False,
         depends_on: list[pulumi.Resource] | None = None,
+        notify: Sequence[str] = (),
+        silent_because: str | None = None,
         opts: ResourceOptions | None = None,
     ):
-        spec = checked_spec(submitter, name)
+        spec = alerting_spec(checked_spec(submitter, name), name, notify, silent_because)
         super().__init__("disky:gcp:BatchCron", name, None, opts)
         self.spec = spec
         self.job = _cron(
@@ -810,13 +815,52 @@ def with_notifications(spec: dict, topics: Sequence[str]) -> dict:
     return {**spec, "notifications": [{"pubsubTopic": t, "message": {"type": "JOB_STATE_CHANGED"}} for t in topics]}
 
 
+#: The twins of `dt_cloud.batch.SCAN_COMPONENT` and `dt_cloud.append_runner.EVENTS_LABEL` / `ALERT` / `CATCH_UP` (infra is
+#: its own uv project).
+SCAN_COMPONENT = "scan"
+EVENTS_LABEL = "events"
+EVENTS_ALERTING = ("alert", "catch-up")
+
+
+def unalerted(spec: dict) -> str | None:
+    """What keeps a Batch job's failure from alerting anyone when nothing waits on its end, else None: the twin of
+    `dt_cloud.batch.unalerted`. Alerting takes notifications publishing its `JOB_STATE_CHANGED` to a topic (the stack's
+    `BatchEvents`, whose `batch-events serve` records a scan head's end), and, for any job but a scan head (component
+    `scan`), an `events` label of `alert` or `catch-up`, on whose failure that service alerts."""
+    labels = spec.get("labels") or {}
+    missing = []
+    if not any(n.get("pubsubTopic") and (n.get("message") or {}).get("type") == "JOB_STATE_CHANGED" for n in spec.get("notifications") or []):
+        missing.append("Batch notifications (JOB_STATE_CHANGED to the events topic)")
+    if labels.get("component") != SCAN_COMPONENT and labels.get(EVENTS_LABEL) not in EVENTS_ALERTING:
+        missing.append(f"an `{EVENTS_LABEL}` label (`alert` or `catch-up`)")
+    return " and ".join(missing) or None
+
+
+def alerting_spec(spec: dict, name: str, notify: Sequence[str], silent_because: str | None) -> dict:
+    """A cron's Batch job `spec` publishing to `notify` (`with_notifications`), refused unless its failure alerts someone
+    (`unalerted`) or `silent_because` says why nobody need hear of it. Nothing waits on a cron's job, so its own events
+    are the only way a failure is heard: `dt-cloud batch submit` notes (and will refuse) such a job at submit, which a
+    `BatchCron`'s body never reaches (Cloud Scheduler posts it to Batch), so the check is here, at preview. A reason on
+    a job that does alert is refused too: an opt-out doesn't outlive its cause."""
+    spec = with_notifications(spec, notify)
+    why = unalerted(spec)
+    reason = (silent_because or "").strip()
+    if why and not reason:
+        raise ValueError(f"cron {name}: its Batch job alerts no one on failure, lacking {why}: pass `notify=[<the stack's BatchEvents>.topic_path]` "
+                         "(and an `events` label on a job that isn't a scan head), or `silent_because=` why nobody need hear of a failure")
+    if reason and not why:
+        raise ValueError(f"cron {name}: `silent_because` ({reason!r}) on a job that alerts: drop it")
+    return spec
+
+
 class BatchSubmitCron(RunJobCron):
     """A cron that submits a Batch job through a Cloud Run job, which retries and alerts, instead of Cloud Scheduler
     posting the body to Batch once (`BatchCron`), where a 5xx is a silently missed run and a retried POST a possible
     second job.
 
     The spec is `checked_spec(submitter)` as `BatchCron`'s (rendered and label-checked at `up`; `submitter` is a
-    `job/*-submit.sh` or the spec dict a deployment rendered itself, e.g. r2's `job/r2-scan plan`), handed to the job as
+    `job/*-submit.sh` or the spec dict a deployment rendered itself, e.g. r2's `job/r2-scan plan`), publishing to `notify`
+    unless `silent_because` says why its failure may go unheard (`alerting_spec`, as `BatchCron`'s), handed to the job as
     `$BATCH_SPEC` beside `env`; the job runs `script` (a deployment's tracked shell script, its text passed as `bash -c`,
     so the job runs what the stack previewed, whatever the image's checkout). The script owns the submit: an
     idempotent one (`dt-cloud batch submit -t -e -r`: the job named for its period, a 409 counted as submitted, transient
@@ -848,9 +892,10 @@ class BatchSubmitCron(RunJobCron):
         timeout: str = "2400s",
         retry: gcp.cloudscheduler.JobRetryConfigArgs = IDEMPOTENT_RETRY,
         notify: Sequence[str] = (),
+        silent_because: str | None = None,
         **kw,
     ):
-        self.spec = with_notifications(checked_spec(submitter, name), notify)
+        self.spec = alerting_spec(checked_spec(submitter, name), name, notify, silent_because)
         labels_env = {LABELS_ENV: os.environ[LABELS_ENV]} if LABELS_ENV in os.environ else {}
         job_env = {SPEC_ENV: json.dumps(self.spec, sort_keys=True), **labels_env, **(env or {})}
         guard = env_guard(job_env, overridable) if overridable or dispatchers else ""

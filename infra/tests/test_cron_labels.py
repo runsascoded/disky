@@ -13,6 +13,8 @@ from gcp_jobs import Adopt, BatchCron, check_cron_labels
 
 STACK = {"app": "disky", "deployment": "gcs"}
 FULL = {**STACK, "component": "scan"}
+TOPIC = "projects/p/topics/scan-events"
+NOTIFIED = [{"pubsubTopic": TOPIC, "message": {"type": "JOB_STATE_CHANGED"}}]
 
 
 @pytest.mark.parametrize("spec, error", [
@@ -70,9 +72,11 @@ PY
     return sub
 
 
-def cron(tmp_path: Path, levels: list[str]) -> BatchCron:
+def cron(tmp_path: Path, levels: list[str], **kw) -> BatchCron:
+    """A daily cron over `submitter`'s scan head, publishing to the events topic (`kw` overrides)."""
     sub = submitter(tmp_path, {"taskGroups": [], "allocationPolicy": {"serviceAccount": {"email": "job@p"}}}, levels)
-    return BatchCron("daily", project="p", region="us-east1", schedule="0 7 * * *", submitter=sub, sa_email="job@p", adopt=Adopt(False))
+    return BatchCron("daily", project="p", region="us-east1", schedule="0 7 * * *", submitter=sub, sa_email="job@p", adopt=Adopt(False),
+                     **{"notify": [TOPIC], **kw})
 
 
 @pulumi.runtime.test
@@ -87,7 +91,7 @@ def test_batch_cron_body_carries_the_stacks_labels_on_the_job_and_its_allocation
         body = json.loads(base64.b64decode(inputs["httpTarget"]["body"]))
         assert (typ, inputs["httpTarget"]["uri"], body) == (
             "gcp:cloudscheduler/job:Job", "https://batch.googleapis.com/v1/projects/p/locations/us-east1/jobs",
-            {"taskGroups": [], "allocationPolicy": {"serviceAccount": {"email": "job@p"}, "labels": FULL}, "labels": FULL},
+            {"taskGroups": [], "allocationPolicy": {"serviceAccount": {"email": "job@p"}, "labels": FULL}, "labels": FULL, "notifications": NOTIFIED},
         )
 
     return c.job.name.apply(check)
@@ -109,7 +113,7 @@ def test_batch_cron_without_stack_labels_is_unchanged(tmp_path, monkeypatch):
     mocks = Mocks()
     pulumi.runtime.set_mocks(mocks, project="test", stack="test", preview=False)
     monkeypatch.delenv("DISKY_LABELS", raising=False)
-    c = cron(tmp_path, ["job"])
+    c = cron(tmp_path, ["job"], notify=(), silent_because="a stack without labels: no component, so no scan head")
 
     def check(_):
         body = json.loads(base64.b64decode(mocks.resources["daily"][1]["httpTarget"]["body"]))
