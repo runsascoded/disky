@@ -1,6 +1,6 @@
 # VM egress attribution
 
-Status: 2026-12-01. Proposed. Phase 0 is measured (the gcs trial, below) but for the billed Logging charge ("Phase 0 remainder"); phases 1–5 are unbuilt.
+Status: 2026-12-07. Phases 1, 2 and 4 built (`egress.py`, `dt-cloud egress hosts|attribute`, scan step `egress`); phase 3 (destinations) and 5 (`/egress`) unbuilt. Phase 0 is measured (the gcs trial, below) but for the billed Logging charge ("Phase 0 remainder").
 
 ## Why
 
@@ -30,21 +30,25 @@ VPC Flow Logs on `hai-gcp-models`'s two `default` subnets (us-central2, us-centr
 
 ## Design
 
-### Phase 1: `dt-cloud egress hosts` (generic)
+### Phase 1: `dt-cloud egress hosts` (generic; built)
 
-One UTC day of `vm_flow` external egress per instance per hour, from the configured projects, into `<data>/egress/hosts/<day>.parquet`: `hour`, `project`, `zone`, `instance_id`, `host` (`instance/uptime`'s `instance_name` for that id), `country`, `bytes`. An id with no name is an error, not a row. A response carrying `executionErrors` is retried, then fails the day. A day is read once it's complete plus Monitoring's lag. Tests: recorded `timeSeries` pages → exact parquet rows, including an instance whose last hour has no `system_labels`.
+One UTC day of `vm_flow` external egress per instance, hour and remote country, from each `-p` project, into `<data>/egress/hosts/<day>.parquet`: `hour`, `project`, `zone`, `instance_id`, `host` (`instance/uptime`'s `instance_name` for that id), `country`, `bytes`. Hourly `ALIGN_SUM` points, grouped by `instance_id`, `zone` and `remote_country`; a point's hour is its interval's end less an hour, and points outside the day are dropped. A response carrying `executionErrors` is read again (3 reads, backing off), then fails the day; an instance with egress and no `uptime` name has the names read again too (a short read can be silent), then fails the day. A day is read once it ended `LAG` (2 h) ago; earlier it is `incomplete`, and nothing is written. `-s` leaves a day already written. Tests (`test_egress.py`): recorded `timeSeries` pages → exact rows, including an instance whose last hour has no `system_labels`.
 
-### Phase 2: `dt-cloud egress attribute` (generic, pluggable rosters)
+First real day (12-05, `hai-gcp-models`): 39.6 GiB external, 1,572 hosts, 183 countries: 96,882 rows, 346 KB of parquet, read in 9 s. The total matches a read grouped only by zone to the byte.
 
-Joins a day's hosts by hour with a roster adapter: Iris (`access/jobs/<day>/{workers,tasks}`: `gce_instance_name` → worker → task → job, owner), Batch (an instance name's job → its labels), or Compute labels. Writes `<data>/egress/<day>.parquet`: the host columns plus `node`, `job`, `owner`, and `why` for each unattributed row (no roster row, roster not landed). `owner` is the deployment's canonical owner id (its email → user map), never an email; `job` is the job's basename (Iris job paths embed their owner's address). Bytes are conserved: attributed + unattributed = the hosts' total, checked.
+### Phase 2: `dt-cloud egress attribute` (generic; built for the `access jobs` tables)
+
+Joins a day's hosts by hour with the job tables `access jobs` writes (Iris for gcs: `access/jobs/<day>/{workers,tasks}`, `gce_instance_name` → that hour's workers → their tasks, a host-hour split between its tasks by their samples, as `access_attribute` splits requests). Writes `<data>/egress/attributed/<day>.parquet`: the host columns plus `node` (the worker's slice, `tpu_name`), `variant`, `owner`, `job`, and `via`: `task`, `worker` (an Iris worker with no sampled task that hour), `host` (no worker on the host that hour: the controller, VMs outside Iris) or `no-roster` (the day's tables aren't written yet). `owner` is `usernames.sanitize_username` of Iris's owner (the canonical user segment), never an email; `job` is the job path's last segment (Iris's paths embed their owner's address). Bytes are conserved: the day's rows sum to its hosts' bytes, checked. The day records its inputs' sizes in the parquet metadata, so `-s` redoes a day whose job tables landed (or changed) since and leaves the rest. Other rosters (a Batch job's labels, Compute labels) are adapters still to write, when a deployment needs one.
+
+12-05: 69% `host` (the Iris controller, 26.1 GiB), 30.5% `task`, 0.5% `worker`; 12 owners.
 
 ### Phase 3: destination samples (opt-in)
 
 `dt-cloud egress sample`: turns flow logs on for a window (e.g. an hour a day at 10%) on the configured subnets, then rolls that window's records up by host and destination network (ASN → organization, plus known ranges for CoreWeave, Hugging Face, AWS, Cloudflare) into `<data>/egress/dests/<day>.parquet`, querying where the logs are (Log Analytics' linked BigQuery dataset), then turns them off. Each host's daily bytes are split across destinations by its sampled shares. Changing a subnet's settings is the compute project owners' call; the sample's account needs `compute.subnetworks.update` there.
 
-### Phase 4: scan step `egress` (opt-in)
+### Phase 4: scan step `egress` (opt-in; built)
 
-`options.egress`: the projects, the roster, the sample settings, and how many days back to catch up (default 2: Iris records land a day late). Runs after `access-jobs`; never blocks the scan; not core. Alerts in `#<deploy>-admin` when a day's unattributed share passes a threshold or a day is missing.
+`options.egress`: `projects` (required) and `days` (default 2). For each day before the scan's: `egress hosts -s` then `egress attribute -s -j <data>/access/jobs`. Runs after `access-jobs`; soft, never fatal; skipped on REPROC; primary store only; not core. The `access-jobs` job a scan submits lands after the step runs, so a day is attributed `no-roster` first and redone by the next run. The job's account needs `monitoring.viewer` on each project (gcs's has it on `hai-gcp-models`). Still to build: the sample settings (phase 3), and an alert in `#<deploy>-admin` when a day's unattributed share passes a threshold or a day is missing.
 
 ### Phase 5: `/egress` and `/api/egress`
 
@@ -56,7 +60,7 @@ The run-cost report's `egress_prices` (`scan_cost.py`) prices a deployment's *ow
 
 ## Open questions (Ryan)
 
-1. **Destination samples in `hai-gcp-models`:** an hour a day at 10% (cents a day), its owners' setting to approve.
+1. **Destination samples in `hai-gcp-models`:** (Ryan, 2026-12-07: collect some destination info continuously, soon; sampling is fine.) Continuous flow sampling rather than a window a day: a window misses bursts. At the trial's settings, 100% was about $20/day list, so 10% all day is about $2/day (about $60/mo) and 1% about $0.20/day (about $6/mo), billed to Stanford's project. 1% still sees the heavy flows (TiB/h) with exact scaling and drops mostly the long tail (about 23K small destinations, 0.3% of bytes). Open: the rate (1% recommended), and whether Marin's owners hear before the subnets change.
 2. **Billing export access:** `hai-gcp-models`'s billing account is Stanford's; an export (or a view filtered to the project) needs its billing admin. It would give exact $ per VM per SKU daily.
 3. **Visibility:** admin only to start, or every viewer (Ryan, 2026-11-30: maybe every viewer, like the usage pages, which already show per-person storage).
 

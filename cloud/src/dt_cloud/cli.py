@@ -3076,6 +3076,59 @@ def access_readers(by: str, data_bucket: str | None, from_: str | None, as_json:
         print("  ".join(f"{str(r[c])[:60]:{n}}" for c, n in zip(cols, w)) + f"  {r['a_per_day'] / 1e6:8.2f}  {r['b_per_day'] / 1e6:8.1f}  {r['usd_per_day']:7.0f}")
 
 
+@main.group()
+def egress() -> None:
+    """The bytes VMs send out of the cloud, per host and hour, and the jobs that sent them (`egress.py`, specs/vm-egress.md)."""
+
+
+def _egress_root(root: str | None, data_bucket: str | None, cmd: str, sub: str = "egress") -> str:
+    if root:
+        return root
+    if not data_bucket:
+        raise SystemExit(f"egress {cmd}: -r or -d/$DATA_BUCKET")
+    return f"gs://{data_bucket}/{sub}"
+
+
+@egress.command("hosts")
+@option("-d", "--data-bucket", envvar="DATA_BUCKET", default=None, help="The data bucket; default $DATA_BUCKET")
+@option("-p", "--project", "projects", multiple=True, required=True, help="A project whose VMs' egress to read (repeatable)")
+@option("-r", "--root", default=None, help="The egress store's root (default `gs://$DATA_BUCKET/egress`)")
+@option("-s", "--skip-written", is_flag=True, help="Leave a day already written")
+@argument("days", nargs=-1, required=True)
+def egress_hosts_cmd(data_bucket: str | None, projects: tuple[str, ...], root: str | None, skip_written: bool, days: tuple[str, ...]) -> None:
+    """Each of DAYS' (YYYY-MM-DD) egress to external addresses per instance, hour and remote country, from Monitoring's
+    `vm_flow` in each `-p` project, every instance named from its `uptime` series, into `<root>/hosts/<day>.parquet`.
+    A day that ended less than `egress.LAG` ago isn't read (`incomplete`); a read still short after retries exits 1.
+    One JSON line per day (`status`: written | exists | incomplete)."""
+    import datetime as dt
+
+    from .egress import hosts_day
+
+    root = _egress_root(root, data_bucket, "hosts")
+    for d in days:
+        print(json.dumps(hosts_day(root, dt.date.fromisoformat(d), projects, skip_written=skip_written)), flush=True)
+
+
+@egress.command("attribute")
+@option("-d", "--data-bucket", envvar="DATA_BUCKET", default=None, help="The data bucket; default $DATA_BUCKET")
+@option("-j", "--jobs", "jobs_root", default=None, help="The job tables' root (`access jobs`; default `gs://$DATA_BUCKET/access/jobs`)")
+@option("-r", "--root", default=None, help="The egress store's root (default `gs://$DATA_BUCKET/egress`)")
+@option("-s", "--skip-unchanged", is_flag=True, help="Leave a day already attributed from the same inputs")
+@argument("days", nargs=-1, required=True)
+def egress_attribute_cmd(data_bucket: str | None, jobs_root: str | None, root: str | None, skip_unchanged: bool, days: tuple[str, ...]) -> None:
+    """Attribute each of DAYS' (YYYY-MM-DD) hosts (`egress hosts`) to the jobs on them: host → that hour's workers →
+    their tasks, split by samples (the job tables, `access jobs`), into `<root>/attributed/<day>.parquet`, bytes
+    conserved. A day without job tables yet is written `no-roster`, and redone (`-s`) once they land. One JSON line
+    per day (`status`: written | unchanged | no-hosts, and each `via`'s share of the bytes)."""
+    import datetime as dt
+
+    from .egress import attribute_day
+
+    root = _egress_root(root, data_bucket, "attribute")
+    jobs_root = jobs_root or _egress_root(None, data_bucket, "attribute", "access/jobs")
+    for d in days:
+        print(json.dumps(attribute_day(root, jobs_root, dt.date.fromisoformat(d), skip_unchanged=skip_unchanged)), flush=True)
+
 
 @main.group()
 def job() -> None:
