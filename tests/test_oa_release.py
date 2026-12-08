@@ -546,7 +546,7 @@ def test_controller_is_cloud_pinned_once_and_source_is_the_release_sha():
     jobs = workflow()['jobs']
     checkouts = {
         key: [(step['with'].get('path', '.'), step['with']['ref'], step['with']['persist-credentials'])
-              for step in jobs[key]['steps'] if step.get('uses') == 'actions/checkout@v4']
+              for step in jobs[key]['steps'] if step.get('uses', '').startswith('actions/checkout@')]
         for key in jobs
     }
     pinned = ('control', '${{ needs.plan.outputs.control_sha }}', 'false')
@@ -557,11 +557,11 @@ def test_controller_is_cloud_pinned_once_and_source_is_the_release_sha():
         'release': [pinned, source],
     }
     assert jobs['plan']['outputs']['control_sha'] == '${{ steps.control.outputs.sha }}'
-    steps = [(step.get('id'), step.get('uses'), step.get('name')) for step in jobs['plan']['steps']]
+    steps = [(step.get('id'), step.get('uses', '').split('@')[0] or None, step.get('name')) for step in jobs['plan']['steps']]
     assert steps == [
-        (None, 'actions/checkout@v4', None),
+        (None, 'actions/checkout', None),
         ('control', None, "Pin the controller to `cloud`'s sha; this stub must be `cloud`'s copy"),
-        (None, 'astral-sh/setup-uv@v6', None),
+        (None, None, 'Install uv'),
         ('plan', None, None),
     ]
     control = jobs['plan']['steps'][1]['run']

@@ -3,7 +3,7 @@ name: Build @open-athena/treemap dist branch
 # Builds a SHA-pinnable `dist/treemap` branch for `packages/treemap/` (the
 # `@open-athena/treemap` core) so external consumers (file-tree, marin's site, etc.)
 # can `pnpm add github:runsascoded/disk-tree#<dist-sha>` without pulling the
-# whole monorepo. Uses runsascoded/npm-dist in `package_dir` mode, which packs
+# whole monorepo. Runs npm-dist's `package_dir` mode, which packs
 # the one package and flattens it to the dist branch ROOT — so the git dep
 # resolves to `@open-athena/treemap` directly: the compiled npm build (`tsup` → `dist/`;
 # `pnpm pack` respects its `files` and `publishConfig`).
@@ -25,6 +25,10 @@ name: Build @open-athena/treemap dist branch
 #
 # Fires on any push to main that touches packages/treemap/, and on manual
 # dispatch for one-off rebuilds.
+#
+# npm-dist's scripts are vendored in `.github/npm-dist/` (runsascoded/npm-dist
+# a8c4ad9c, its `v1`): Open-Athena's Actions policy (2026-12-08) runs only
+# GitHub- and Open-Athena-owned actions and reusable workflows, SHA-pinned.
 
 on:
   push:
@@ -41,19 +45,39 @@ on:
 
 jobs:
   build-dist:
+    runs-on: ubuntu-latest
     permissions:
       contents: write
-    uses: runsascoded/npm-dist/.github/workflows/build-dist.yml@v1
-    with:
-      # Package at the dist branch ROOT → `github:runsascoded/disk-tree#<dist-sha>`
-      # resolves to `@open-athena/treemap`. (`pnpm pack` carries `dist/` + README per the
-      # package's `files`, and applies its `publishConfig` entry points: the npm build.)
-      package_dir: packages/treemap
-      dist_branch: dist/treemap
-      source_ref: ${{ inputs.source_ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          fetch-depth: 0
+      - name: Install pnpm
+        run: npm install -g "$(jq -r .packageManager package.json | cut -d+ -f1)"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       # The package's `build` is `tsup` (compiled ESM + types into `dist/`, the npm
       # package's contents); the workspace itself still imports `src/`. Only this
       # package: the root `build` is `pnpm -r build`, which also dry-run-deploys
       # the workspace's Workers (wrangler needs Node ≥ 22).
-      build_command: pnpm -C packages/treemap run build
-      node_version: '22'
+      - run: pnpm -C packages/treemap run build
+      # Package at the dist branch ROOT → `github:runsascoded/disk-tree#<dist-sha>`
+      # resolves to `@open-athena/treemap`. (`pnpm pack` carries `dist/` + README per the
+      # package's `files`, and applies its `publishConfig` entry points: the npm build.)
+      # The scripts switch the checkout to the dist branch, so they run from a copy.
+      - name: Commit to dist/treemap
+        env:
+          DIST_BRANCH: dist/treemap
+          PACKAGE_DIR: packages/treemap
+        run: |
+          cp -r .github/npm-dist "$RUNNER_TEMP/npm-dist"
+          "$RUNNER_TEMP/npm-dist/build-dist-monorepo.sh" "$(git rev-parse HEAD)"
+      - name: Push dist/treemap
+        run: |
+          git push origin dist/treemap --force-with-lease
+          sha=$(git rev-parse HEAD)
+          echo "::notice title=Dist branch updated::dist/treemap @ ${sha:0:7}: pnpm add github:${GITHUB_REPOSITORY}#${sha}"

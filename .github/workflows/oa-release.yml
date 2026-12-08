@@ -49,7 +49,7 @@ jobs:
       pages_branch: ${{ steps.plan.outputs.pages_branch }}
       admin_channel: ${{ steps.plan.outputs.admin_channel }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: refs/heads/cloud
           path: control
@@ -70,7 +70,8 @@ jobs:
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Controller: \`cloud\` at \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
-      - uses: astral-sh/setup-uv@v6
+      - name: Install uv
+        run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -81,21 +82,21 @@ jobs:
     if: needs.plan.outputs.ok == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.plan.outputs.control_sha }}
           path: control
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.plan.outputs.sha }}
           path: source
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: source/package.json
-      - uses: actions/setup-node@v4
+      - name: Install uv
+        run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install pnpm
+        run: npm install -g "$(jq -r .packageManager source/package.json | cut -d+ -f1)"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -118,7 +119,7 @@ jobs:
           pnpm exec wrangler pages functions build functions --outdir dist/_worker.js
       - name: Seal config and artifact
         run: control/scripts/oa-release seal -p plan.json -o seal.json source
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: oa-site-${{ needs.plan.outputs.environment }}-${{ needs.plan.outputs.sha }}
           include-hidden-files: true
@@ -143,27 +144,27 @@ jobs:
       group: oa-site-${{ needs.plan.outputs.environment }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.plan.outputs.control_sha }}
           path: control
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.plan.outputs.sha }}
           path: source
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: source/package.json
-      - uses: actions/setup-node@v4
+      - name: Install uv
+        run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install pnpm
+        run: npm install -g "$(jq -r .packageManager source/package.json | cut -d+ -f1)"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: source/pnpm-lock.yaml
       - run: pnpm --dir source install --frozen-lockfile
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: oa-site-${{ needs.plan.outputs.environment }}-${{ needs.plan.outputs.sha }}
       - name: Recheck approved revision and start exact-SHA deployment record
@@ -229,7 +230,7 @@ jobs:
           control/site/deploy-notify record -c source/site/wrangler.toml -e "$MODE" -g "$SOURCE_SHA" -l "$RUNNER_TEMP/upload.log" \
             -o notice.json -s "$status" -t "$stage" -u false "${verified[@]}"
           control/site/deploy-notify send -x notice.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: oa-release-receipt-${{ needs.plan.outputs.environment }}-${{ github.run_attempt }}

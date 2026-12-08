@@ -30,9 +30,10 @@ jobs:
     name: R2 access collector (typecheck + test)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install pnpm
+        run: npm install -g "$(jq -r .packageManager package.json | cut -d+ -f1)"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -41,7 +42,8 @@ jobs:
       - run: pnpm --dir infra/cf/r2-access typecheck
       - run: pnpm --dir infra/cf/r2-access test
       - run: pnpm --dir infra/cf/r2-access build
-      - uses: astral-sh/setup-uv@v4
+      - name: Install uv
+        run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: uv sync --project infra --frozen --group test --python 3.12
       - run: uv run --project infra --no-sync pytest infra/tests/test_r2_access_stack.py infra/tests/test_site_dispatcher.py infra/tests/test_task_logs.py infra/tests/test_vm_pilot_stack.py infra/tests/test_cron_labels.py infra/tests/test_batch_submit_cron.py infra/tests/test_cron_alerts.py -v
 
@@ -54,7 +56,7 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # The suites are deterministic (seeded fixtures): a tree whose inputs
       # already passed on this Python is not re-run. `engine` keys on the
@@ -65,7 +67,7 @@ jobs:
 
       - name: Already passed?
         id: passed
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tests-passed
           key: ${{ steps.key.outputs.key }}
@@ -73,7 +75,7 @@ jobs:
 
       - name: Install uv
         if: steps.passed.outputs.cache-hit != 'true'
-        uses: astral-sh/setup-uv@v4
+        run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Set up Python ${{ matrix.python-version }}
         if: steps.passed.outputs.cache-hit != 'true'
@@ -93,7 +95,7 @@ jobs:
         run: mkdir -p .tests-passed && echo "${{ github.sha }}" > .tests-passed/sha
 
       - if: steps.passed.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tests-passed
           key: ${{ steps.key.outputs.key }}
@@ -103,8 +105,8 @@ jobs:
     name: Release and preview tooling
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - run: node --test site/scripts/build-id.test.mjs .github/actions/cf-preview/preview.test.mjs
@@ -114,10 +116,10 @@ jobs:
     name: Type Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Set up Python
         run: uv python install 3.12
@@ -133,13 +135,12 @@ jobs:
     name: "@open-athena/treemap (typecheck + test)"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: pnpm/action-setup@v4
-        # pnpm version comes from root package.json's `packageManager` field;
-        # passing `version:` here on top of that is a hard error in v4.
+      - name: Install pnpm
+        run: npm install -g "$(jq -r .packageManager package.json | cut -d+ -f1)"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -159,13 +160,12 @@ jobs:
     name: "@disk-tree/react (typecheck + test)"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: pnpm/action-setup@v4
-        # pnpm version comes from root package.json's `packageManager` field;
-        # passing `version:` here on top of that is a hard error in v4.
+      - name: Install pnpm
+        run: npm install -g "$(jq -r .packageManager package.json | cut -d+ -f1)"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -210,7 +210,7 @@ jobs:
       # Full history: a pending D1 recipe (`site/migrations/*.sql`) is checked
       # against `site/schema.sql` as it was before the recipe landed
       # (`test_d1_schema.py`, `dt_cloud.d1_schema.pre_image`).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -224,7 +224,7 @@ jobs:
 
       - name: Already passed?
         id: passed
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tests-passed
           key: ${{ steps.key.outputs.key }}
@@ -232,7 +232,7 @@ jobs:
 
       - name: Install uv
         if: steps.passed.outputs.cache-hit != 'true'
-        uses: astral-sh/setup-uv@v4
+        run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Set up Python ${{ matrix.python-version }}
         if: steps.passed.outputs.cache-hit != 'true'
@@ -264,7 +264,7 @@ jobs:
         run: mkdir -p .tests-passed && echo "${{ github.sha }}" > .tests-passed/sha
 
       - if: steps.passed.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tests-passed
           key: ${{ steps.key.outputs.key }}
@@ -276,12 +276,12 @@ jobs:
     env:
       PUPPETEER_SKIP_DOWNLOAD: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: pnpm/action-setup@v4
-        # pnpm version comes from root package.json's `packageManager` field.
+      - name: Install pnpm
+        run: npm install -g "$(jq -r .packageManager package.json | cut -d+ -f1)"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24  # the D1 test fake uses `node:sqlite` (Node ≥ 22.5)
           cache: pnpm
@@ -331,14 +331,21 @@ jobs:
       run:
         working-directory: bench/full-scan
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal && rustc --version
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Cargo cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          workspaces: bench/full-scan
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            bench/full-scan/target
+          key: cargo-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('bench/full-scan/Cargo.lock', 'bench/full-scan/**/*.rs') }}
+          restore-keys: cargo-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
 
       - name: cargo test
         run: cargo test --locked
@@ -353,12 +360,12 @@ jobs:
     env:
       PUPPETEER_SKIP_DOWNLOAD: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: pnpm/action-setup@v4
-        # pnpm version comes from root package.json's `packageManager` field.
+      - name: Install pnpm
+        run: npm install -g "$(jq -r .packageManager package.json | cut -d+ -f1)"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -394,10 +401,11 @@ jobs:
       matrix:
         python-version: ['3.12', '3.13']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v4
+      - name: Install uv
+        run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: uv python install '${{ matrix.python-version }}'
       - run: uv sync --frozen --all-packages --all-extras --all-groups
       - name: Run selected tests
