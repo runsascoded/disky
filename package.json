@@ -1,6 +1,6 @@
 {
   "name": "@open-athena/treemap",
-  "version": "0.1.1-dist.a61c4f4",
+  "version": "0.1.1-dist.a693aa6",
   "description": "SOTA React treemap: SVG + canvas renderers, shared-edge (gapless) tiling, dust-texturing for the long tail, rich per-cell coloring + emphasis rings, hover/pin events, Voronoi variant. Accessor-based, chart-lib-free.",
   "repository": {
     "type": "git",
