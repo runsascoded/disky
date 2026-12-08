@@ -77,6 +77,43 @@ def test_missing_required():
     with pytest.raises(ValueError) as e:
         ib.parse_config({"project": "p"})
     assert str(e.value) == "build config: repository is required"
+    with pytest.raises(ValueError) as e:
+        ib.parse_config({"repository": PRIMARY})
+    assert str(e.value) == "build config: project is required"
+
+
+GHCR = "ghcr.io/o/scan"
+DOCKER = {"builder": "docker", "repository": GHCR, "platform": "linux/amd64", "build_args": {"SITE": "none"}, "context": ["job", "src"]}
+
+
+def test_parse_config_docker():
+    assert ib.parse_config(DOCKER) == BuildConfig(repository=GHCR, builder="docker", platform="linux/amd64",
+                                                  build_args={"SITE": "none"}, context=("job", "src"))
+    assert ib.parse_config({"builder": "docker", "repository": GHCR}) == BuildConfig(repository=GHCR, builder="docker")
+
+
+@pytest.mark.parametrize("over, msg", [
+    ({"builder": "kaniko"}, "builder: expected one of cloudbuild, docker, not 'kaniko'"),
+    ({"mode": "live"}, "mode: the docker builder builds candidates only (what runs its image pins a digest)"),
+    ({"live_tags": ["latest"]}, "live_tags: the docker builder builds candidates only (what runs its image pins a digest)"),
+    ({"cloudbuild": {"timeout": "1800s"}}, "cloudbuild: the docker builder builds candidates only (what runs its image pins a digest)"),
+    ({"live_tags": ["latest"], "repoint": {"region": "r", "jobs": ["j"]}},
+     "live_tags: the docker builder builds candidates only (what runs its image pins a digest)"),
+    ({"builder": "cloudbuild", "project": "p"}, "platform: only the docker builder takes one (Cloud Build builds linux/amd64)"),
+])
+def test_parse_config_docker_errors(over, msg):
+    with pytest.raises(ValueError) as e:
+        ib.parse_config({**DOCKER, **over})
+    assert str(e.value) == msg
+
+
+def test_docker_build_command():
+    cfg = ib.parse_config(DOCKER)
+    assert ib.docker_build_command(cfg, Path("/r/tmp/ctx"), [f"{GHCR}:c1"], SHA, False, cfg.build_args) == [
+        "docker", "build", "-f", "/r/tmp/ctx/job/Dockerfile", "--platform", "linux/amd64",
+        "--build-arg", "SITE=none", "--build-arg", f"DISKY_GIT_SHA={SHA}", "--build-arg", "DISKY_GIT_DIRTY=0",
+        "-t", f"{GHCR}:c1", "/r/tmp/ctx",
+    ]
 
 
 def test_candidate_tag():
@@ -151,7 +188,7 @@ def test_submit_command():
 
 
 class Recorder(ib.Runner):
-    """Records every command; `describe` answers from `digests` (image → digest), `run … describe` from `existing`,
+    """Records every command; `describe` and `imagetools inspect` answer from `digests` (image → digest), `run … describe` from `existing`,
     `batch jobs list` with `in_flight` (its tab-separated lines; None: the listing fails)."""
 
     def __init__(self, digests: dict[str, str], existing: set[str] = frozenset(), on_submit=None, in_flight: str | None = ""):
@@ -163,12 +200,17 @@ class Recorder(ib.Runner):
         self.calls.append(cmd)
         if cmd[:3] == ["gcloud", "builds", "submit"] and self.on_submit:
             self.on_submit(self, Path(cmd[3]))
+        if cmd[:2] == ["docker", "build"] and self.on_submit:
+            self.on_submit(self, Path(cmd[-1]))
 
     def capture(self, cmd):
         self.calls.append(cmd)
         if cmd[:4] == ["gcloud", "artifacts", "docker", "images"]:
             d = self.digests.get(cmd[5])
             return (0, d) if d else (1, "")
+        if cmd[:4] == ["docker", "buildx", "imagetools", "inspect"]:
+            d = self.digests.get(cmd[4])
+            return (0, json.dumps({"mediaType": "application/vnd.oci.image.index.v1+json", "digest": d, "size": 856})) if d else (1, "")
         if cmd[:2] == ["gcloud", "run"]:
             return (0, cmd[4]) if cmd[4] in self.existing else (1, "")
         if cmd[:4] == ["gcloud", "batch", "jobs", "list"]:
@@ -324,6 +366,34 @@ def test_build_candidate_exists(checkout, capsys):
     assert ib.build(cfg, checkout, r, mode="candidate", tag=None, allow_dirty=False, build_args={}, now=lambda: NOW) == {PRIMARY: D1, MIRROR: D2}
     assert r.calls == [ib.describe_command(f"{PRIMARY}:{tag}")] * 2 + [ib.describe_command(f"{MIRROR}:{tag}")]
     assert capsys.readouterr().out.splitlines() == [f"{PRIMARY}@{D1}", f"{MIRROR}@{D2}"]
+
+
+def test_build_docker(checkout, capsys):
+    """The docker builder: built from the staged context, pushed, its digest read back; nothing touches gcloud."""
+    cfg = ib.parse_config(DOCKER)
+    sha = git(checkout, "rev-parse", "HEAD")
+    image = f"{GHCR}:{sha[:12]}"
+    ctx = checkout / "tmp" / "image-build-20261112T090807000000Z"
+    seen = {}
+
+    def on_submit(r, c):
+        seen["files"] = staged_files(c)
+        r.digests[image] = D1
+
+    r = Recorder({}, on_submit=on_submit)
+    assert ib.build(cfg, checkout, r, mode="candidate", tag=None, allow_dirty=False, build_args={}, now=lambda: NOW) == {GHCR: D1}
+    assert seen["files"] == [".gcloudignore", "job/Dockerfile", "src/a.py"]
+    assert r.calls == [
+        ib.inspect_command(image),
+        ib.docker_build_command(cfg, ctx, [image], sha, False, cfg.build_args),
+        ["docker", "push", image],
+        ib.inspect_command(image),
+    ]
+    assert capsys.readouterr().out.splitlines() == [f"{GHCR}@{D1}"]
+    assert not ctx.exists()
+    r = Recorder({image: D1})
+    assert ib.build(cfg, checkout, r, mode="candidate", tag=None, allow_dirty=False, build_args={}, now=lambda: NOW) == {GHCR: D1}
+    assert r.calls == [ib.inspect_command(image)] * 2
 
 
 def test_build_dirty(checkout):

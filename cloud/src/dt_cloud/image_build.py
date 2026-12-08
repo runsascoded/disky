@@ -7,6 +7,11 @@ reads), from a staged context: the commit's files under the config's `context` p
 allowed only with `-D`, copies the worktree's tracked files instead). Cloud Build builds `job/Dockerfile` (the config's
 `dockerfile`) with the config's `build_args` and pushes it to the `repository` and every `mirrors` repository.
 
+`"builder": "docker"` builds with the local `docker` instead (`--platform` the config's `platform`) and pushes with its
+logins, for a registry Cloud Build doesn't reach: a public GHCR package that a GitHub Actions job pushes with its own
+token (specs/cw2.md). Such a config names no `project`, and builds candidates only: no live tags, cache or Cloud Run
+consumers, since what runs it pins a digest. Digests are read with `docker buildx imagetools inspect`.
+
 Two modes (the config's `mode`, `-m` overrides):
 - `candidate`: push an immutable tag (the commit's first 12 hex chars; a dirty build's adds `-dirty-<UTC time>`; `-t`
   names another) and print each repository's `<repository>@<digest>`. No live tag moves, nothing is re-pointed. A tag
@@ -43,6 +48,7 @@ from pathlib import Path
 from click import ClickException, Choice, Path as ClickPath, argument, group, option
 
 MODES = ("candidate", "live")
+BUILDERS = ("cloudbuild", "docker")
 #: A Docker tag (lowercase only: candidate tags are derived from shas and times).
 TAG = re.compile(r"[a-z0-9_][a-z0-9_.-]{0,127}")
 #: A build arg's name: the Dockerfile `ARG`s are upper-case identifiers.
@@ -82,9 +88,14 @@ class Repoint:
 
 @dataclass(frozen=True)
 class BuildConfig:
-    project: str
-    #: The primary image repository, no tag: `<region>-docker.pkg.dev/<project>/<repo>/<image>`.
+    #: The primary image repository, no tag: `<region>-docker.pkg.dev/<project>/<repo>/<image>` (`ghcr.io/<org>/<name>`
+    #: for the docker builder).
     repository: str
+    #: The GCP project (Cloud Build, Artifact Registry, Batch, Cloud Run); the docker builder needs none.
+    project: str | None = None
+    builder: str = "cloudbuild"
+    #: The docker builder's `--platform` (e.g. `linux/amd64`); unset: the host's.
+    platform: str | None = None
     #: More repositories the same image goes to (each gets the candidate tag, and the live tags on promote).
     mirrors: tuple[str, ...] = ()
     mode: str = "candidate"
@@ -130,12 +141,21 @@ def _known(name: str, d: Mapping, keys: Sequence[str]) -> None:
 
 def parse_config(d: Mapping) -> BuildConfig:
     """A `BuildConfig` from its JSON; unknown keys and wrong types are errors naming the key."""
-    _known("build config", d, ("project", "repository", "mirrors", "mode", "live_tags", "build_args", "context",
-                               "dockerfile", "cache", "allow_dirty", "cloudbuild", "repoint"))
-    for k in ("project", "repository"):
+    _known("build config", d, ("project", "repository", "builder", "platform", "mirrors", "mode", "live_tags", "build_args",
+                               "context", "dockerfile", "cache", "allow_dirty", "cloudbuild", "repoint"))
+    builder = d.get("builder", "cloudbuild")
+    if builder not in BUILDERS:
+        raise ValueError(f"builder: expected one of {', '.join(BUILDERS)}, not {builder!r}")
+    for k in ("project", "repository") if builder == "cloudbuild" else ("repository",):
         if k not in d:
             raise ValueError(f"build config: {k} is required")
-    kw: dict = {"project": _str("project", d["project"]), "repository": _str("repository", d["repository"])}
+    kw: dict = {"repository": _str("repository", d["repository"]), "builder": builder}
+    if "project" in d:
+        kw["project"] = _str("project", d["project"])
+    if "platform" in d:
+        if builder != "docker":
+            raise ValueError("platform: only the docker builder takes one (Cloud Build builds linux/amd64)")
+        kw["platform"] = _str("platform", d["platform"])
     if ":" in kw["repository"].rsplit("/", 1)[-1] or "@" in kw["repository"]:
         raise ValueError(f"repository: {kw['repository']!r} carries a tag or digest; name the repository only")
     if "mirrors" in d:
@@ -186,6 +206,12 @@ def parse_config(d: Mapping) -> BuildConfig:
                                 services=_strs("repoint.services", rp.get("services", [])))
         if not kw.get("live_tags"):
             raise ValueError("repoint: needs live_tags (consumers are re-pointed at the first live tag)")
+    if builder == "docker":
+        for k in ("live_tags", "cloudbuild", "repoint"):
+            if d.get(k):
+                raise ValueError(f"{k}: the docker builder builds candidates only (what runs its image pins a digest)")
+        if kw.get("mode") == "live":
+            raise ValueError("mode: the docker builder builds candidates only (what runs its image pins a digest)")
     return BuildConfig(**kw)
 
 
@@ -230,13 +256,31 @@ def parse_build_args(pairs: Sequence[str]) -> dict[str, str]:
     return out
 
 
+def stamped(build_args: Mapping[str, str], sha: str, dirty: bool) -> dict[str, str]:
+    """`build_args` plus the build's stamp (`STAMP_ARGS`)."""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError(f"{sha!r}: an unstamped build")
+    return {**build_args, "DISKY_GIT_SHA": sha, "DISKY_GIT_DIRTY": str(int(dirty))}
+
+
+def docker_build_command(cfg: BuildConfig, context: Path, images: Sequence[str], sha: str, dirty: bool,
+                         build_args: Mapping[str, str]) -> list[str]:
+    """The docker builder's build: the staged context's Dockerfile, stamped, tagged as every image in `images`."""
+    cmd = ["docker", "build", "-f", str(context / cfg.dockerfile)]
+    if cfg.platform:
+        cmd += ["--platform", cfg.platform]
+    for k, v in stamped(build_args, sha, dirty).items():
+        cmd += ["--build-arg", f"{k}={v}"]
+    for i in images:
+        cmd += ["-t", i]
+    return [*cmd, str(context)]
+
+
 def cloudbuild_config(cfg: BuildConfig, images: Sequence[str], sha: str, dirty: bool, build_args: Mapping[str, str]) -> dict:
     """The Cloud Build config: one docker step building the staged context's Dockerfile, stamped, tagged as every
     image in `images`, which Cloud Build then pushes. Every value is baked in (no substitutions), shell-quoted."""
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise ValueError(f"{sha!r}: an unstamped build")
     q = shlex.quote
-    args = [f"--build-arg {q(f'{k}={v}')}" for k, v in {**build_args, "DISKY_GIT_SHA": sha, "DISKY_GIT_DIRTY": str(int(dirty))}.items()]
+    args = [f"--build-arg {q(f'{k}={v}')}" for k, v in stamped(build_args, sha, dirty).items()]
     lines = ["set -euo pipefail"]
     if cfg.cache:
         cache = f"{cfg.repository}:{cfg.live_tags[0]}"
@@ -303,6 +347,11 @@ def describe_command(image: str) -> list[str]:
     return ["gcloud", "artifacts", "docker", "images", "describe", image, "--format=value(image_summary.digest)"]
 
 
+def inspect_command(image: str) -> list[str]:
+    """The docker builder's digest lookup: the registry's manifest (or index) descriptor, as JSON."""
+    return ["docker", "buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}"]
+
+
 def tag_command(repository: str, digest: str, tag: str) -> list[str]:
     return ["gcloud", "artifacts", "docker", "tags", "add", f"{repository}@{digest}", f"{repository}:{tag}", "--quiet"]
 
@@ -341,11 +390,17 @@ class Runner:
         return r.returncode, r.stdout.strip()
 
 
-def digest_of(runner: Runner, image: str) -> str | None:
-    """`image`'s manifest digest in Artifact Registry, None when it has none (no such tag)."""
-    rc, out = runner.capture(describe_command(image))
+def digest_of(runner: Runner, image: str, builder: str = "cloudbuild") -> str | None:
+    """`image`'s manifest digest in its registry (Artifact Registry's describe, or the docker builder's
+    `inspect_command`), None when it has none (no such tag)."""
+    rc, out = runner.capture(inspect_command(image) if builder == "docker" else describe_command(image))
     if rc != 0 or not out:
         return None
+    if builder == "docker":
+        try:
+            out = json.loads(out)["digest"]
+        except (ValueError, KeyError, TypeError):
+            raise ClickException(f"{image}: unexpected manifest descriptor {out!r}") from None
     if not DIGEST.fullmatch(out):
         raise ClickException(f"{image}: unexpected digest {out!r}")
     return out
@@ -442,22 +497,28 @@ def build(cfg: BuildConfig, root: Path, runner: Runner, *, mode: str, tag: str |
         raise ClickException("-a changes the image without changing the commit: name its candidate with -t")
     tag = check_tag(cfg, tag) if tag is not None else candidate_tag(sha, dirty, now())
     images = [f"{repo}:{tag}" for repo in cfg.repositories]
-    existing = digest_of(runner, images[0])
+    existing = digest_of(runner, images[0], cfg.builder)
     if existing is not None:
         err(f"{images[0]} exists ({existing}): not rebuilt")
     else:
         context = root / "tmp" / f"image-build-{now().astimezone(timezone.utc):%Y%m%dT%H%M%S%fZ}"
         stage_context(root, cfg, sha, dirty, context)
-        (context / "cloudbuild.json").write_text(json.dumps(cloudbuild_config(cfg, images, sha, dirty, args), indent=1) + "\n")
-        err(f"building {', '.join(images)} (Cloud Build, project {cfg.project}; context {context})")
         try:
-            runner.run(submit_command(cfg, context))
+            if cfg.builder == "docker":
+                err(f"building {', '.join(images)} (docker{f', {cfg.platform}' if cfg.platform else ''}; context {context})")
+                runner.run(docker_build_command(cfg, context, images, sha, dirty, args))
+                for image in images:
+                    runner.run(["docker", "push", image])
+            else:
+                (context / "cloudbuild.json").write_text(json.dumps(cloudbuild_config(cfg, images, sha, dirty, args), indent=1) + "\n")
+                err(f"building {', '.join(images)} (Cloud Build, project {cfg.project}; context {context})")
+                runner.run(submit_command(cfg, context))
         finally:
             if not runner.dry_run:
                 shutil.rmtree(context, ignore_errors=True)
     digests = {}
     for image, repo in zip(images, cfg.repositories):
-        d = digest_of(runner, image)
+        d = digest_of(runner, image, cfg.builder)
         if d is None:
             if not runner.dry_run:
                 raise ClickException(f"{image}: pushed, but no digest found")
