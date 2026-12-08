@@ -410,13 +410,14 @@ LIVE_BUILD_RETRY_S = 5
 
 def live_build(host: str, check: str) -> str:
     """What `host`'s `/api/health` says it serves: its `x-disky-build` sha (`''` without one; a 401 or 403 still carries
-    it), or `HTTP <code>` / the connection error for a host not answering yet (a 5xx, a dropped connection), which the
-    caller reads again as it does a stale build. Any other 4xx raises."""
+    it), or `HTTP <code>` / the connection error for a host not answering yet (a 5xx, a dropped connection, or a 404 from
+    an alias that hasn't reached the upload: cw's dev release 48104572204, 47 s after it), which the caller reads again as
+    it does a stale build, as `live_get` does. Any other 4xx raises."""
     request = Request(f'https://{host}/api/health?release-check={check}', headers=LIVE_HEADERS)
     try:
         response = urlopen(request, timeout=20)
     except HTTPError as error:
-        if error.code >= 500:
+        if error.code >= 500 or error.code == 404:
             return f'HTTP {error.code}'
         if error.code not in (401, 403):
             raise

@@ -500,7 +500,7 @@ def test_workflow_guards_and_secret_boundaries():
     ]
     notice = [step for key in jobs for step in jobs[key]['steps'] if 'SLACK_DEPLOY_BOT_TOKEN' in str(step)]
     assert [(step['name'], step['if'], step['continue-on-error']) for step in notice] == [
-        ('Deploy notice', "always() && needs.plan.outputs.admin_channel != ''", 'true'),
+        ('Deploy notice', "always() && needs.plan.outputs.admin_channel != '' && steps.recheck.outputs.ok != 'false'", 'true'),
     ]
 
 
@@ -514,6 +514,33 @@ def test_deploy_notice_without_a_bot_token_skips_and_succeeds(tmp_path):
     assert (result.returncode, result.stdout, result.stderr) == (
         0, '::notice::No SLACK_DEPLOY_BOT_TOKEN in this environment: no Slack notice\n', '',
     )
+
+
+@pytest.mark.parametrize('planned', [True, False])
+def test_a_release_overtaken_after_its_plan_job_steps_aside(tmp_path, planned):
+    """The release job plans again before it uploads. A push to the source branch since the plan job (r2's dev release
+    48105572874: 18 s before) makes that plan write `ok=false` and no `plan.json`: the step exits 0 without `begin`, and
+    upload, verify and the Slack notice skip, so the run is green and posts nothing, as when the plan job itself skips."""
+    from subprocess import run
+    steps = {step.get('name'): step for step in workflow()['jobs']['release']['steps']}
+    recheck = steps['Recheck approved revision and start exact-SHA deployment record']
+    assert recheck['id'] == 'recheck'
+    assert [(name, steps[name].get('if')) for name in [
+        'Upload the sealed build to Cloudflare', 'Verify CF readback and live build; record success', 'Record failure', 'Deploy notice',
+    ]] == [
+        ('Upload the sealed build to Cloudflare', "steps.recheck.outputs.ok == 'true'"),
+        ('Verify CF readback and live build; record success', "steps.recheck.outputs.ok == 'true'"),
+        ('Record failure', 'failure()'),
+        ('Deploy notice', "always() && needs.plan.outputs.admin_channel != '' && steps.recheck.outputs.ok != 'false'"),
+    ]
+    # A stand-in `oa-release` that logs each call; its `plan` writes the plan only when the release still stands
+    stub = tmp_path / 'control' / 'scripts' / 'oa-release'
+    stub.parent.mkdir(parents=True)
+    stub.write_text(f'#!/bin/bash\necho "$1" >> calls.log\nif [ "$1" = plan ] && {str(planned).lower()}; then echo {{}} > plan.json; fi\n')
+    stub.chmod(0o755)
+    env = {'PATH': '/usr/bin:/bin', 'GITHUB_EVENT_PATH': 'event.json', 'GITHUB_EVENT_NAME': 'workflow_run', 'GITHUB_REPOSITORY': REPO}
+    result = run(['bash', '-e', '-c', recheck['run']], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert (result.returncode, (tmp_path / 'calls.log').read_text().split()) == (0, ['plan', 'begin'] if planned else ['plan'])
 
 
 def workflow() -> dict:
@@ -770,7 +797,8 @@ def test_live_get_retries_a_transient_404_5xx_or_reset_but_not_another_4xx(monke
     assert (error.value.code, asked) == (403, ['https://h/a.js'] * 5 + ['https://h/b.js'])
 
 
-def test_build_header_poll_waits_out_a_5xx_and_a_reset(tmp_path, monkeypatch):
+def test_build_header_poll_waits_out_a_5xx_a_404_and_a_reset(tmp_path, monkeypatch):
+    """A dev alias can 404 `/api/health` just after the upload (cw's dev release 48104572204): read again, as `live_get` does."""
     from io import BytesIO
     from urllib.error import HTTPError
     receipt = {'repository': REPO, 'id': 73, 'run_url': f'https://github.com/{REPO}/actions/runs/123',
@@ -784,7 +812,7 @@ def test_build_header_poll_waits_out_a_5xx_and_a_reset(tmp_path, monkeypatch):
     }})
     monkeypatch.setattr(release, 'api', lambda path, body=None: None)
     monkeypatch.setattr(release, 'sleep', lambda s: None)
-    health = [503, 'reset']
+    health = [503, 404, 'reset']
     asked = []
 
     def urlopen(request, timeout):
@@ -801,4 +829,4 @@ def test_build_header_poll_waits_out_a_5xx_and_a_reset(tmp_path, monkeypatch):
 
     monkeypatch.setattr(release, 'urlopen', urlopen)
     result = CliRunner().invoke(release.main, ['finish', str(path)], env={'GITHUB_RUN_ID': '123'})
-    assert (result.exit_code, asked) == (0, ['https://hf.oa.dev/api/health'] * 3 + ['https://hf.oa.dev/assets/app.js'])
+    assert (result.exit_code, asked) == (0, ['https://hf.oa.dev/api/health'] * 4 + ['https://hf.oa.dev/assets/app.js'])

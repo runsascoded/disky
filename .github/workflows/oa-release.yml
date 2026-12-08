@@ -168,15 +168,19 @@ jobs:
         with:
           name: oa-site-${{ needs.plan.outputs.environment }}-${{ needs.plan.outputs.sha }}
       - name: Recheck approved revision and start exact-SHA deployment record
+        id: recheck
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_PAGES_DEPLOY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           control/scripts/oa-release plan -e "$GITHUB_EVENT_PATH" -n "$GITHUB_EVENT_NAME" -r "$GITHUB_REPOSITORY" -o plan.json
+          # A push to the source branch since the plan job: the plan above wrote `ok=false` and no plan, and every step below skips
+          [ -f plan.json ] || exit 0
           control/scripts/oa-release begin -p plan.json -s seal.json -o receipt.json source
       - name: Upload the sealed build to Cloudflare
         id: upload
+        if: steps.recheck.outputs.ok == 'true'
         working-directory: source/site
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_PAGES_DEPLOY_TOKEN }}
@@ -195,6 +199,7 @@ jobs:
           exit $rc
       - name: Verify CF readback and live build; record success
         id: verify
+        if: steps.recheck.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_PAGES_DEPLOY_TOKEN }}
@@ -210,7 +215,7 @@ jobs:
       # `#<d>-admin` (`admin_channel` in `deploy/oa/sites.json`), posted by its own bot: the environment's `SLACK_DEPLOY_BOT_TOKEN`.
       # An environment without one skips with a notice. A notice failure never fails the release.
       - name: Deploy notice
-        if: always() && needs.plan.outputs.admin_channel != ''
+        if: always() && needs.plan.outputs.admin_channel != '' && steps.recheck.outputs.ok != 'false'
         continue-on-error: true
         env:
           DEPLOY_NOTIFICATIONS_ENABLED: '1'
