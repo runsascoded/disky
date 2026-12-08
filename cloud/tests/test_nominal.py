@@ -1846,6 +1846,19 @@ def test_an_issue_opens_on_its_runs_own_alert_and_its_lines_go_under_its_line():
     ]
 
 
+def test_an_issue_without_lines_of_its_own_carries_no_other_issues_lines_and_each_line_once():
+    """An issue's detail lines: its phase's own, else only those about no other open issue, each once. cw's 2026-12-08
+    scan: `bucket-check` failed and its line came twice, its `list <bucket>` phases failed with no alert lines of their
+    own, and every `list` issue carried the bucket-check line twice."""
+    bc = 'bucket-check failed (exit 1): ListBuckets: InvalidAccessKeyId · [task logs](https://logs.test/u1)'
+    run = 'run failed: 10 steps failed · [task logs](https://logs.test/u2)'
+    keys = ['bucket-check', 'list a', 'list b']
+    assert N.issue_lines([bc, bc, run], 'bucket-check', keys) == [bc]
+    assert N.issue_lines([bc, bc, run], 'list a', keys) == [run]
+    assert N.issue_lines([bc, bc], 'list a', keys) == []
+    assert N.issue_lines([bc, bc], 'list a') == [bc]
+
+
 def test_a_runs_alerts_past_its_issues_are_deleted_or_left_a_pointer_when_they_have_replies():
     """A run's alerts left over once its issues have their messages (an issue already open has one): each deleted, or,
     with replies of its own, cut to a pointer to its week's reply."""

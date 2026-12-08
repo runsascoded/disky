@@ -16,7 +16,7 @@ import math
 import re
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -829,9 +829,18 @@ def issue_text(cfg: Config, key: str, o: dict, lines: list[str], url: str | None
     return '\n'.join([head, *lines])
 
 
-def issue_lines(lines: list[str], key: str) -> list[str]:
-    """A run's detail lines about issue `key` (each step's alert line starts with its phase), else all of them."""
-    return [line for line in lines if line.startswith(key)] or lines
+def issue_lines(
+    lines: list[str],
+    key: str,
+    keys: Iterable[str] = (),
+) -> list[str]:
+    """A run's detail lines about issue `key` (each step's alert line starts with its phase), else those about none of
+    the other open issues (`keys`), each line once: one phase's alert never repeats under every other issue (cw's
+    2026-12-08 scan put its `bucket-check` line, twice, under each `list <bucket>` issue)."""
+    own = [line for line in lines if line.startswith(key)] or [
+        line for line in lines if not any(line.startswith(k) for k in keys if k != key)
+    ]
+    return list(dict.fromkeys(own))
 
 
 def op_issues(cfg: Config, want: Mapping[str, dict], have: Mapping[str, dict]) -> str:
@@ -1978,7 +1987,7 @@ def converge_monthly(
     have: dict[str, dict] = state.setdefault('issues', {})
     for k, o in want.items():
         latest = o['latest']
-        body = issue_text(cfg, k, o, issue_lines(months.get(month_of(latest), {}).get('details', {}).get(latest['run']['run_id'], []), k),
+        body = issue_text(cfg, k, o, issue_lines(months.get(month_of(latest), {}).get('details', {}).get(latest['run']['run_id'], []), k, want),
                           week_url(latest))
         if k not in have:
             mine = unfolded.get(latest['run']['run_id']) or []
