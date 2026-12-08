@@ -17,18 +17,19 @@ const RUNS_SHOWN = 30
 
 const host = (d: FleetDeployment) => new URL(d.url).host
 
-/** The newest `STRIP_RUNS` runs as marks, oldest first, each linked to its run page with its summary on hover; padded on
- *  the left so every deployment's newest mark lines up. */
+/** The newest `STRIP_RUNS` runs as marks, newest first (left), as the Slack post's line reads (Ryan, 12-08: "rev-cron l→r
+ *  is more intuitive"), each linked to its run page with its summary on hover; padded on the right, so every deployment's
+ *  newest mark lines up at the left edge. */
 function Strip({ d }: { d: FleetDeployment }) {
-  const runs = d.runs.slice(0, STRIP_RUNS).reverse()
+  const runs = d.runs.slice(0, STRIP_RUNS)
   return (
     <span className="strip">
-      {Array.from({ length: STRIP_RUNS - runs.length }, (_, i) => <span key={`pad${i}`} className="mark pad" aria-hidden>·</span>)}
       {runs.map(r => (
         <Tip key={r.run_id} content={<RunInfo d={d} r={r} />}>
           <a className="mark" href={runHref(d, r)} aria-label={`${r.scan}: ${runWords(r)}`}>{MARK[runOutcome(r)]}</a>
         </Tip>
       ))}
+      {Array.from({ length: STRIP_RUNS - runs.length }, (_, i) => <span key={`pad${i}`} className="mark pad" aria-hidden>·</span>)}
     </span>
   )
 }
