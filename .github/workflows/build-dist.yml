@@ -39,7 +39,11 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: "Source ref to build from (default: main)"
+        description: "Source ref to build from (default: the dispatched ref)"
+        type: string
+        default: ""
+      on_source_rewrite:
+        description: "npm-dist's handling of a source history no dist commit descends from: rewrite | preserve | error | fresh (a new lineage; the old tip is tagged)"
         type: string
         default: ""
 
@@ -73,6 +77,7 @@ jobs:
         env:
           DIST_BRANCH: dist/treemap
           PACKAGE_DIR: packages/treemap
+          ON_SOURCE_REWRITE: ${{ inputs.on_source_rewrite || 'rewrite' }}
         run: |
           cp -r .github/npm-dist "$RUNNER_TEMP/npm-dist"
           "$RUNNER_TEMP/npm-dist/build-dist-monorepo.sh" "$(git rev-parse HEAD)"
