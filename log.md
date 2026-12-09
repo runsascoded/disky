@@ -2,6 +2,26 @@
 
 Running record of disk-cleanup passes on this Mac. Newest first. Each entry: what was scanned (free space before/after), what was deleted, and the **measured** bytes freed (`reclaim`/`overcount`, not apparent size).
 
+## Pass (2026-12-08): tool caches, worktree audit, offload and Chrome findings
+
+- **Free space:** 5.5 G at the start (`tmp/df-1208.txt`); 12.83 GiB after Ryan closed apps and Chrome windows; **32.88 GiB** after this pass. Swap (the VM volume) was 19.0 GiB; only a restart frees it.
+- **Cleared, with Ryan's go, each measured by `df`:**
+
+  | Step | Freed | Refill |
+  |---|---|---|
+  | `go clean -modcache` (`~/c/go/pkg/mod`) | 6.41 GiB | modules re-download on the next Go build |
+  | `uv cache prune` | 4.22 GiB | wheels re-download as venvs need them |
+  | `pnpm store prune` | 3.88 GiB | packages re-download on install |
+  | Pulumi plugins: aws 7.44.0/7.54.0, cloudflare 6.14.0/6.20.0/6.23.3, gcp 9.23.0, random 4.21.2, tls 5.3.0 (none used since 11/09) | 2.73 GiB | a stack pinning one re-installs it |
+  | `brew cleanup --prune=all` | 2.38 GiB | none |
+  | `node-gyp` headers except 26.13.1 | 0.70 GiB | a native build on another Node version |
+
+  Total **20.3 GiB**. Go's build cache (`~/Library/Caches/go-build`), cleared on 11/07, is back to 1.2 GiB.
+- **Root agent worktrees** (`~/c/disky/.claude/worktrees`, 192 dirs): 82.6 GiB apparent, 16.6 GiB exclusive. 90 are clean, every commit is on another ref, and none was touched since 12/01: **7.48 GiB exclusive**. 37 of them hold ignored `tmp/` outputs (2.25 GiB) to archive before removal. Not removed yet. Lists: `tmp/wt-audit-1208.tsv`, `tmp/wt-candidates-excl-1208.tsv` (`tmp/wt-audit.py`).
+- **Offload candidates** (exclusive): dormant projects `jc-taxes` 5.89, `agentsview` 5.74, `oa/electrai` 4.66, `hccs/household-vehicles` 3.7, `oa/tomat` 2.61, `oa/disky-deep-dive` 1.99, `awair` 1.92, `oa/samudra` 1.43, `pulumi` 1.28 GiB; `oa/auth` 2.17 GiB is DELETABLE (clean, fully pushed). The NAS was unreachable: Tailscale is stopped on the Mac.
+- **ctbk / crashes data** (`tmp/overcount-ctbk-crashes-1208.txt`): crashes `njdot/data` holds 1,290 DVX-tracked zips, 1.27 GiB exclusive, the only local copies (its DVX cache is 22 MiB); its default remote is anonymous (`crashes-data.hccs.dev`). ctbk's `.dvc/cache` + `s3/` are ≤ 3.2 GiB together (they share 765 MiB of clones; remote `r2` on HCCS's account). Untracked: ctbk `gbfs/data` 2.54 GiB (4 days of April GBFS, untouched since 04-11) and `r2/ctbk` 1.01 GiB (08-07). Worktrees: ctbk `wt/` 4.1 GiB and crashes `wt/` 2.22 GiB exclusive.
+- **Chrome** (31.4 GiB of App Support): **Superhuman ≈ 16.6 GiB**, most of it under its extension's origin (`chrome-extension://dcgcnpooblobhncpnddnhoendgbnglpn/`, `Service Worker/CacheStorage/a519c951…/`), not `mail.superhuman.com`'s, which is why clearing the site's data never touched it. Per profile, in five profiles: an `<account>:attachment:2` cache (5.2 GiB in all), `<account>:renders:11` (2.36 GiB), and a 0.9 GiB `source` cache (the app bundle), plus another 0.9 GiB bundle under `mail.superhuman.com`. Most attachment and render entries are over 30 days old, so nothing evicts them. Also `OptGuideOnDeviceModel/` (Chrome's on-device AI model), 3.98 GiB. Nothing in Chrome was changed. Evidence: `tmp/chrome-cachestorage-origins-1208.tsv`, `tmp/chrome-superhuman-ext-caches-1208.txt`.
+
 ## Ingest sizing + #42 (2026-11-13 → 11-15): `$DT_MEM`, search index current, grant flags
 
 - **Free space:** 38 G free on 11/14. Nothing deleted this pass.
