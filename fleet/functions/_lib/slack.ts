@@ -12,7 +12,9 @@ import { FilesNotAttachedError, FileSwapError, SlackApiError, SlackClient } from
 import { fmtHours, fmtUsd } from './card.js'
 import type { Env } from './env.js'
 import type { FleetDeployment, FleetDoc, FleetRun } from './fleet.js'
+import { freshness } from './freshness.js'
 import { type Outcome, runOutcome } from './runOutcome.js'
+import { fmtAge, runWords } from './words.js'
 
 export type Block = Record<string, unknown>
 export interface SlackMessage { text: string; blocks: Block[] }
@@ -46,22 +48,10 @@ export function parseEmoji(raw: string | undefined): Emoji {
   return out
 }
 
-/** A run's outcome (`runOutcome`), in a few words, and its emoji. */
-function runStatus(r: FleetRun, emoji: Emoji = DEFAULT_EMOJI): { emoji: string; word: string } {
-  const n = r.open_issues.length
-  const o = runOutcome(r)
-  switch (o) {
-    case 'running': return { emoji: emoji[o], word: 'running' }
-    case 'cancelled': return { emoji: emoji[o], word: 'cancelled' }
-    case 'failed': return { emoji: emoji[o], word: r.failed_at ? `failed at ${r.failed_at}` : 'failed' }
-    case 'issues': return { emoji: emoji[o], word: `${n} step issue${n > 1 ? 's' : ''} open (${r.open_issues.join(', ')})` }
-    case 'ok': return { emoji: emoji[o], word: 'ok' }
-  }
-}
-
-/** A deployment's state (its newest run's, else why it has none), in a few words, and its emoji. */
+/** A deployment's state (its newest run's, else why it has none), in the fleet page's words (`runWords`), and its
+ *  emoji. */
 export function status(d: FleetDeployment, emoji: Emoji = DEFAULT_EMOJI): { emoji: string; word: string } {
-  if (d.last) return runStatus(d.last, emoji)
+  if (d.last) return { emoji: emoji[runOutcome(d.last)], word: runWords(d.last) }
   if (d.errors.runs) return { emoji: ':grey_question:', word: `unreachable (${d.errors.runs})` }
   return { emoji: ':white_circle:', word: 'no scans' }
 }
@@ -82,7 +72,7 @@ const strip = (d: FleetDeployment, emoji: Emoji, have: Have): string => {
   const groups: { who: string; statuses: string }[] = []
   for (const r of runs) {
     const who = r.trigger === 'manual' ? starter(r, have) : ''
-    const s = runStatus(r, emoji).emoji
+    const s = emoji[runOutcome(r)]
     const last = groups[groups.length - 1]
     if (last && last.who === who) last.statuses += s
     else groups.push({ who, statuses: s })
@@ -92,9 +82,6 @@ const strip = (d: FleetDeployment, emoji: Emoji, have: Have): string => {
 
 /** A signed byte change: `+1.2 GB`, `−300 MB`. */
 const delta = (b: number): string => `${b < 0 ? '−' : '+'}${fmtSI(Math.abs(b))}`
-
-/** Seconds as a short age: `40m`, `9h`, `3d`. */
-export const fmtAge = (s: number): string => (s < 3600 ? `${Math.round(s / 60)}m` : s < 2 * 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`)
 
 /** Who started a manual run, as the scan-health thread shows it: their own emoji (`trigger_emoji`) where the workspace
  *  has it (`have`), else 👤. */
@@ -147,9 +134,10 @@ export function runLine(d: Pick<FleetDeployment, 'url'>, r: FleetRun, emoji: Emo
 export const trailLines = (d: FleetDeployment, emoji: Emoji = DEFAULT_EMOJI, have: Have = null): string[] =>
   d.runs.slice(0, TRAIL_RUNS).reverse().map(r => runLine(d, r, emoji, have))
 
-/** One deployment's line: its name (a link), then its run strip (`strip`, newest first), then its newest run and the
- *  rest. `have`: the workspace's custom emoji (null: unknown). */
-export function line(d: FleetDeployment, emoji: Emoji = DEFAULT_EMOJI, have: Have = null): string {
+/** One deployment's line, read at `now`: its name (a link), then its run strip (`strip`, newest first), then its newest
+ *  run and the rest, its newest finished scan's age among it once that's stale (`freshness`). `have`: the workspace's
+ *  custom emoji (null: unknown). */
+export function line(d: FleetDeployment, now: number, emoji: Emoji = DEFAULT_EMOJI, have: Have = null): string {
   const { word } = status(d, emoji)
   const parts: string[] = []
   const r = d.last
@@ -161,7 +149,8 @@ export function line(d: FleetDeployment, emoji: Emoji = DEFAULT_EMOJI, have: Hav
   const meta = `<${d.url}/meta|/meta>`
   if (m && m.now !== null) parts.push(`${meta} ${fmtSI(m.now)}${m.d7 !== null ? ` (${delta(m.now - m.d7)} 7d)` : ''}`)
   else parts.push(`${meta} n/a`)
-  if (d.health?.newest_scan_age != null && d.health.newest_scan_age > 36 * 3600) parts.push(`newest scan ${fmtAge(d.health.newest_scan_age)} old`)
+  const fresh = freshness(d, now)
+  if (fresh.state === 'stale') parts.push(fresh.age === null ? 'no finished scan' : `newest finished scan ${fmtAge(fresh.age)} old`)
   // Where to read more: its `/scans`, and the run thread in `#<deployment>-admin` (its newest run reported there)
   parts.push(`<${d.url}/scans|scans>`)
   const thread = [d.last, ...d.runs].find(x => x?.thread_url)?.thread_url
@@ -183,10 +172,10 @@ const section = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', te
  *  file (`publish`). */
 export function fleetMessage(doc: FleetDoc, page: string, emoji: Emoji = DEFAULT_EMOJI, have: Have = null): SlackMessage {
   return {
-    text: `disky fleet: ${doc.deployments.map(d => `${d.name} ${status(d).word}`).join(', ')}`,
+    text: `disky fleet: ${doc.deployments.map(d => `${d.name} ${status(d).word}`).join('; ')}`,
     blocks: [
       section(`*disky fleet* · <${page}|details>`),
-      ...doc.deployments.map(d => section(line(d, emoji, have))),
+      ...doc.deployments.map(d => section(line(d, doc.now, emoji, have))),
       { type: 'context', elements: [{ type: 'mrkdwn', text: `read ${stamp(doc.now)} · updated in place hourly` }] },
     ],
   }

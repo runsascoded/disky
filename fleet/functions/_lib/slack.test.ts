@@ -31,7 +31,7 @@ const doc: FleetDoc = {
       ],
       meta: meta(1.5e12, 1.6e12),
     }),
-    dep('e', { last: run({ status: 'running', secs: 600, cost_usd: null }) }),
+    dep('e', { last: run({ scan: '2026-11-07T1200', status: 'running', secs: 600, cost_usd: null }) }),
     dep('f', {}),
   ],
 }
@@ -39,18 +39,35 @@ const doc: FleetDoc = {
 describe('the fleet\'s Slack post', () => {
   it('a line per deployment: its name, then its newest 10 runs as emoji, newest first (a manual one `status (starter)`, set off by spaces; not linked: a phone prints an emoji-labelled link as its URL; its state alone when it lists no runs), its `/scans` and its newest reported run\'s thread, the signed card as an image block, and when it was read with a link to the card', () => {
     expect(fleetMessage(doc, 'https://fleet.test/fleet')).toEqual({
-      text: 'disky fleet: a 1 step issue open (dups), b unreachable (HTTP 503), c failed at index, d ok, e running, f no scans',
+      text: 'disky fleet: a finished · 1 open: dups; b unreachable (HTTP 503); c failed at index; d finished; e running; f no scans',
       blocks: [
         { type: 'section', text: { type: 'mrkdwn', text: '*disky fleet* · <https://fleet.test/fleet|details>' } },
-        { type: 'section', text: { type: 'mrkdwn', text: '*<https://a.test|a>*  :warning::bust_in_silhouette:  <https://a.test/scans/r|2026-11-07> · 1 step issue open (dups) · 2.1h · $0.50 · <https://a.test/meta|/meta> 34.4 GB (+4.20 GB 7d) · <https://a.test/scans|scans> · <https://slack.test/archives/CA/p1|thread>' } },
+        { type: 'section', text: { type: 'mrkdwn', text: '*<https://a.test|a>*  :warning::bust_in_silhouette:  <https://a.test/scans/r|2026-11-07> · finished · 1 open: dups · 2.1h · $0.50 · <https://a.test/meta|/meta> 34.4 GB (+4.20 GB 7d) · <https://a.test/scans|scans> · <https://slack.test/archives/CA/p1|thread>' } },
         { type: 'section', text: { type: 'mrkdwn', text: '*<https://b.test|b>*  :grey_question:  unreachable (HTTP 503) · <https://b.test/meta|/meta> n/a · <https://b.test/scans|scans>' } },
-        { type: 'section', text: { type: 'mrkdwn', text: '*<https://c.test|c>*  :x:  <https://c.test/scans/r|2026-11-06> · failed at index · 1.0h · cost n/a · <https://c.test/meta|/meta> 884 MB · newest scan 2d old · <https://c.test/scans|scans>' } },
-        { type: 'section', text: { type: 'mrkdwn', text: '*<https://d.test|d>*  :white_check_mark::warning::x::white_check_mark::white_check_mark::white_check_mark::white_check_mark::white_check_mark::white_check_mark::white_check_mark:  <https://d.test/scans/r|2026-11-07> · ok · 30m · $0.13 · <https://d.test/meta|/meta> 1.50 TB (−100 GB 7d) · <https://d.test/scans|scans> · <https://slack.test/archives/CD/p2|thread> · <#C0CDADMIN>' } },
-        { type: 'section', text: { type: 'mrkdwn', text: '*<https://e.test|e>*  :hourglass_flowing_sand:  <https://e.test/scans/r|2026-11-07> · running · <https://e.test/meta|/meta> n/a · <https://e.test/scans|scans>' } },
+        { type: 'section', text: { type: 'mrkdwn', text: '*<https://c.test|c>*  :x:  <https://c.test/scans/r|2026-11-06> · failed at index · 1.0h · cost n/a · <https://c.test/meta|/meta> 884 MB · newest finished scan 2d old · <https://c.test/scans|scans>' } },
+        { type: 'section', text: { type: 'mrkdwn', text: '*<https://d.test|d>*  :white_check_mark::warning::x::white_check_mark::white_check_mark::white_check_mark::white_check_mark::white_check_mark::white_check_mark::white_check_mark:  <https://d.test/scans/r|2026-11-07> · finished · 30m · $0.13 · <https://d.test/meta|/meta> 1.50 TB (−100 GB 7d) · <https://d.test/scans|scans> · <https://slack.test/archives/CD/p2|thread> · <#C0CDADMIN>' } },
+        { type: 'section', text: { type: 'mrkdwn', text: '*<https://e.test|e>*  :hourglass_flowing_sand:  <https://e.test/scans/r|2026-11-07T1200> · running · <https://e.test/meta|/meta> n/a · <https://e.test/scans|scans>' } },
         { type: 'section', text: { type: 'mrkdwn', text: '*<https://f.test|f>*  :white_circle:  no scans · <https://f.test/meta|/meta> n/a · <https://f.test/scans|scans>' } },
         { type: 'context', elements: [{ type: 'mrkdwn', text: 'read 2026-11-07 14:00 UTC · updated in place hourly' }] },
       ],
     })
+  })
+})
+
+describe('a stale deployment', () => {
+  it('is one whose newest finished scan is past 36 h, however new its health\'s newest scan (a run still going or failed); one with none finished says so', () => {
+    const tails = (ds: FleetDeployment[]) => (fleetMessage({ ...doc, deployments: ds }, 'https://fleet.test/fleet').blocks as { type: string; text?: { text: string } }[])
+      .slice(1, -1).map(b => b.text!.text.split(' · ').slice(1, -1))
+    const failing = [run({ run_id: 'r-9', scan: '2026-11-07', status: 'failed', failed_at: 'index', started: NOW - 7 * H }), run({ run_id: 'r-8', scan: '2026-11-05', started: NOW - 55 * H })]
+    expect(tails([
+      dep('s', { last: failing[0], runs: failing }),
+      dep('n', { last: failing[0], runs: [failing[0]] }),
+      dep('o', { last: failing[1], runs: [{ ...failing[1], started: NOW - 35 * H }] }),
+    ])).toEqual([
+      ['failed at index', '30m', '$0.13', '<https://s.test/meta|/meta> n/a', 'newest finished scan 2d old'],
+      ['failed at index', '30m', '$0.13', '<https://n.test/meta|/meta> n/a', 'no finished scan'],
+      ['finished', '30m', '$0.13', '<https://o.test/meta|/meta> n/a'],
+    ])
   })
 })
 
@@ -92,7 +109,7 @@ describe('a cancelled run', () => {
 
   it('is its own state, 🚫 not ❌: the line says cancelled, not failed', () => {
     expect([lines([k]), fleetMessage({ ...doc, deployments: [k] }, 'https://fleet.test/fleet').text]).toEqual([
-      ['*<https://k.test|k>*  :no_entry_sign::x:  <https://k.test/scans/r|2026-11-07> · cancelled · 15m · $0.05 · <https://k.test/meta|/meta> n/a · <https://k.test/scans|scans>'],
+      ['*<https://k.test|k>*  :no_entry_sign::x:  <https://k.test/scans/r|2026-11-07> · cancelled · 15m · $0.05 · <https://k.test/meta|/meta> n/a · no finished scan · <https://k.test/scans|scans>'],
       'disky fleet: k cancelled',
     ])
   })
