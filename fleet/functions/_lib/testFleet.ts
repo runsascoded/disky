@@ -1,7 +1,8 @@
 /** A four-deployment fleet as the deployments' own routes would answer, for the specs and the card goldens
  *  (`scripts/golden.mjs`) and the page's local mock (`FLEET_MOCK=1 pnpm dev`): 30 days of daily scans each, some with a
  *  step issue still open, a few failed; `/meta` usage on two, refused (403) on the others, as gcs and cw answer a read
- *  grant today; two hand-started cw runs on one day this week, one earlier. Deterministic. */
+ *  grant today; two hand-started cw runs on one day this week (their starter's emoji `STARTER`), one earlier.
+ *  Deterministic. */
 import type { Env } from './env.js'
 
 /** 2026-11-07 14:00 UTC. */
@@ -26,6 +27,9 @@ export const fleetEnv = (extra: Partial<Env> = {}): Env => ({
   ...extra,
 })
 
+/** Who started the fixture's manual runs, as the deployments answer it. */
+export const STARTER = ':ada:'
+
 const day0 = Math.floor(NOW / DAY) * DAY
 const scanId = (t: number) => new Date(t * 1000).toISOString().slice(0, 10)
 
@@ -35,6 +39,7 @@ const run = (name: string, r: RunSpec) => {
   return {
     run: {
       run_id: `${scanId(started)}${r.manual ? `T${String(r.hour).padStart(2, '0')}00` : ''}-${name}`, scan: scanId(started), kind: 'scan', status: r.status ?? 'succeeded', started_ts: started, trigger: r.manual ? 'manual' : 'schedule',
+      ...(r.manual ? { trigger_emoji: STARTER } : {}),
       ...(r.thread ? { thread_url: `https://slack.example.test/archives/C0${name.toUpperCase()}ADMIN/p${started}000100` } : {}),
     },
     secs: Math.round(r.hours * HOUR),
@@ -86,15 +91,16 @@ const META: Record<string, unknown> = {
   r2: series(18.4e9, 1.072),
 }
 
-/** Each primary store's root series: its object count (what scan time tracks) growing scan over scan. */
-const objSeries = (start: number, growth: number) =>
-  ({ points: days(0).reverse().map(k => ({ date: scanId(day0 - k * DAY), bytes: 1, objects: Math.round(start * growth ** (9 - k)) })) })
+/** Each primary store's root series: its object count (what scan time tracks) growing scan over scan, at `per` bytes an
+ *  object. */
+const objSeries = (start: number, growth: number, per: number) =>
+  ({ points: days(0).reverse().map(k => { const objects = Math.round(start * growth ** (9 - k)); return { date: scanId(day0 - k * DAY), bytes: objects * per, objects } }) })
 
 const PRIMARY: Record<string, unknown> = {
-  gcs: objSeries(148e6, 1.004),
-  cw: objSeries(120e6, 1.03),
-  hf: objSeries(271e3, 1.003),
-  r2: objSeries(3.5e6, 1.006),
+  gcs: objSeries(148e6, 1.004, 15e6),
+  cw: objSeries(120e6, 1.03, 9e6),
+  hf: objSeries(271e3, 1.003, 50e6),
+  r2: objSeries(3.5e6, 1.006, 300e3),
 }
 
 const health = (newest: string, age: number, gaps: Record<string, number>) => ({ now: NOW, freshness: { newest_scan: newest, newest_scan_age: age }, gaps, scans: [], stores: [] })

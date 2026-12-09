@@ -75,9 +75,11 @@ function fonts(): Plugin {
   }
 }
 
+const MOCK_FACE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#7c5cd6"/><circle cx="12" cy="9" r="4.5" fill="#fff"/><path d="M3 24a9 8 0 0 1 18 0z" fill="#fff"/></svg>')}`
+
 /** `FLEET_MOCK=1 pnpm dev`: `/api/fleet` answers with the test fleet (`functions/_lib/testFleet.ts`, read through
- *  `readFleet` as the route reads the deployments; no card) and `/api/whoami` with a signed-in staff address, so the page
- *  can be looked at with no Functions, tokens or deployments. Dev server only. */
+ *  `readFleet` as the route reads the deployments; no card, a drawn face for its hand starter) and `/api/whoami` with a
+ *  signed-in staff address, so the page can be looked at with no Functions, tokens or deployments. Dev server only. */
 function mock(): Plugin {
   return {
     name: 'fleet-mock',
@@ -91,7 +93,7 @@ function mock(): Plugin {
         if (path === '/api/whoami') return res.end(JSON.stringify({ email: 'staff@example.test', signIn: true }))
         const fx = await server.ssrLoadModule('/functions/_lib/testFleet.ts')
         const { readFleet } = await server.ssrLoadModule('/functions/_lib/fleet.ts')
-        res.end(JSON.stringify({ ...await readFleet(fx.fleetEnv(), fx.NOW, fx.stubFetch(fx.ANSWERS)), card: null }))
+        res.end(JSON.stringify({ ...await readFleet(fx.fleetEnv(), fx.NOW, fx.stubFetch(fx.ANSWERS)), card: null, faces: { [fx.STARTER]: MOCK_FACE } }))
       })
     },
   }

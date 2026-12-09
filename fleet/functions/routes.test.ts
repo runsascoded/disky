@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emailSub, sessionCookie, signSession } from '@open-athena/auth'
 import { imagePath, ogKey, expDay } from '@disk-tree/pages-kit/og/sign'
 import type { Env } from './_lib/env'
+import { resetFaces } from './_lib/faces'
 import { readFleet } from './_lib/fleet'
-import { ANSWERS, fleetEnv, NOW, stubFetch } from './_lib/testFleet'
+import { ANSWERS, fleetEnv, NOW, STARTER, stubFetch } from './_lib/testFleet'
 
 // On Workers the wasm import is a compiled module (wrangler's bundling); Node would load it as an ES module instead.
 vi.mock('@resvg/resvg-wasm/index_bg.wasm', async () => {
@@ -64,6 +65,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW * 1000)
   slackCalls = []
   slackAnswers = []
+  resetFaces()
   const deployments = stubFetch(ANSWERS)
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -136,7 +138,17 @@ describe('/api/fleet', () => {
     expect({ ...body, card: { dark: sigless(body.card.dark), light: sigless(body.card.light) } }).toEqual({
       ...await readFleet(envOf(), NOW, stubFetch(ANSWERS)),
       card: { dark: `${ORIGIN}/og/fleet.png?v=${NOW}&sig=<sig>`, light: `${ORIGIN}/og/fleet.png?theme=light&v=${NOW}&sig=<sig>` },
+      faces: {},
     })
+    expect(slackCalls).toEqual([])
+  })
+  it('with the bot\'s token, carries its hand starters\' images and no other of the workspace\'s emoji, its list read once', async () => {
+    const staff = await sessionFor('ann@example.test')
+    const env = envOf({ DISKY_SLACK_BOT_TOKEN: 'xoxb-test' })
+    const faces = async () => (await (await apiFleet(ctx(req('/api/fleet', { cookie: staff }), env))).json() as { faces: unknown }).faces
+    slackAnswers = [{ ok: true, emoji: { ada: 'alias:ada-l', 'ada-l': 'https://emoji.test/ada.png', bob: 'https://emoji.test/bob.png' } }]
+    expect([await faces(), await faces(), slackCalls.map(c => c.method)])
+      .toEqual([{ [STARTER]: 'https://emoji.test/ada.png' }, { [STARTER]: 'https://emoji.test/ada.png' }, ['emoji.list']])
   })
 })
 

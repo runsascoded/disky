@@ -109,7 +109,9 @@ export interface FleetDoc {
   deployments: FleetDeployment[]
 }
 
-/** `/api/fleet`'s answer: the document, and the full card's signed URLs per theme (null with no `SESSION_SECRET`). */
+/** `/api/fleet`'s answer: the document, the full card's signed URLs per theme (null with no `SESSION_SECRET`), and each
+ *  hand starter's emoji in it (`trigger_emoji`, `:name:`) as its image's URL (`faces.ts`; one with no image is absent). */
 export interface FleetResponse extends FleetDoc {
   card: { dark: string; light: string } | null
+  faces: Record<string, string>
 }

@@ -25,7 +25,8 @@ export interface Env {
   FLEET_CARD_PUBLIC?: string
   /** The Bearer token `POST /api/fleet/slack` takes (the hourly cron's). */
   FLEET_JOB_TOKEN?: string
-  /** "Disky Admin Bot"'s token, and the channel (an id) its fleet post lives in. */
+  /** "Disky Admin Bot"'s token (the post's, and the page's starters' faces: `faces.ts`), and the channel (an id) its
+   *  fleet post lives in. */
   DISKY_SLACK_BOT_TOKEN?: string
   SLACK_FLEET_CHANNEL?: string
   /** The post's ts, when it's pinned by hand rather than kept in `FLEET_KV`. */

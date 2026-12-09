@@ -43,7 +43,8 @@ SLACK_FLEET_CHANNEL = "C0123456789"
 # FLEET_TOKEN_HF            # secret
 # FLEET_TOKEN_R2            # secret
 # FLEET_JOB_TOKEN           # secret: the Bearer token `POST /api/fleet/slack` takes (the hourly cron's)
-# DISKY_SLACK_BOT_TOKEN     # secret: the bot that posts and edits the fleet message
+# DISKY_SLACK_BOT_TOKEN     # secret: the bot that posts and edits the fleet message; with `emoji:read`, the page's faces
+#                           # (a hand-started run's starter, by their own Slack emoji; without it, 👤)
 
 # Where the Slack post's channel + ts are kept between runs (without it: `SLACK_FLEET_TS`, after one `?new=1` post).
 # [[kv_namespaces]]
