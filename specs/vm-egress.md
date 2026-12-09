@@ -17,6 +17,7 @@ VPC Flow Logs on `hai-gcp-models`'s two `default` subnets (us-central2, us-centr
 - **Shape:** over the whole trial day, 48.62 TiB left Google from the two subnets: 99.83% to CoreWeave (AS33425), 99.67% to one of its object-storage endpoints; the other 0.33% went to 23,213 other addresses. us-central2-b sent 46.56 TiB (848 VMs), us-central1-a 2.05 TiB (299). In the first 6.5 h, two v4-512 slices sent about 63%, one after the other (the second took over at 02Z at the same rate); the rest came from v4-32 and v4-8 slices. Iris's controller sent 31.8 GiB, 25.4 GiB of it to three other CoreWeave addresses (not object stores).
 - **Keeping the records:** `entries:list` copies of the day's records (3.0–3.9M an hour), rolled up as they landed to one row per 15-minute window × VM × destination address × port (< 1024; higher ports pooled) × protocol, each hour's totals checked against the copy before the raw file went: 1.0M rows, 8.9 MB of parquet for the day (about 80 GiB of log entries).
 - **The bill agrees:** the project's Compute Engine internet egress ("Americas to Americas") bills at an effective $0.08/GiB list, and its daily GiB track the free `vm_flow` metric below. 11-30 sent about 2 TiB/h, against about 5 TiB/day over 11-18..29.
+- **What the entries are:** 96.3% of the day's 92.3M entries were the VMs answering Google's health-check probers (35.191.0.0/16; 1,086 VMs, about 3,250 short connections per VM-hour, 16 GiB in all), and CoreWeave's transfers (99.83% of bytes) were 2.2%. Entries held at 3.6–4.3M an hour while bytes swung from 669 to 2,900 GiB an hour: the log volume follows VMs and connections, not bytes. A filter can't test `bytes_sent` (not a filterable field), but can drop the range (`!inIpRange(connection.dest_ip, '35.191.0.0/16')`, in the documented CEL subset), leaving 3.75% of the entries. These replies count as egress in the logs because their destination isn't in the VPC or a named Google service, but they never reach the internet: Google routes them [inside its own production network][hc-paths]. Its pricing pages have no line that charges or exempts them. At the internet rate, 16 GiB/day would be at most about $1.30/day.
 - **Collection:** `entries:list` over the bucket took about 1.9 h per hour of data, so a standing pipeline can't read entries one by one.
 - **`vm_flow` against the flow logs, per host per hour (11-30 00–14Z):** in the trial's two subnets they agree: 26.39 TiB of flow logs against 26.37 TiB of `vm_flow`, 0.992–1.014 by hour, and per host-hour (≥ 1 GiB) p05 0.973, p25–p75 1.000, p95 1.04; 0.4 GiB is on hosts only the flow logs see. So per host, the flow logs add nothing `vm_flow` lacks; they add only destinations. The trial's subnets carried 96% of the window's external bytes; TPU VMs in us-west4-a and us-east5-b, which it didn't log, sent the rest.
 - **Reading `vm_flow` by name loses bytes:** grouped by `metadata.system_labels.name`, every instance's last hour is dropped (filtering on the label still finds it): on 11-30, 589 GiB of 52.87 TiB (1.1%), the last hours of 1,186 instances, among them the v4-512 slice that stopped at 02Z. Grouped by `resource.label.instance_id`, nothing is lost. 690 of those instances never carry the name label in any hour (they ran under an hour); `compute.googleapis.com/instance/uptime`'s `metric.label.instance_name` names every instance, and agrees with the label wherever both exist (1,073 of 1,073). One `uptime` read came back silently short (310 of 1,886 instances), so a reader checks each response's `executionErrors` and retries.
@@ -58,12 +59,40 @@ By owner, job, node and destination organization / country, over time, with the 
 
 The run-cost report's `egress_prices` (`scan_cost.py`) prices a deployment's *own* jobs' copies to R2 from their task-log events. That stays as it is. Fleet egress is priced from the deployment's configured $/GiB per destination class (gcs: internet egress, Americas, the bill's effective rate).
 
+### Turning it on
+
+For someone with `compute.subnetworks.update` on `hai-gcp-models` (one command per region; the same settings as the trial plus the health-check exclusion). Not run yet; the exclusion hasn't been tried on a subnet.
+
+```bash
+for region in us-central2 us-central1; do
+  gcloud compute networks subnets update default --project=hai-gcp-models --region=$region \
+    --enable-flow-logs \
+    --logging-aggregation-interval=interval-15-min \
+    --logging-flow-sampling=1.0 \
+    --logging-metadata=include-all \
+    --logging-filter-expr='reporter=="SRC" && !has(dest_vpc.vpc_name) && !has(dest_google_service.type) && !inIpRange(connection.dest_ip, "35.191.0.0/16")'
+done
+```
+
+`--logging-metadata=include-all` is needed: the default leaves out VM names. Check what is set, and turn it off again:
+
+```bash
+for region in us-central2 us-central1; do
+  gcloud compute networks subnets describe default --project=hai-gcp-models --region=$region --format='yaml(region,logConfig)'
+done
+for region in us-central2 us-central1; do
+  gcloud compute networks subnets update default --project=hai-gcp-models --region=$region --no-enable-flow-logs
+done
+```
+
 ## Open questions (Ryan)
 
-1. **Destination samples in `hai-gcp-models`:** (Ryan, 2026-12-07: collect some destination info continuously, soon; sampling is fine.) Continuous flow sampling rather than a window a day: a window misses bursts. At the trial's settings, 100% was about $20/day list, so 10% all day is about $2/day (about $60/mo) and 1% about $0.20/day (about $6/mo), billed to Stanford's project. 1% still sees the heavy flows (TiB/h) with exact scaling and drops mostly the long tail (about 23K small destinations, 0.3% of bytes). Open: the rate (1% recommended), and whether Marin's owners hear before the subnets change.
+1. **Destination samples in `hai-gcp-models`:** (Ryan, 2026-12-07: collect some destination info continuously, soon; sampling is fine.) Continuous flow sampling rather than a window a day: a window misses bursts. At the trial's settings, 100% was about $20/day list, so 10% all day is about $2/day (about $60/mo) and 1% about $0.20/day (about $6/mo), billed to Stanford's project. 1% still sees the heavy flows (TiB/h) with exact scaling and drops mostly the long tail (about 23K small destinations, 0.3% of bytes). With the health-check range excluded (above), each rate costs about 1/27 as much: 100% about $20/mo, 10% about $2/mo. On the trial day less the health-check flows, 10% sees the destinations of all but a millionth of the bytes, about 7,100 of 22,401 addresses, CoreWeave's daily bytes within ±0.6% (1σ) and the rest within ±7%; 1%: ±2% and ±24%, about 2,200 addresses. **Decided (Ryan, 2026-12-09): 100% with the exclusion, about $20/mo.** It waits on someone with `compute.subnetworks.update` on `hai-gcp-models`; the commands are under "Turning it on" below. Open: whether Marin's owners hear before the subnets change.
 2. **Billing export access:** `hai-gcp-models`'s billing account is Stanford's; an export (or a view filtered to the project) needs its billing admin. It would give exact $ per VM per SKU daily.
 3. **Visibility:** admin only to start, or every viewer (Ryan, 2026-11-30: maybe every viewer, like the usage pages, which already show per-person storage).
 
 ## Phase 0 remainder
 
 - The trial's Logging charge as billed on `hai-gcp-models`'s bill, against the list-price estimate.
+
+[hc-paths]: https://docs.cloud.google.com/load-balancing/docs/health-check-concepts
