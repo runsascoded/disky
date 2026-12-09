@@ -14,6 +14,7 @@
  * Viewer-gated (the job's grant); nothing cached — one render a run. */
 import { type Env, requireViewer } from '../_lib/auth.js'
 import { ivRefusal, ivRetry, storeReady, withPathStore } from '../_lib/index.js'
+import { indexedScan, noScan } from '../_lib/scanArg.js'
 import { ATTEN_DEFAULT, buildDiff, MIN_AREA_DEFAULT } from '../_lib/view.js'
 import { digestSvg, DIGEST_W, mapSvg, poolsSvg, tiersSvg } from '../_lib/og/digestCard.js'
 import { type DigestRequest, parseDigestRequest } from '../_lib/og/digestRequest.js'
@@ -28,12 +29,20 @@ const MAP_H = 440
 
 /** The digest image for a parsed request (`parseDigestRequest`), drawn as the route draws it: the PNG, `null` when a
  *  map part has nothing to draw, or the refusal to answer with (a 503 while the store is unready or a scan was cut
- *  out). The route and the Workers converge (`_lib/digestConverge.ts`) both call it; ``env`` is past `withPathStore`. */
+ *  out; a 404 for a diff scan the store doesn't hold). The route and the Workers converge (`_lib/digestPlot.ts`) both
+ *  call it; ``env`` is past `withPathStore`. */
 export async function renderDigestImage(env: OgEnv, origin: string, req: DigestRequest): Promise<Uint8Array | null | Response> {
   let diff = null
   if (req.diff && req.part !== 'chart') {
     const { from: f, to: t, path, title } = req.diff
     if (!storeReady(env as unknown as Env)) return new Response('diff not configured (missing index store creds)', { status: 503 })
+    // A scan this isolate's copy of the store's state doesn't hold (cached up to 60 s at the colo and 60 s more here past
+    // the job's append) would draw as an empty side: a 200 whose every byte reads added or removed, a blank plot Slack may
+    // keep. Each side is asked of the store as `/api/subtree` asks (`indexedScan`: past both caches on a miss), and one it
+    // lacks is subtree's 404, which the job reads as a failed render, never a plot.
+    for (const [k, d] of [['from', f], ['to', t]] as const) {
+      if (!await indexedScan(env as unknown as Env, d, true)) return noScan(k, d)
+    }
     let data
     try {
       data = await ivRetry(() => buildDiff(env as unknown as Env, { from: f, to: t, path, w: MAP_W, h: MAP_H, minArea: MIN_AREA_DEFAULT, atten: ATTEN_DEFAULT, top: 500 }))

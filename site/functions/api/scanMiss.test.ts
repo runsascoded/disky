@@ -3,6 +3,7 @@ import type { D1Database } from '@cloudflare/workers-types'
 import type { Env } from '../_lib/auth'
 import { sqliteD1 } from '../_lib/testD1'
 import { indexedScan, scanArg } from '../_lib/scanArg'
+import { parseDigestRequest } from '../_lib/og/digestRequest'
 
 // A scan id or `d=` slug naming no indexed scan is a 404 `{error}` on every
 // scan-selecting API — never the nearest or latest scan instead.
@@ -19,6 +20,7 @@ const { onRequestGet: subtree } = await import('./subtree')
 const { onRequestGet: diff } = await import('./diff')
 const { onRequestGet: owners } = await import('./owners')
 const { onRequestGet: assignments } = await import('./assignments')
+const { renderDigestImage } = await import('./digest-image')
 
 describe('D1', () => {
   // Two scans on 10/9 (06:01, 12:36) and a date-only 10/8.
@@ -111,6 +113,18 @@ describe('D1', () => {
       const handler = path.startsWith('/api/owners') ? owners : assignments
       const e = await env()
       expect(await answer(await handler(at(e, path) as never))).toEqual(want)
+    })
+    // The digest's plot: a diff scan the store doesn't hold (yet: its state cached past the job's append) is subtree's
+    // 404, never a 200 drawing it as an empty side, every byte added or removed
+    it.each([
+      ['2026-10-09T0601', '2026-10-10T0001', 'to=2026-10-10T0001'],
+      ['2026-10-07T0001', '2026-10-09T1236', 'from=2026-10-07T0001'],
+      ['2026-10-07T0001', '2026-10-10T0001', 'from=2026-10-07T0001'],
+    ])('/api/digest-image %s → %s', async (from, to, key) => {
+      const req = parseDigestRequest({ title: 't', note: '', month: '2026-10', part: 'map', diff: { from, to, path: '', title: 'm' } })
+      if (typeof req === 'string') throw new Error(req)
+      const r = await renderDigestImage(await env() as never, 'http://localhost', req)
+      expect(r instanceof Response ? await answer(r) : r).toEqual([404, { error: `no scan matches ${key}` }])
     })
   })
 })
