@@ -59,7 +59,7 @@ def test_append_compact_and_zero_bytes(tmp_path: Path) -> None:
         (f"{t}/p=new/7200", 6, 1) for t in age.BINS
     ])
     assert store_gen(Store(str(dst)), None) != "g"
-    assert [age.covered(str(dst), scan) for scan in ("2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04")] == [True, True, True, False]
+    assert age.covered(str(dst)) == {"2026-10-01", "2026-10-02", "2026-10-03"}
     assert age.update(str(src), LAYOUT, str(dst), "g", tmp_path / "repeat")["added"] == []
 
 
@@ -80,7 +80,32 @@ def test_compacted_predecessor_pruned_by_the_targets_times(tmp_path: Path) -> No
     age.update(str(src), LAYOUT, str(dst), "g", tmp_path / "append")
     assert store_gen(store, None) == succ
     assert list(store.listing("interval-store/g")) == ["interval-store/g/successor.json"]
-    assert age.covered(str(dst), "2026-10-03")
+    assert age.covered(str(dst)) == {"2026-10-01", "2026-10-02", "2026-10-03"}
+
+
+def test_coverage_reads_the_stores_state_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The retirement check runs over every scan kept, so the pointer, the scan list and the manifests are read once
+    whatever their number; only the markers are read one per scan. A marker that doesn't say it passed covers nothing."""
+    def reads(n: int) -> tuple[set[str], list[str], list[str]]:
+        src, dst = tmp_path / f"source{n}", tmp_path / f"age{n}"
+        for i in range(1, n + 1):
+            source(src, f"2026-10-{i:02}", [("", 0, i, 1)])
+        # a base over all but the last scan, then that one as a run beside it
+        age.update(str(src), LAYOUT, str(dst), "g", tmp_path / f"build{n}", through=f"2026-10-{n - 1:02}")
+        age.update(str(src), LAYOUT, str(dst), "g", tmp_path / f"append{n}", compact="none")
+        (dst / "verified/2026-10-01.json").write_text('{"pass": false}\n')
+        seen: list[str] = []
+        read = Store.read_json
+        with monkeypatch.context() as m:
+            m.setattr(Store, "read_json", lambda self, key: (seen.append(key), read(self, key))[1])
+            held = age.covered(str(dst))
+        state = [k.replace(f"2026-10-{n:02}", "<newest>") for k in seen if not k.startswith("verified/")]
+        return held, state, sorted(k for k in seen if k.startswith("verified/"))
+
+    (held2, state2, markers2), (held5, state5, markers5) = reads(2), reads(5)
+    assert (held2, held5) == ({"2026-10-02"}, {f"2026-10-{i:02}" for i in range(2, 6)})
+    assert state5 == state2
+    assert (markers2, markers5) == ([f"verified/2026-10-{i:02}.json" for i in (1, 2)], [f"verified/2026-10-{i:02}.json" for i in range(1, 6)])
 
 
 def test_failed_verification_publishes_nothing(tmp_path: Path, monkeypatch) -> None:
@@ -119,12 +144,12 @@ def test_first_publication_can_retry_after_data_uploaded(
     with pytest.raises(OSError, match="^upload interrupted$"):
         age.update(str(src), LAYOUT, str(dst), "g", tmp_path / "build")
     assert Store(str(dst)).exists("interval-store/CURRENT.json") is False
-    assert age.covered(str(dst), "2026-10-01") is False
+    assert age.covered(str(dst)) == set()
     monkeypatch.setattr(Store, "put", put)
     source(src, "2026-10-01", [("", 0, retry_bytes, 1)])
     result = age.update(str(src), LAYOUT, str(dst), "g", tmp_path / "build")
     assert result["added"] == [{"scan": "2026-10-01", "pass": True, "cells": 8}]
-    assert age.covered(str(dst), "2026-10-01") is True
+    assert age.covered(str(dst)) == {"2026-10-01"}
     assert rows(dst, "2026-10-01", tmp_path / "retried") == sorted([
         (f"{tier}/p=/0", retry_bytes, 1) for tier in age.BINS
     ])
@@ -144,14 +169,16 @@ def test_retirement_requires_marker_manifest_and_d1_before_deleting(tmp_path: Pa
     source(src, "2026-09-30", [("", 0, 1, 1)])
     (dst / "verified/2026-09-30.json").write_text('{"pass":true}\n')
     first_keys = [f"listing/2026-10-01/index/g/age-pyramid-{tier}.parquet" for tier in sorted(age.BINS)]
-    plan = age.retire(str(src), LAYOUT, str(dst), 2)
+    held = age.covered(str(dst))
+    assert held == {"2026-10-01", "2026-10-03", "2026-10-04"}
+    plan = age.retire(str(src), LAYOUT, held, 2)
     assert (plan["execute"], plan["scans"], plan["files"], plan["d1_rows"]) == (False, ["2026-10-01"], first_keys, 0)
     before = Store(str(src)).listing("")
     monkeypatch.setattr(F, "_creds", lambda: ("", ""))
     with pytest.raises(ValueError, match=r"^age-store retirement requires D1 credentials \(or explicit --no-d1\)$"):
-        age.retire(str(src), LAYOUT, str(dst), 2, execute=True)
+        age.retire(str(src), LAYOUT, held, 2, execute=True)
     assert Store(str(src)).listing("") == before
-    result = age.retire(str(src), LAYOUT, str(dst), 2, execute=True, site_store=None)
+    result = age.retire(str(src), LAYOUT, held, 2, execute=True, site_store=None)
     assert (result["scans"], result["files"]) == (["2026-10-01"], first_keys)
     assert sorted(Store(str(src)).listing("")) == sorted(set(before) - set(first_keys))
 

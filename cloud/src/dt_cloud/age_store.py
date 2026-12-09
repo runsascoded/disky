@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from click import command, option
@@ -18,11 +19,13 @@ from . import interval_compact as ic
 from . import interval_local as il
 from . import static_names as sn
 from .blobstore import Store, mirror
-from .interval_export import export_scan, scan_entry, store_gen
+from .interval_export import export_scan, store_gen
 
 BINS = ("1h", "3h", "6h", "12h", "1d", "2d", "4d", "8d")
 INPUT_LAYOUT = "inputs/{id}/path-index.parquet"
 MARKERS = "verified"
+#: Markers `covered` reads at once: small objects, a round trip each.
+MARKER_READERS = 32
 #: Every DuckDB step's default threads and memory: sized for hf (~270K cells); a deployment with a large finest tier
 #: (gcs: tens of millions) passes its own (`-p` / `-M`, the step's `options.age-store.threads` / `mem`).
 THREADS = 2
@@ -83,32 +86,36 @@ def verify(
         con.close()
 
 
-def covered(root: str, scan: str) -> bool:
-    """Both a passing cell comparison and a published interval manifest must hold the scan."""
+def covered(root: str) -> set[str]:
+    """The scans the age history at ``root`` may stand in for: each held by its current generation (the base's scan list
+    or the newest manifest's) and carrying a passing cell comparison (`verified/<scan>.json`). The pointer, the scan list
+    and the manifest are read once for all scans, not once a scan (r2's dry run: 14 min over ~150 scans, 2026-12-09)."""
+    from .append_runner import latest_key
+
     store = Store(root)
     if ic.current(store) is None:
-        return False
-    gen = store_gen(store, None)
-    marker = f"{MARKERS}/{scan}.json"
-    if not store.exists(marker) or store.read_json(marker).get("pass") is not True:
-        return False
-    try:
-        scan_entry(store, f"interval-store/{gen}", scan)
-    except SystemExit:
-        return False
-    return True
+        return set()
+    prefix = f"interval-store/{store_gen(store, None)}"
+    held = {s["id"] for s in store.read_json(f"{prefix}/scans.json")["scans"]}
+    if newest := latest_key([k.removeprefix(f"{prefix}/") for k in store.keys(f"{prefix}/manifests/")]):
+        held |= set(store.read_json(f"{prefix}/{newest}").get("stamps", {}))
+    markers = {k.rsplit("/", 1)[-1].removesuffix(".json"): k for k in store.listing(MARKERS)}
+    scans = sorted(held & markers.keys())
+    with ThreadPoolExecutor(MARKER_READERS) as pool:
+        docs = pool.map(store.read_json, (markers[s] for s in scans))
+        return {s for s, doc in zip(scans, docs) if doc.get("pass") is True}
 
 
 def retire(
     source_root: str,
     layout: str,
-    history: str,
+    held: set[str],
     keep: int,
     *,
     execute: bool = False,
     site_store: str | None = "primary",
 ) -> dict:
-    """Retire only histogram files whose scan passed full comparison and is published. D1 clears first."""
+    """Retire only histogram files whose scan passed full comparison and is published (``held``: `covered`). D1 clears first."""
     from . import index_footer as F
     from .scan_retire import _tables, classify, template_rx
 
@@ -123,7 +130,7 @@ def retire(
         if match and classify(key.rsplit("/", 1)[-1]) == "age":
             scans.setdefault(match["id"], []).append(key)
     recent = set(sorted(scans)[-keep:])
-    dates = [s for s in sorted(scans) if s not in recent and covered(history, s)]
+    dates = [s for s in sorted(scans) if s not in recent and s in held]
     keys = sorted(k for s in dates for k in scans[s])
     deleted_rows = 0
     if execute and dates:
@@ -255,7 +262,8 @@ def age_store_cmd(
 ) -> None:
     """Append age histogram changes using the canonical interval engine; verify before publishing."""
     result = update(source, layout, out, gen, work, through=through, compact=compact, threads=threads, mem=mem)
-    result["retired"] = [retire(root, layout, out, keep, execute=execute,
+    held = covered(out) if retire_root else set()
+    result["retired"] = [retire(root, layout, held, keep, execute=execute,
                                 site_store=None if no_d1 or i else site_store)
                          for i, root in enumerate(dict.fromkeys(retire_root))]
     print(json.dumps(result))
