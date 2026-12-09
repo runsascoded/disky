@@ -113,6 +113,10 @@ class Store:
         "Workers R2 Storage Bucket Item Write",
     )
     r2_token_permission_group_ids: tuple[str, ...] = ()
+    # Mint that publish/read token (outputs `r2_s3_*`). False when the bucket's publishers and readers hold
+    # credentials of their own, so no unread credential with write on the bucket stays live; turning it off on a
+    # deployed stack deletes the token at the next `up`.
+    r2_token: bool = True
     # A Zero Trust service token (machine identity) plus a `non_identity` policy
     # on the Access app: lets the deployment's own data-plane job call the site
     # through Access (`CF-Access-Client-Id` / `-Secret` headers) — the warm-cache
@@ -300,6 +304,7 @@ class CfnDashboard(pulumi.ComponentResource):
                 location=store.r2_location,
                 opts=child("r2"),
             )
+        if store.r2_bucket and store.r2_token:
             group_ids: list[Input[str]] = list(store.r2_token_permission_group_ids) or [
                 cloudflare.get_account_api_token_permission_groups_list_output(
                     account_id=account_id, name=g,
@@ -349,8 +354,9 @@ class CfnDashboard(pulumi.ComponentResource):
         if self.service_token is not None:
             outputs["service_token_client_id"] = pulumi.Output.secret(self.service_token.client_id)
             outputs["service_token_client_secret"] = pulumi.Output.secret(self.service_token.client_secret)
-        if self.r2 is not None and self.r2_token is not None:
+        if self.r2 is not None:
             outputs["r2_bucket"] = self.r2.name
+        if self.r2_token is not None:
             outputs["r2_s3_access_key_id"] = pulumi.Output.secret(self.r2_token.id)
             outputs["r2_s3_secret_access_key"] = pulumi.Output.secret(
                 self.r2_token.value.apply(lambda v: hashlib.sha256(v.encode()).hexdigest())

@@ -54,6 +54,7 @@ store = Store(
     kv_name=cfg.get("kvName"),
     r2_bucket=cfg.get("r2Bucket"),
     r2_location=cfg.get("r2Location") or "enam",
+    r2_token=cfg.get_bool("r2Token") is not False,
     service_token=cfg.get("serviceToken"),
 )
 # The component's name prefixes every resource's logical name (`<name>-pages`, `<name>-d1`, …): pinned by
@@ -69,8 +70,9 @@ pulumi.export("d1_database_id", dash.d1.id)   # → site/wrangler.toml `database
 if dash.kv is not None:
     pulumi.export("cache_kv", dash.kv.title)
     pulumi.export("cache_kv_id", dash.kv.id)   # → site/wrangler.toml `[[kv_namespaces]] id`
-if dash.r2 is not None and dash.r2_token is not None:
+if dash.r2 is not None:
     pulumi.export("r2_bucket", dash.r2.name)
+if dash.r2_token is not None:
     pulumi.export("r2_s3_access_key_id", pulumi.Output.secret(dash.r2_token.id))
     # R2's S3 secret is the SHA-256 of the token value.
     pulumi.export("r2_s3_secret_access_key", pulumi.Output.secret(dash.r2_token.value.apply(lambda v: hashlib.sha256(v.encode()).hexdigest())))
