@@ -8,12 +8,13 @@
  *
  * A step stops at `SLACK_STEP_CALLS` Slack calls (default 40) or `STEP_WALL_MS` of wall time, whichever first, and
  * never sleeps out a `Retry-After` past `MAX_WAIT_MS`: it records `retry_at` and returns, and its driver comes back.
+ * A message Slack refused over its image (`ImageRefused`) is sent again the same way, after each of `IMAGE_RETRY_MS`.
  */
 import type { D1Database } from '@cloudflare/workers-types'
 import { SlackApiError, SlackClient } from '@open-athena/thrds'
 import { fallback, workspaceCustom } from '@disk-tree/pages-kit/emoji'
 import {
-  Converger, convergeConfig, type ConvergeConfig, desiredVariant, type JobMemo, leaseKey, liveOf, priorMonth,
+  Converger, convergeConfig, type ConvergeConfig, desiredVariant, ImageRefused, type JobMemo, leaseKey, liveOf, priorMonth,
   type LinkMatch, type LinkSearch, type ShadowWrite, stateKey, SwitchRefused, threadStates, type ThreadState, unsupported,
 } from './digestConverge.js'
 import { dryRunText, formatSwitchPlan, rewritePlan } from './digestPlan.js'
@@ -26,6 +27,9 @@ export const TABLE = 'slack_jobs'
 export const DEFAULT_STEP_CALLS = 40
 export const STEP_WALL_MS = 20_000
 export const MAX_WAIT_MS = 10_000
+/** The waits before a message Slack refused over its image is sent again: three tries in all, then the job fails, since
+ *  a malformed message is refused with the same code every time. */
+export const IMAGE_RETRY_MS = [5_000, 20_000]
 /** A step's lease: longer than a step can run, so a crashed step's job is taken again soon after. */
 export const LEASE_MS = 60_000
 
@@ -158,6 +162,13 @@ export async function step(env: DigestJobEnv, id: string, deps: DigestStepDeps):
       return release(db, id, { state: 'running', memo, calls: budget.calls, retryAt: deps.now() + wait, error: `Slack rate limit: back in ${wait / 1000} s` }, deps.now())
     }
     if (e instanceof DiscordRateLimited) return release(db, id, { state: 'running', memo, calls: budget.calls, retryAt: deps.now() + e.retryAfterS * 1000, error: e.message }, deps.now())
+    if (e instanceof ImageRefused) {
+      const n = memo.image_refused = (memo.image_refused ?? 0) + 1
+      const wait = IMAGE_RETRY_MS[n - 1]
+      const said = `${e.message} (refused ${n} of ${IMAGE_RETRY_MS.length + 1} tries)`
+      return release(db, id, wait === undefined ? { state: 'failed', memo, calls: budget.calls, error: said }
+        : { state: 'running', memo, calls: budget.calls, retryAt: deps.now() + wait, error: `${said}: sent again in ${wait / 1000} s` }, deps.now())
+    }
     if (e instanceof Busy) return release(db, id, { state: 'running', memo, calls: budget.calls, retryAt: deps.now() + 60_000, error: e.message }, deps.now())
     return release(db, id, { state: 'failed', memo, calls: budget.calls, error: e instanceof Error ? e.message : String(e) }, deps.now())
   }

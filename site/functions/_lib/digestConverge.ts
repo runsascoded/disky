@@ -161,6 +161,8 @@ export interface JobMemo {
   prev_closed?: boolean
   /** The Discord OP's body as last edited within this job. */
   discord_op?: string
+  /** How many times Slack refused a message over its image in this job (`ImageRefused`). */
+  image_refused?: number
 }
 
 /** The Discord twin's state (`converge_discord`'s): its OP, the thread the bot opened off it, each reply posted. */
@@ -271,6 +273,20 @@ function withSettings(c: ConvergeConfig, s: ConvergeDeps['settings']): { params:
 
 const benign = (e: unknown, ...codes: string[]): boolean => e instanceof SlackApiError && codes.includes(e.code)
 
+/** Slack refused a message that shows an image (`invalid_blocks`). It fetches each image block's URL during the call and
+ *  refuses the whole message when that fails or outlasts its wait (r2 2026-12-09T2118: the stored plot served fine
+ *  minutes later, the same message taken), so a step's driver sends it again (`slackJobs.IMAGE_RETRY_MS`). A malformed
+ *  message gets the same code: the error names Slack's own reason, where it gives one, and the image. */
+export class ImageRefused extends Error {}
+
+function imageRefused(e: unknown, body: Record<string, unknown>): ImageRefused | null {
+  if (!(e instanceof SlackApiError) || e.code !== 'invalid_blocks') return null
+  const images = ((body['blocks'] ?? []) as { type: string; image_url?: string }[]).filter(b => b.type === 'image').map(b => b.image_url)
+  if (!images.length) return null
+  const why = (e.response?.['response_metadata'] as { messages?: string[] } | undefined)?.messages ?? []
+  return new ImageRefused(`${e.message}${why.length ? ` (${why.join('; ')})` : ''}: image ${images.join(', ')}`, { cause: e })
+}
+
 /** The thread converger: one per step. */
 export class Converger {
   private shadowTs = 0
@@ -283,7 +299,11 @@ export class Converger {
       this.d.shadow.writes.push({ method, body })
       return method === 'chat.postMessage' ? { ts: `shadow.${++this.shadowTs}` } : {}
     }
-    return this.d.slack.api(method, body)
+    try {
+      return await this.d.slack.api(method, body)
+    } catch (e) {
+      throw imageRefused(e, body) ?? e
+    }
   }
 
   private text(body: string): string { return fallback(body, this.d.have) }

@@ -1827,6 +1827,63 @@ def test_an_op_slack_refuses_is_kept_beside_the_state(tmp_path: Path):
         "edit", "m1", "<site OP: quota 2026-09, 4 scans to 2026-09-02T1200, params ->", sent)
 
 
+class _ImageRefusingSlack(_FakeSlack):
+    """Slack refusing the first ``refusals`` edits with ``code`` (`invalid_blocks`: an image block's URL it couldn't
+    fetch within the call, or a malformed message)."""
+
+    def __init__(self, refusals: int, code: str = "invalid_blocks"):
+        super().__init__()
+        self.refusals, self.code = refusals, code
+
+    def edit(self, ts, content):
+        self.refusals -= 1
+        if self.refusals >= 0:
+            self.calls.append(("refused", ts, self.code))
+            raise RuntimeError(f"Slack API error: {self.code}")
+        self.calls.append(("edit", ts))
+        return _Msg(ts)
+
+
+PLOT = "https://icons.example.org/plot.png"
+
+
+@pytest.mark.parametrize("refusals, code, url, calls, waits, error, said", [
+    (1, "invalid_blocks", PLOT, [("refused", "m1", "invalid_blocks"), ("edit", "m1")], [5], None, [
+        f"digest: Slack API error: invalid_blocks: image {PLOT} (refused 1 of 3 tries): sent again in 5 s"]),
+    (9, "invalid_blocks", PLOT, [("refused", "m1", "invalid_blocks")] * 3, [5, 20], "Slack API error: invalid_blocks", [
+        f"digest: Slack API error: invalid_blocks: image {PLOT} (refused 1 of 3 tries): sent again in 5 s",
+        f"digest: Slack API error: invalid_blocks: image {PLOT} (refused 2 of 3 tries): sent again in 20 s",
+        f"digest: Slack API error: invalid_blocks: image {PLOT} (refused 3 of 3 tries)"]),
+    (1, "invalid_blocks", None, [("refused", "m1", "invalid_blocks")], [], "Slack API error: invalid_blocks", []),
+    (1, "msg_too_long", PLOT, [("refused", "m1", "msg_too_long")], [], "Slack API error: msg_too_long", []),
+], ids=["once", "every-time", "no-image", "another-error"])
+def test_a_message_slack_refuses_over_its_image_is_sent_again(monkeypatch, capsys, refusals, code, url, calls, waits, error, said):
+    """Slack fetches an image block's URL during the call and refuses the whole message (`invalid_blocks`) when that
+    fails: sent again after 5 s and 20 s, then raised, since a malformed message gets the same code every time. Nothing
+    else is sent again: another error, or a message with no image."""
+    slept: list[float] = []
+    monkeypatch.setattr(E.time, "sleep", slept.append)
+    slack, got = _ImageRefusingSlack(refusals, code), None
+    try:
+        E.send_image(lambda: slack.edit("m1", "body"), url)
+    except RuntimeError as e:
+        got = str(e)
+    assert (slack.calls, slept, got, capsys.readouterr().err.splitlines()) == (calls, waits, error, said)
+
+
+def test_the_op_edit_survives_one_image_refusal(tmp_path: Path, monkeypatch):
+    """The converge's own OP edit goes through `send_image`: one refusal, then the edit lands and the replies follow."""
+    root = tmp_path / "snapshots" / "cw"
+    _publish(root, LEAD + SEPT)
+    tpl = _tpl()
+    E.converge_slack(tpl, str(root), SEP, _FakeSlack(), "C1", "sender")
+    slept: list[float] = []
+    monkeypatch.setattr(E.time, "sleep", slept.append)
+    slack = _ImageRefusingSlack(1)
+    E.converge_slack(tpl, str(root), SEP, slack, "C1", "sender")
+    assert (slack.calls[:2], slept) == ([("refused", "m1", "invalid_blocks"), ("edit", "m1")], [5])
+
+
 def test_a_new_months_op_links_last_months_forward_once(tmp_path: Path, monkeypatch):
     """When the scheduled converge posts a month's OP, last month's OP gains its forward link: the link line of the text
     Slack stores edited in place (`relink`), never re-rendered, exactly once; a re-run edits it no more."""

@@ -1407,6 +1407,10 @@ CONVERGED = (["dt-cloud digest -T quota -C d.yml -P slack -r <tmp>/data/snapshot
 NOT_LANDED = "this run's interval-store append didn't land, so the scan is on the map once index-sync lists it"
 HANDED_OFF = ([], [("begin", "digest"), ("end", "digest", 0, False, None)], [("digest", S.HANDED_OFF + NOT_LANDED)])
 NOTHING = ([], [], [])
+#: A failed early call's note in the record: its exit code, then its command's last output line.
+REFUSED = "failed (exit 1), digest-cfn: j1 failed: chat.update: invalid_blocks, image https://r2.example.org/a/ab.png"
+AFTER_REFUSED = "after `digest early` failed (exit 1); digest-cfn: j1 failed: chat.update: invalid_blocks; image https://r2.example.org/a/ab.png"
+RECOVERED = (*CONVERGED[:2], [("digest", f"converged {AFTER_REFUSED}")])
 
 
 class Noted(Ends):
@@ -1432,9 +1436,10 @@ class Noted(Ends):
     ("early", [("interval-store", "failed", "failed (exit 124)")], HANDED_OFF),
     ("early", [("interval-store", "running", "appending")], HANDED_OFF),
     ("early", [], HANDED_OFF),
-    # the post task's (`late`): the early call converged or failed, so nothing more this run
+    # the post task's (`late`): the early call converged, so nothing more this run (nothing posts twice)
     ("late", [("interval-store", "done", None), ("digest", "done", None)], NOTHING),
-    ("late", [("interval-store", "done", None), ("digest", "failed", "failed (exit 1)")], NOTHING),
+    # it failed: this call converges, its phase (which replaces the early one's) saying both
+    ("late", [("interval-store", "done", None), ("digest", "failed", REFUSED)], RECOVERED),
     # it handed off (its phase says so), never ran, or died mid-converge (its phase left running): this call converges
     ("late", [("interval-store", "done", S.deferred_note(None)), ("digest", "done", S.HANDED_OFF + NOT_LANDED)], CONVERGED),
     ("late", [("interval-store", "done", S.deferred_note(None))], CONVERGED),
@@ -1448,13 +1453,40 @@ def test_digest_converges_once_the_append_lands_else_after_index_sync(tmp_path, 
     """#115: where the interval store is on, the digest's own task converges the thread right after the append, which puts
     the scan on the map (its links, its plot's diff map); a run whose append didn't land has it on the map only once
     index-sync lists it, so the early call closes its phase `handed off: <why>` and the post task's call converges
-    instead. Exactly one of them converges, read from the run's record."""
+    instead. Exactly one of them converges, read from the run's record: the late one too when the early call failed."""
     env.update(SLACK_BOT_TOKEN="x", SLACK_CHANNEL="C1")
     c = ctx(tmp_path, env, **hf_profile())
     c.run = Noted()
     c.run.phases = lambda: [{"phase": p, "seq": i, "status": s, "note": n} for i, (p, s, n) in enumerate(stored)]
     S.digest(c, arg)
     assert (c.sh_impl.calls, c.run.calls, c.run.notes) == want
+
+
+@pytest.mark.parametrize("arg, stored, fails, want", [
+    ("early", [], True, (1, "digest-cfn: j2 failed: why", "failed")),
+    ("late", [("digest", "failed", REFUSED)], True, (1, f"digest-cfn: j2 failed: why, {AFTER_REFUSED}", "failed")),
+    ("late", [("digest", "failed", REFUSED)], False, (0, f"converged {AFTER_REFUSED}", "done")),
+], ids=["early-fails", "late-fails-too", "late-recovers"])
+def test_a_failed_digests_note_says_why(tmp_path, env, monkeypatch, arg, stored, fails, want):
+    """A failed converge's phase keeps its command's last output line, so the record says why (r2 2026-12-09T2118 said
+    only `failed (exit 1)`), and the late call's says how both ended; a recovery's note reads as done, not failed."""
+    from contextlib import nullcontext
+
+    from dt_cloud.heartbeat import Tail
+    from dt_cloud.scan_runs import phase_status
+
+    env.update(SLACK_BOT_TOKEN="x", SLACK_CHANNEL="C1")
+    monkeypatch.setattr(S, "digest_handoff", lambda ctx: None)
+    c = ctx(tmp_path, env, Runner(tmp_path, fail=("dt-cloud digest -T",) if fails else ()), **hf_profile())
+    tail = Tail()
+    tail.feed("digest-cfn: j2 failed: why\n")
+    c.run = Noted()
+    c.run.phases = lambda: [{"phase": p, "seq": i, "status": s, "note": n} for i, (p, s, n) in enumerate(stored)]
+    c.run.heartbeat = lambda name: nullcontext(tail)
+    S.digest(c, arg)
+    [(_, _, rc, *_)] = [x for x in c.run.calls if x[0] == "end"]
+    [(_, note)] = c.run.notes
+    assert (rc, note, phase_status(f"failed (exit {rc}), {note}" if rc else note)) == want
 
 
 def test_digest_early_hands_off_when_the_site_doesnt_have_the_scan(tmp_path, env, monkeypatch):

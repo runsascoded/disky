@@ -1,6 +1,7 @@
 /** The Workers digest converge (specs/slack-in-workers.md): a month's thread posted, then converged again as scans land,
  * resumed after a step's budget runs out, and run as a shadow, over an in-memory store and a fake Slack. */
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { R2Bucket } from '@cloudflare/workers-types'
 import type { SlackClient } from '@open-athena/thrds'
 import { Converger, type ConvergeConfig, type ConvergeDeps, dataBase, leaseKey, relinkDesired, relinkText, resolvedAlert, stateKey, type ThreadState, unsupported } from './digestConverge'
 import { SLACK_SECTION_LIMIT, toSlack } from './digestWire'
@@ -8,7 +9,8 @@ import { alertBody, provisionalReply } from '../../src/digest/index'
 import type { SnapshotStore } from './digestStore'
 import type { QuotaRows, QuotaScan } from '../../src/digest/quota'
 import type { CostRows } from '../../src/digest/cost'
-import { Budget, daySlugs, OutOfBudget } from './slackJobs'
+import { Budget, daySlugs, digestJob, OutOfBudget, step } from './slackJobs'
+import { sqliteD1 } from './testD1'
 
 /** r2's converge config (`dt-cloud digest-config -T quota -C job/digest.yml`), its buckets cut to two. */
 const CFG: ConvergeConfig = {
@@ -426,6 +428,89 @@ describe('relinkDesired', () => {
       blocks: [section('head', 'b1'), section(weekly, 'b2'), { type: 'section', text: { type: 'mrkdwn', text: line } }, image],
     })
     expect(relinkDesired(d, line).blocks).toEqual(d.blocks)
+  })
+})
+
+/** An R2 binding over ``objects`` (key → text), its conditional puts as R2's. */
+function r2Bucket(objects: Record<string, string>): R2Bucket {
+  const at = new Map(Object.entries(objects).map(([k, v]) => [k, { v, etag: 'e0' }]))
+  let n = 0
+  return {
+    list: async ({ prefix }: { prefix: string }) => ({ objects: [...at.keys()].filter(k => k.startsWith(prefix)).map(key => ({ key })), truncated: false }),
+    get: async (key: string) => {
+      const o = at.get(key)
+      return o ? { etag: o.etag, text: async () => o.v, json: async () => JSON.parse(o.v) as unknown } : null
+    },
+    put: async (key: string, v: string, { onlyIf }: { onlyIf: Headers | { etagMatches: string } }) => {
+      if ((at.get(key)?.etag ?? null) !== ('etagMatches' in onlyIf ? onlyIf.etagMatches : null)) return null
+      const etag = `e${++n}`
+      at.set(key, { v, etag })
+      return { etag }
+    },
+  } as unknown as R2Bucket
+}
+
+describe('a converge whose message Slack refuses (`invalid_blocks`)', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  const PLOT = 'https://r2.oa.dev/a/ab.png'
+  const WHY = '[ERROR] downloading image failed [json-pointer:/blocks/1/image_url]'
+  /** December's job stepped as its driver does (again once `retry_at` is due) until it ends, Slack refusing each send
+   *  ``refuse`` picks: what each step ended as, and every post sent. */
+  async function drive(refuse: (image: boolean, nth: number) => boolean) {
+    const { db } = await sqliteD1()
+    const meta = (tb: number) => JSON.stringify({ total_bytes: tb * 1e12, total_objects: 1000, buckets: { 'marin-na': { total_bytes: tb * 1e12, total_objects: 1000 } } })
+    const env = {
+      DB: db, DIGEST_CFN: '1', DIGEST_CONFIG: JSON.stringify(CFG), SLACK_DIGEST_CHANNEL: 'C1', SLACK_BOT_TOKEN: 'test', STORE_BUCKET: 'oa-r2-usage-index',
+      INDEX_R2: r2Bucket({ 'snapshots/r2/2026-11-30T0702/meta.json': meta(280), 'snapshots/r2/2026-12-01T0702/meta.json': meta(281) }),
+    }
+    const sent: string[] = []
+    let ts = 0
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      const method = new URL(String(url)).pathname.split('/').pop()!
+      if (method !== 'chat.postMessage' && method !== 'chat.update') return Response.json({ ok: true, emoji: {}, permalink: 'https://slack.example.org/p1' })
+      const body = JSON.parse(String(init!.body)) as { blocks?: { type: string; image_url?: string }[] }
+      const image = body.blocks?.find(b => b.type === 'image')?.image_url
+      sent.push(image ? `${method} ${image}` : method)
+      if (refuse(image !== undefined, sent.length)) return Response.json({ ok: false, error: 'invalid_blocks', ...(image ? { response_metadata: { messages: [WHY] } } : {}) })
+      return Response.json({ ok: true, ts: `100.00000${++ts}` })
+    })
+    let now = Date.parse('2026-12-01T08:00:00Z')
+    const { id } = await digestJob(env, 'test', undefined, now)
+    const steps: [string, string | null, number | null][] = []
+    for (let i = 0; i < 9; i++) {
+      const j = (await step(env, id, { plot: async () => PLOT, now: () => now, log: () => {} }))!
+      steps.push([j.state, j.error, j.retry_at === null ? null : j.retry_at - now])
+      if (j.state !== 'running') break
+      now = j.retry_at!
+    }
+    return { steps, sent }
+  }
+  const refused = `chat.postMessage: invalid_blocks (${WHY}): image ${PLOT}`
+
+  it('over its image: sends it again after a wait, then converges the rest', async () => {
+    expect(await drive((image, nth) => image && nth === 1)).toEqual({
+      steps: [['running', `${refused} (refused 1 of 3 tries): sent again in 5 s`, 5_000], ['done', null, null]],
+      sent: [`chat.postMessage ${PLOT}`, `chat.postMessage ${PLOT}`, 'chat.postMessage'],
+    })
+  })
+
+  it('over its image every time (or malformed, the same code): fails on the third, naming Slack\'s reason and the image', async () => {
+    expect(await drive(image => image)).toEqual({
+      steps: [
+        ['running', `${refused} (refused 1 of 3 tries): sent again in 5 s`, 5_000],
+        ['running', `${refused} (refused 2 of 3 tries): sent again in 20 s`, 20_000],
+        ['failed', `${refused} (refused 3 of 3 tries)`, null],
+      ],
+      sent: Array.from({ length: 3 }, () => `chat.postMessage ${PLOT}`),
+    })
+  })
+
+  it('with no image in it: fails at once', async () => {
+    expect(await drive(image => !image)).toEqual({
+      steps: [['failed', 'chat.postMessage: invalid_blocks', null]],
+      sent: [`chat.postMessage ${PLOT}`, 'chat.postMessage'],
+    })
   })
 })
 

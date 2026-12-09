@@ -40,6 +40,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, fields, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -1162,6 +1163,30 @@ def _wait_reachable(url: str, timeout: float = 90, interval: float = 3) -> None:
     _err(f"digest: WARN {url} not reachable after {timeout:.0f}s — posting anyway")
 
 
+#: Seconds before a message Slack refused over its image is sent again (three tries in all), as the site's converge
+#: waits (`slackJobs.IMAGE_RETRY_MS`).
+IMAGE_WAITS = (5, 20)
+
+
+def send_image(send: Callable[[], Any], url: str | None) -> Any:
+    """``send()``, the post or edit of a message showing the image(s) at ``url``, again after each of `IMAGE_WAITS` when
+    Slack refuses it with `invalid_blocks`. Slack fetches an image block's URL during the call and refuses the whole
+    message when that fails or outlasts its wait, whatever `_wait_reachable` saw from here (r2 2026-12-09T2118, through
+    the site's converge). A malformed message gets the same code, so the last refusal is logged with the URL and raised."""
+    from .slack_api import error_code
+
+    for attempt, wait in enumerate((*IMAGE_WAITS, None), 1):
+        try:
+            return send()
+        except RuntimeError as e:
+            if url is None or error_code(e) != "invalid_blocks":
+                raise
+            _err(f"digest: {e}: image {url} (refused {attempt} of {len(IMAGE_WAITS) + 1} tries)" + (f": sent again in {wait} s" if wait else ""))
+            if wait is None:
+                raise
+        time.sleep(wait)
+
+
 #: Seconds before each retry of a failed `wrangler pages deploy` (three attempts in all).
 PAGES_DEPLOY_WAITS = (10, 30)
 
@@ -1296,12 +1321,14 @@ def _split_reply(cfg: DigestConfig, month: dt.date, client, state: dict, op_ts: 
     it to ``split``'s fresh URLs; True when it was posted. Not a unit: never in ``posted`` or redone; `_drop_split_reply`
     deletes it once ``split_reply`` is off."""
     body = split_body(split)
+    urls = ", ".join(url for _, url in split)
     have = state.get("split_reply")
     if have:
-        client.edit(have, body)
+        send_image(lambda: client.edit(have, body), urls)
         _err(f"digest: edited split reply {have}")
         return False
-    state["split_reply"] = client.post(body, thread_id=op_ts, username=f"{cfg.title} — {month:%B %Y}", **cfg.op_sender()).id
+    state["split_reply"] = send_image(
+        lambda: client.post(body, thread_id=op_ts, username=f"{cfg.title} — {month:%B %Y}", **cfg.op_sender()), urls).id
     _err(f"digest: posted split reply {state['split_reply']}")
     return True
 
@@ -1571,10 +1598,10 @@ def converge_slack(tpl: Template, root: str, month: dt.date, client, channel: st
     op_ts = state.get("op_ts")
     try:
         if op_ts:
-            client.edit(op_ts, body)
+            send_image(lambda: client.edit(op_ts, body), plot_url)
             _err(f"digest: edited OP {op_ts} ({tpl.n_scans(data)} scans)")
         else:
-            op_ts = client.post(body, username=f"{cfg.title} — {month:%B %Y}", **cfg.op_sender()).id
+            op_ts = send_image(lambda: client.post(body, username=f"{cfg.title} — {month:%B %Y}", **cfg.op_sender()), plot_url).id
             state["op_ts"] = op_ts
             _err(f"digest: posted OP {op_ts}")
     except Exception as e:
@@ -1811,11 +1838,12 @@ def apply_slack(tpl: Template, root: str, month: dt.date, client, channel: str, 
     path = state_path(root, month, cfg.state.format(channel=channel, variant=variant))
     state = load_state(path)
     out: list[Change] = []
+    plot_url: str | None = None
     if op:
         if not state.get("op_ts"):
             raise SystemExit(f"digest: {month:%Y-%m} has no OP in {channel} yet (converge posts it)")
         hosted = host or not dry_run
-        body, _, _, _ = _op_render(tpl, data, root, month, state, client, channel, variant,
+        body, plot_url, _, _ = _op_render(tpl, data, root, month, state, client, channel, variant,
                                    icons_dir if hosted else None, deploy_plot if hosted else None)
         out.append(Change("op", state["op_ts"], body))
     want = set(days)
@@ -1830,7 +1858,7 @@ def apply_slack(tpl: Template, root: str, month: dt.date, client, channel: str, 
     if dry_run:
         return out
     for c in out:
-        client.edit(c.ts, c.body)
+        send_image(partial(client.edit, c.ts, c.body), plot_url if c.what == "op" else None)
         if c.what != "op" and isinstance(posted[c.what], dict):
             posted[c.what]["scan"] = units[c.what].scan
         _err(f"digest: edited {'OP' if c.what == 'op' else 'reply ' + c.what} {c.ts}")

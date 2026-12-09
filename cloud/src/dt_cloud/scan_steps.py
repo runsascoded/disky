@@ -72,7 +72,7 @@ from urllib.parse import urlparse
 from disk_tree.env import name as env_name
 
 from .append_runner import JOB_NAME as BATCH_JOB_NAME
-from .heartbeat import Tail, run_teed, set_stage
+from .heartbeat import Tail, clip, run_teed, set_stage
 from .index_parts import PART_JSON, Part, part_ids, split_parts
 from .scan_profile import ScanProfile
 from .task_size import NPROC_ENV, task_cpus, task_ram
@@ -2034,11 +2034,17 @@ DIGEST_TRANSPORTS = {"slack": ("SLACK_BOT_TOKEN", "SLACK_CHANNEL"), "discord": (
 
 
 #: The `digest` step's argument where the scan DAG gives it a task of its own (`scan_dag.build`: the interval store on):
-#: `early` in that task, right after the append; `late` in the post task, the fallback when the early call handed off.
+#: `early` in that task, right after the append; `late` in the post task, the fallback when the early call handed off or
+#: failed.
 DIGEST_EARLY, DIGEST_LATE = "early", "late"
 #: An early call that hands off closes its `digest` phase with this note and why (/scans says so); the late call
 #: converges after it.
 HANDED_OFF = "handed off: "
+#: The late call's phase replaces the early one's in the record (one row a phase), so after a failed early call its note
+#: says so: this, then the early note.
+EARLY_FAILED = f"after `digest {DIGEST_EARLY}` "
+#: The longest reason a failed digest's note keeps (its command's last output line).
+DIGEST_WHY_CHARS = 400
 
 
 def digest_handoff(ctx: Ctx) -> str | None:
@@ -2086,8 +2092,10 @@ def digest(ctx: Ctx, arg: str | None) -> None:
     from the site, so the early call converges only when this run's append landed and the site has the scan for every
     reader (`digest_handoff`: `append_landed`, `on_map`); else (deferred, busy, failed, no record to say, or the site
     not listing it) it closes its phase `handed off: <why>` and leaves the scan to the post task's `digest late`, which
-    runs after `index-sync` lists it, and converges unless this run's record holds a closed `digest` phase that didn't
-    hand off (the early call converged or failed)."""
+    runs after `index-sync` lists it, and converges unless this run's record says the early call did: a closed `digest`
+    phase, done, that didn't hand off. After a failed early call (its note the command's last line: r2 2026-12-09T2118,
+    one Slack refusal left the thread a scan behind) the late one's phase says both (`EARLY_FAILED`). A failed phase
+    whose thread did converge (its shadow or other platform failed) is converged again, which edits and never reposts."""
     if ctx.reproc:
         err("REPROC: skipping the usage digest")
         return
@@ -2097,27 +2105,39 @@ def digest(ctx: Ctx, arg: str | None) -> None:
         with ctx.phase("digest", note=f"{HANDED_OFF}{why}"):
             err(f"digest: {why}: the post task's `digest {DIGEST_LATE}` converges the thread for {ctx.scan}")
         return
-    if arg == DIGEST_LATE and (row := ctx.recorded("digest")) and not (row.get("note") or "").startswith(HANDED_OFF):
-        err(f"digest: its own task already ran for {ctx.scan}, after the append (`digest {DIGEST_EARLY}`; its phase is recorded)")
+    early = ctx.recorded("digest") if arg == DIGEST_LATE else None
+    failed = early is not None and early.get("status") == "failed"
+    if early and not failed and not (early.get("note") or "").startswith(HANDED_OFF):
+        err(f"digest: its own task already converged the thread for {ctx.scan}, after the append (`digest {DIGEST_EARLY}`; its phase is recorded)")
         return
-    with ctx.phase("digest"):
+    # its commas are clause marks in a phase's note (`phase_status`, `phase_skip`): here they'd read as this call's own
+    after = EARLY_FAILED + (early.get("note") or "failed").replace(",", ";") if failed else None
+
+    def run(argv: Sequence[str], **kw) -> None:
+        """`argv`, nonfatal; the first failure's last output line is the phase's note: why, for whoever reads the record."""
+        first = ctx.failure is None
+        if ctx.sh(argv, fatal=False, **kw) is None and first:
+            line = ctx.tail.latest()[0] if ctx.tail else None
+            ctx.note = ", ".join(filter(None, [clip(line, DIGEST_WHY_CHARS) if line else None, after])) or None
+
+    with ctx.phase("digest", note=f"converged {after}" if after else None):
         if ctx.opt("digest", "cfn", False):
             # the site converges the thread (specs/slack-in-workers.md): this run only drives its job
             if ctx.has("SITE_TOKEN", "SITE_URL"):
-                ctx.sh(["dt-cloud", "digest-cfn"], fatal=False, warn="the site's digest converge failed")
+                run(["dt-cloud", "digest-cfn"], warn="the site's digest converge failed")
             else:
                 err("no SITE_TOKEN/SITE_URL: skipping the site's digest converge")
         for platform in [] if ctx.opt("digest", "cfn", False) else ctx.opt("digest", "platforms", ["slack"]):
             if not ctx.has(*DIGEST_TRANSPORTS[platform]):
                 err(f"no {platform} transport ({'+'.join(DIGEST_TRANSPORTS[platform])}): skipping its digest")
                 continue
-            ctx.sh(["dt-cloud", "digest", "-T", ctx.opt("digest", "template"), "-C", ctx.opt("digest", "config"), "-P", platform,
-                    *ctx.opt("digest", "args", []), "-r", _digest_root(ctx)], fatal=False,
-                   warn=f"{platform} usage-digest step failed",
-                   env={"CLOUDFLARE_API_TOKEN": ctx.env["CF_PAGES_TOKEN"]} if ctx.has("CF_PAGES_TOKEN") else None)
+            run(["dt-cloud", "digest", "-T", ctx.opt("digest", "template"), "-C", ctx.opt("digest", "config"), "-P", platform,
+                 *ctx.opt("digest", "args", []), "-r", _digest_root(ctx)],
+                warn=f"{platform} usage-digest step failed",
+                env={"CLOUDFLARE_API_TOKEN": ctx.env["CF_PAGES_TOKEN"]} if ctx.has("CF_PAGES_TOKEN") else None)
         if (shadow := ctx.opt("digest", "shadow", None)) and ctx.has("SITE_TOKEN"):
             # a dev stack's shadow converge of the same thread: it writes nothing, and audits what it would render
-            ctx.sh(["dt-cloud", "digest-cfn", "-u", shadow], fatal=False, warn=f"the shadow digest converge at {shadow} failed")
+            run(["dt-cloud", "digest-cfn", "-u", shadow], warn=f"the shadow digest converge at {shadow} failed")
 
 
 def _digest_root(ctx: Ctx) -> str:

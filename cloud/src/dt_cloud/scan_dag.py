@@ -26,7 +26,7 @@ same under every engine; `graph()` is the run's `run_dag.Dag`, which Nextflow's 
   for every reader (its cached state's TTL past the append, then its scan list naming it: `scan_steps.on_map`). A run
   whose append didn't land (deferred, busy, failed), or whose site doesn't list the scan by then, has it on the map only
   once `index-sync` lists it, so the early call hands off (its phase's note says why) to the post task's `digest late`,
-  which `post` runs after it (`scan_steps.digest`). Without the interval store, `digest` is a post step.
+  which `post` runs after it (`scan_steps.digest`); that also converges after an early call that failed. Without the interval store, `digest` is a post step.
 - `post` runs the enabled post steps in registry order (`scan_steps.STEPS`), after both stores and the pointers (and
   the digest's task, where it has one).
 - `fold`: bucket-check runs in the first source's list task, index-sync in the post task.
