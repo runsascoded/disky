@@ -5,6 +5,7 @@ import { runOutcome } from '../functions/_lib/runOutcome'
 import { runWords } from '../functions/_lib/words'
 import { useWhoami } from './App'
 import { Charts } from './charts'
+import { useNewBuild } from './newBuild'
 import { age, bytes, DAY, Delta, Faces, hours, MARK, RunInfo, runHref, Trigger, usd, when } from './runs'
 import { Tip } from './Tip'
 
@@ -227,6 +228,7 @@ function Wall({ signIn }: { signIn: boolean }) {
 
 export function Fleet() {
   const who = useWhoami()
+  const newBuild = useNewBuild()
   const q = useQuery({
     queryKey: ['fleet'],
     queryFn: async (): Promise<FleetResponse> => {
@@ -247,6 +249,7 @@ export function Fleet() {
         <h1>
           Fleet <span className="muted">read {when(doc.now)} UTC</span>
           {doc.card && <a className="card-link" href={doc.card.dark}>Slack card</a>}
+          {newBuild && <button type="button" className="link card-link" onClick={() => location.reload()}>new version of this page: reload</button>}
         </h1>
         <div className="scroll"><Summary doc={doc} /></div>
         <Charts doc={doc} />
