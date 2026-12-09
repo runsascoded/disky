@@ -26,10 +26,10 @@ if (params.over_time) over_time(after)
 ```
 
 - `index-sync` (D1 footers: the map serves the scan) waits only on the map's inputs.
-- `post` (warm-cache, probe, digest, index-gc, …) and `over_time` still wait on `st`, for these reasons:
+- `post` (warm-cache, probe, index-gc, …) and `over_time` still wait on `st`, for these reasons:
   - **probe:** run before the append, it would count every `scan-not-indexed` refusal as a failure. It already turns all-lag failures into "search behind" (`behind_note`), but that should stay the exception.
-  - **digest (Slack):** it links the scan, and its search links would refuse.
   - **warm-cache:** its filtered views would warm refusals.
+- The digest (Slack) no longer waits on `st`, with or without this option: since #115 (2026-12) it is its own task right after the interval-store append (`scan_dag`), the post task's `digest late` its fallback for a run whose append didn't land. Accepted: a name search on the scan it links says "not indexed yet" until static-names catches up, and its first clicks are uncached until warm-up.
 - `index-sync` folded into `post` (`folded('index-sync')`) can't run early. With `map_first` on, `scan head` unfolds it (its own task) and warns if the config folds it; the check belongs in `_static_check` / the profile checks.
 
 ## While search lags

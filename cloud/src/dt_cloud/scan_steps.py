@@ -24,7 +24,7 @@ Adding a step (gcs's access-ingest, rules, healthcheck, … are steps like any o
   profile's `steps` lists it.
 - `stage`: where the DAG runs it (`scan_dag.build`). `pre` (beside `list`, before `index`), `side` (its own task from
   the start), `post` (after `index-sync`, in the post task, in registry order). The core's own stages (`list`, `index`,
-  `serve`, `sync`) are wired in `scan_dag.build` itself.
+  `serve`, `sync`) are wired in `scan_dag.build` itself, and so is `digest`'s own task after the interval-store append.
 - `soft`: the step never fails the run (an unexpected error is a warning, exit 0), so a dependent step always runs:
   the DAG's "soft dependency" (index waits for access-ingest, but runs without its output).
 - `leaves`, `side`, `converges`, `checks`: a soft step's failure, as /scans reads it (the run succeeded, so its
@@ -61,6 +61,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -441,15 +442,21 @@ class Ctx:
         self.skipped = f"skipped ({kind}): {reason}"
         self.skip_links = tuple(links)
 
-    def recorded_skip(self, phase: str) -> str | None:
-        """`<phase> skipped (<kind>): <reason>` when this run's record says `phase`'s latest closed attempt was skipped
-        (`scan_runs.phase_skip`), else None: never guessed, only read from the record (a running phase's note is a
-        heartbeat's output line, not its verdict)."""
-        from .scan_runs import phase_skip
-
+    def recorded(self, phase: str) -> dict | None:
+        """This run's record's latest closed attempt at `phase` (its row: `status`, `note`, …), else None: never guessed,
+        only read from the record (a running phase's note is a heartbeat's output line, not its verdict; a recorder that
+        can't read the record, or a failed read, has none)."""
         read = getattr(self.run, "phases", None)  # a recorder that can't read the record: nothing recorded
         rows = [p for p in (read() if read else []) if p["phase"] == phase and p.get("status") != "running"]
-        clause = phase_skip(max(rows, key=lambda p: p["seq"])["note"]) if rows else None
+        return max(rows, key=lambda p: p["seq"]) if rows else None
+
+    def recorded_skip(self, phase: str) -> str | None:
+        """`<phase> skipped (<kind>): <reason>` when this run's record says `phase`'s latest closed attempt was skipped
+        (`scan_runs.phase_skip`), else None (`recorded`)."""
+        from .scan_runs import phase_skip
+
+        row = self.recorded(phase)
+        clause = phase_skip(row.get("note")) if row else None
         return f"{phase} {clause}" if clause else None
 
     @contextmanager
@@ -1497,13 +1504,81 @@ def interval_deferral(ctx: Ctx, env: Mapping[str, str]) -> dict | None:
     return d
 
 
+#: A deferred append's phase note's start (`deferred_note`; the site's `scanRunsModel.phaseDeferred`).
+DEFERRED = "deferred: "
+
+
 def deferred_note(d: dict | None) -> str:
     """The interval-store phase's note for a deferred append: a `deferred: …` clause, which /scans reads as `deferred`
     (`scanRunsModel.phaseDeferred`), neither a skip (`scan_runs.phase_skip`) nor a failure."""
     held = (d or {}).get("compacting")
     who = (f"generation {d['gen']} is being compacted by {held['holder']} (since {held['since']})" if d and held
            else "a compaction holds the interval store's generation")
-    return f"deferred: {who}; the next run's append, after it publishes, catches this scan up"
+    return f"{DEFERRED}{who}; the next run's append, after it publishes, catches this scan up"
+
+
+def append_landed(ctx: Ctx) -> bool:
+    """Whether this run's interval-store step put the scan in the store, as the run's record says (`Ctx.recorded`): its
+    latest closed attempt done, neither skipped (`scan_runs.phase_skip`: busy, no generation yet) nor deferred
+    (`deferred_note`). A site serving the interval store (`PATH_STORE = "intervals"`) then has the scan on the map. False
+    when the record says otherwise or nothing (no such phase: REPROC, no store; no record to read)."""
+    from .scan_runs import phase_skip
+
+    row = ctx.recorded("interval-store")
+    note = (row or {}).get("note") or ""
+    return row is not None and row.get("status") == "done" and not phase_skip(note) and not note.startswith(DEFERRED)
+
+
+#: The site caches its interval-store state up to 60 s at its colo and 60 s more in an isolate (`site/functions/_lib/
+#: index.ts` `currentGen`, `ivStates`), and `/api/digest-image` draws a scan it doesn't have yet as an empty diff (a 200,
+#: wrong): so the early digest converges no sooner than this long after the append ended, when every reader has the scan.
+SITE_STATE_TTL_S = 120
+#: Then the site's scan list must name the scan, asked every `ON_MAP_POLL_S` for at most `ON_MAP_WAIT_S` (a site that
+#: doesn't serve the interval store yet lists it only after index-sync: a hand-off).
+ON_MAP_POLL_S, ON_MAP_WAIT_S = 15, 240
+
+
+def site_scans(ctx: Ctx) -> list[str] | None:
+    """The scans the site's Map lists now (`GET <SITE_URL>/data/<sub>/scans.json`, its scan picker's list, with
+    `$SITE_TOKEN` when set), else None (unreadable)."""
+    from .healthcheck import _http_get
+
+    sub = ctx.profile.layout.snapshots
+    status, body = _http_get(f"{ctx.env['SITE_URL'].rstrip('/')}/data/{sub + '/' if sub else ''}scans.json",
+                             token=(ctx.env.get("SITE_TOKEN") or "").strip() or None, timeout=30)
+    try:
+        scans = json.loads(body) if status == 200 else None
+    except ValueError:
+        return None
+    return scans if isinstance(scans, list) else None
+
+
+def on_map(ctx: Ctx, landed: float | None, *, now: Callable[[], float] = time.time,
+           sleep: Callable[[float], None] = time.sleep) -> str | None:
+    """None once every reader of the site has this run's scan: `SITE_STATE_TTL_S` past the append's end (``landed``,
+    epoch seconds; unknown: from now), and the site's scan list (`site_scans`) naming it. Else, after `ON_MAP_WAIT_S` of
+    asking, why not (the hand-off's note). Without `$SITE_URL` there is nothing to ask: None (the append's record
+    stands).
+
+    The floor, not the poll, is what covers the site's caches: keep it at least their sum. Before `index-sync` writes
+    the scan's D1 pointers, the list names it only from the interval store's state (`pathScans`: D1 pointers ∪
+    `storeHeldScans`), the state the map and `/api/digest-image` read, but one answer proves only that the isolate
+    serving it holds a fresh copy, not every isolate. The poll covers what the floor can't: a site that doesn't serve
+    the interval store yet (it lists the scan only after `index-sync`)."""
+    if not ctx.has("SITE_URL"):
+        return None
+    if (wait := (landed if landed is not None else now()) + SITE_STATE_TTL_S - now()) > 0:
+        sleep(wait)
+    deadline = now() + ON_MAP_WAIT_S
+    while True:
+        scans = site_scans(ctx)
+        if scans is not None and ctx.scan in scans:
+            return None
+        if now() >= deadline:
+            seen = "unreadable" if scans is None else f"newest {scans[0]}" if scans else "empty"
+            return (f"the site's scan list didn't name {ctx.scan} {ON_MAP_WAIT_S} s on ({seen}): it serves the scan once "
+                    "index-sync lists it")
+        sleep(ON_MAP_POLL_S)
 
 
 def _sync_args(ctx: Ctx) -> list[str]:
@@ -1940,6 +2015,22 @@ def behind_note(lag: dict | None, summary: dict) -> str:
 DIGEST_TRANSPORTS = {"slack": ("SLACK_BOT_TOKEN", "SLACK_CHANNEL"), "discord": ("DISCORD_GCS_USAGE_WEBHOOK", "DISCORD_BOT_TOKEN")}
 
 
+#: The `digest` step's argument where the scan DAG gives it a task of its own (`scan_dag.build`: the interval store on):
+#: `early` in that task, right after the append; `late` in the post task, the fallback when the early call handed off.
+DIGEST_EARLY, DIGEST_LATE = "early", "late"
+#: An early call that hands off closes its `digest` phase with this note and why (/scans says so); the late call
+#: converges after it.
+HANDED_OFF = "handed off: "
+
+
+def digest_handoff(ctx: Ctx) -> str | None:
+    """Why the early digest leaves this scan to the post task's (`digest late`), else None: it converges now. The append
+    didn't land (`append_landed`), or the site doesn't have the scan for every reader yet (`on_map`)."""
+    if not append_landed(ctx):
+        return "this run's interval-store append didn't land, so the scan is on the map once index-sync lists it"
+    return on_map(ctx, (ctx.recorded("interval-store") or {}).get("finished_ts"))
+
+
 def _digest_check(p: ScanProfile) -> list[str]:
     o = p.opts("digest")
     problems = [f"options.digest.{k}: required (or skip: [digest])" for k in ("template", "config") if not o.get(k)]
@@ -1970,9 +2061,26 @@ def digest(ctx: Ctx, arg: str | None) -> None:
     a deployment whose live state and earlier snapshots are on R2: a wrong root finds no state and posts a second OP.
     `options.digest.cfn`: the site converges the Slack thread instead (`dt-cloud digest-cfn`, specs/slack-in-workers.md;
     the site's `DIGEST_CFN = "1"`); `options.digest.shadow`: a dev stack's URL whose shadow converge (`DIGEST_CFN =
-    "shadow"`) runs after, writing nothing, its audit of the thread in the run's log."""
+    "shadow"`) runs after, writing nothing, its audit of the thread in the run's log.
+
+    Where the interval store is on, the DAG runs it as soon as the append puts the scan on the map (`digest early`, a
+    task of its own), not at the run's end after static-names. Its replies' links and its plot's diff map read the scan
+    from the site, so the early call converges only when this run's append landed and the site has the scan for every
+    reader (`digest_handoff`: `append_landed`, `on_map`); else (deferred, busy, failed, no record to say, or the site
+    not listing it) it closes its phase `handed off: <why>` and leaves the scan to the post task's `digest late`, which
+    runs after `index-sync` lists it, and converges unless this run's record holds a closed `digest` phase that didn't
+    hand off (the early call converged or failed)."""
     if ctx.reproc:
         err("REPROC: skipping the usage digest")
+        return
+    if arg not in (None, DIGEST_EARLY, DIGEST_LATE):
+        raise StepFailed(2, f"digest {arg}: the argument is {DIGEST_EARLY} or {DIGEST_LATE} (scan_dag), or none")
+    if arg == DIGEST_EARLY and (why := digest_handoff(ctx)):
+        with ctx.phase("digest", note=f"{HANDED_OFF}{why}"):
+            err(f"digest: {why}: the post task's `digest {DIGEST_LATE}` converges the thread for {ctx.scan}")
+        return
+    if arg == DIGEST_LATE and (row := ctx.recorded("digest")) and not (row.get("note") or "").startswith(HANDED_OFF):
+        err(f"digest: its own task already ran for {ctx.scan}, after the append (`digest {DIGEST_EARLY}`; its phase is recorded)")
         return
     with ctx.phase("digest"):
         if ctx.opt("digest", "cfn", False):

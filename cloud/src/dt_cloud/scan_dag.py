@@ -11,15 +11,24 @@ A node's name is what the run's phases name as their `task` (`$NF_PROCESS`) and 
 same under every engine; `graph()` is the run's `run_dag.Dag`, which Nextflow's own `-with-dag` reduces to exactly.
 
     bucket-check, pre ─┐
-    list ×source ──────┴→ [index ×part →] index ─┬→ static-names ─────────────────┐
-                                 ├→ index-rows → publish-r2 → interval-store ──┼→ index-sync → post, over-time
-    side ────────────────────────┘ (publish-r2's, and serving's)              │
-                                 └→ index-rows ───────────────────────────────┘
+    list ×source ──────┴→ [index ×part →] index ─┬→ index-rows → publish-r2 → interval-store ─┬→ digest ──────────┐
+                                                 └→ static-names ─────────────────────────────┴→ index-sync ─┬────┴→ post
+                                                                                                             └→ over-time
+    side: its own task from the start; publish-r2 and index-sync wait on it
 
 - `side` steps (stage `side`: `non-live`): their own task from the start, beside `list` and `index`, which never wait
   on it; `publish-r2` does (its outputs reach R2 with the scan's), and so does everything after serving.
 - `options.index.parts`: the index sharded, one `index_part` task per part, then `index` merges them.
-- `post` runs the enabled post steps in registry order (`scan_steps.STEPS`), after both stores and the pointers.
+- `digest`, where the interval store is on: its own task right after the append, which puts the scan on the map, so the
+  Slack thread doesn't wait on static-names (2h09m of cw's 2026-12-05T06 run: the map had the scan at 08:14Z, the
+  digest posted at 09:49Z). It reads the snapshots' `meta.json` (`index`, `publish-r2`) and the site's map of the scan
+  (its links, the plot's diff), nothing `index-sync` or static-names writes. It converges once the site has the scan
+  for every reader (its cached state's TTL past the append, then its scan list naming it: `scan_steps.on_map`). A run
+  whose append didn't land (deferred, busy, failed), or whose site doesn't list the scan by then, has it on the map only
+  once `index-sync` lists it, so the early call hands off (its phase's note says why) to the post task's `digest late`,
+  which `post` runs after it (`scan_steps.digest`). Without the interval store, `digest` is a post step.
+- `post` runs the enabled post steps in registry order (`scan_steps.STEPS`), after both stores and the pointers (and
+  the digest's task, where it has one).
 - `fold`: bucket-check runs in the first source's list task, index-sync in the post task.
 - `publish-r2` copies the generation as it stands, so after index-rows (the footers it writes never reached R2 when the
   two ran side by side; cw, 2026-10-30).
@@ -39,6 +48,7 @@ LABELS: dict[str, tuple[str, str]] = {
     "side": ("side", "small"),
     "static_names": ("static", "small"),
     "interval_store": ("interval", "big"),
+    "digest": ("digest", "small"),
     "index_part": ("index_part", "big"),
     "over_time": ("over_time", "post"),
 }
@@ -126,7 +136,7 @@ def _label(profile: ScanProfile, node: str, default: str) -> str:
 def build(profile: ScanProfile, *, reproc: bool = False) -> ScanDag:
     """The profile's scan as a DAG. `reproc` (`scan head -R`) runs from `index`: only sources adopting a listing
     (`sources[].listing`) keep a list task (its shards have no other copy on a local data dir)."""
-    from .scan_steps import STEPS, index_parts
+    from .scan_steps import DIGEST_EARLY, DIGEST_LATE, STEPS, index_parts
 
     enabled = profile.enabled()
 
@@ -171,10 +181,14 @@ def build(profile: ScanProfile, *, reproc: bool = False) -> ScanDag:
               label=_label(profile, "static_names", "small"), time="6h")] if on("static-names") else []
     iv = add("interval_store", [pub], [Call("interval-store")], label=_label(profile, "interval_store", "big")) \
         if on("interval-store") else pub
+    # the digest once the append puts the scan on the map, its post call the fallback for a run whose append didn't land
+    early = on("digest") and on("interval-store")
+    dg = [add("digest", [iv], [Call("digest", DIGEST_EARLY)], label=_label(profile, "digest", "small"))] if early else []
     serving = [rows, *st, iv, *sided]
     synced = serving if folded("index-sync") else [add("index_sync", serving, [Call("index-sync")], label="small")]
     if post or folded("index-sync"):
-        add("post", synced, [*([Call("index-sync")] if folded("index-sync") else []), *map(Call, post)], label="post")
+        add("post", [*synced, *dg], [*([Call("index-sync")] if folded("index-sync") else []),
+                                     *(Call(n, DIGEST_LATE if n == "digest" and early else None) for n in post)], label="post")
     if on("over-time"):
         add("over_time", synced, [Call("over-time")], label=_label(profile, "over_time", "post"))
     return ScanDag(tuple(nodes))

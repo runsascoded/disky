@@ -18,7 +18,8 @@ They share one core sequence and differ only in sources and optional steps:
 ```
 bucket-check, pre ─┐
 list ×source ──────┴→ index ─┬→ static-names ─────────────────┐
-                             ├→ publish-r2 → interval-store ──┼→ index-sync → post: over-time, index-gc, warm-cache, probe, digest
+                             ├→ publish-r2 → interval-store ──┼→ index-sync → post: over-time, index-gc, warm-cache, probe
+                             │                              └─┼→ digest → post (the digest's own task after the append, #115)
                              └→ index-rows ───────────────────┘
 ```
 

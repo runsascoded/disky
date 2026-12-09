@@ -1388,6 +1388,131 @@ def test_digest_failure_fails_its_phase(tmp_path, env):
     ], None)
 
 
+CONVERGED = (["dt-cloud digest -T quota -C d.yml -P slack -r <tmp>/data/snapshots/hf"],
+             [("begin", "digest"), ("end", "digest", 0, False, None)], [("digest", None)])
+NOT_LANDED = "this run's interval-store append didn't land, so the scan is on the map once index-sync lists it"
+HANDED_OFF = ([], [("begin", "digest"), ("end", "digest", 0, False, None)], [("digest", S.HANDED_OFF + NOT_LANDED)])
+NOTHING = ([], [], [])
+
+
+class Noted(Ends):
+    """`Ends`, and each phase's closing note."""
+
+    def __init__(self):
+        super().__init__()
+        self.notes = []
+
+    def end(self, name, rc=0, warn=False, msg=None, note=None, **kw):
+        self.notes.append((name, note))
+        return super().end(name, rc, warn, msg, note, **kw)
+
+
+@pytest.mark.parametrize("arg, stored, want", [
+    # its own task (`early`), the append landed (and no site to ask: `on_map`): the thread converges now
+    ("early", [("interval-store", "done", None)], CONVERGED),
+    ("early", [("interval-store", "done", "compaction g.c001 → c002 submitted: job j in r (due); its run and outcome are its own")], CONVERGED),
+    # the append didn't land, or nothing says it did: the phase closes handed off, the post task's call converges
+    ("early", [("interval-store", "done", S.deferred_note(None))], HANDED_OFF),
+    ("early", [("interval-store", "done", S.INTERVAL_STORE_BUSY)], HANDED_OFF),
+    ("early", [("interval-store", "done", "skipped: no current generation")], HANDED_OFF),
+    ("early", [("interval-store", "failed", "failed (exit 124)")], HANDED_OFF),
+    ("early", [("interval-store", "running", "appending")], HANDED_OFF),
+    ("early", [], HANDED_OFF),
+    # the post task's (`late`): the early call converged or failed, so nothing more this run
+    ("late", [("interval-store", "done", None), ("digest", "done", None)], NOTHING),
+    ("late", [("interval-store", "done", None), ("digest", "failed", "failed (exit 1)")], NOTHING),
+    # it handed off (its phase says so), never ran, or died mid-converge (its phase left running): this call converges
+    ("late", [("interval-store", "done", S.deferred_note(None)), ("digest", "done", S.HANDED_OFF + NOT_LANDED)], CONVERGED),
+    ("late", [("interval-store", "done", S.deferred_note(None))], CONVERGED),
+    ("late", [("interval-store", "done", None), ("digest", "running", "posting")], CONVERGED),
+    # no argument: a DAG without the digest's own task (no interval store), as ever
+    (None, [], CONVERGED),
+], ids=["early-appended", "early-compaction-submitted", "early-deferred", "early-busy", "early-no-generation", "early-failed",
+        "early-running", "early-no-record", "late-after-early", "late-after-early-failed", "late-after-handoff",
+        "late-no-digest-phase", "late-early-died", "post-step"])
+def test_digest_converges_once_the_append_lands_else_after_index_sync(tmp_path, env, arg, stored, want):
+    """#115: where the interval store is on, the digest's own task converges the thread right after the append, which puts
+    the scan on the map (its links, its plot's diff map); a run whose append didn't land has it on the map only once
+    index-sync lists it, so the early call closes its phase `handed off: <why>` and the post task's call converges
+    instead. Exactly one of them converges, read from the run's record."""
+    env.update(SLACK_BOT_TOKEN="x", SLACK_CHANNEL="C1")
+    c = ctx(tmp_path, env, **hf_profile())
+    c.run = Noted()
+    c.run.phases = lambda: [{"phase": p, "seq": i, "status": s, "note": n} for i, (p, s, n) in enumerate(stored)]
+    S.digest(c, arg)
+    assert (c.sh_impl.calls, c.run.calls, c.run.notes) == want
+
+
+def test_digest_early_hands_off_when_the_site_doesnt_have_the_scan(tmp_path, env, monkeypatch):
+    """The append landed, but the site doesn't serve the scan to every reader yet (`on_map`, given when it ended): the
+    early call hands off with the site's reason."""
+    env.update(SLACK_BOT_TOKEN="x", SLACK_CHANNEL="C1")
+    monkeypatch.setattr(S, "on_map", lambda ctx, landed: f"not listed (appended at {landed})")
+    c = ctx(tmp_path, env, **hf_profile())
+    c.run = Noted()
+    c.run.phases = lambda: [{"phase": "interval-store", "seq": 0, "status": "done", "note": None, "finished_ts": 500}]
+    S.digest(c, "early")
+    assert (c.sh_impl.calls, c.run.calls, c.run.notes) == (
+        [], [("begin", "digest"), ("end", "digest", 0, False, None)], [("digest", S.HANDED_OFF + "not listed (appended at 500)")])
+
+
+class Clock:
+    """A fake clock whose `sleep` moves it."""
+
+    def __init__(self, t: float):
+        self.t, self.slept = t, []
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.slept.append(s)
+        self.t += s
+
+
+LISTED, OLD = ["2026-10-16T1200", "2026-10-16T0600"], ["2026-10-16T0600"]
+
+
+@pytest.mark.parametrize("landed, answers, slept, why", [
+    # the append ended 200 s ago, past every cache of the site's state: its list names the scan, converge now
+    (800.0, [LISTED], [], None),
+    # 30 s ago: wait out the caches (90 s more), then ask
+    (970.0, [LISTED], [90.0], None),
+    # no end time recorded: the whole TTL from now
+    (None, [LISTED], [120.0], None),
+    # named on the third ask
+    (800.0, [OLD, OLD, LISTED], [15, 15], None),
+    # never named, or never readable, within the wait: hand off, saying what the list showed
+    (800.0, [OLD] * 17, [15] * 16,
+     "the site's scan list didn't name 2026-10-16T1200 240 s on (newest 2026-10-16T0600): it serves the scan once index-sync lists it"),
+    (800.0, [None] * 17, [15] * 16,
+     "the site's scan list didn't name 2026-10-16T1200 240 s on (unreadable): it serves the scan once index-sync lists it"),
+], ids=["past-ttl", "within-ttl", "no-end-time", "third-ask", "never-named", "unreadable"])
+def test_on_map_waits_out_the_sites_caches_then_asks_its_scan_list(tmp_path, env, monkeypatch, landed, answers, slept, why):
+    """The early digest converges only once every reader of the site has the scan: `SITE_STATE_TTL_S` (120) past the
+    append's end (the site's interval-store state is cached 60 s at the colo and 60 s more in an isolate, and
+    `/api/digest-image` draws a scan it lacks as an empty diff), then its scan list (`site_scans`) naming the scan, asked
+    every 15 s for at most 240 s."""
+    env.update(SITE_URL="https://site.example.org", SITE_TOKEN="st")
+    c = ctx(tmp_path, env, **hf_profile())
+    it = iter(answers)
+    monkeypatch.setattr(S, "site_scans", lambda ctx: next(it))
+    clock = Clock(1000.0)
+    assert (S.on_map(c, landed, now=clock.now, sleep=clock.sleep), clock.slept) == (why, slept)
+
+
+def test_on_map_without_a_site_has_nothing_to_ask(tmp_path, env):
+    clock = Clock(1000.0)
+    assert (S.on_map(ctx(tmp_path, env, **hf_profile()), 990.0, now=clock.now, sleep=clock.sleep), clock.slept) == (None, [])
+
+
+def test_digest_refuses_an_unknown_argument(tmp_path, env):
+    c = ctx(tmp_path, env, **hf_profile())
+    with pytest.raises(S.StepFailed) as e:
+        S.digest(c, "soon")
+    assert (str(e.value), c.sh_impl.calls) == ("digest soon: the argument is early or late (scan_dag), or none", [])
+
+
 def meta_ctx(tmp_path, env, **opts):
     """A second store's profile (`store: meta`): the steps that serve it, and the ones that can't skipped."""
     return ctx(tmp_path, env, store="meta", skip=["interval-store", "warm-cache", "probe"],

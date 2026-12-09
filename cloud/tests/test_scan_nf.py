@@ -29,7 +29,7 @@ def _nextflow_works() -> bool:
 pytestmark = pytest.mark.skipif(not _nextflow_works(), reason="no working `nextflow` (set NXF_JAVA_HOME to a Java ≤ 25)")
 
 ALL = ["bucket-check", "list s3://a", "list s3://b", "list s3://c", "index", "static-names", "publish-r2", "index-rows",
-       "interval-store", "index-sync", "over-time", "index-gc", "warm-cache", "probe", "digest"]
+       "interval-store", "digest early", "index-sync", "over-time", "index-gc", "warm-cache", "probe", "digest late"]
 
 
 SOURCES = "[s3://a, s3://b, {uri: s3://c, machine: m1, disk: {request: 375, type: local-ssd}}]"
@@ -73,6 +73,8 @@ def test_dag_order_and_resume(tmp_path):
     # publish-r2 copies what index-rows wrote (its footers, cw 10-30), then the interval store reads it
     assert at["index-rows"] < at["publish-r2"] < at["interval-store"]
     assert max(at["static-names"], at["interval-store"], at["index-rows"]) < at["index-sync"]
+    # the digest's own task runs once the append lands, and post (its `digest late` the fallback) after it
+    assert at["interval-store"] < at["digest early"] < at["index-sync"]
     # post runs its steps in order; over-time is its own task beside it, once the stores are written
     assert [x for x in ran[at["index-sync"]:] if x != "over-time"] == ["index-sync", "index-gc", "warm-cache"]
     assert max(at["static-names"], at["interval-store"], at["index-rows"]) < at["over-time"]
@@ -80,13 +82,13 @@ def test_dag_order_and_resume(tmp_path):
     marks.unlink()
     r2 = head(tmp_path, marks)
     assert r2.returncode == 0, r2.stderr
-    # the resume ran only the post task (its steps skip their own done work); over-time's task was cached
-    assert marks.read_text().splitlines() == ["index-sync", "index-gc", "warm-cache", "probe", "digest"]
+    # the resume ran only the post task (its steps skip their own done work); over-time's and the digest's were cached
+    assert marks.read_text().splitlines() == ["index-sync", "index-gc", "warm-cache", "probe", "digest late"]
     assert r2.stdout.splitlines()[-1] == f"SCAN-JOB-DONE 2026-10-16T1200 -> {tmp_path}/data/snapshots/2026-10-16T1200"
     # each task exports its DAG node (`NF_PROCESS`, `NF_TAG`), which the steps' scan-run phases record (index-sync and
     # bucket-check are folded into post and the first list task by default)
     nodes = sorted({_nf_node(p) for p in (tmp_path / "nf/work").rglob(".command.sh")})
-    assert nodes == [("index", ""), ("index_rows", ""), ("interval_store", ""), ("list_source", "s3://a"),
+    assert nodes == [("digest", ""), ("index", ""), ("index_rows", ""), ("interval_store", ""), ("list_source", "s3://a"),
                      ("list_source", "s3://b"), ("list_source", "s3://c"), ("over_time", ""), ("post", ""), ("publish_r2", ""), ("static_names", "")]
     # the run's reports beside it in the work store (`scan head` → `<work>/runs/<scan>/`), the DAG as Mermaid
     runs = tmp_path / "nf/runs/2026-10-16T1200"
@@ -150,7 +152,10 @@ def test_reproc_unfolded(tmp_path):
     at = {s: ran.index(s) for s in ran}
     assert ran[0] == "index"
     assert max(at["static-names"], at["interval-store"], at["index-rows"]) < at["index-sync"]
-    assert [x for x in ran[at["index-sync"]:] if x != "over-time"] == ["index-sync", "index-gc", "warm-cache", "probe", "digest"]
+    # the digest's own task and index-sync's both wait on the append only, so they run in either order; post after both
+    assert at["interval-store"] < at["digest early"] < at["index-gc"]
+    assert [x for x in ran[at["index-sync"]:] if x not in ("over-time", "digest early")] == [
+        "index-sync", "index-gc", "warm-cache", "probe", "digest late"]
     assert at["index-sync"] < at["over-time"]
 
 
@@ -201,7 +206,9 @@ def test_per_call_secrets(tmp_path):
         "list s3://a| -s AWS_ACCESS_KEY_ID=a-key -s CLOUDFLARE_API_TOKEN=cf",
         "list s3://b| -s AWS_ACCESS_KEY_ID=list-key -s CLOUDFLARE_API_TOKEN=cf",
         *(f"{s} |{base}" for s in ("index", "static-names", "publish-r2", "index-rows", "interval-store", "index-sync",
-                                   "over-time", "warm-cache", "probe", "digest")),
+                                   "over-time", "warm-cache", "probe")),
+        f"digest early|{base}",
+        f"digest late|{base}",
         "index-gc | -s AWS_ACCESS_KEY_ID=base-key -s CLOUDFLARE_API_TOKEN=gc-cf",
     ])
 

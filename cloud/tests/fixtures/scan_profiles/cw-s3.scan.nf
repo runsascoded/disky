@@ -57,11 +57,18 @@ process interval_store {
     script: stepScript(task, ['interval-store'])
 }
 
+process digest {
+    label 'small'
+    input: val deps
+    output: path 'done'
+    script: stepScript(task, [['digest', 'early']])
+}
+
 process post {
     label 'post'
     input: val deps
     output: path 'done'
-    script: stepScript(task, ['index-sync', 'index-gc', 'warm-cache', 'probe', 'digest'])
+    script: stepScript(task, ['index-sync', 'index-gc', 'warm-cache', 'probe', ['digest', 'late']])
 }
 
 process over_time {
@@ -79,6 +86,7 @@ workflow {
     def publish_r2_done = publish_r2(gathered(index_rows_done, 1))
     def static_names_done = static_names(gathered(index_done, 1))
     def interval_store_done = interval_store(gathered(publish_r2_done, 1))
-    def post_done = post(gathered(index_rows_done.mix(static_names_done, interval_store_done), 3))
+    def digest_done = digest(gathered(interval_store_done, 1))
+    def post_done = post(gathered(index_rows_done.mix(static_names_done, interval_store_done, digest_done), 4))
     def over_time_done = over_time(gathered(index_rows_done.mix(static_names_done, interval_store_done), 3))
 }

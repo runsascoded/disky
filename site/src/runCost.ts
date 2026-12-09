@@ -67,7 +67,7 @@ const STEP_STAGE: Record<string, (typeof STAGES)[number]> = {
   list_source: 'list', list: 'list', bucket_check: 'list',
   index: 'index', index_part: 'index', index_rows: 'index', index_sync: 'post',
   static_names: 'static names', interval_store: 'interval store',
-  publish_r2: 'publish', post: 'post', over_time: 'post',
+  publish_r2: 'publish', post: 'post', over_time: 'post', digest: 'post',
 }
 
 const COMPONENT_STAGE: Record<string, (typeof STAGES)[number]> = {

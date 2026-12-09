@@ -200,7 +200,7 @@ def submit(tmp_path: Path, dry_run: bool = False) -> tuple[jb.Local, Host, dict]
     return jobs, host, doc
 
 
-DAG = ["pre", "list_source", "index", "index_rows", "publish_r2", "static_names", "interval_store", "post"]
+DAG = ["pre", "list_source", "index", "index_rows", "publish_r2", "static_names", "interval_store", "digest", "post"]
 
 
 def test_submit_reads_the_images_profile_writes_the_box_one_and_queues_the_head(tmp_path):

@@ -38,7 +38,7 @@ Every problem is reported at once (`ProfileError`, one line each).
         secrets: {ENV: <secret>}  #   this source's list task only, over `secrets` and `options.list.secrets`
         fallback: [<type>, …]     #   + `queue_timeout: <minutes>`: as a label's (below), with `machine` the primary
         queue_timeout: 10
-    machines: {<label>: <type> | {type, disk, cpus, memory, time, fallback, queue_timeout}}   # labels: small medium big list post pre side static interval over_time index_part (+ any)
+    machines: {<label>: <type> | {type, disk, cpus, memory, time, fallback, queue_timeout}}   # labels: small medium big list post pre side static interval digest over_time index_part (+ any)
                                   # `fallback: [<type>, …]` + `queue_timeout: <minutes>` (google-batch, together): a task of
                                   # the label not RUNNING `queue_timeout` min after submit (a GCE stockout leaves it QUEUED /
                                   # SCHEDULED, never failing) is deleted by Nextflow and resubmitted on the next type; the

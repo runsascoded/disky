@@ -35,7 +35,9 @@ SERVE = ["index_rows", "static_names", "interval_store"]
 
 
 def test_cw():
-    """cw's shape: bucket-check folded into the first list task, index-sync into post; over-time its own task."""
+    """cw's shape: bucket-check folded into the first list task, index-sync into post; over-time its own task; the
+    digest its own task right after the interval-store append (`digest early`), the post task's `digest late` its
+    fallback, so post waits on it."""
     d = build(load(FIX / "cw-s3.yml"))
     assert shape(d) == [
         ("list_source", "list", (), [("s3://bucket-big", ["bucket-check", "list s3://bucket-big"]),
@@ -45,7 +47,8 @@ def test_cw():
         ("publish_r2", "medium", ("index_rows",), ["publish-r2"]),
         ("static_names", "small", ("index",), ["static-names"]),
         ("interval_store", "big", ("publish_r2",), ["interval-store"]),
-        ("post", "post", tuple(SERVE), ["index-sync", "index-gc", "warm-cache", "probe", "digest"]),
+        ("digest", "small", ("interval_store",), ["digest early"]),
+        ("post", "post", (*SERVE, "digest"), ["index-sync", "index-gc", "warm-cache", "probe", "digest late"]),
         ("over_time", "post", tuple(SERVE), ["over-time"]),
     ]
     assert json.loads(d.graph().to_json()) == {
@@ -53,20 +56,71 @@ def test_cw():
         "edges": [["list_source", "index"], ["index", "index_rows"], ["index", "static_names"],
                   ["index_rows", "over_time"], ["index_rows", "post"], ["index_rows", "publish_r2"],
                   ["publish_r2", "interval_store"], ["static_names", "over_time"], ["static_names", "post"],
-                  ["interval_store", "over_time"], ["interval_store", "post"]],
+                  ["interval_store", "digest"], ["interval_store", "over_time"], ["interval_store", "post"],
+                  ["digest", "post"]],
     }
     assert d["static_names"].time == "6h"
     assert (d["list_source"].fanout, d["list_source"].retries) == ("sources", 1)
 
 
+DIGEST = {"digest": {"template": "t", "config": "c.yml"}}
+
+
+@pytest.mark.parametrize("kw, nodes", [
+    # no interval store: the digest stays a post step (registry order), as before #115
+    (dict(skip=["interval-store", "static-names", "over-time"]), [
+        ("list_source", "list", (), [("gs://a", ["bucket-check", "list gs://a"])]),
+        ("index", "big", ("list_source",), ["index"]),
+        ("index_rows", "small", ("index",), ["index-rows"]),
+        ("publish_r2", "medium", ("index_rows",), ["publish-r2"]),
+        ("post", "post", ("index_rows", "publish_r2"), ["index-sync", "index-gc", "warm-cache", "probe", "digest"]),
+    ]),
+    # index-sync unfolded: post waits on it and on the digest's task, which waits only on the append
+    (dict(fold=["bucket-check"], skip=["static-names", "over-time"]), [
+        ("list_source", "list", (), [("gs://a", ["bucket-check", "list gs://a"])]),
+        ("index", "big", ("list_source",), ["index"]),
+        ("index_rows", "small", ("index",), ["index-rows"]),
+        ("publish_r2", "medium", ("index_rows",), ["publish-r2"]),
+        ("interval_store", "big", ("publish_r2",), ["interval-store"]),
+        ("digest", "small", ("interval_store",), ["digest early"]),
+        ("index_sync", "small", ("index_rows", "interval_store"), ["index-sync"]),
+        ("post", "post", ("index_sync", "digest"), ["index-gc", "warm-cache", "probe", "digest late"]),
+    ]),
+    # the digest without the post steps around it: post is its fallback alone
+    (dict(fold=[], skip=["static-names", "over-time", "index-gc", "warm-cache", "probe"]), [
+        ("bucket_check", "small", (), ["bucket-check"]),
+        ("list_source", "list", (), [("gs://a", ["list gs://a"])]),
+        ("index", "big", ("bucket_check", "list_source"), ["index"]),
+        ("index_rows", "small", ("index",), ["index-rows"]),
+        ("publish_r2", "medium", ("index_rows",), ["publish-r2"]),
+        ("interval_store", "big", ("publish_r2",), ["interval-store"]),
+        ("digest", "small", ("interval_store",), ["digest early"]),
+        ("index_sync", "small", ("index_rows", "interval_store"), ["index-sync"]),
+        ("post", "post", ("index_sync", "digest"), ["digest late"]),
+    ]),
+], ids=["no-interval-store", "unfolded", "digest-alone"])
+def test_the_digest_follows_the_append(kw: dict, nodes: list[Shape]):
+    """#115: the digest posts once the interval-store append puts the scan on the map, not after static-names; a
+    deployment without the interval store keeps it a post step, after index-sync lists the scan."""
+    assert shape(build(prof(options=DIGEST, **kw))) == nodes
+
+
+def test_the_digest_can_have_its_own_machine():
+    """`machines.digest` sizes the digest's task; without it, `small`."""
+    p = prof(options=DIGEST, skip=["static-names", "over-time"], machines={"digest": "e2-standard-4"})
+    assert (build(p)["digest"].label, resources(p, build(p)["digest"])) == ("digest", Machine(type="e2-standard-4"))
+
+
 def test_only_cuts_the_dag_to_those_steps_calls():
     """`scan head --only` (specs/scan-step-rerun.md): each node keeps the named steps' calls, a node with none is dropped,
     a dep on a dropped node is taken as done; a fan-out keeps its tasks (bucket-check leaves the first list task). A step
-    no node runs is refused."""
+    no node runs is refused. A digest re-run keeps both its calls: the early one finds no append in the re-run's record and
+    hands off, the late one converges."""
     d = build(load(FIX / "cw-s3.yml"))
-    assert shape(only(d, ("digest",))) == [("post", "post", (), ["digest"])]
+    assert shape(only(d, ("digest",))) == [("digest", "small", (), ["digest early"]), ("post", "post", ("digest",), ["digest late"])]
     assert shape(only(d, ("index-rows", "digest"))) == [("index_rows", "small", (), ["index-rows"]),
-                                                         ("post", "post", ("index_rows",), ["digest"])]
+                                                         ("digest", "small", (), ["digest early"]),
+                                                         ("post", "post", ("index_rows", "digest"), ["digest late"])]
     assert shape(only(d, ("list",))) == [
         ("list_source", "list", (), [("s3://bucket-big", ["list s3://bucket-big"]), ("s3://bucket-b", ["list s3://bucket-b"]),
                                      ("s3://bucket-c", ["list s3://bucket-c"])])]
