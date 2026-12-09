@@ -301,26 +301,29 @@ def _growth(hist: list[tuple[dt.datetime, float]], t: dt.datetime, v: float, fre
     latest at or before ``reach_days`` back on counts (all of them when none is that old), except that:
     - one under ``short_days`` back (`_hours`) counts only when the fill since it is at least ``short_share`` of
       ``free`` (what the quota has left at ``t``);
-    - one ``short_days`` or more back that reads a fill counts only while the pool grew, over its last ``short_days``
-      (since the latest such point) or since its latest scan, by more than ``flat_share`` of its quota (``v + free``;
-      None: always). One that reads none (flat, or draining: its arrow points down) counts as ever.
+    - one ``short_days`` or more back that reads a fill counts only while the pool's recent rate, the larger of its rate
+      since the latest such point and since its latest scan, is at least ``trend_share`` of that point's own rate (None:
+      always). One that reads none (flat, or draining: its arrow points down) counts as ever.
     None when no point counts. A tie names the longest look-back."""
     hist = [(ts, x) for ts, x in hist if t - dt.timedelta(days=rules.reach_days + 1) <= ts < t]
     old = [ts for ts, _ in hist if ts <= t - dt.timedelta(days=rules.reach_days)]
     short_h = 24 * rules.short_days
-    longs = [x for ts, x in hist if _hours(ts, t) >= short_h]
-    growing = (rules.flat_share is None or not longs
-               or max(v - longs[-1], v - hist[-1][1]) > rules.flat_share * (v + free))
+
+    def per_day(ts0: dt.datetime, v0: float) -> float:
+        return (v - v0) / ((t - ts0).total_seconds() / 86400)
+
+    longs = [p for p in hist if _hours(p[0], t) >= short_h]
+    recent = max(per_day(*longs[-1]), per_day(*hist[-1])) if longs else 0.0
     best = None
     for ts0, v0 in hist:
         if old and ts0 < old[-1]:
             continue
+        rate = per_day(ts0, v0)
         if _hours(ts0, t) < short_h:
             if v - v0 < rules.short_share * free:
                 continue
-        elif v > v0 and not growing:
+        elif v > v0 and rules.trend_share is not None and recent < rules.trend_share * rate:
             continue
-        rate = (v - v0) / ((t - ts0).total_seconds() / 86400)
         if best is None or rate > best[0]:
             best = (rate, _span(ts0, t), ts0)
     return best

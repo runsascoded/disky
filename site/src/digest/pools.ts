@@ -82,7 +82,7 @@ export const QUIET_PCT = 25
 /** `quotas: 'runway'` (specs/digest-runway-marks.md §2; `digest_quota.RUNWAY_*` / `_growth` / `_runway_mark` /
  *  `_runway_text`, the replies' rule — keep both identical): growth is the fastest net fill per day over the look-backs
  *  the config's rules admit (`growth`); these are the defaults (`digest.RunwayRules`). */
-export const RUNWAY_RULES: RunwayRules = { reach_days: 7, short_days: 1, short_share: 0.25, flat_share: 1e-5 }
+export const RUNWAY_RULES: RunwayRules = { reach_days: 7, short_days: 1, short_share: 0.25, trend_share: 0.01 }
 
 /** The config's runway rules: `RUNWAY_RULES` under its `runway` block. */
 export const runwayRules = (cfg: DigestCfg): RunwayRules => ({ ...RUNWAY_RULES, ...cfg.runway })
@@ -106,25 +106,25 @@ const hours = (a: number, b: number): number => pyRound((b - a) / 3600_000)
  *  look-back it spans (`span`) and the point (ms) (`digest_quota._growth`). Of the points in the `rules.reach_days + 1`
  *  days before `t`, every one from the latest at or before `reach_days` back on counts (all of them when none is that
  *  old), except that one under `short_days` back (`hours`) counts only when the fill since it is at least `short_share`
- *  of `free` (what the quota has left at `t`), and one `short_days` or more back that reads a fill only while the pool
- *  grew, over its last `short_days` (since the latest such point) or since its latest scan, by more than `flat_share`
- *  of its quota (`v + free`; null: always); one that reads none (flat, or draining: its arrow points down) counts as
- *  ever. null when no point counts. A tie names the longest look-back. */
+ *  of `free` (what the quota has left at `t`), and one `short_days` or more back that reads a fill only while the
+ *  pool's recent rate, the larger of its rate since the latest such point and since its latest scan, is at least
+ *  `trend_share` of that point's own rate (null: always); one that reads none (flat, or draining: its arrow points
+ *  down) counts as ever. null when no point counts. A tie names the longest look-back. */
 export function growth(hist0: [number, number][], t: number, v: number, free: number, rules: RunwayRules = RUNWAY_RULES): [number, string, number] | null {
   const hist = hist0.filter(([x]) => x >= t - (rules.reach_days + 1) * 86400_000 && x < t)
   const old = hist.filter(([x]) => x <= t - rules.reach_days * 86400_000)
   const from = old.length ? old[old.length - 1][0] : -Infinity
   const shortH = 24 * rules.short_days
   const longs = hist.filter(([x]) => hours(x, t) >= shortH)
-  const growingNow = rules.flat_share === null || !longs.length ||
-    Math.max(v - longs[longs.length - 1][1], v - hist[hist.length - 1][1]) > rules.flat_share * (v + free)
+  const perDay = ([t0, v0]: [number, number]): number => (v - v0) / ((t - t0) / 86400_000)
+  const recent = longs.length ? Math.max(perDay(longs[longs.length - 1]), perDay(hist[hist.length - 1])) : 0
   let best: [number, string, number] | null = null
   for (const [t0, v0] of hist) {
     if (t0 < from) continue
+    const rate = perDay([t0, v0])
     if (hours(t0, t) < shortH) {
       if (v - v0 < rules.short_share * free) continue
-    } else if (v > v0 && !growingNow) continue
-    const rate = (v - v0) / ((t - t0) / 86400_000)
+    } else if (v > v0 && rules.trend_share !== null && recent < rules.trend_share * rate) continue
     if (!best || rate > best[0]) best = [rate, span(t0, t), t0]
   }
   return best

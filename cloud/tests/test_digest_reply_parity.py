@@ -86,9 +86,9 @@ CASES = {
     # both: one pool at or over `alert_pct`, one within `alert_days` of full (and over it too), each once
     "alert-both-sender": (replace(CFG, quota_marks="runway", alert_pct=85, alert_days=3), "sender", False),
     # the runway's rules from the config (`RunwayRules`): a 3-day reach, look-backs under 12 hours needing half the free
-    # space, and a flat bar of 0.5% of the quota (`hot`'s wobble is under its 0.5 Ti; `main`'s 5 Ti per 12 h is over its 4.55)
+    # space, and longer ones counting only while the pool's recent rate is at least half theirs
     "runway-rules-sender": (replace(CFG, quota_marks="runway", alert_days=3, runway=E.RunwayRules(
-        reach_days=3, short_days=0.5, short_share=0.5, flat_share=0.005)), "sender", False),
+        reach_days=3, short_days=0.5, short_share=0.5, trend_share=0.5)), "sender", False),
 }
 
 

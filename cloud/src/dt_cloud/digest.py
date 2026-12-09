@@ -174,16 +174,19 @@ class RunwayRules:
     - ``short_days``, ``short_share``: a look-back under ``short_days`` counts only once the pool has filled at least
       ``short_share`` of what is free since it: one checkpoint's write over 6 hours isn't a trend, a quarter of the
       headroom is.
-    - ``flat_share``: a look-back of ``short_days`` or more that reads a fill (the pool holds more now than at that
-      scan, by any amount) counts only while the pool still grows: by more than this share of its quota, over its last
-      ``short_days`` (since the latest scan at least that far back) or at its latest scan. Scale-free: 1/100,000 is
-      5 GiB of a 500 TiB pool, 10 MB of a 1 TB disk. Without it an old burst holds the rate, and an alert, until it ages
-      out of ``reach_days``. One that reads no fill (the pool holds as much now as then, or less) always counts, so a
-      draining pool's arrow still points down. None turns this rule off: every such look-back counts."""
+    - ``trend_share``: a look-back of ``short_days`` or more that reads a fill (the pool holds more now than at that
+      scan, by any amount) counts only while the pool's recent rate is at least this share of that look-back's own rate.
+      The recent rate is the larger of two: since the latest scan at least ``short_days`` back, and since the latest
+      scan. So an old burst stops setting the rate, and an alert, about a day after the pool stops or slows to a trickle,
+      not once it ages out of ``reach_days``, while a slow, steady climb counts however small it is beside the quota. A
+      look-back that reads no fill (the pool holds as much now as then, or less) always counts, so a draining pool's
+      arrow still points down. Its cost: a pool that writes in bursts with quiet days between reads as stopped between
+      them, so its alert drops about a day after each burst and comes back with the next. None turns this rule off:
+      every such look-back counts."""
     reach_days: float = 7
     short_days: float = 1
     short_share: float = 0.25
-    flat_share: float | None = 1e-5
+    trend_share: float | None = 0.01
 
     def json(self) -> dict:
         """The fields that differ from the defaults (the site's `DigestCfg.runway`; none: absent)."""
@@ -194,15 +197,15 @@ def _runway_rules(d: Any) -> RunwayRules:
     """A config's ``runway`` block, validated: each key one of `RunwayRules`' fields, a number in its range."""
     d = _keys("runway", d or {}, {f.name for f in fields(RunwayRules)})
     for k, v in d.items():
-        if not (isinstance(v, (int, float)) and not isinstance(v, bool)) and not (k == "flat_share" and v is None):
-            raise ValueError(f"digest config runway.{k}: expected a number{' or null' if k == 'flat_share' else ''}, got {v!r}")
+        if not (isinstance(v, (int, float)) and not isinstance(v, bool)) and not (k == "trend_share" and v is None):
+            raise ValueError(f"digest config runway.{k}: expected a number{' or null' if k == 'trend_share' else ''}, got {v!r}")
     r = RunwayRules(**d)
     if not 0 < r.short_days <= r.reach_days:
         raise ValueError(f"digest config runway: short_days {r.short_days} is not a number of days in (0, reach_days {r.reach_days}]")
     if not 0 <= r.short_share <= 1:
         raise ValueError(f"digest config runway.short_share: {r.short_share} is not a share of the free space [0, 1]")
-    if r.flat_share is not None and not 0 <= r.flat_share < 1:
-        raise ValueError(f"digest config runway.flat_share: {r.flat_share} is not a share of the quota [0, 1)")
+    if r.trend_share is not None and not 0 <= r.trend_share <= 1:
+        raise ValueError(f"digest config runway.trend_share: {r.trend_share} is not a share of a look-back's rate [0, 1]")
     return r
 
 

@@ -409,31 +409,85 @@ def test_runway_rules():
 
 
 def test_runway_stops_with_the_pool():
-    """A look-back of a day or more that reads a fill counts only while the pool still grows (`RunwayRules.flat_share`,
-    #114): by more than 1/100,000 of its quota over its last day or at its latest scan. An old burst then stops holding
-    the rate, and an alert, once the pool goes flat, instead of until it ages out of the 7 days."""
+    """A look-back of a day or more that reads a fill counts only while the pool's recent rate (the larger of its last
+    day's and its latest scan's) is at least 1% of that look-back's own rate (`RunwayRules.trend_share`, #114, #122). An
+    old burst then stops holding the rate, and an alert, once the pool goes flat or slows to a trickle, instead of until
+    it ages out of the 7 days."""
     t = dt.datetime(2026, 9, 23, 12, tzinfo=UTC)
     d3, d2, d1, h6 = (t - dt.timedelta(days=3), t - dt.timedelta(days=2), t - dt.timedelta(days=1), t - dt.timedelta(hours=6))
     burst = [(t - dt.timedelta(days=7), 50.0), (d3, 50.0), (d2, 80.0), (d1, 80.0), (h6, 80.0)]
-    # flat for its last day and at its latest scan (quota 100: the bar is 0.001): it reads flat, from after the burst;
-    # under the old rule (`flat_share: null`) the burst 2–3 days back still set the rate
+    # flat for its last day and at its latest scan: it reads flat, from after the burst; with the rule off
+    # (`trend_share: null`) the burst 2–3 days back still sets the rate
     assert D._growth(burst, t, 80.0, 20.0) == (0.0, "2d", d2)
-    assert D._growth(burst, t, 80.0, 20.0, E.RunwayRules(flat_share=None)) == (10.0, "3d", d3)
-    # its latest scan rose past the bar: every look-back counts again; under it, none
-    assert D._growth(burst, t, 80.01, 19.99) == ((80.01 - 50.0) / 3, "3d", d3)
-    assert D._growth(burst, t, 80.0005, 19.9995) is None
+    assert D._growth(burst, t, 80.0, 20.0, E.RunwayRules(trend_share=None)) == (10.0, "3d", d3)
+    # a trickle at its latest scan (0.04 a day, against the burst's 10) reads as the trickle; a real restart (2 a day)
+    # brings the burst's look-back back
+    assert D._growth(burst, t, 80.01, 19.99) == (80.01 - 80.0, "1d", d1)
+    assert D._growth(burst, t, 80.5, 19.5) == (30.5 / 3, "3d", d3)
     # flat at its latest scan but up over its last day (since the latest scan a day or more back): counting
     assert D._growth([(d3, 50.0), (d1, 70.0), (h6, 80.0)], t, 80.0, 20.0) == (10.0, "3d", d3)
-    # the bar is the config's: at 5% of the quota, a rise of 0.01 is flat
-    assert D._growth(burst, t, 80.01, 19.99, E.RunwayRules(flat_share=0.05)) is None
+    # the share is the config's: at half the look-back's rate, that restart isn't enough
+    assert D._growth(burst, t, 80.5, 19.5, E.RunwayRules(trend_share=0.5)) == (0.5, "1d", d1)
     # a draining pool keeps its (negative) rate, so its arrow points down; after a cleanup, the fill before it doesn't count
     assert D._growth([(d3, 90.0), (d1, 85.0), (h6, 82.0)], t, 80.0, 20.0) == (-10 / 3, "3d", d3)
     assert D._growth([(d3, 50.0), (d1, 90.0), (h6, 82.0)], t, 80.0, 20.0) == (-10.0, "1d", d1)
 
 
+def test_a_trickle_after_a_burst_reads_as_the_trickle():
+    """hf's private pool (#122): 80 TB landed on 12/5, then 1.9 GB by 12/8 and 9.3 GB by 12/9, of 100.1 TB. The burst sets
+    the rate for its own day; after it, the pool reads flat, then the trickle's own pace, years from full."""
+    at = lambda day, hour: dt.datetime(2026, 12, day, hour, tzinfo=UTC)
+    pts = [(at(4, 8), 0.77), (at(5, 8), 80.77), (at(6, 8), 80.77), (at(7, 8), 80.77), (at(8, 16), 80.7719), (at(9, 8), 80.7812), (at(9, 13), 80.7812)]
+    quota = 100.1
+
+    def days(i: int, rules: E.RunwayRules) -> float:
+        (ts, v), free = pts[i], quota - pts[i][1]
+        d = D.shown_days(D._runway(free, D._growth(pts[:i], ts, v, free, rules)).days)
+        return d if math.isfinite(d) else math.inf
+
+    scans = range(1, len(pts))
+    assert [days(i, E.RunwayRules()) for i in scans] == [0, math.inf, math.inf, 13564, 3450, 3809]
+    # with the rule off, the burst says about a day to full for as long as it is in reach
+    assert [days(i, E.RunwayRules(trend_share=None)) for i in scans] == [0, 0, 0, 1, 1, 1]
+
+
+def test_a_slow_steady_climb_counts_however_small():
+    """A small pool climbing steadily (half a GiB a day of 100 TiB: cw's w04a) reads that climb, over the longest
+    look-back: the bar is the look-back's own rate, not a share of the quota, which called it flat."""
+    t = dt.datetime(2026, 9, 23, 12, tzinfo=UTC)
+    per_day = 2**-11
+    climb = [(t - dt.timedelta(days=d), 0.25 - d * per_day) for d in range(7, 0, -1)] + [(t - dt.timedelta(hours=6), 0.25 - per_day / 4)]
+    assert D._growth(climb, t, 0.25, 99.75) == (per_day, "7d", t - dt.timedelta(days=7))
+
+
+def test_a_pool_that_writes_every_three_days_alerts_only_after_each_write():
+    """The rule's known cost (#122): between bursts a pool reads as stopped, so one writing 10 of its 100 every 3 days, with
+    nothing between, alerts only for up to 18 hours after each write, and fills up with no alert on.
+    With the rule off it alerts from its last write until full. A pause and a stop look the same until the next write."""
+    def alerts(rules: E.RunwayRules) -> list[tuple[float, list[int]]]:
+        """Per level from the first with an alert: the hours after its write whose scan reads 3 days to full or less."""
+        t0, v, pts, out = dt.datetime(2026, 9, 23, 12, tzinfo=UTC), 20.0, [], []
+        for s in range(-28, 200):
+            t = t0 + dt.timedelta(hours=6 * s)
+            if s % 12 == 0:
+                v += 10
+                if v >= 100:
+                    return out
+                out.append((v, []))
+            if D.shown_days(D._runway(100 - v, D._growth(pts, t, v, 100 - v, rules)).days) <= 3:
+                out[-1][1].append(6 * (s % 12))
+            pts.append((t, v))
+        raise AssertionError("never filled")
+
+    levels = lambda rules: [x for x in alerts(rules) if x[1]]
+    assert levels(E.RunwayRules()) == [(60.0, [0, 6, 12]), (70.0, [0, 6, 12, 18]), (80.0, [0, 6, 12, 18]), (90.0, [0, 6, 12, 18])]
+    assert levels(E.RunwayRules(trend_share=None)) == [
+        (60.0, [0, 6, 12]), (70.0, [0, 6, 12, 18]), (80.0, [0, 6, 12, 18, 24, 30]), (90.0, list(range(0, 72, 6)))]
+
+
 def test_runway_rules_are_config_knobs():
     """`runway` in a quota digest config (`RunwayRules`): the look-back's reach, the short look-back's length and share,
-    and the flat bar, each optional; `cfg_json` carries those that differ from the defaults, for the site's mirror."""
+    and the trend share, each optional; `cfg_json` carries those that differ from the defaults, for the site's mirror."""
     t = dt.datetime(2026, 9, 23, 12, tzinfo=UTC)
     days = {d: t - dt.timedelta(days=d) for d in (7, 3, 2, 1)}
     climb = [(days[7], 0.0), (days[3], 50.0), (days[2], 60.0), (days[1], 70.0)]
@@ -447,9 +501,9 @@ def test_runway_rules_are_config_knobs():
     assert D._growth(near, t, 80.0, 20.0) == (4.0, "1d", days[1])
     assert D._growth(near, t, 80.0, 20.0, E.RunwayRules(short_days=0.5, short_share=0.5)) == (8.0, "12h", h12)
     assert D._growth(near, t, 80.0, 20.0, E.RunwayRules(short_share=0)) == (8.0, "12h", h12)
-    cfg = E.config_from_dict({"template": "quota", "runway": {"reach_days": 3, "flat_share": None}})
-    assert cfg.runway == E.RunwayRules(reach_days=3, short_days=1, short_share=0.25, flat_share=None)
-    assert E.cfg_json(cfg)["runway"] == {"reach_days": 3, "flat_share": None}
+    cfg = E.config_from_dict({"template": "quota", "runway": {"reach_days": 3, "trend_share": None}})
+    assert cfg.runway == E.RunwayRules(reach_days=3, short_days=1, short_share=0.25, trend_share=None)
+    assert E.cfg_json(cfg)["runway"] == {"reach_days": 3, "trend_share": None}
     # a block that only restates the defaults changes nothing the site reads
     assert E.cfg_json(E.config_from_dict({"template": "quota", "runway": {"short_share": 0.25}})) == E.cfg_json(E.config_from_dict({"template": "quota"}))
     assert E.config_from_dict({"template": "quota", "runway": None}).runway == E.RunwayRules()
@@ -458,13 +512,13 @@ def test_runway_rules_are_config_knobs():
 @pytest.mark.parametrize("runway, msg", [
     ({"reach": 7}, "unknown digest config keys in runway: ['reach']"),
     ({"reach_days": "7"}, "digest config runway.reach_days: expected a number, got '7'"),
-    ({"flat_share": True}, "digest config runway.flat_share: expected a number or null, got True"),
+    ({"trend_share": True}, "digest config runway.trend_share: expected a number or null, got True"),
     ({"short_days": None}, "digest config runway.short_days: expected a number, got None"),
     ({"short_days": 2, "reach_days": 1}, "digest config runway: short_days 2 is not a number of days in (0, reach_days 1]"),
     ({"short_days": 0}, "digest config runway: short_days 0 is not a number of days in (0, reach_days 7]"),
     ({"short_share": 1.5}, "digest config runway.short_share: 1.5 is not a share of the free space [0, 1]"),
-    ({"flat_share": 1}, "digest config runway.flat_share: 1 is not a share of the quota [0, 1)"),
-    ({"flat_share": -0.1}, "digest config runway.flat_share: -0.1 is not a share of the quota [0, 1)"),
+    ({"trend_share": 1.1}, "digest config runway.trend_share: 1.1 is not a share of a look-back's rate [0, 1]"),
+    ({"trend_share": -0.1}, "digest config runway.trend_share: -0.1 is not a share of a look-back's rate [0, 1]"),
 ])
 def test_runway_rules_are_validated(runway, msg):
     with pytest.raises(ValueError) as e:
