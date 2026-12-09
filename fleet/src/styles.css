@@ -68,7 +68,6 @@ main.fleet h1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
 .grew { color: var(--ok); }
 .shrank { color: var(--bad); }
-.stale { color: var(--warn); font-weight: 600; }
 .o-ok { color: var(--ok); }
 .o-issues { color: var(--warn); }
 .o-failed { color: var(--bad); }
@@ -84,12 +83,16 @@ main.fleet h1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 
 }
 .tip .tip-head { display: flex; align-items: center; gap: 5px; }
 .tip .run-info > div { white-space: nowrap; }
+.tip .run-info > .words, .tip .run-info.wrap > div { white-space: normal; }
 
 /* the summary: a row per deployment */
 .summary { border-collapse: collapse; width: 100%; font-size: 13px; }
 .summary th { text-align: left; color: var(--ink3); font-weight: 600; font-size: 12px; padding: 2px 10px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .summary td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: baseline; }
 .summary th.num, .summary td.num { text-align: right; }
+.summary .newest { white-space: normal; min-width: 270px; }
+.summary .newest .words { font-weight: 600; }
+.summary .fresh .usual { display: block; }
 .summary .dep a { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; color: var(--ink); text-decoration: none; }
 .summary .links { text-align: right; }
 .summary .links a { margin-left: 8px; }
@@ -100,19 +103,22 @@ main.fleet h1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 
 .strip a.mark:hover, .strip a.mark:focus-visible { background: var(--panel); outline: 1px solid var(--line); }
 .strip .mark.pad { color: var(--ink3); }
 .trigger { display: inline-block; width: 1.4em; }
+.trigger img { width: 1.15em; height: 1.15em; object-fit: contain; vertical-align: -0.2em; }
 
 @media (max-width: 720px) {
   .summary thead { display: none; }
   .summary tr.sum {
     display: grid; grid-template-columns: auto 1fr auto; gap: 1px 10px; align-items: baseline;
-    grid-template-areas: 'dep runs runs' 'newest newest newest' 'cost meta links';
+    grid-template-areas: 'dep runs runs' 'newest newest newest' 'fresh fresh fresh' 'cost meta links';
     padding: 6px 0; border-bottom: 1px solid var(--line);
   }
   .summary tr.sum td { padding: 0; border: 0; text-align: left; }
   .summary tr.sum td[data-label]::before { content: attr(data-label) ' '; color: var(--ink3); font-size: 11.5px; }
   .summary .dep { grid-area: dep; }
   .summary .runs { grid-area: runs; justify-self: end; }
-  .summary .newest { grid-area: newest; white-space: normal; }
+  .summary .newest { grid-area: newest; min-width: 0; }
+  .summary .fresh { grid-area: fresh; white-space: normal; }
+  .summary .fresh .usual { display: inline; margin-left: 6px; }
   .summary .cost { grid-area: cost; }
   .summary .meta { grid-area: meta; }
   .summary .links { grid-area: links; }
@@ -135,16 +141,27 @@ main.fleet h1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 
 .panel-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 13px; color: var(--ink2); margin-bottom: 2px; }
 .panel-title .note, .panel-title .keys { font-size: 11.5px; color: var(--ink3); }
 .keys { display: inline-flex; align-items: center; gap: 4px; }
+/* a first item with text in it, so the keys sit on the title's baseline whatever mark they start with */
+.keys::before { content: '\200b'; margin-right: -4px; }
 .keys .sw { display: inline-block; width: 7px; height: 11px; border-radius: 1.5px; background: var(--ink2); margin-left: 4px; }
 .keys .sw.manual { opacity: 0.4; }
 .keys .pt { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ink2); margin-left: 4px; }
 .keys .pt.hollow { background: none; border: 1.5px solid var(--ink2); }
+.keys .sw.late { background: var(--warn); }
+.keys .sw.stale { background: var(--bad); }
+.keys .limit { display: inline-block; width: 12px; border-top: 1.5px dashed var(--ink2); }
 .plot { width: 100%; touch-action: pan-y; }
 .plot svg { display: block; overflow: visible; user-select: none; -webkit-user-select: none; }
 .plot .bg { fill: var(--panel); }
 .plot .grid { stroke: var(--line); stroke-width: 1; }
 .plot .tick { fill: var(--ink3); font-size: 10px; font-variant-numeric: tabular-nums; }
 .plot .guide { stroke: var(--ink3); stroke-dasharray: 2 3; }
+.plot .limit { stroke: var(--ink2); stroke-dasharray: 3 2.5; }
+.plot .age.late { color: var(--warn); }
+.plot .age.stale { color: var(--bad); }
+.plot .age .under { fill: currentColor; fill-opacity: 0.3; }
+.plot .age:is(.late, .stale) .under { fill-opacity: 1; }
+.plot .age .edge { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .plot .ring { fill: none; stroke: var(--ink); stroke-width: 1.5; }
 .plot .hollow { fill: var(--panel); }
 .plot .gutter-sub { font-weight: 400; }

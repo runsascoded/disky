@@ -1,15 +1,19 @@
-/** The fleet page's history: the card's four panels as interactive SVG (no chart library) over the last 7 or 30 UTC days,
- *  one trace per deployment in its colour. Hovering (or, on a touch screen, tapping) reads out the nearest point; clicking
- *  it (a second tap) opens its run's `/scans/<run>` page.
- *  - `/meta` store size and the primary store's objects: the newest scan per day, log y.
+/** The fleet page's history: the card's four panels and two of the page's own, as interactive SVG (no chart library) over
+ *  the last 7 or 30 UTC days, one trace per deployment in its colour. Hovering (or, on a touch screen, tapping) reads out
+ *  the nearest point; clicking it (a second tap) opens its run's `/scans/<run>` page.
+ *  - `/meta` store size and the primary store's objects and bytes: the newest scan per day, log y.
  *  - Scan duration: each run (hollow: a step issue left open, or it failed).
- *  - Cost: a row per deployment on its own scale, a bar per UTC day stacked from its runs, scheduled under hand-started. */
+ *  - Cost: a row per deployment on its own scale, a bar per UTC day stacked from its runs, scheduled under hand-started.
+ *  - Scan age: a row per deployment on its own scale (one scans every few hours, another daily, and overlaid they'd hide
+ *    each other), how old its newest finished scan was at each moment (`ageSpans`) against its usual limit then, solid
+ *    where it was past that. */
 import { fmtSI, interWidth, niceTicks, spread } from '@disk-tree/pages-kit/og/text'
 import { type ReactNode, type PointerEvent as RPointerEvent, useCallback, useRef, useState, useSyncExternalStore } from 'react'
 import { fmtCount, fmtTick, fmtUsd, mix } from '../functions/_lib/card'
 import type { FleetDeployment, FleetDoc, FleetRun } from '../functions/_lib/fleetTypes'
+import { type AgeSpan, ageSpans, type FreshState, STALE, usualWords } from '../functions/_lib/freshness'
 import { runOutcome } from '../functions/_lib/runOutcome'
-import { DAY, Delta, RunInfo, runHref } from './runs'
+import { age, DAY, Delta, RunInfo, runHref, TipHead, when } from './runs'
 import { PointTip } from './Tip'
 
 const { abs, ceil, floor, log10, max, min, round } = Math
@@ -18,9 +22,10 @@ const LEFT = 40
 const TOP = 6
 const BOTTOM = 18
 const LINE_H = 128
-const COST_ROW = 36
-const COST_EMPTY = 16
-const COST_GAP = 8
+/** A row panel's rows: one deployment's height, that of one with nothing to draw, and the gap between. */
+const ROW = 36
+const ROW_EMPTY = 16
+const ROW_GAP = 8
 /** How far (px) from a point the pointer still reads it out. */
 const REACH = 40
 /** The panel colour under a dark-mode line (`styles.css`' `--panel`). */
@@ -267,6 +272,32 @@ function costDays(runs: FleetRun[], from: number, to: number): CostDay[] {
   })
 }
 
+/** A row panel's layout at width `w`: a band per deployment, its label to the right of the plot. */
+function rowLayout(w: number, rows: { d: FleetDeployment; label: string; empty: boolean }[], from: number, to: number) {
+  const gutter = max(32, ...rows.map(r => interWidth(`${r.d.name} ${r.label}`, 10.5, 600))) + 10
+  const right = max(LEFT + 40, w - gutter)
+  let y = TOP
+  const bands = rows.map(r => {
+    const b = { y0: y, h: r.empty ? ROW_EMPTY : ROW }
+    y += b.h + ROW_GAP
+    return b
+  })
+  return {
+    right,
+    bands,
+    plotH: y - ROW_GAP - TOP,
+    X: (t: number) => LEFT + ((t - from) / (to - from)) * (right - LEFT),
+    /** The row under a pointer's `y` (-1: none). */
+    rowAt: (py: number) => bands.findIndex(b => py >= b.y0 - ROW_GAP / 2 && py < b.y0 + b.h + ROW_GAP / 2),
+  }
+}
+
+const RowLabel = ({ d, label, x, band, dark }: { d: FleetDeployment; label: string; x: number; band: { y0: number; h: number }; dark: boolean }) => (
+  <text x={x} y={band.y0 + min(band.h, 20) - 4} fontSize={10.5} fontWeight={600} fill={labelColor(d.color, dark)}>
+    {d.name} <tspan className="gutter-sub">{label}</tspan>
+  </text>
+)
+
 function CostPanel({ ds, from, to }: { ds: FleetDeployment[]; from: number; to: number }) {
   const [ref, w] = useWidth()
   const dark = useDark()
@@ -277,19 +308,9 @@ function CostPanel({ ds, from, to }: { ds: FleetDeployment[]; from: number; to: 
     const days = costDays(d.runs, from, to)
     const total = days.reduce((s, x) => s + x.total, 0)
     const top = max(0, ...days.map(x => x.total))
-    return { d, days, total, hi: niceCeil(top), label: days.length ? `${fmtUsd(total)}/${round((to - from) / DAY)}d` : 'not recorded' }
+    return { d, days, total, hi: niceCeil(top), empty: !days.length, label: days.length ? `${fmtUsd(total)}/${round((to - from) / DAY)}d` : 'not recorded' }
   })
-  const gutter = max(32, ...rows.map(r => interWidth(`${r.d.name} ${r.label}`, 10.5, 600))) + 10
-  const right = max(LEFT + 40, w - gutter)
-  const X = (t: number) => LEFT + ((t - from) / (to - from)) * (right - LEFT)
-  let y = TOP
-  const bands = rows.map(r => {
-    const h = r.days.length ? COST_ROW : COST_EMPTY
-    const b = { y0: y, h }
-    y += h + COST_GAP
-    return b
-  })
-  const plotH = y - COST_GAP - TOP
+  const { right, bands, plotH, X, rowAt } = rowLayout(w, rows, from, to)
   const dayW = X(from + DAY) - X(from)
   const barW = max(1.5, min(dayW * 0.72, 22))
   const Yr = (k: number, v: number) => bands[k].y0 + bands[k].h - (rows[k].hi ? (v / rows[k].hi) * bands[k].h : 0)
@@ -297,7 +318,7 @@ function CostPanel({ ds, from, to }: { ds: FleetDeployment[]; from: number; to: 
   const pick = (e: { clientX: number; clientY: number }) => {
     if (!svg.current) return null
     const { x, y: py } = local(svg.current, e)
-    const row = bands.findIndex(b => py >= b.y0 - COST_GAP / 2 && py < b.y0 + b.h + COST_GAP / 2)
+    const row = rowAt(py)
     if (row < 0 || x < LEFT || x > right) return null
     const t = from + floor((x - LEFT) / dayW) * DAY
     const day = rows[row].days.findIndex(dd => dd.t === t)
@@ -346,9 +367,7 @@ function CostPanel({ ds, from, to }: { ds: FleetDeployment[]; from: number; to: 
                       />
                     )
                   }))}
-                  <text x={right + 7} y={b.y0 + min(b.h, 20) - 4} fontSize={10.5} fontWeight={600} fill={labelColor(r.d.color, dark)}>
-                    {r.d.name} <tspan className="gutter-sub">{r.label}</tspan>
-                  </text>
+                  <RowLabel d={r.d} label={r.label} x={right + 7} band={b} dark={dark} />
                 </g>
               )
             })}
@@ -362,13 +381,120 @@ function CostPanel({ ds, from, to }: { ds: FleetDeployment[]; from: number; to: 
   )
 }
 
+// ── scan age ───────────────────────────────────────────────────────────────
+
+/** A span's pieces from `from` on, by how its age compared at the time: within the usual, past it, past `STALE`. */
+function agePieces(s: AgeSpan, from: number): { a: number; b: number; state: FreshState }[] {
+  const t0 = max(s.t0, from)
+  const late = s.late ?? Infinity
+  const stale = s.run.started + STALE
+  const cuts = [t0, ...[late, stale].filter(t => t > t0 && t < s.t1).sort((a, b) => a - b), s.t1]
+  return cuts.slice(1).map((b, i) => ({ a: cuts[i], b, state: cuts[i] >= stale ? 'stale' : cuts[i] >= late ? 'late' : 'normal' }))
+}
+
+/** How old a deployment's newest finished scan was at `t`. */
+function AgeInfo({ d, s, t }: { d: FleetDeployment; s: AgeSpan; t: number }) {
+  const old = t - s.run.started
+  const late = s.late !== null && t >= s.late
+  const usual = usualWords(s.usual)
+  return (
+    <div className="run-info">
+      <TipHead d={d}>{when(t)} UTC</TipHead>
+      <div>newest finished scan <b>{age(old)} old</b></div>
+      <div className="muted">{s.run.scan}</div>
+      {usual && <div className={late ? 'o-issues' : 'muted'}>{late ? `late since ${when(s.late)}: ` : ''}{usual}</div>}
+      {old > STALE && <div className="o-failed">stale: over {age(STALE)}</div>}
+      <div className="muted">click: its run page</div>
+    </div>
+  )
+}
+
+function AgePanel({ ds, now, from, to }: { ds: FleetDeployment[]; now: number; from: number; to: number }) {
+  const [ref, w] = useWidth()
+  const dark = useDark()
+  const svg = useRef<SVGSVGElement>(null)
+  const [hover, setHover] = useState<{ row: number; t: number } | null>(null)
+  const act = useOpen()
+  const rows = ds.map(d => {
+    const spans = ageSpans(d, now).filter(s => s.t1 > from)
+    const last = spans.length ? spans[spans.length - 1] : null
+    return {
+      d,
+      spans,
+      last,
+      empty: !last,
+      hi: max(0, ...spans.flatMap(s => [s.t1 - s.run.started, s.usual ?? 0])) * 1.06,
+      label: last ? `${age(now - last.run.started)} old` : d.errors.runs ? 'n/a' : 'no finished scan',
+    }
+  })
+  const { right, bands, plotH, X, rowAt } = rowLayout(w, rows, from, to)
+  const Yr = (k: number, v: number) => bands[k].y0 + bands[k].h - (v / rows[k].hi) * bands[k].h
+
+  const pick = (e: { clientX: number; clientY: number }) => {
+    if (!svg.current) return null
+    const { x, y } = local(svg.current, e)
+    const row = rowAt(y)
+    const t = from + ((x - LEFT) / (right - LEFT)) * (to - from)
+    return row >= 0 && spanAt(row, t) ? { row, t } : null
+  }
+  const spanAt = (row: number, t: number) => rows[row]?.spans.find(s => t >= max(s.t0, from) && t <= s.t1) ?? null
+  const h = hover ? spanAt(hover.row, hover.t) : null
+  const at = h && hover ? { x: X(hover.t), y: Yr(hover.row, hover.t - h.run.started) } : null
+
+  return (
+    <Panel
+      title="scan age"
+      keys={<span className="keys"><i className="limit" /> usual limit <i className="sw late" /> past it <i className="sw stale" /> past {age(STALE)} · own scale per row</span>}
+    >
+      <div ref={ref} className="plot">
+        {w > 0 && (
+          <svg
+            ref={svg} width={w} height={TOP + plotH + BOTTOM} role="img" aria-label="age of the newest finished scan over time"
+            style={{ cursor: h ? 'pointer' : 'default' }}
+            onPointerMove={e => setHover(pick(e))}
+            onPointerDown={e => { act.down(e); setHover(pick(e)) }}
+            onPointerLeave={() => { if (!act.isTouch()) setHover(null) }}
+            onClick={e => { const p = pick(e); const s = p && spanAt(p.row, p.t); if (s) act.open(e, s.run.run_id, runHref(rows[p.row].d, s.run)) }}
+          >
+            <XAxis from={from} to={to} X={X} y0={TOP} h={plotH} />
+            {rows.map((r, k) => {
+              const b = bands[k]
+              const base = b.y0 + b.h
+              return (
+                <g key={r.d.name}>
+                  <rect className="bg" x={LEFT} y={b.y0} width={right - LEFT} height={b.h} />
+                  {r.spans.flatMap(s => agePieces(s, from).map(p => {
+                    const [x0, x1, y0, y1] = [X(p.a), X(p.b), Yr(k, p.a - s.run.started), Yr(k, p.b - s.run.started)]
+                    return (
+                      <g key={`${s.run.run_id} ${p.a}`} className={`age ${p.state}`} style={p.state === 'normal' ? { color: r.d.color } : undefined}>
+                        <path className="under" d={`M${x0},${base}V${y0}L${x1},${y1}V${base}Z`} />
+                        <path className="edge" d={`M${x0},${y0}L${x1},${y1}`} />
+                      </g>
+                    )
+                  }))}
+                  {r.spans.map(s => s.usual !== null && <line key={s.run.run_id} className="limit" x1={X(max(s.t0, from))} x2={X(s.t1)} y1={Yr(k, s.usual)} y2={Yr(k, s.usual)} />)}
+                  {r.last && <text className="tick" x={LEFT - 4} y={(r.last.usual === null ? b.y0 + 5 : Yr(k, r.last.usual)) + 3} textAnchor="end">{age(r.last.usual ?? r.hi / 1.06)}</text>}
+                  <RowLabel d={r.d} label={r.label} x={right + 7} band={b} dark={dark} />
+                </g>
+              )
+            })}
+            {at && <line className="guide" x1={at.x} x2={at.x} y1={bands[hover!.row].y0} y2={bands[hover!.row].y0 + bands[hover!.row].h} />}
+            {at && <circle className="ring" cx={at.x} cy={at.y} r={4.5} />}
+          </svg>
+        )}
+      </div>
+      <PointTip svg={svg.current} at={at}>{h && <AgeInfo d={rows[hover!.row].d} s={h} t={hover!.t} />}</PointTip>
+    </Panel>
+  )
+}
+
 // ── the section ────────────────────────────────────────────────────────────
 
 /** A store point's readout: its size, the change since the deployment's previous point, and its scan. */
 function StoreInfo({ d, what, v, prev, fmt, scan, href }: { d: FleetDeployment; what: string; v: number; prev: number | null; fmt: (n: number) => string; scan: string; href?: string }) {
   return (
     <div className="run-info">
-      <div className="tip-head"><span className="dot" style={{ background: d.color }} /> <b>{d.name}</b> {scan}</div>
+      <TipHead d={d}>{scan}</TipHead>
       <div>{what} <b>{fmt(v)}</b> <Delta now={v} then={prev} fmt={fmt} suffix="vs prior scan" /></div>
       {href ? <div className="muted">click: its scan run</div> : <div className="muted">no run recorded for this scan</div>}
     </div>
@@ -407,6 +533,7 @@ export function Charts({ doc }: { doc: FleetDoc }) {
   const ds = doc.deployments
   const meta = ds.map(d => storeSeries(d, (d.meta?.daily ?? []).map(p => ({ scan: p.scan, t: p.t, v: p.bytes })), from, to, '/meta', fmtSI))
   const objs = ds.map(d => storeSeries(d, (d.objects ?? []).map(p => ({ scan: p.scan, t: p.t, v: p.objects })), from, to, 'objects', fmtCount))
+  const size = ds.map(d => storeSeries(d, (d.objects ?? []).flatMap(p => (p.bytes === null ? [] : [{ scan: p.scan, t: p.t, v: p.bytes }])), from, to, 'bytes', fmtSI))
   const dur: LineSeries[] = ds.map(d => {
     const runs = d.runs.filter(r => r.started !== null && r.started >= from && r.started < to && r.secs !== null && runOutcome(r) !== 'running')
       .sort((a, b) => a.started! - b.started!)
@@ -439,6 +566,8 @@ export function Charts({ doc }: { doc: FleetDoc }) {
           series={dur} log={false} fmtTick={v => `${v}h`} from={from} to={to}
         />
         <CostPanel ds={ds} from={from} to={to} />
+        <AgePanel ds={ds} now={doc.now} from={from} to={to} />
+        <LinePanel title="primary store size" note={missing(ds.filter((_, k) => !size[k].pts.length).map(d => d.name), 'n/a')} series={size} log fmtTick={fmtTick} from={from} to={to} />
       </div>
     </section>
   )
