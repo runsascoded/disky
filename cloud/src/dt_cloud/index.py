@@ -369,14 +369,17 @@ def write_age_pyramid(
     store: str,
     out_dir: str | Path,
     bins: tuple[str, ...] = AGE_PYRAMID_BINS,
+    floor: int | None = None,
 ) -> dict:
     """Write one path-major tier `age-pyramid-<bin>.parquet` per bin under
     ``out_dir`` from the store's file rows at ``store``. Explode once at the
     base (finest) bin; re-bin coarser tiers from it. Rows `(path, depth,
     binstart, b, o)` sorted `(depth, path, binstart)` — a path's whole history
     contiguous, RG-pruned by `path` (the drilled-path query is a prefix range).
-    Floored per-path (total bytes ≥ `AGE_FLOOR_EXP`'s floor); a depth-0
-    fleet-root row per bin. Returns `{floor, bins: {bin: {rows, file}}}`."""
+    Floored per-path: total bytes ≥ ``floor``, else (None) `AGE_FLOOR_EXP`'s, which
+    follows the fleet's total and so doubles or halves as that crosses a 2^(n+½)
+    (cw at 1,448 TiB: 14 times in 15 days of scans, 2.8M of its 14.7M rows each time);
+    a fixed one doesn't. A depth-0 fleet-root row per bin. Returns `{floor, bins: {bin: {rows, file}}}`."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     base = bins[0]
@@ -385,8 +388,10 @@ def write_age_pyramid(
         + _age_explode_sql(f"read_parquet('{_q(store)}')", _binstart_ms_sql(base, "mtime"), "binstart")
         + ") GROUP BY path, depth, binstart"
     )
-    fleet = int(con.execute("SELECT coalesce(sum(b), 0) FROM pyr_base WHERE depth = 1").fetchone()[0])
-    floor = max(1, int(coarse_floor(fleet, AGE_FLOOR_EXP)))
+    if floor is None:
+        fleet = int(con.execute("SELECT coalesce(sum(b), 0) FROM pyr_base WHERE depth = 1").fetchone()[0])
+        floor = int(coarse_floor(fleet, AGE_FLOOR_EXP))
+    floor = max(1, floor)
     con.execute(f"CREATE TEMP TABLE pyr_keep AS SELECT path FROM pyr_base GROUP BY path HAVING sum(b) >= {floor}")
     summ: dict[str, dict] = {}
     for bin in bins:
@@ -415,6 +420,7 @@ def write_index(
     threads: int = 8,
     tmp_dir: str | Path | None = None,
     age_only: bool = False,
+    age_floor: int | None = None,
     sort_variants: tuple[tuple[str, ...], ...] = (),
     row_group_rows: int = ROW_GROUP_SIZE,
     variant_tiers: tuple[str, ...] | None = None,
@@ -433,6 +439,8 @@ def write_index(
     come out byte-identical — sync just the `age-pyramid-*` variants
     (`index-sync -A`) and the sort pointers keep their generation.
 
+    ``age_floor``: the age pyramid's per-path floor (`write_age_pyramid`).
+
     ``search``: the search sidecars beside the `path` sort (`write_sorts`);
     the summary's ``search`` names them."""
     out = Path(out_dir)
@@ -443,7 +451,7 @@ def write_index(
     buckets = [b for b, _ in sources]
     try:
         if age_only:
-            pyramid = write_age_pyramid(con, store, out)
+            pyramid = write_age_pyramid(con, store, out, floor=age_floor)
             return {
                 "buckets": buckets,
                 "pyramid": pyramid,
@@ -452,7 +460,7 @@ def write_index(
         sorts = write_sorts(con, store, out, sort_variants=sort_variants, row_group_rows=row_group_rows, variant_tiers=variant_tiers, search=search, search_opts=search_opts)
         n = sorts["path"]["rows"]
         err(f"store: {n:,} rows ({', '.join(columns)}) over {buckets}")
-        pyramid = write_age_pyramid(con, store, out)
+        pyramid = write_age_pyramid(con, store, out, floor=age_floor)
     finally:
         os.remove(store)
     return {

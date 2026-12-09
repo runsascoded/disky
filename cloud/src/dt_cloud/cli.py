@@ -18,7 +18,7 @@ from typing import Any
 
 import duckdb
 import pandas as pd
-from click import Choice, Context, File, IntRange, UsageError, argument, group, option, pass_context
+from click import BadParameter, Choice, Context, File, IntRange, UsageError, argument, group, option, pass_context
 
 from .identity import IDENTITIES_ENV, load_identities
 from .deploy import data_bucket, layer2_prefix as resolve_layer2, site_token, site_url as resolve_site_url
@@ -754,9 +754,20 @@ def bucket_sources(specs: tuple[str, ...], default_bucket: str) -> list[tuple[st
     return out
 
 
+def size_option(ctx: Context, param, value: str | None) -> int | None:  # noqa: ANN001 — a click callback
+    """A size option's bytes (`64MiB`, `1 GB`, an integer); None when unset."""
+    from .digest import parse_bytes
+
+    try:
+        return None if value is None else parse_bytes(value)
+    except ValueError as e:
+        raise BadParameter(str(e)) from None
+
+
 @main.command("index-write")
 @option("-A", "--age-only", is_flag=True, help="Only the age pyramid — skip the store's sorts (a ladder-only backfill; sync with `index-sync -A`, the sort pointers keep their generation)")
 @option("-b", "--bucket", default=None, help="Bucket a bare (no `<bucket>=`) layer-2 argument describes (default $SWEEP_BUCKET)")
+@option("-F", "--age-floor", default=None, callback=size_option, help="The age pyramid's per-path floor (`64MiB`): paths holding less carry no age rows. Default: the nearest power of two to the scan's total, over 2^24, which doubles or halves as the total moves")
 @option("-m", "--mem", default="8GB", help="DuckDB memory limit")
 @option("-o", "--out", "out_dir", type=Path, required=True, help="Output dir: path-index.parquet + path-index-bysize.parquet (+ .groups.json sidecars) + age-pyramid-*.parquet")
 @option("-r", "--row-group-rows", default=8192, type=int, help="Parquet row-group size for the sorts — the range-read unit and the D1 footer's row count per sort (default 8192; a gcs-sized fleet uses 32768, specs/done/path-store.md §1.6)")
@@ -764,7 +775,7 @@ def bucket_sources(specs: tuple[str, ...], default_bucket: str) -> list[tuple[st
 @option("-t", "--threads", default=8, type=int, help="DuckDB threads")
 @option("-T", "--tmp", "tmp_dir", type=Path, default=None, help="DuckDB spill dir (default: <out>/.duckdb-tmp)")
 @argument("sources", nargs=-1, required=True)
-def index_write(age_only: bool, bucket: str | None, mem: str, out_dir: Path, row_group_rows: int, search: bool, threads: int, tmp_dir: Path | None, sources: tuple[str, ...]) -> None:
+def index_write(age_only: bool, bucket: str | None, age_floor: int | None, mem: str, out_dir: Path, row_group_rows: int, search: bool, threads: int, tmp_dir: Path | None, sources: tuple[str, ...]) -> None:
     """Write the scan's path store from its layer-2 parquet(s) — SOURCES are
     `<bucket>=<l2.parquet>` pairs, one per bucket of the scan (a bare path is
     `-b`'s bucket): every row (objects and dirs), bucket-prefixed, in the
@@ -779,7 +790,7 @@ def index_write(age_only: bool, bucket: str | None, mem: str, out_dir: Path, row
     bare = any("=" not in s for s in sources)
     s = write_index(
         bucket_sources(sources, bucket or (sweep_bucket() if bare else "")), out_dir,
-        mem=mem, threads=threads, tmp_dir=tmp_dir, age_only=age_only, row_group_rows=row_group_rows, search=search,
+        mem=mem, threads=threads, tmp_dir=tmp_dir, age_only=age_only, age_floor=age_floor, row_group_rows=row_group_rows, search=search,
     )
     if age_only:
         err(f"index-write: age pyramid only — floor {s['pyramid']['floor']}, {len(s['pyramid']['bins'])} tiers over {s['buckets']}")
@@ -790,18 +801,19 @@ def index_write(age_only: bool, bucket: str | None, mem: str, out_dir: Path, row
 
 @main.command("age-pyramid")
 @option("-c", "--check", is_flag=True, help="Then check each tier against the path sort's dated files (depth-1 totals above the tier's floor, the root's); exit 1 on a mismatch")
+@option("-F", "--age-floor", default=None, callback=size_option, help="The age pyramid's per-path floor (`64MiB`): paths holding less carry no age rows. Default: the nearest power of two to the scan's total, over 2^24, which doubles or halves as the total moves")
 @option("-m", "--mem", default=None, help="DuckDB memory limit (default DuckDB's)")
 @option("-o", "--out", "out_dir", type=Path, required=True, help="Output dir: `age-pyramid-<bin>.parquet` per bin")
 @option("-t", "--threads", default=None, type=int, help="DuckDB threads (default DuckDB's)")
 @argument("path_sort", type=Path)
-def age_pyramid(check: bool, mem: str | None, out_dir: Path, threads: int | None, path_sort: Path) -> None:
+def age_pyramid(check: bool, age_floor: int | None, mem: str | None, out_dir: Path, threads: int | None, path_sort: Path) -> None:
     """The age chart's tiers (`age-pyramid-<bin>.parquet`, specs/done/age-index.md) from a scan's `path` sort
     (`path-index.parquet`: what `path-index -P` writes, which has none), for `index-sync` to publish beside it (`index-write`
     writes them itself, from the layer-2s). Prints the summary as JSON."""
     from .index_verify import Mismatch, build_age_pyramid
 
     try:
-        s = build_age_pyramid(path_sort, out_dir, mem=mem, threads=threads, check=check)
+        s = build_age_pyramid(path_sort, out_dir, mem=mem, threads=threads, check=check, floor=age_floor)
     except Mismatch as e:
         err(f"age-pyramid: {e}")
         raise SystemExit(1) from None

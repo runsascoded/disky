@@ -95,6 +95,20 @@ def test_list_imports_and_skips_when_done(tmp_path, env, monkeypatch):
     assert again.sh_impl.calls == []
 
 
+def test_index_passes_the_age_floor_to_the_pyramids_writer(tmp_path, env, monkeypatch):
+    """`options.index.age_floor` reaches `index-write` (which writes the age pyramids) as `-F`."""
+    monkeypatch.setattr(S.Ctx, "nproc", property(lambda self: 16))
+    l2 = tmp_path / "data/l2/2026-10-16T1200"
+    l2.mkdir(parents=True)
+    for b in ("a", "b"):
+        (l2 / f"{b}.parquet").write_text(f"l2 of {b}")
+    c = ctx(tmp_path, env)
+    c.profile.options["index"] = {**c.profile.opts("index"), "age_floor": "64MiB"}
+    S.index(c, None)
+    w = "<tmp>/t/dt-scan/2026-10-16T1200"
+    assert c.sh_impl.calls[-1] == f"dt-cloud index-write -m 16GB -F 64MiB -t 2 -o {w}/index a={w}/l2-in/a.parquet b={w}/l2-in/b.parquet"
+
+
 def test_index_layer2_webdata_tiers_then_skip(tmp_path, env, monkeypatch):
     monkeypatch.setattr(S.Ctx, "nproc", property(lambda self: 16))
     l2 = tmp_path / "data/l2/2026-10-16T1200"
@@ -1581,7 +1595,7 @@ def test_path_index_age_pyramids_and_verify(tmp_path, env, monkeypatch):
                "work": "gs://dvx/nf", "data": "gs://dvx", "store": "meta", "skip": ["interval-store", "warm-cache", "probe"],
                "layout": {"layer2": "meta-l2/{scan}/", "snapshots": "meta", "listing": "listing/{scan}/"},
                "sources": ["gcs://east", "gcs://eu"],
-               "options": {"index": {"mode": "path-index", "args": ["-U"], "mem": "12GB", "age_pyramids": True, "verify": True},
+               "options": {"index": {"mode": "path-index", "args": ["-U"], "mem": "12GB", "age_pyramids": True, "age_floor": "8MiB", "verify": True},
                            "static-names": {"profile": "sn.json"}, "digest": {"template": "t", "config": "d.yml"}}})
     c = S.make_ctx(p, {**env, "DT_DATA_MOUNT": str(tmp_path / "mnt")})
     runner = Runner(tmp_path)
@@ -1610,7 +1624,7 @@ def test_path_index_age_pyramids_and_verify(tmp_path, env, monkeypatch):
         "/gcs/dvx/listing/2026-10-16T1200/east/_SUCCESS.json /gcs/dvx/listing/2026-10-16T1200/eu/_SUCCESS.json",
         f"dt-cloud path-index -d 2026-10-16T1200 -l {st}/east/*.parquet -l {st}/eu/*.parquet -o {w}/snap "
         f"-c <tmp>/mnt/dvx/listing/2026-10-16T1200/dir-cache -P {w}/path-index/path-index.parquet -U",
-        f"dt-cloud age-pyramid -c -m 12GB -t 8 -o {w}/path-index {w}/path-index/path-index.parquet",
+        f"dt-cloud age-pyramid -c -F 8MiB -m 12GB -t 8 -o {w}/path-index {w}/path-index/path-index.parquet",
         f"dt-cloud index-verify -m 12GB -t 8 -d 2026-10-16T1200 -g G1 -b east -b eu -l {st}/east/*.parquet -l {st}/eu/*.parquet "
         f"-s {w}/snap -o {w}/path-index/verification.json {w}/path-index/path-index.parquet",
     ]

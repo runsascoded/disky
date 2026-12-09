@@ -771,8 +771,16 @@ def _index_check(p: ScanProfile) -> list[str]:
     mode = o.get("mode", "layer2")
     if mode not in ("layer2", "path-index"):
         return [f"options.index.mode: layer2 or path-index (got {mode!r})"]
+    sized = []
+    if "age_floor" in o:
+        from .digest import parse_bytes
+
+        try:
+            parse_bytes(o["age_floor"])
+        except ValueError:
+            sized = [f"options.index.age_floor: a size, as 64MiB (got {o['age_floor']!r})"]
     if mode == "path-index":
-        problems = [f"options.index.{k}: only with mode layer2" for k in ("webdata", "threads") if k in o]
+        problems = sized + [f"options.index.{k}: only with mode layer2" for k in ("webdata", "threads") if k in o]
         if p.opts("list").get("import"):
             problems.append("options.list.import: path-index reads the listings themselves (no per-source layer-2)")
         if urlparse(p.data).scheme not in ("gs", "gcs", ""):
@@ -790,7 +798,7 @@ def _index_check(p: ScanProfile) -> list[str]:
                     except ValueError as e:
                         problems.append(f"options.index.parts.{b}: {e}")
         return problems
-    return [f"options.index.{k}: only with mode path-index" + (" (index-write writes the age pyramids itself)" if k == "age_pyramids" else "")
+    return sized + [f"options.index.{k}: only with mode path-index" + (" (index-write writes the age pyramids itself)" if k == "age_pyramids" else "")
             for k in ("attribution", "access", "rules", "age_pyramids", "verify", "annotate", "parts") if k in o]
 
 
@@ -810,7 +818,7 @@ def index_parts(profile: ScanProfile) -> list[tuple[str, Part]]:
 
 @step("index", skippable=False, stage="index", requires=_index_check,
       options={"mode": str, "webdata": list, "lifecycle": bool, "mem": str, "threads": int, "args": list,
-               "attribution": list, "access": str, "rules": bool, "age_pyramids": bool, "verify": bool, "annotate": list,
+               "attribution": list, "access": str, "rules": bool, "age_pyramids": bool, "age_floor": str, "verify": bool, "annotate": list,
                "parts": dict})
 def index(ctx: Ctx, arg: str | None) -> None:
     """Every source's layer-2 (imported here from the listings unless `list` did), the snapshot JSONs
@@ -818,6 +826,7 @@ def index(ctx: Ctx, arg: str | None) -> None:
     published to `snapshots/<subdir>/<scan>/` (+ `lifecycle.json`), and the index tiers (`dt-cloud index-write`) under
     `<layer2>/index/<gen>/`, `path-index.parquet` copied last: the skip-if-done mark. `options.index.mode: path-index`
     builds both from the listings in one pass instead (`path_index`; with `age_pyramids` and `verify`).
+    `options.index.age_floor`: the age pyramids' per-path floor, fixed (`_age_floor`), in either mode.
     `options.index.mem`: DuckDB's memory limit (index-write's; under path-index, the age pyramids' and the check's).
 
     `options.index.parts` (path-index mode; `{bucket: [split bounds]}`, `{}` for one part per bucket): the index
@@ -860,11 +869,18 @@ def index(ctx: Ctx, arg: str | None) -> None:
         return
     out = ctx.work / "index"
     with ctx.phase("index-write"):
-        ctx.sh(["dt-cloud", "index-write", *(["-m", ctx.opt("index", "mem")] if ctx.opt("index", "mem") else []),
+        ctx.sh(["dt-cloud", "index-write", *(["-m", ctx.opt("index", "mem")] if ctx.opt("index", "mem") else []), *_age_floor(ctx),
                 "-t", ctx.opt("index", "threads") or ctx.nproc, "-o", out, *ctx.expand(ctx.opt("index", "args", [])), *srcs])
         files = sorted(out.glob("*.parquet"), key=lambda p: (p.name == "path-index.parquet", p.name))
         for f in files:
             copy_atomic(f, key_dir / f.name)
+
+
+def _age_floor(ctx: Ctx) -> list[str]:
+    """`options.index.age_floor` (`64MiB`) as the age pyramid writers' `-F`; unset: their own rule, which follows the
+    scan's total."""
+    floor = ctx.opt("index", "age_floor")
+    return ["-F", str(floor)] if floor else []
 
 
 def _publish(ctx: Ctx, web: Path) -> None:
@@ -967,7 +983,7 @@ def path_index(ctx: Ctx) -> None:
     duck = [*(["-m", ctx.opt("index", "mem")] if ctx.opt("index", "mem") else []), "-t", ctx.nproc]
     if ctx.opt("index", "age_pyramids", False):
         with ctx.phase("age-index"):
-            ctx.sh(["dt-cloud", "age-pyramid", "-c", *duck, "-o", pi, pi / "path-index.parquet"])
+            ctx.sh(["dt-cloud", "age-pyramid", "-c", *_age_floor(ctx), *duck, "-o", pi, pi / "path-index.parquet"])
     if ctx.opt("index", "verify", False):
         with ctx.phase("verify"):
             ctx.sh(["dt-cloud", "index-verify", *duck, "-d", ctx.scan, "-g", ctx.gen,

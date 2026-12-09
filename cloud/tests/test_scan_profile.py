@@ -286,11 +286,12 @@ def test_index_extras_options():
     assert ({k: p.opts("index")[k] for k in ("age_pyramids", "verify", "mem")}, p.opts("index-gc")) == (
         {"age_pyramids": True, "verify": True, "mem": "12GB"}, {"dry": True})
     d = minimal(options={"list": {"import": True}, "static-names": {"profile": "s.json"}, "digest": {"template": "t", "config": "c"},
-                         "index": {"age_pyramids": True, "verify": "yes"}, "index-sync": {"variants": ["path", "nope"]},
+                         "index": {"age_pyramids": True, "age_floor": "64 mb ish", "verify": "yes"}, "index-sync": {"variants": ["path", "nope"]},
                          "index-gc": {"dry": "no"}})
     assert problems(d) == [
         "options.index.verify: true or false",
         "options.index-gc.dry: true or false",
+        "options.index.age_floor: a size, as 64MiB (got '64 mb ish')",
         "options.index.age_pyramids: only with mode path-index (index-write writes the age pyramids itself)",
         "options.index.verify: only with mode path-index",
         "options.index-sync.variants: 'nope' is not an index variant (one of path, bysize, user, bysize-user, age-pyramid-1h, "
