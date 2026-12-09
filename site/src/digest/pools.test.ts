@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PARAMS, type DigestCfg, type DigestParams, type DigestRows, imageRequest, opText } from './index'
 import type { QuotaRows, QuotaScan } from './quota'
-import { growth, mark, pools, quotaLine, runway, runwayHue, runwayMark, runwayText, shownDays } from './pools'
+import { growth, mark, pools, quotaLine, runway, RUNWAY_RULES, runwayHue, runwayMark, runwayRules, runwayText, shownDays } from './pools'
 
 interface Fs { readFile(p: string, enc: 'utf8'): Promise<string> }
 const fsp = () => import(/* @vite-ignore */ 'node:fs/promises' as string) as Promise<Fs>
@@ -92,6 +92,44 @@ describe('quota pressure', () => {
     // given the pool's url over the look-back, `over Nd` links it
     expect(runwayText({ days: 8.2, growth: 4.1, span: '3d' }, f.cfg, 'https://x.test/?d=0914-3d&g=z#over-time'))
       .toEqual(', +4.1 Ti/d [over 3d](https://x.test/?d=0914-3d&g=z#over-time), ≈8d to full')
+  })
+
+  it('a look-back of a day or more that reads a fill counts only while the pool still grows, by more than flat_share of its quota (digest_quota._growth, #114)', () => {
+    const D = 86400_000
+    const H = 3600_000
+    const t = Date.UTC(2026, 8, 23, 12)
+    const burst: [number, number][] = [[t - 7 * D, 50], [t - 3 * D, 50], [t - 2 * D, 80], [t - D, 80], [t - 6 * H, 80]]
+    // flat for its last day and at its latest scan (quota 100: the bar is 0.001): it reads flat, from after the burst;
+    // under the old rule (`flat_share: null`) the burst 2–3 days back still set the rate
+    expect(growth(burst, t, 80, 20)).toEqual([0, '2d', t - 2 * D])
+    expect(growth(burst, t, 80, 20, { ...RUNWAY_RULES, flat_share: null })).toEqual([10, '3d', t - 3 * D])
+    // its latest scan rose past the bar: every look-back counts again; under it, none
+    expect(growth(burst, t, 80.01, 19.99)).toEqual([(80.01 - 50) / 3, '3d', t - 3 * D])
+    expect(growth(burst, t, 80.0005, 19.9995)).toBe(null)
+    // flat at its latest scan but up over its last day: counting
+    expect(growth([[t - 3 * D, 50], [t - D, 70], [t - 6 * H, 80]], t, 80, 20)).toEqual([10, '3d', t - 3 * D])
+    // the bar is the config's: at 5% of the quota, a rise of 0.01 is flat
+    expect(growth(burst, t, 80.01, 19.99, { ...RUNWAY_RULES, flat_share: 0.05 })).toBe(null)
+    // a draining pool keeps its (negative) rate, so its arrow points down; after a cleanup, the fill before it doesn't count
+    expect(growth([[t - 3 * D, 90], [t - D, 85], [t - 6 * H, 82]], t, 80, 20)).toEqual([-10 / 3, '3d', t - 3 * D])
+    expect(growth([[t - 3 * D, 50], [t - D, 90], [t - 6 * H, 82]], t, 80, 20)).toEqual([-10, '1d', t - D])
+  })
+
+  it('the runway rules are config knobs: reach, the short look-back and its share, the flat bar (digest.RunwayRules)', () => {
+    const D = 86400_000
+    const H = 3600_000
+    const t = Date.UTC(2026, 8, 23, 12)
+    const climb: [number, number][] = [[t - 7 * D, 0], [t - 3 * D, 50], [t - 2 * D, 60], [t - D, 70]]
+    expect(growth(climb, t, 80, 20)).toEqual([80 / 7, '7d', t - 7 * D])
+    expect(growth(climb, t, 80, 20, { ...RUNWAY_RULES, reach_days: 2 })).toEqual([10, '2d', t - 2 * D])
+    const near: [number, number][] = [[t - D, 76], [t - 12 * H, 76], [t - 6 * H, 79]]
+    expect(growth(near, t, 80, 20)).toEqual([4, '1d', t - D])
+    expect(growth(near, t, 80, 20, { ...RUNWAY_RULES, short_days: 0.5, short_share: 0.5 })).toEqual([8, '12h', t - 12 * H])
+    expect(growth(near, t, 80, 20, { ...RUNWAY_RULES, short_share: 0 })).toEqual([8, '12h', t - 12 * H])
+    // a config's `runway` block overlays the defaults; absent, the defaults
+    const base = { template: 'quota', title: '', site_url: '', host: '', unit: { name: 'TiB', bytes: 2 ** 40, short: 'Ti' }, primary: null, buckets: {}, prices: {}, icons_base: '' } as DigestCfg
+    expect(runwayRules(base)).toEqual({ reach_days: 7, short_days: 1, short_share: 0.25, flat_share: 1e-5 })
+    expect(runwayRules({ ...base, runway: { reach_days: 3, flat_share: null } })).toEqual({ reach_days: 3, short_days: 1, short_share: 0.25, flat_share: null })
   })
 
   it('a runway as shown: rounded half to even, 0 under a day, not filling as is (digest_quota.shown_days, what alert_days reads)', () => {

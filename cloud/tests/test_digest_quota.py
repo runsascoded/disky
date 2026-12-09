@@ -408,6 +408,70 @@ def test_runway_rules():
     assert D._runway_text(D.Runway(8.2, 4.1, span="3d"), CFG, url) == f", +4.1 Ti/d [over 3d]({url}), ≈8d to full"
 
 
+def test_runway_stops_with_the_pool():
+    """A look-back of a day or more that reads a fill counts only while the pool still grows (`RunwayRules.flat_share`,
+    #114): by more than 1/100,000 of its quota over its last day or at its latest scan. An old burst then stops holding
+    the rate, and an alert, once the pool goes flat, instead of until it ages out of the 7 days."""
+    t = dt.datetime(2026, 9, 23, 12, tzinfo=UTC)
+    d3, d2, d1, h6 = (t - dt.timedelta(days=3), t - dt.timedelta(days=2), t - dt.timedelta(days=1), t - dt.timedelta(hours=6))
+    burst = [(t - dt.timedelta(days=7), 50.0), (d3, 50.0), (d2, 80.0), (d1, 80.0), (h6, 80.0)]
+    # flat for its last day and at its latest scan (quota 100: the bar is 0.001): it reads flat, from after the burst;
+    # under the old rule (`flat_share: null`) the burst 2–3 days back still set the rate
+    assert D._growth(burst, t, 80.0, 20.0) == (0.0, "2d", d2)
+    assert D._growth(burst, t, 80.0, 20.0, E.RunwayRules(flat_share=None)) == (10.0, "3d", d3)
+    # its latest scan rose past the bar: every look-back counts again; under it, none
+    assert D._growth(burst, t, 80.01, 19.99) == ((80.01 - 50.0) / 3, "3d", d3)
+    assert D._growth(burst, t, 80.0005, 19.9995) is None
+    # flat at its latest scan but up over its last day (since the latest scan a day or more back): counting
+    assert D._growth([(d3, 50.0), (d1, 70.0), (h6, 80.0)], t, 80.0, 20.0) == (10.0, "3d", d3)
+    # the bar is the config's: at 5% of the quota, a rise of 0.01 is flat
+    assert D._growth(burst, t, 80.01, 19.99, E.RunwayRules(flat_share=0.05)) is None
+    # a draining pool keeps its (negative) rate, so its arrow points down; after a cleanup, the fill before it doesn't count
+    assert D._growth([(d3, 90.0), (d1, 85.0), (h6, 82.0)], t, 80.0, 20.0) == (-10 / 3, "3d", d3)
+    assert D._growth([(d3, 50.0), (d1, 90.0), (h6, 82.0)], t, 80.0, 20.0) == (-10.0, "1d", d1)
+
+
+def test_runway_rules_are_config_knobs():
+    """`runway` in a quota digest config (`RunwayRules`): the look-back's reach, the short look-back's length and share,
+    and the flat bar, each optional; `cfg_json` carries those that differ from the defaults, for the site's mirror."""
+    t = dt.datetime(2026, 9, 23, 12, tzinfo=UTC)
+    days = {d: t - dt.timedelta(days=d) for d in (7, 3, 2, 1)}
+    climb = [(days[7], 0.0), (days[3], 50.0), (days[2], 60.0), (days[1], 70.0)]
+    # `reach_days`: from the latest scan at or before that many days back on
+    assert D._growth(climb, t, 80.0, 20.0) == (80.0 / 7, "7d", days[7])
+    assert D._growth(climb, t, 80.0, 20.0, E.RunwayRules(reach_days=2)) == (10.0, "2d", days[2])
+    # `short_days` / `short_share`: 12 hours that added 4 of 20 free is short and under a quarter by default; a long
+    # look-back at `short_days: 0.5`, and a short one that counts at `short_share: 0`
+    h12, h6 = t - dt.timedelta(hours=12), t - dt.timedelta(hours=6)
+    near = [(days[1], 76.0), (h12, 76.0), (h6, 79.0)]
+    assert D._growth(near, t, 80.0, 20.0) == (4.0, "1d", days[1])
+    assert D._growth(near, t, 80.0, 20.0, E.RunwayRules(short_days=0.5, short_share=0.5)) == (8.0, "12h", h12)
+    assert D._growth(near, t, 80.0, 20.0, E.RunwayRules(short_share=0)) == (8.0, "12h", h12)
+    cfg = E.config_from_dict({"template": "quota", "runway": {"reach_days": 3, "flat_share": None}})
+    assert cfg.runway == E.RunwayRules(reach_days=3, short_days=1, short_share=0.25, flat_share=None)
+    assert E.cfg_json(cfg)["runway"] == {"reach_days": 3, "flat_share": None}
+    # a block that only restates the defaults changes nothing the site reads
+    assert E.cfg_json(E.config_from_dict({"template": "quota", "runway": {"short_share": 0.25}})) == E.cfg_json(E.config_from_dict({"template": "quota"}))
+    assert E.config_from_dict({"template": "quota", "runway": None}).runway == E.RunwayRules()
+
+
+@pytest.mark.parametrize("runway, msg", [
+    ({"reach": 7}, "unknown digest config keys in runway: ['reach']"),
+    ({"reach_days": "7"}, "digest config runway.reach_days: expected a number, got '7'"),
+    ({"flat_share": True}, "digest config runway.flat_share: expected a number or null, got True"),
+    ({"short_days": None}, "digest config runway.short_days: expected a number, got None"),
+    ({"short_days": 2, "reach_days": 1}, "digest config runway: short_days 2 is not a number of days in (0, reach_days 1]"),
+    ({"short_days": 0}, "digest config runway: short_days 0 is not a number of days in (0, reach_days 7]"),
+    ({"short_share": 1.5}, "digest config runway.short_share: 1.5 is not a share of the free space [0, 1]"),
+    ({"flat_share": 1}, "digest config runway.flat_share: 1 is not a share of the quota [0, 1)"),
+    ({"flat_share": -0.1}, "digest config runway.flat_share: -0.1 is not a share of the quota [0, 1)"),
+])
+def test_runway_rules_are_validated(runway, msg):
+    with pytest.raises(ValueError) as e:
+        E.config_from_dict({"template": "quota", "runway": runway})
+    assert str(e.value) == msg
+
+
 def test_pool_url_zone_is_its_bucket_group():
     """A runway's `over Nd` link (`_pool_url`): a zone's pool at the root as its bucket group (`?g=`, the site's
     `diffUrl`), a lone bucket's at its path, each looking back to the scan the rate was measured from."""

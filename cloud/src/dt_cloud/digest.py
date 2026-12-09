@@ -165,6 +165,47 @@ class Bucket:
 
 
 @dataclass(frozen=True)
+class RunwayRules:
+    """Which look-backs a pool's runway is measured over (`digest_quota._growth`: its fill rate is the fastest net fill
+    per day since any of them), the quota digest's ``runway`` config block; the site's `digest/pools.ts` mirrors it.
+
+    - ``reach_days``: every scan from the latest at or before this many days back counts.
+    - ``short_days``, ``short_share``: a look-back under ``short_days`` counts only once the pool has filled at least
+      ``short_share`` of what is free since it: one checkpoint's write over 6 hours isn't a trend, a quarter of the
+      headroom is.
+    - ``flat_share``: a look-back of ``short_days`` or more that reads a fill (the pool holds more now than at that
+      scan, by any amount) counts only while the pool still grows: by more than this share of its quota, over its last
+      ``short_days`` (since the latest scan at least that far back) or at its latest scan. Scale-free: 1/100,000 is
+      5 GiB of a 500 TiB pool, 10 MB of a 1 TB disk. Without it an old burst holds the rate, and an alert, until it ages
+      out of ``reach_days``. One that reads no fill (the pool holds as much now as then, or less) always counts, so a
+      draining pool's arrow still points down. None turns this rule off: every such look-back counts."""
+    reach_days: float = 7
+    short_days: float = 1
+    short_share: float = 0.25
+    flat_share: float | None = 1e-5
+
+    def json(self) -> dict:
+        """The fields that differ from the defaults (the site's `DigestCfg.runway`; none: absent)."""
+        return {f.name: getattr(self, f.name) for f in fields(self) if getattr(self, f.name) != f.default}
+
+
+def _runway_rules(d: Any) -> RunwayRules:
+    """A config's ``runway`` block, validated: each key one of `RunwayRules`' fields, a number in its range."""
+    d = _keys("runway", d or {}, {f.name for f in fields(RunwayRules)})
+    for k, v in d.items():
+        if not (isinstance(v, (int, float)) and not isinstance(v, bool)) and not (k == "flat_share" and v is None):
+            raise ValueError(f"digest config runway.{k}: expected a number{' or null' if k == 'flat_share' else ''}, got {v!r}")
+    r = RunwayRules(**d)
+    if not 0 < r.short_days <= r.reach_days:
+        raise ValueError(f"digest config runway: short_days {r.short_days} is not a number of days in (0, reach_days {r.reach_days}]")
+    if not 0 <= r.short_share <= 1:
+        raise ValueError(f"digest config runway.short_share: {r.short_share} is not a share of the free space [0, 1]")
+    if r.flat_share is not None and not 0 <= r.flat_share < 1:
+        raise ValueError(f"digest config runway.flat_share: {r.flat_share} is not a share of the quota [0, 1)")
+    return r
+
+
+@dataclass(frozen=True)
 class DigestConfig:
     """Everything a deployment passes the digest; no code forks.
 
@@ -190,10 +231,10 @@ class DigestConfig:
     `reply_broadcast`), edited as its numbers move and struck through once every
     quota is back under (`resolved_alert`: it stays, so a quote or forward of it still opens); None: neither.
     ``alert_days`` (quota): a quota within this many days of full as its `≈Nd to full` reads (its runway: the fastest
-    net fill since any scan of the last 7 days, one under a day back only once it added a quarter of what's free,
-    `digest_quota._growth`; rounded: `≈3d` alerts at 3, so under 3.5 days; over quota is 0) also
-    raises that alert; with ``alert_pct`` set too, either does, and each pool appears once, with its fill and runway.
-    None: no time-to-full trigger.
+    net fill over the look-backs ``runway`` admits, `RunwayRules`, `digest_quota._growth`; rounded: `≈3d` alerts at 3,
+    so under 3.5 days; over quota is 0) also raises that alert; with ``alert_pct`` set too, either does, and each pool
+    appears once, with its fill and runway. None: no time-to-full trigger. ``runway`` (quota): those look-backs' rules
+    (`RunwayRules`; each key optional, its default otherwise).
     ``quota_marks`` (quota replies): `warning` (the default) keeps the
     clauses in config order, `:warning:` on those at or over ``alert_pct``; `circles` sorts them fullest first and
     marks each `:red_circle:` at or over ``mark_pct`` (``alert_pct``, else 90), `:large_orange_circle:` within 10
@@ -237,6 +278,8 @@ class DigestConfig:
     alert_days: float | None = None
     # quota: a pool filling within this many days gets its rate and `≈Nd to full` in the replies and the alert
     runway_text_days: float = 60
+    # quota: which look-backs a pool's runway is measured over (`RunwayRules`)
+    runway: RunwayRules = RunwayRules()
     # quota: a scheduled quota change (`Quota.changes`) this many days out or nearer is named in the replies and the
     # OP (`0.1T private from 2/10`), and raises the alert when the pool would be at or over `alert_pct` (else full) under it
     quota_notice_days: float = 30
@@ -520,6 +563,8 @@ def config_from_dict(d: dict, base: DigestConfig | None = None) -> DigestConfig:
         if bad := {k: v for k, v in prices.items() if not isinstance(v, (int, float)) or isinstance(v, bool)}:
             raise ValueError(f"digest config prices: expected numbers, got {bad}")
         d["prices"] = {str(k): float(v) for k, v in prices.items()}
+    if "runway" in d:
+        d["runway"] = _runway_rules(d["runway"])
     return replace(base, **d)
 
 
@@ -865,8 +910,8 @@ PREVIEW_VERSION = 1
 
 def cfg_json(cfg: DigestConfig) -> dict:
     """The config fields the OP renders from (the site's `DigestCfg`): title, site, units, the primary and each
-    bucket's label, path, quotas (each one's ``changes`` when it has any) and shape (absent: a circle), prices, and
-    ``runway_text_days`` / ``quota_notice_days`` (absent: the default)."""
+    bucket's label, path, quotas (each one's ``changes`` when it has any) and shape (absent: a circle), prices,
+    ``runway_text_days`` / ``quota_notice_days`` (absent: the default), and ``runway``'s non-default rules (absent: none)."""
     u = cfg.unit
     return {
         "template": cfg.template, "title": cfg.title, "site_url": cfg.site_url, "host": cfg.host,
@@ -884,6 +929,7 @@ def cfg_json(cfg: DigestConfig) -> dict:
         "prices": dict(cfg.prices), "icons_base": cfg.icons_base,
         **({} if cfg.runway_text_days == DigestConfig.runway_text_days else {"runway_text_days": cfg.runway_text_days}),
         **({} if cfg.quota_notice_days == DigestConfig.quota_notice_days else {"quota_notice_days": cfg.quota_notice_days}),
+        **({"runway": rules} if (rules := cfg.runway.json()) else {}),
     }
 
 

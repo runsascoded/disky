@@ -52,7 +52,8 @@ from urllib.parse import quote
 from . import emoji_vocab as V
 
 from .digest import (
-    AVATAR_REV, HOURS_PER_WEEK, LINK_ARROW, TIB, UNITS, DayLine, DigestConfig, PlotUnavailable, Quota, Reply, Unit, Units,
+    AVATAR_REV, HOURS_PER_WEEK, LINK_ARROW, TIB, UNITS, DayLine, DigestConfig, PlotUnavailable, Quota, Reply, RunwayRules, Unit,
+    Units,
     _dlink, _err, _md, _pct, _pct_val, _span, _tb, deg, list_scans, load_window, read_metas, site_render,
     scan_slugs, scan_ts, scans_as_of, weekly_units, window_scans, window_start,
 )
@@ -267,12 +268,7 @@ def _mark(fill: float | None, over: bool, cfg: DigestConfig) -> str | None:
 
 
 #: `quota_marks: runway` (specs/digest-runway-marks.md §2; the site's `digest/pools.ts` mirrors these names and rules):
-#: growth is the fastest net fill since any earlier scan back to the latest one at or before this many days ago.
-RUNWAY_REACH_D = 7
-#: A look-back under a day counts only once the pool has grown by this share of what is free since it: one
-#: checkpoint's write over 6 hours isn't a trend, a quarter of the headroom is. Such a look-back never shows a runway
-#: past 4 days (a quarter of the headroom in under a day), so it only speaks when time is short.
-RUNWAY_SHORT_SHARE = 0.25
+#: growth is the fastest net fill over the look-backs the config's `RunwayRules` admit (`_growth`).
 #: 🔴 under `RUNWAY_RED_D` days to full (or over quota), 🟠 under `RUNWAY_ORANGE_D` (or at least `RUNWAY_FULL_PCT` full),
 #: 🟡 under `RUNWAY_YELLOW_D`, 🟢 otherwise; a clause under `DigestConfig.runway_text_days` (default 60) also shows its
 #: rate and runway.
@@ -293,23 +289,40 @@ class Runway:
     since: dt.datetime | None = None
 
 
-def _growth(hist: list[tuple[dt.datetime, float]], t: dt.datetime, v: float, free: float) -> tuple[float, str, dt.datetime] | None:
+def _hours(a: dt.datetime, b: dt.datetime) -> int:
+    """The look-back a→b in whole hours, rounded as `_span` rounds it (a scan that drifted a minute still reads `1d`)."""
+    return round((b - a).total_seconds() / 3600)
+
+
+def _growth(hist: list[tuple[dt.datetime, float]], t: dt.datetime, v: float, free: float,
+            rules: RunwayRules = RunwayRules()) -> tuple[float, str, dt.datetime] | None:
     """The fastest net fill per day reaching ``v`` at ``t`` from an earlier ``hist`` point (in order), the look-back it
-    spans (`_span`) and the point: every point from the latest at or before `RUNWAY_REACH_D` days back on (all of
-    ``hist`` when none is that old), except that one under a day back (`_span`'s whole hours) counts only when the
-    fill since it is at least `RUNWAY_SHORT_SHARE` of ``free`` (what the quota has left at ``t``). None when no point
-    counts. A tie names the longest look-back."""
-    old = [ts for ts, _ in hist if ts <= t - dt.timedelta(days=RUNWAY_REACH_D)]
+    spans (`_span`) and the point. Of the points in the ``rules.reach_days + 1`` days before ``t``, every one from the
+    latest at or before ``reach_days`` back on counts (all of them when none is that old), except that:
+    - one under ``short_days`` back (`_hours`) counts only when the fill since it is at least ``short_share`` of
+      ``free`` (what the quota has left at ``t``);
+    - one ``short_days`` or more back that reads a fill counts only while the pool grew, over its last ``short_days``
+      (since the latest such point) or since its latest scan, by more than ``flat_share`` of its quota (``v + free``;
+      None: always). One that reads none (flat, or draining: its arrow points down) counts as ever.
+    None when no point counts. A tie names the longest look-back."""
+    hist = [(ts, x) for ts, x in hist if t - dt.timedelta(days=rules.reach_days + 1) <= ts < t]
+    old = [ts for ts, _ in hist if ts <= t - dt.timedelta(days=rules.reach_days)]
+    short_h = 24 * rules.short_days
+    longs = [x for ts, x in hist if _hours(ts, t) >= short_h]
+    growing = (rules.flat_share is None or not longs
+               or max(v - longs[-1], v - hist[-1][1]) > rules.flat_share * (v + free))
     best = None
     for ts0, v0 in hist:
-        if (old and ts0 < old[-1]) or ts0 >= t:
+        if old and ts0 < old[-1]:
             continue
-        span = _span(ts0, t)
-        if "d" not in span and v - v0 < RUNWAY_SHORT_SHARE * free:
+        if _hours(ts0, t) < short_h:
+            if v - v0 < rules.short_share * free:
+                continue
+        elif v > v0 and not growing:
             continue
         rate = (v - v0) / ((t - ts0).total_seconds() / 86400)
         if best is None or rate > best[0]:
-            best = (rate, span, ts0)
+            best = (rate, _span(ts0, t), ts0)
     return best
 
 
@@ -400,7 +413,7 @@ def _quota_runway(g: list[str], day: DayRow, q: Quota, cfg: DigestConfig) -> Run
     v = _group_used(g, day, q, cfg)
     hist = [(scan_ts(x.scan), _group_used(g, x, q, cfg)) for x in day.hist if x.scan < day.scan]
     free = q.bytes / cfg.unit.bytes - v
-    return replace(_runway(free, _growth(hist, scan_ts(day.scan), v, free)), used=v)
+    return replace(_runway(free, _growth(hist, scan_ts(day.scan), v, free, cfg.runway)), used=v)
 
 
 def _groups(day: DayRow, cfg: DigestConfig) -> list[list[tuple[str, float]]]:
@@ -640,7 +653,7 @@ class DayRow:
     provisional: bool = False  # `sender`: the day's latest scan before its reply scan has landed
     slug: str | None = field(default=None, compare=False)  # `scan`'s canonical `?d=` slug; None: its minute
     classes: dict[int, float] | None = field(default=None, compare=False)  # `scan`'s primary per class (`Scan.classes`)
-    # the scans up to and including `scan` within the runway look-back (`RUNWAY_REACH_D`; `quota_marks: runway`)
+    # the scans up to and including `scan`, its runway's history (`_growth` keeps those within its look-back)
     hist: tuple[Scan, ...] = field(default=(), compare=False)
 
 
@@ -683,9 +696,8 @@ def day_rows(month: Month, variant: str, reply_hour: int, provisional: bool = Fa
 def _row(date: str, s: Scan, prev: Scan | None, provisional: bool = False, seen: list[Scan] | tuple[Scan, ...] = ()) -> DayRow:
     """``date``'s reply over scan ``s``, Δ vs ``prev`` (the prior day's reply scan); ``seen`` (chronological) gives
     its runway history."""
-    reach = scan_ts(s.scan) - dt.timedelta(days=RUNWAY_REACH_D + 1)
     return DayRow(
-        hist=tuple(x for x in seen if x.scan <= s.scan and scan_ts(x.scan) >= reach),
+        hist=tuple(x for x in seen if x.scan <= s.scan),
         date=date,
         scan=s.scan,
         tb=s.tb,

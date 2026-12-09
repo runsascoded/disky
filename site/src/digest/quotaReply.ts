@@ -5,7 +5,7 @@ import { compactQuietLines } from './compact'
 import { scanTime } from '../scanSlug'
 import { cfgAt, type DigestCfg, deg, diffUrl, pct, qlabel, quotaNotice, tb as signed, type Quota, weekOf } from './common'
 import { bucketLink, type QuotaRows, type QuotaScan, dextra, dlink, scoped } from './quota'
-import { growth, hueStep, mark, poolMark, type PoolMark, poolUrl, QUIET_PCT, runway, type Runway, RUNWAY_REACH_D, runwayText, shownDays, shownMembers, weeklyDeg } from './pools'
+import { growth, hueStep, mark, poolMark, type PoolMark, poolUrl, QUIET_PCT, runway, type Runway, runwayRules, runwayText, shownDays, shownMembers, weeklyDeg } from './pools'
 import { dayOf, fixed, grouped, hhmm, iso, md, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 
@@ -51,7 +51,6 @@ const HOURS_PER_WEEK = 168
 const ALERT_MARK = ':warning:'
 export const LINK_ARROW = '↗︎'
 const PROVISIONAL_ICON = ':hourglass_flowing_sand:'
-const DAY_MS = 86400_000
 const RUNWAY_MARKS: ReplyMarks[] = ['runway', 'runway-hue', 'arrow', 'arrow-disc', 'arrow-chip', 'arrow-circle']
 const BRIEF_MARKS: ReplyMarks[] = ['circles', ...RUNWAY_MARKS]
 
@@ -63,6 +62,7 @@ interface DayRow {
   since: number | null
   dextra: Record<string, number | null>
   provisional: boolean
+  /** The scans up to and including `s`, its runway's history (`growth` keeps those within its look-back). */
   hist: QuotaScan[]
 }
 
@@ -70,14 +70,13 @@ const dateOf = (r: QuotaScan): string => r.scan.slice(0, 10)
 
 function row(date: string, s: QuotaScan, prev: QuotaScan | null, seen: QuotaScan[], provisional = false): DayRow {
   const t = scanTime(s.scan)
-  const reach = t - (RUNWAY_REACH_D + 1) * DAY_MS
   return {
     date, s, provisional,
     dtb: prev ? pyRound(s.tb - prev.tb, 1) : null,
     hours: prev ? (t - scanTime(prev.scan)) / 3600_000 : null,
     since: prev ? scanTime(prev.scan) : null,
     dextra: dextra(s, prev),
-    hist: seen.filter(x => x.scan <= s.scan && scanTime(x.scan) >= reach),
+    hist: seen.filter(x => x.scan <= s.scan),
   }
 }
 
@@ -170,7 +169,7 @@ function quotaRunway(g: string[], day: DayRow, q: Quota, cfg: DigestCfg): { r: R
   const v = groupUsed(g, day.s, q, cfg)
   const hist = day.hist.filter(x => x.scan < day.s.scan).map(x => [scanTime(x.scan), groupUsed(g, x, q, cfg)] as [number, number])
   const free = q.bytes / cfg.unit.bytes - v
-  return { r: runway(free, growth(hist, scanTime(day.s.scan), v, free)), v }
+  return { r: runway(free, growth(hist, scanTime(day.s.scan), v, free, runwayRules(cfg))), v }
 }
 
 /** The group's shortest runway over its quotas (`_group_runway`), with what that quota counts at the day's scan. */
