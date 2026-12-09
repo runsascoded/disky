@@ -779,6 +779,8 @@ def _index_check(p: ScanProfile) -> list[str]:
             parse_bytes(o["age_floor"])
         except ValueError:
             sized = [f"options.index.age_floor: a size, as 64MiB (got {o['age_floor']!r})"]
+        if mode == "path-index" and not o.get("age_pyramids"):
+            sized.append("options.index.age_floor: nothing to floor without age_pyramids (path-index mode writes no age pyramids otherwise)")
     if mode == "path-index":
         problems = sized + [f"options.index.{k}: only with mode layer2" for k in ("webdata", "threads") if k in o]
         if p.opts("list").get("import"):

@@ -279,6 +279,25 @@ def test_secrets_refused():
     ]
 
 
+@pytest.mark.parametrize("index, want", [
+    ({"mode": "path-index", "age_floor": "8MiB"},
+     ["options.index.age_floor: nothing to floor without age_pyramids (path-index mode writes no age pyramids otherwise)"]),
+    ({"mode": "path-index", "age_floor": "8MiB", "age_pyramids": True}, []),
+    ({"age_floor": "8MiB"}, []),  # layer2 mode: index-write always writes them
+], ids=["path-index-without-pyramids", "path-index-with-pyramids", "layer2"])
+def test_age_floor_needs_age_pyramids(index, want):
+    """An `age_floor` that no writer would read is refused, not ignored."""
+    d = minimal(options={"list": {} if "mode" in index else {"import": True}, "static-names": {"profile": "s.json"},
+                         "digest": {"template": "t", "config": "c"}, "index": index},
+                layout={"layer2": "l2/{scan}/", "snapshots": "", "listing": "listing/{scan}/"})
+    try:
+        parse(d)
+        found = []
+    except ProfileError as e:
+        found = e.problems
+    assert found == want
+
+
 def test_index_extras_options():
     """The path-index extras (`age_pyramids`, `verify`) only under that mode; `index-sync.variants` are index variants;
     `index-gc.dry` a flag."""
