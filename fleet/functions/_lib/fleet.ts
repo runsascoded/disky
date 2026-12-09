@@ -10,6 +10,7 @@
 import { CARD_RUNS, familySeconds, type SpanIn } from './deployCard.js'
 import type { Env } from './env.js'
 import type { CostDay, FleetDeployment, FleetDoc, FleetMeta, FleetRun, MetaPoint, ObjPoint } from './fleetTypes.js'
+import { RHYTHM } from './freshness.js'
 
 export type { CostDay, FleetDeployment, FleetDoc, FleetHealth, FleetMeta, FleetRun, MetaPoint } from './fleetTypes.js'
 
@@ -124,6 +125,12 @@ export const fleetRun = (s: RunWire, split = false): FleetRun => ({
   ...(split && s.spans?.length ? familySeconds(s.spans, s.secs, s.run.status) : {}),
 })
 
+/** When the deployment's cron started a scan, newest first: since `since`, and at least the newest `RHYTHM + 1`. No-op
+ *  runs count: the cron ran. */
+export const scheduledStarts = (runs: RunWire[], since: number): number[] =>
+  runs.flatMap(s => (s.run.kind === SCAN_KIND && s.run.trigger === 'schedule' && s.run.started_ts !== null ? [s.run.started_ts] : []))
+    .sort((a, b) => b - a).filter((t, i) => i <= RHYTHM || t >= since)
+
 /** 00:00 UTC of the first day of the month before `now`'s (epoch s). */
 export function prevMonthStart(now: number): number {
   const d = new Date(now * 1000)
@@ -197,6 +204,7 @@ export async function readDeployment(d: Deployment, env: Env, now: number, nRuns
       out.runs = r.runs.filter(s => s.run.kind === SCAN_KIND && s.run.status !== 'nop')
         .filter((s, i) => i === 0 || (s.run.started_ts ?? 0) >= since).slice(0, nRuns).map((s, i) => fleetRun(s, i < CARD_RUNS))
       out.last = out.runs[0] ?? null
+      out.scheduled = scheduledStarts(r.runs, since)
       out.cost_daily = costDaily(r.runs, now)
     }, e => { out.errors.runs = why(e) }),
     getJson<SeriesWire>(f, `${d.url}/api/series?store=meta`, token).then(s => {
@@ -229,7 +237,7 @@ const colo = (): Cache | null => (typeof caches === 'undefined' ? null : (caches
  *  by the deployment list and run count, so a config change reads anew. */
 export async function fleetDoc(env: Env, opts: { fresh?: boolean; waitUntil?: (p: Promise<unknown>) => void } = {}, f: Fetcher = fetch): Promise<FleetDoc> {
   const cache = colo()
-  const key = new Request(`https://fleet.cache/v4/${encodeURIComponent(env.FLEET_JSON ?? '')}/${runsOf(env)}`)
+  const key = new Request(`https://fleet.cache/v5/${encodeURIComponent(env.FLEET_JSON ?? '')}/${runsOf(env)}`)
   if (cache && !opts.fresh) {
     const hit = await cache.match(key)
     if (hit) return hit.json() as Promise<FleetDoc>

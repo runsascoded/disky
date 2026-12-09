@@ -2,7 +2,7 @@
  *  whole, including each way a deployment can fail to answer. */
 import { describe, expect, it } from 'vitest'
 import type { Env } from './env'
-import { ERROR_MAX, type FleetDoc, fleetMeta, oneLine, parseFleet, readFleet, runsOf } from './fleet'
+import { ERROR_MAX, type FleetDoc, fleetMeta, oneLine, parseFleet, readFleet, runsOf, type RunWire, scheduledStarts } from './fleet'
 import { NOW, type Seen, Status, stubFetch } from './testFleet'
 
 const t = (iso: string) => Date.parse(iso) / 1000
@@ -124,6 +124,8 @@ describe('/api/fleet\'s document over stubbed deployments', () => {
             { scan: '2026-11-06T1200', t: t('2026-11-06T12:00Z'), objects: 12, bytes: 1 },
             { scan: '2026-11-07', t: t('2026-11-07T00:00Z'), objects: 15, bytes: 1 },
           ],
+          // the newest 11 whatever their age, so r4 (past 30 days) is here too
+          scheduled: [NOW - 20 * 24 * H, NOW - 30 * 24 * H - H],
           // from Oct 1 (the month before NOW's), reaching past `runs`' 30 days (r4); unpriced (r2) and no-op runs left out
           cost_daily: [
             { t: t('2026-10-08T00:00Z'), usd: 0.4 },
@@ -137,6 +139,24 @@ describe('/api/fleet\'s document over stubbed deployments', () => {
       ],
     }
     expect(await readFleet(env(), NOW, stubFetch(ANSWERS))).toEqual(expected)
+  })
+
+  it('the cron\'s starts: scheduled scan runs, no-ops included (it ran), newest first; the last 30 days\', and at least the newest 11', () => {
+    const at = (h: number, o: { kind?: string; status?: string; trigger?: string } = {}) =>
+      runWire(`h${h}`, '2026-11-07', o.kind ?? 'scan', o.status ?? 'succeeded', NOW - h * H, 60, null, null, [], o.trigger ?? 'schedule') as unknown as RunWire
+    const since = NOW - 30 * 24 * H
+    const ages = (runs: RunWire[]) => scheduledStarts(runs, since).map(t => (NOW - t) / H)
+    expect([
+      ages([at(5, { trigger: 'manual' }), at(20), at(8, { status: 'nop' }), at(14, { status: 'failed' }), at(2, { kind: 'compact' })]),
+      // every 100 h: 8 within the 30 days, 3 more to make 11
+      ages(Array.from({ length: 14 }, (_, i) => at(100 * i))),
+      // every 24 h: the 31 within them
+      ages(Array.from({ length: 40 }, (_, i) => at(24 * i))).length,
+    ]).toEqual([
+      [8, 14, 20],
+      [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000],
+      31,
+    ])
   })
 
   it('keeps the newest `FLEET_RUNS` runs', async () => {
