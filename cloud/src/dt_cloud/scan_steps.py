@@ -1530,8 +1530,8 @@ def append_landed(ctx: Ctx) -> bool:
 
 
 #: The site caches its interval-store state up to 60 s at its colo and 60 s more in an isolate (`site/functions/_lib/
-#: index.ts` `currentGen`, `ivStates`), and `/api/digest-image` draws a scan it doesn't have yet as an empty diff (a 200,
-#: wrong): so the early digest converges no sooner than this long after the append ended, when every reader has the scan.
+#: index.ts` `currentGen`, `ivStates`), so the early digest converges no sooner than this long after the append ended, when
+#: every reader has the scan: before that its links may open a map without it (`/api/digest-image` asks past both caches).
 SITE_STATE_TTL_S = 120
 #: Then the site's scan list must name the scan, asked every `ON_MAP_POLL_S` for at most `ON_MAP_WAIT_S` (a site that
 #: doesn't serve the interval store yet lists it only after index-sync: a hand-off).
