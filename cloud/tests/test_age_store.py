@@ -1,5 +1,7 @@
 """Histogram history preserves every cell while unchanged cells open no new versions."""
+import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -181,6 +183,42 @@ def test_retirement_requires_marker_manifest_and_d1_before_deleting(tmp_path: Pa
     result = age.retire(str(src), LAYOUT, held, 2, execute=True, site_store=None)
     assert (result["scans"], result["files"]) == (["2026-10-01"], first_keys)
     assert sorted(Store(str(src)).listing("")) == sorted(set(before) - set(first_keys))
+
+
+@pytest.mark.parametrize("no_d1", [False, True])
+def test_each_retired_scans_footers_go_once_whichever_copy_holds_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_d1: bool) -> None:
+    """A scan only a later copy still holds (r2, 2026-12-10: nine scans whose files were on R2 alone) loses its D1 footers with
+    its files; a scan on both is cleared once. `--no-d1` clears none."""
+    from click.testing import CliRunner
+
+    from dt_cloud import index_footer as F
+
+    src, copy, dst = tmp_path / "source", tmp_path / "copy", tmp_path / "age"
+    for date in ("2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"):
+        source(src, date, [("", 0, 1, 1)])
+    age.update(str(src), LAYOUT, str(dst), "g", tmp_path / "build")
+    shutil.copytree(src, copy)
+    shutil.rmtree(src / "listing/2026-10-01")
+    deletes: list[tuple[str, str]] = []
+    monkeypatch.setattr(F, "_creds", lambda: ("tok", "acct"))
+    monkeypatch.setattr(F, "footer_cache_present", lambda acct, tok: False)
+    monkeypatch.setattr(F, "d1_delete", lambda table, where, acct, tok: deletes.append((table, where)) or 8)
+    res = CliRunner().invoke(age.age_store_cmd, ["-g", "g", "-L", LAYOUT, "-o", str(dst), "-s", str(src), "-r", str(src), "-r", str(copy),
+                                                 "-w", str(tmp_path / "w"), "-x", *(["-D"] if no_d1 else [])], catch_exceptions=False)
+    assert res.exit_code == 0, res.output
+    retired = json.loads(res.stdout.splitlines()[-1])["retired"]
+    assert [(r["root"], r["scans"], r["d1_rows"]) for r in retired] == [
+        (str(src), ["2026-10-02"], 0 if no_d1 else 16),
+        (str(copy), ["2026-10-01", "2026-10-02"], 0 if no_d1 else 16),
+    ]
+    age_rows = "(variant = 'age' OR variant LIKE 'age-pyramid-%')"
+    assert deletes == ([] if no_d1 else [
+        ("index_row_groups", f"date = '2026-10-02' AND {age_rows}"),
+        ("index_schema", f"date = '2026-10-02' AND {age_rows} AND store = 'primary'"),
+        ("index_row_groups", f"date = '2026-10-01' AND {age_rows}"),
+        ("index_schema", f"date = '2026-10-01' AND {age_rows} AND store = 'primary'"),
+    ])
+    assert [sorted(p.name for p in (root / "listing").iterdir() if any(p.rglob("*.parquet"))) for root in (src, copy)] == [["2026-10-03", "2026-10-04"]] * 2
 
 
 @pytest.mark.parametrize("argv, threads, mem", [([], age.THREADS, age.MEM), (["-p", "16", "-M", "96GB"], 16, "96GB")])

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -114,8 +115,10 @@ def retire(
     *,
     execute: bool = False,
     site_store: str | None = "primary",
+    cleared: Collection[str] = (),
 ) -> dict:
-    """Retire only histogram files whose scan passed full comparison and is published (``held``: `covered`). D1 clears first."""
+    """Retire only histogram files whose scan passed full comparison and is published (``held``: `covered`). D1 clears first,
+    but for the scans in ``cleared`` (an earlier copy's, its footers already gone)."""
     from . import index_footer as F
     from .scan_retire import _tables, classify, template_rx
 
@@ -134,14 +137,14 @@ def retire(
     keys = sorted(k for s in dates for k in scans[s])
     deleted_rows = 0
     if execute and dates:
-        if site_store is not None:
+        if site_store is not None and (clear := [d for d in dates if d not in cleared]):
             tok, acct = F._creds()
             if not tok or not acct:
                 raise ValueError("age-store retirement requires D1 credentials (or explicit --no-d1)")
             base = F._q(F.d1_variant("age", site_store))
             pyramid = F._q(F.d1_variant("age-pyramid-", site_store) + "%")
             for table, _ in _tables(acct, tok):
-                for date in dates:
+                for date in clear:
                     where = f"date = {F._q(date)} AND (variant = {base} OR variant LIKE {pyramid})"
                     if table == "index_schema":
                         where += f" AND store = {F._q(site_store)}"
@@ -263,7 +266,11 @@ def age_store_cmd(
     """Append age histogram changes using the canonical interval engine; verify before publishing."""
     result = update(source, layout, out, gen, work, through=through, compact=compact, threads=threads, mem=mem)
     held = covered(out) if retire_root else set()
-    result["retired"] = [retire(root, layout, held, keep, execute=execute,
-                                site_store=None if no_d1 or i else site_store)
-                         for i, root in enumerate(dict.fromkeys(retire_root))]
+    result["retired"] = []
+    cleared: set[str] = set()
+    for root in dict.fromkeys(retire_root):
+        # A later copy can hold scans the first no longer does (or never did): their footers go with their files here.
+        got = retire(root, layout, held, keep, execute=execute, site_store=None if no_d1 else site_store, cleared=cleared)
+        cleared.update(got["scans"])
+        result["retired"].append(got)
     print(json.dumps(result))
