@@ -226,12 +226,11 @@ def test_a_failed_listing_reruns_once_then_the_run_fails(tmp_path):
 
     marks.unlink()
     shutil.rmtree(tmp_path / "nf")
-    r = head(tmp_path, marks, DT_SCAN_STEP_FAIL="list")
+    # One source: a second failure ends the run (`finish`), so another source's rerun may or may not have been submitted by then
+    r = head(tmp_path, marks, sources="[s3://a]", DT_SCAN_STEP_FAIL="list")
     assert r.returncode != 0
     with next((tmp_path / "nf/runs").rglob("trace.tsv")).open() as f:
         import csv
         rows = sorted((row["name"], row["status"], row["exit"]) for row in csv.DictReader(f, delimiter="\t"))
-    # each source's listing ran twice (the rerun), both failed; nothing after the listings started
-    assert [x for x in rows if x[0].startswith("list_source")] == [
-        (f"list_source ({u})", "FAILED", "1") for u in ("s3://a", "s3://a", "s3://b", "s3://b", "s3://c", "s3://c")]
-    assert [x for x in rows if not x[0].startswith("list_source")] == []
+    # the listing ran twice (the rerun), both failed; nothing after it started
+    assert rows == [("list_source (s3://a)", "FAILED", "1")] * 2
