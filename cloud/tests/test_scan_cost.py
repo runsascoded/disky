@@ -444,6 +444,31 @@ def test_cli_saves_the_run_and_rereads_unsettled_reports(tmp_path, monkeypatch):
     )
 
 
+def test_cli_saves_the_runs_own_report_before_rereading_earlier_ones(tmp_path, monkeypatch):
+    """A reread that fails fails the command, but the run's own report is already saved: only saved reports are ever
+    reread, so one lost to another run's would never come back (hf's 2026-12-10T0804)."""
+    from dt_cloud import scan_cost
+
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps({"project": "p", "regions": ["us-east1"], "prices": {"n2-highmem-16": 1}, "spot_factor": .3}))
+    earlier = job("earlier", "earlier-uid", {"scan_id": "2026-10-13t0700"})
+    monkeypatch.setattr(gcp, "batch_jobs", lambda project, region: [job(), earlier])
+
+    def tasks(j):
+        if j["uid"] == "earlier-uid":
+            raise RuntimeError("500 from the earlier run's tasks")
+        return [hour_task()]
+    monkeypatch.setattr(gcp, "batch_tasks", tasks)
+    monkeypatch.setattr(scan_cost, "_now", lambda: NOW)
+    a = tmp_path / "a"
+    (a / "2026-10-13T0700").mkdir(parents=True)
+    (a / "2026-10-13T0700/earlier-uid.json").write_text(json.dumps({"ongoing_jobs": ["earlier"], "estimated_compute_usd": 0.1}))
+    result = CliRunner().invoke(main, ["scan-run", "cost", "-c", str(profile), "-s", "2026-10-13T1300", "-O", str(a), "root-uid"])
+    assert (result.exit_code, repr(result.exception)) == (1, repr(RuntimeError("500 from the earlier run's tasks")))
+    assert {p.relative_to(a).as_posix(): json.loads(p.read_text())["estimated_compute_usd"] for p in sorted(a.rglob("*.json"))} == {
+        "2026-10-13T0700/earlier-uid.json": 0.1, "2026-10-13T1300/root-uid.json": 0.3}
+
+
 def test_billed_sql_names_the_deployments_labelled_jobs():
     from dt_cloud.scan_cost import billed_sql
 

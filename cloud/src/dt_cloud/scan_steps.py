@@ -2652,4 +2652,4 @@ def run_cost(ctx: Ctx, arg: str | None) -> None:
         billing = ctx.opt("run-cost", "billing", None)
         ctx.sh(["dt-cloud", "scan-run", "cost", "-s", ctx.scan, "-r", str(ctx.opt("run-cost", "days", 7)),
                 *(a for o in outs for a in ("-O", o)), *(["-B", billing] if billing else []), run_id],
-               fatal=False, warn="run cost report failed (the scan's outputs stand; the next run rereads the unsettled ones)")
+               fatal=False, warn="run cost report failed (the scan's outputs stand; the next run rereads the saved ones that still listed a job running)")

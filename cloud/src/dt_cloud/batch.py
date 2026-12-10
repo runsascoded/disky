@@ -18,7 +18,7 @@ from typing import Callable, Mapping, Sequence
 
 from .cost_labels import check_spec, label_batch_spec
 from .deploy import batch_region, data_bucket as env_data_bucket, env, require, words
-from .gcp import batch_job, gcp_project, session
+from .gcp import RETRY_STATUS, batch_job, gcp_project, session, transient
 
 
 def fleet_buckets() -> list[str]:
@@ -223,8 +223,6 @@ def check_region(spec: Mapping, region: str, buckets: Sequence[str] = (), what: 
 #: Batch's rule for a job id (`jobs.create`'s `job_id`): at most 63 characters, a lowercase letter first, then lowercase
 #: letters, digits and `-`, never ending in `-`.
 JOB_ID_RE = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
-#: The statuses a retried submit (`submit_job`'s `retry_for`) tries again: rate limited, and the server's own failures.
-RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
 #: A retried submit's first wait and its cap (each wait doubles the last), and each attempt's (connect, read) timeout,
 #: in seconds.
 RETRY_FIRST_S, RETRY_CAP_S, ATTEMPT_TIMEOUT_S = 5.0, 300.0, (10, 60)
@@ -260,14 +258,6 @@ def job_id_at(template: str, when: datetime) -> str:
     """`template` as a `strftime` format over `when` in UTC, checked (`check_job_id`): e.g. `scan-%Y%m%d` names one job
     per UTC day, so every attempt to submit that day's job, a retry's or a repeated trigger's, names the same one."""
     return check_job_id(when.astimezone(timezone.utc).strftime(template))
-
-
-def _transient(e: BaseException) -> bool:
-    """A connection-level failure a retried submit tries again: refused, reset, timed out, or the token fetch failing."""
-    import requests
-    from google.auth.exceptions import TransportError
-
-    return isinstance(e, (requests.ConnectionError, requests.Timeout, TransportError))
 
 
 def check_local_ssd(spec: Mapping, what: str = "Batch job") -> None:
@@ -357,7 +347,7 @@ def submit_job(spec: dict, job_id: str | None = None, region: str | None = None,
         try:
             r = session().post(url, json=spec, params=params, **bounded)
         except Exception as e:  # noqa: BLE001 — only a transient failure of a retried submit is caught
-            if not (retry_for and _transient(e)):
+            if not (retry_for and transient(e)):
                 raise
             failure = f"{type(e).__name__}: {e}"
         else:

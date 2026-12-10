@@ -560,28 +560,36 @@ def cost_cmd(
     doc = build_report(profile, jobs, run_id, scan, legacy=legacy, now=now)
     if roots:
         stores = [Store(r) for r in roots]
-        docs = {(scan, doc["root_uid"]): doc}
+        own = (scan, doc["root_uid"])
+
+        def save(key: tuple[str, str], d: dict) -> None:
+            data = (json.dumps(d, indent=2, sort_keys=True) + "\n").encode()
+            for st in stores:
+                st.write_bytes(report_key(*key), data)
+            billed = f", billed ${d['billed_usd']:.2f}" if d.get("billed_usd") is not None else ""
+            print(f"cost: {key[0]} {key[1]}: ${d.get('estimated_total_usd', d['estimated_compute_usd']):.2f} (+ upkeep ${sum(d.get('upkeep_usd', {}).values()):.2f}){billed}"
+                  + (f", still running: {', '.join(d['ongoing_jobs'])}" if d["ongoing_jobs"] else ""), file=sys.stderr)
+
+        # the run's own first: a later run rereads saved reports only, so one lost to an earlier run's reread never comes back
+        save(own, doc)
+        docs = {}
         for s_, uid in unsettled(stores[0], refresh_days, now):
-            if (s_, uid) not in docs and any(j["uid"] == uid for j in jobs):
+            if (s_, uid) != own and any(j["uid"] == uid for j in jobs):
                 docs[(s_, uid)] = build_report(profile, jobs, uid, s_, legacy=legacy, now=now)
         if billing_table:
             from .cost_labels import deployment_labels, query_rows
 
             dep = deployment or deployment_labels(dict(os.environ))["deployment"]
-            # every saved report of the window, settled or not: the export's lines for a job arrive a day after it ran
+            # every saved report of the window (this run's too), settled or not: the export's lines for a job arrive a day after it ran
             for s_, uid in saved(stores[0], refresh_days, now):
                 docs.setdefault((s_, uid), stores[0].read_json(report_key(s_, uid)))
-            roots = sorted({uid for _, uid in docs})
-            billed = {uid: net for uid, net, _ in query_rows(billed_sql(billing_table, refresh_days + 2, dep, roots), profile.project,
+            docs[own] = doc
+            uids = sorted({uid for _, uid in docs})
+            billed = {uid: net for uid, net, _ in query_rows(billed_sql(billing_table, refresh_days + 2, dep, uids), profile.project,
                                                               parse=billed_rows)}
             docs = {k: with_billed(d, billed) for k, d in docs.items()}
-        for (s_, uid), d in sorted(docs.items()):
-            data = (json.dumps(d, indent=2, sort_keys=True) + "\n").encode()
-            for st in stores:
-                st.write_bytes(report_key(s_, uid), data)
-            billed = f", billed ${d['billed_usd']:.2f}" if d.get("billed_usd") is not None else ""
-            print(f"cost: {s_} {uid}: ${d.get('estimated_total_usd', d['estimated_compute_usd']):.2f} (+ upkeep ${sum(d.get('upkeep_usd', {}).values()):.2f}){billed}"
-                  + (f", still running: {', '.join(d['ongoing_jobs'])}" if d["ongoing_jobs"] else ""), file=sys.stderr)
+        for key, d in sorted(docs.items()):
+            save(key, d)
         return
     text = json.dumps(doc, indent=2, sort_keys=True) + "\n" if as_json else render_report(doc)
     if out is None:
