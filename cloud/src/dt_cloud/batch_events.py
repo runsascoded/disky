@@ -304,15 +304,16 @@ def site_get(url: str, token: str) -> int:
 
 def post(env: Mapping[str, str], level: str, title: str, message: str) -> None:
     """`message` (a job's end, naming it) titled `title` (its `job_title`) through `disk-tree notify`'s channels in `env`
-    (`fail`: high priority), or stderr without one."""
+    (`fail`: high priority; in Slack its sender, with the level's icon), or stderr without one."""
     from disk_tree.notify import push
 
-    title = f"{'❌' if level == 'fail' else '⚠️'} {title}"
+    name, title = title, f"{'❌' if level == 'fail' else '⚠️'} {title}"
     chans = push.configured(env)
     if not chans:
         err(f"batch-events: alert (no channel configured): {title}: {message}")
         return
-    for c, e in push.send(push.Notice(title, message, priority=1 if level == "fail" else 0), chans, env=env, post=push.http_post):
+    notice = push.Notice(title, message, priority=1 if level == "fail" else 0, icon=":x:" if level == "fail" else ":warning:", sender=name)
+    for c, e in push.send(notice, chans, env=env, post=push.http_post):
         err(f"batch-events: alert: {c}: {e or 'sent'}")
 
 

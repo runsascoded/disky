@@ -1715,7 +1715,8 @@ class JobRun:
             from disk_tree.notify import push
 
             label = self.profile.alerts.get("label") or "scan"
-            title = self.redact(f"{'❌' if level == 'fail' else '⚠️'} {label} {self.scan or ''}".rstrip())
+            name = self.redact(f"{label} {self.scan or ''}".rstrip())
+            title = f"{'❌' if level == 'fail' else '⚠️'} {name}"
             message = self.redact(message)
             if (self.env.get(ALERTS_ENV) or "").strip() == "stderr":
                 err(f"alert (suppressed): {title}: {message}" + "".join(f" · {label}: {u}" for label, u in links))
@@ -1726,9 +1727,11 @@ class JobRun:
                 return
             url = self.logs_url()
             site = scan_alert_links(self.env.get("SITE_URL"), self.run_id, self.facts().get("store", "primary"))
-            # The icon says its kind (specs/done/scan-thread-senders.md); the title keeps its emoji for the other channels
+            # In Slack its sender says the title, its icon the kind (specs/done/scan-thread-senders.md); the other
+            # channels show the title whole. A bot that can't post as a sender (`nominal.senders: false`) keeps it too.
+            senders = (self.profile.nominal or {}).get("senders", True)
             notice = push.Notice(title, message, url, "task logs" if url else None, 1 if level == "fail" else 0, site, group=self.run_id,
-                                 icon=":x:" if level == "fail" else ":warning:", line_links=tuple(links))
+                                 icon=":x:" if level == "fail" else ":warning:", sender=name if senders else None, line_links=tuple(links))
             for c, e in push.send(notice, chans, env=self.env, post=push.http_post):
                 err(self.redact(f"alert: {c}: {e or 'sent'}"))
         except Exception as e:  # noqa: BLE001

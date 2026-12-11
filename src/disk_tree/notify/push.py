@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 from disk_tree.env import get as env_get
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ SLACK_DELETE_URL = 'https://slack.com/api/chat.delete'
 #: Message metadata naming a grouped alert (`Notice.group`), and how far back its message is looked for.
 SLACK_GROUP_EVENT = 'disky_alert'
 SLACK_GROUP_WINDOW_S = 2 * 86400
+#: Slack's longest sender name
+SLACK_USERNAME_MAX = 80
 # Discord's edge refuses urllib's default User-Agent (403, error 1010).
 USER_AGENT = 'disk-tree (https://github.com/Open-Athena/disky, 1)'
 CHANNELS = ('pushover', 'discord', 'slack')
@@ -57,6 +60,9 @@ class Notice:
     #: Slack only: the post's icon, a ``:name:`` emoji code (the bot's ``chat:write.customize``), fixed once posted:
     #: a grouped message whose priority rises is posted again under the new notice's icon, and the old one deleted.
     icon: Optional[str] = None
+    #: Slack only: the post's sender name (``chat:write.customize``, fixed once posted, at most 80 characters): the title
+    #: less the emoji ``icon`` shows. A post with one leaves the title out of its text.
+    sender: Optional[str] = None
     #: Links that belong to the message itself (what it names, e.g. the job holding a lease), ``(label, url)``: on its
     #: own line of a grouped Slack message, ahead of its ``url``; elsewhere ahead of the other links.
     line_links: tuple[tuple[str, str], ...] = ()
@@ -126,11 +132,17 @@ def discord(n: Notice, env: Mapping[str, str], post: Post) -> None:
         raise RuntimeError(f'discord: HTTP {status}: {body[:200]}')
 
 
+def slack_sender(n: Notice) -> dict[str, str]:
+    """``n``'s sender fields on a post: its name and icon (none: the app's own)."""
+    return {k: v for k, v in (('username', n.sender and n.sender[:SLACK_USERNAME_MAX]), ('icon_emoji', n.icon)) if v}
+
+
 def slack_text(n: Notice) -> str:
-    """The ``text`` :func:`slack` posts for ``n``: the title bold, the message, then the links."""
+    """The ``text`` :func:`slack` posts for ``n``: the title bold (unless its ``sender`` says it), the message, then the
+    links."""
     links = list(n.line_links) + ([(n.url_title, n.url)] if n.url else []) + list(n.links)
     link = '\n' + ' · '.join(f'<{url}|{label}>' if label else f'<{url}>' for label, url in links) if links else ''
-    return f'*{n.title}*\n{n.message}{link}'
+    return ('' if n.sender else f'*{n.title}*\n') + n.message + link
 
 
 def _slack_call(url: str, payload: dict, env: Mapping[str, str], post: Post, form: bool = False) -> dict:
@@ -163,9 +175,10 @@ def slack_line(line: dict) -> str:
 
 
 def slack_group_text(group: dict) -> str:
-    """A grouped alert's ``text``: its title bold, a line per notice (``slack_line``), the shared links."""
+    """A grouped alert's ``text``: its title bold (unless its ``sender`` says it), a line per notice (``slack_line``),
+    the shared links."""
     lines = [slack_line(line) for line in group['lines']]
-    return f"*{group['title']}*\n" + '\n'.join(lines) + (f"\n{_links([(lb, u) for lb, u in group['links']])}" if group['links'] else '')
+    return ('' if group.get('sender') else f"*{group['title']}*\n") + '\n'.join(lines) + (f"\n{_links([(lb, u) for lb, u in group['links']])}" if group['links'] else '')
 
 
 def slack(n: Notice, env: Mapping[str, str], post: Post, now: Optional[float] = None) -> None:
@@ -175,9 +188,9 @@ def slack(n: Notice, env: Mapping[str, str], post: Post, now: Optional[float] = 
     import time
 
     channel = secret(env, 'SLACK_ALERT_CHANNEL')
-    icon = {'icon_emoji': n.icon} if n.icon else {}
+    who = slack_sender(n)
     if not n.group:
-        _slack_call(SLACK_URL, {'channel': channel, 'text': slack_text(n), 'unfurl_links': False, 'unfurl_media': False, **icon}, env, post)
+        _slack_call(SLACK_URL, {'channel': channel, 'text': slack_text(n), 'unfurl_links': False, 'unfurl_media': False, **who}, env, post)
         return
     line = {k: v for k, v in (('message', n.message), ('url', n.url), ('url_title', n.url_title), ('links', [list(x) for x in n.line_links])) if v}
     found = None
@@ -186,18 +199,20 @@ def slack(n: Notice, env: Mapping[str, str], post: Post, now: Optional[float] = 
                                               'limit': 200, 'include_all_metadata': 'true'}, env, post, form=True)
         found = next((m for m in res.get('messages', []) if m.get('metadata', {}).get('event_type') == SLACK_GROUP_EVENT
                       and m['metadata'].get('event_payload', {}).get('group') == n.group), None)
-    except (RuntimeError, URLError, OSError):
-        pass
+    except (RuntimeError, URLError, OSError) as e:
+        # Not worth losing the alert over: it posts as its group's first
+        print(f'slack: no look for {n.group}\'s earlier alert ({e}): posting a new one', file=sys.stderr)
     try:
         if found:
             was = found['metadata']['event_payload']
             top = n.priority > was.get('priority', 0)
             group = {**was, 'title': n.title if top else was['title'], 'priority': max(n.priority, was.get('priority', 0)),
                      'lines': [*was['lines'], line], 'links': [list(x) for x in n.links] or was['links']}
-            if top and icon:
-                # Its icon can't change: the group posts again under the higher notice's, then the old message goes
+            if top and who:
+                # Its sender can't change: the group posts again under the higher notice's, then the old message goes
+                group = {**{k: v for k, v in group.items() if k != 'sender'}, **({'sender': n.sender} if n.sender else {})}
                 _slack_call(SLACK_URL, {'channel': channel, 'text': slack_group_text(group), 'unfurl_links': False, 'unfurl_media': False,
-                                        'metadata': {'event_type': SLACK_GROUP_EVENT, 'event_payload': group}, **icon}, env, post)
+                                        'metadata': {'event_type': SLACK_GROUP_EVENT, 'event_payload': group}, **who}, env, post)
                 try:
                     _slack_call(SLACK_DELETE_URL, {'channel': channel, 'ts': found['ts']}, env, post)
                 except (RuntimeError, URLError, OSError):
@@ -206,12 +221,13 @@ def slack(n: Notice, env: Mapping[str, str], post: Post, now: Optional[float] = 
             _slack_call(SLACK_UPDATE_URL, {'channel': channel, 'ts': found['ts'], 'text': slack_group_text(group),
                                            'metadata': {'event_type': SLACK_GROUP_EVENT, 'event_payload': group}}, env, post)
             return
-        group = {'group': n.group, 'title': n.title, 'priority': n.priority, 'lines': [line], 'links': [list(x) for x in n.links]}
+        group = {'group': n.group, 'title': n.title, 'priority': n.priority, 'lines': [line], 'links': [list(x) for x in n.links],
+                 **({'sender': n.sender} if n.sender else {})}
         _slack_call(SLACK_URL, {'channel': channel, 'text': slack_group_text(group), 'unfurl_links': False, 'unfurl_media': False,
-                                'metadata': {'event_type': SLACK_GROUP_EVENT, 'event_payload': group}, **icon}, env, post)
+                                'metadata': {'event_type': SLACK_GROUP_EVENT, 'event_payload': group}, **who}, env, post)
     except RuntimeError:
         # The grouped write refused (its metadata, or the message gone): the alert posts on its own, as ungrouped.
-        _slack_call(SLACK_URL, {'channel': channel, 'text': slack_text(n), 'unfurl_links': False, 'unfurl_media': False, **icon}, env, post)
+        _slack_call(SLACK_URL, {'channel': channel, 'text': slack_text(n), 'unfurl_links': False, 'unfurl_media': False, **who}, env, post)
 
 
 SENDERS: dict[str, Callable[[Notice, Mapping[str, str], Post], None]] = {'pushover': pushover, 'discord': discord, 'slack': slack}

@@ -219,8 +219,9 @@ def test_missing_job_start_refuses_and_runs_nothing(job):
 
 def test_alert_payloads_warn_fail_and_finish(job, slack):
     """A run's alerts are one Slack message (`push.Notice.group`, its run id): a line per alert with its task logs,
-    the scan links once, ❌ once any is a failure. Its icon says its kind, and can't change once posted: a failure joining
-    a warning's message posts the group again under ❌ and deletes the ⚠️ one."""
+    the scan links once. Its sender says what its text then doesn't: the scan, and by its icon whether any is a failure,
+    which can't change once posted: a failure joining a warning's message posts the group again under ❌ and deletes the
+    ⚠️ one."""
     job.mp.setenv("SITE_URL", "https://site.test/")
     url = "https://logs.test/q;uid={uid}?project=proj-1&job=job-9"
     logs = lambda uid: f" · <{url.format(uid=uid)}|task logs>"  # noqa: E731
@@ -237,14 +238,15 @@ def test_alert_payloads_warn_fail_and_finish(job, slack):
     job.mp.setenv("JOB_ID", "u2")
     assert job("start", "-j", "job-9", SCAN, at=T0 + 100) == 0
     assert job("finish", "-x", "2", "-e", "exit 2: cp a b (run.sh:40)", at=T0 + 101) == 0
-    assert [(u, h, b.get("ts"), b["channel"], b.get("icon_emoji")) for u, h, b in slack.calls] == [
-        (push.SLACK_URL, auth, None, "C0ALERTS", ":warning:"), (push.SLACK_URL, auth, None, "C0ALERTS", ":x:"),
-        (push.SLACK_DELETE_URL, auth, "1.0", "C0ALERTS", None), (push.SLACK_URL, auth, None, "C0ALERTS", ":x:"),
+    name = f"cw-s3 {SCAN}"
+    assert [(u, h, b.get("ts"), b["channel"], b.get("username"), b.get("icon_emoji")) for u, h, b in slack.calls] == [
+        (push.SLACK_URL, auth, None, "C0ALERTS", name, ":warning:"), (push.SLACK_URL, auth, None, "C0ALERTS", name, ":x:"),
+        (push.SLACK_DELETE_URL, auth, "1.0", "C0ALERTS", None, None), (push.SLACK_URL, auth, None, "C0ALERTS", name, ":x:"),
     ]
     assert slack.texts() == [
-        f"*❌ cw-s3 {SCAN}*\nstatic-names failed (exit 1): the scan publishes; search says not available\n"
+        f"static-names failed (exit 1): the scan publishes; search says not available\n"
         f"Resume: `{resume}`{logs('u1')}\npublish failed (exit 1){logs('u1')}\n{scans('u1')}",
-        f"*❌ cw-s3 {SCAN}*\nrun failed (exit 2): exit 2: cp a b (run.sh:40){logs('u2')}\n{scans('u2')}",
+        f"run failed (exit 2): exit 2: cp a b (run.sh:40){logs('u2')}\n{scans('u2')}",
     ]
     assert [ln for ln in job.take() if ln.startswith("alert")] == ["alert: slack: sent"] * 3
 
@@ -296,7 +298,7 @@ def test_exit_137_says_out_of_memory(job, slack, tmp_path, files, error, recorde
     assert job("start", SCAN, at=T0) == 0
     assert job("finish", "-x", str(rc), "-e", error, at=T0 + 1) == 0
     assert job.rows("SELECT error FROM scan_runs") == [(recorded,)]
-    assert slack.texts() == [f"*❌ cw-s3 {SCAN}*\nrun failed (exit {rc}): {alert or recorded}"]
+    assert slack.texts() == [f"run failed (exit {rc}): {alert or recorded}"]
     if alert:
         assert len(alert) == 240
 
@@ -304,7 +306,7 @@ def test_exit_137_says_out_of_memory(job, slack, tmp_path, files, error, recorde
 def test_logs_url_missing_a_fact_posts_no_link(job, slack):
     assert job("start", SCAN, at=T0) == 0  # no `-j`: `{job}` is unknown
     assert job("finish", "-x", "1", at=T0 + 1) == 0
-    assert slack.texts() == [f"*❌ cw-s3 {SCAN}*\nrun failed (exit 1)"]
+    assert slack.texts() == ["run failed (exit 1)"]
 
 
 def test_redaction_of_a_seeded_secret(job, slack):
@@ -314,7 +316,7 @@ def test_redaction_of_a_seeded_secret(job, slack):
                "-R", f"SITE_TOKEN={SECRET} dt-cloud index-sync -p {SCAN}", "index-sync", at=T0 + 10) == 0
     assert job("finish", "-x", "1", "-e", f"exit 1: curl -H 'Authorization: Bearer {SECRET}' (run.sh:9)", at=T0 + 11) == 0
     assert slack.texts() == [
-        f"*❌ cw-s3 {SCAN}*\nindex-sync failed (exit 1): rejected <SITE_TOKEN>\nResume: `SITE_TOKEN=<SITE_TOKEN> dt-cloud index-sync -p {SCAN}`\n"
+        f"index-sync failed (exit 1): rejected <SITE_TOKEN>\nResume: `SITE_TOKEN=<SITE_TOKEN> dt-cloud index-sync -p {SCAN}`\n"
         f"run failed (exit 1): exit 1: curl -H 'Authorization: Bearer <SITE_TOKEN>' (run.sh:9)",
     ]
     assert SECRET not in json.dumps([m["metadata"] for m in slack.messages])

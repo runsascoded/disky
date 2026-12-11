@@ -10,11 +10,15 @@ Through 2026-11-29 every failing run reached `#<deploy>-admin` twice: its steps'
 
 **The channel holds only what is broken now** (`converge_monthly`'s issues pass, `open_issues`):
 - One top-level message per open issue, keyed by phase (`issue_keys`: the phase a run failed in, and each phase with issues that no `recovery` or `passing` run has cleared).
-- Opened by the first run with it. That run's own mid-run alert becomes the issue's message when it has one (its text edited), so the channel gets no second post; else nominal posts one.
+- Opened by the first run with it. That run's own mid-run alert becomes the issue's message (its text and its metadata edited, so `push.slack` no longer takes it for the run's alert) only when it is about that phase and of the issue's kind: ❌ for the phase the run failed in, ⚠️ for any other. Else nominal posts one under its kind's sender. Slack fixes a message's sender and icon when it's posted and notifies nobody of an edit, so a warning turned into a failure read ⚠️ beside ❌ and pinged no one (cw, 2026-12-08/09).
+- Its sender says the deployment and the kind, so its text starts with the phase (`**index** failed: …`; `senders: false` keeps `❌ **<title>: index**`).
+- Posted again when its kind changes (a phase that warned, then failed), the old message retired as a leftover alert is.
 - Edited as later runs repeat it: since when, how many runs, the latest run and its detail lines, a link to its week's reply.
 - Deleted once it resolves: a later clean run, or a later run that succeeded without it. A run that failed outright leaves the issues it didn't reach open. One with replies of its own (a discussion) is struck through instead.
 - The run's other mid-run alerts are deleted once their lines are in its week's reply (one with replies: a pointer to the issue).
 - No broadcasts anywhere.
+- A message someone deleted in Slack (`Gone`) never fails the report: an open issue's and a week's reply are posted again, a retired one is skipped; only the month's OP still raises. On 2026-12-08 cw's site failed one report partway (HTTP 500 from `month-op`), the run's own failure alert then found the message that report had taken over (by its `disky_alert` metadata), posted again and deleted it, and every report for the next three days died editing it (`message_not_found`).
+- A report that fails says so in the channel (`report_job`: `channel report failed: …`, with the run's alerts), and the next one that succeeds folds that alert in like any other: a run's alerts are read again until a whole report is done (`unfolded`, `finish_report`).
 
 **The month thread is its OP plus one reply per ISO week:**
 - The OP: the site's render, with the open issues listed above it while any are (`op_issues`), linking their channel messages.

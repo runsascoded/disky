@@ -49,7 +49,8 @@ class Slack:
         return message.get('bot_id') == 'B1'
 
     def messages(self, parent):
-        return [m for m in self.messages_by_id.values() if m['ts'] == parent or m['parent'] == parent]
+        """As Slack's: none for a thread whose head is gone."""
+        return [m for m in self.messages_by_id.values() if m['ts'] == parent or m['parent'] == parent] if parent in self.messages_by_id else []
 
     def find(self, operation, parent, since):
         return next((m['ts'] for m in self.messages_by_id.values() if m['operation'] == operation and m['parent'] == parent), None)
@@ -72,9 +73,15 @@ class Slack:
         finally:  # a lost response (`timeout`) still leaves the message as posted
             self.messages_by_id[next(reversed(self.messages_by_id))].update(sections=sections(body), broadcast=broadcast)
 
-    def edit(self, ts, body):
+    def edit(self, ts, body, operation=None):
+        """As Slack's: an edit of a deleted message raises; one with an `operation` makes the message the report's own
+        (its metadata), no longer a run's alert."""
+        if ts not in self.messages_by_id:
+            raise N.Gone('Slack API error: message_not_found')
         self.calls.append(('edit', ts, body))
         self.messages_by_id[ts]['text'] = body
+        if operation:
+            self.messages_by_id[ts].update(operation=operation, metadata={})
 
     def edit_sections(self, ts, body):
         self.edit(ts, body)
@@ -111,6 +118,13 @@ class Slack:
         """As Slack's: our top-level `↪` pointers, oldest first."""
         return [{'ts': m['ts'], 'replies': m.get('replies', 0)} for m in sorted(self.messages_by_id.values(), key=lambda m: float(m['ts']))
                 if m['parent'] is None and N.is_folded(m['text'])]
+
+
+def step_alert(title, *lines, priority=0, sender=None):
+    """A step alert's metadata as `push.slack` keeps it (`push.Notice.group`): each line `(message, its task logs' URL)`."""
+    return {'event_type': 'disky_alert', 'event_payload': {
+        'group': 'run', 'title': title, 'priority': priority, 'links': [],
+        'lines': [{'message': message, 'url': url, 'url_title': 'task logs'} for message, url in lines], **({'sender': sender} if sender else {})}}
 
 
 class Writer:
@@ -385,15 +399,18 @@ def test_second_writer_cannot_enter_while_generation_lease_is_held(tmp_path):
 def test_reporting_failure_keeps_job_result_and_redacts_error(monkeypatch):
     from dt_cloud import scan_runs
 
-    said = []
+    said, alerts = [], []
     monkeypatch.setattr(scan_runs, 'err', said.append)
     def fail(*args, **kwargs):
         raise ValueError('secret-123 refused')
     monkeypatch.setattr(N, 'run', fail)
     job = SimpleNamespace(profile=SimpleNamespace(nominal=vars(CFG), project='p', store='primary'), recording=True,
-                          dry_run=False, env={}, run_id='r1', state=lambda: {}, redact=lambda s: s.replace('secret-123', '<SECRET>'), sink=lambda: None)
+                          dry_run=False, env={}, run_id='r1', state=lambda: {}, redact=lambda s: s.replace('secret-123', '<SECRET>'), sink=lambda: None,
+                          post_alert=lambda *alert: alerts.append(alert))
     assert N.report_job(job) is None
     assert said == ['nominal report failed: ValueError: <SECRET> refused']
+    # and in the channel (`post_alert` redacts): a report failing run after run leaves it looking quiet
+    assert alerts == [('warn', "channel report failed: ValueError: secret-123 refused. Its issues and threads are out of date until a run's report succeeds")]
 
     def exit_(*args, **kwargs):
         raise SystemExit(2)
@@ -785,7 +802,8 @@ def test_a_failing_report_posts_the_deferred_alert(tmp_path, monkeypatch):
         raise ValueError('ledger HTTP 500')
     monkeypatch.setattr(N, 'run', broken)
     N.report_job(job)
-    assert posted == [('fail', 'run failed (exit 1)')]
+    assert posted == [('fail', 'run failed (exit 1)'), (
+        'warn', "channel report failed: ValueError: ledger HTTP 500. Its issues and threads are out of date until a run's report succeeds")]
 
 
 @pytest.mark.parametrize('group, env', [('clean', {}), ('color', {'DT_ALERTS': 'stderr'})])
@@ -1668,7 +1686,8 @@ class Site:
 
 
 class Monthly:
-    """`converge_monthly` over the fake Slack (`Pins` unless given) and the fake site, at a given time."""
+    """A whole monthly report (`converge_monthly`, then `finish_report`) over the fake Slack (`Pins` unless given) and the
+    fake site, at a given time."""
 
     def __init__(self, cfg=MONTHLY, slack=None, saved=None):
         self.cfg, self.slack, self.site = cfg, slack or Pins(), Site()
@@ -1679,7 +1698,9 @@ class Monthly:
 
     def run(self, rows, at):
         self.site.rows, self.site.now = rows, at
-        return N.converge_monthly(self.cfg, rows, deepcopy(self.saved), self.slack, self.save, lambda: None, self.site, now=lambda: at)
+        state = N.converge_monthly(self.cfg, rows, deepcopy(self.saved), self.slack, self.save, lambda: None, self.site, now=lambda: at)
+        N.finish_report(state, self.save)
+        return state
 
 
 def thread(slack):
@@ -1741,7 +1762,7 @@ def test_a_month_thread_opens_on_its_first_run_and_keeps_a_reply_a_week_and_a_fa
     N.link_threads(m.saved, m.slack, writes.append, m.save)
     assert writes == [[('r0', 'https://slack.test/p2.0'), ('r1', 'https://slack.test/p3.0')]]
     m.run([F1, row(0)], T0 + 86400 + 120)
-    issue = ('❌ **Test scans: index** failed: boom · since [11/02 08:00Z](https://site.test/scans/r1) · 1 run · '
+    issue = ('**index** failed: boom · since [11/02 08:00Z](https://site.test/scans/r1) · 1 run · '
              '[details](https://slack.test/p3.0)')
     op = '❌ Open: [index](https://slack.test/p4.0) failed: boom · since 11/02 08:00Z (1 run)\n\nstatus\nThis month: 2 runs'
     assert thread(m.slack) == [
@@ -1759,7 +1780,7 @@ def test_a_month_thread_opens_on_its_first_run_and_keeps_a_reply_a_week_and_a_fa
                             '2026-W45': '❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s · failed in index: boom'},
             'week_urls': {'2026-W45': 'https://slack.test/p3.0'}, 'details': {'r0': [], 'r1': []},
         }},
-        'issues': {'index': {'ts': '4.0', 'body': issue, 'url': 'https://slack.test/p4.0'}}, 'unfolded': {},
+        'issues': {'index': {'ts': '4.0', 'body': issue, 'url': 'https://slack.test/p4.0', 'kind': 'failed'}}, 'unfolded': {},
     }
     # every run's link is its week's reply: none moved
     N.link_threads(m.saved, m.slack, writes.append, m.save)
@@ -1783,7 +1804,7 @@ def test_an_issue_is_one_channel_message_edited_as_runs_repeat_it_and_deleted_on
              '❌ :alarm_clock: [11/03 08:00Z](https://site.test/scans/r2) 1m 00s · failed in index: boom again']
     assert thread(m.slack) == [
         ('edit', '3.0', '\n'.join(lines)),
-        ('edit', '4.0', '❌ **Test scans: index** failed: boom again · since [11/02 08:00Z](https://site.test/scans/r1) · 2 runs, latest '
+        ('edit', '4.0', '**index** failed: boom again · since [11/02 08:00Z](https://site.test/scans/r1) · 2 runs, latest '
                         '[11/03 08:00Z](https://site.test/scans/r2) · [details](https://slack.test/p3.0)'),
         ('edit', '1.0', '❌ Open: [index](https://slack.test/p4.0) failed: boom again · since 11/02 08:00Z (2 runs)\n\nstatus\nThis month: 3 runs'
                         + card_line(CARD1, '11/03 08:00Z')),
@@ -1794,7 +1815,7 @@ def test_an_issue_is_one_channel_message_edited_as_runs_repeat_it_and_deleted_on
     assert thread(m.slack) == [
         ('edit', '3.0', '\n'.join(lines)),
         ('post', '5.0', None, {'username': 'Test scans · phase issues', 'icon_emoji': ':warning:'},
-         '⚠️ **Test scans: probe** failed: 4 failed · since [11/04 08:00Z](https://site.test/scans/r3) · 1 run · [details](https://slack.test/p3.0)', False),
+         '**probe** failed: 4 failed · since [11/04 08:00Z](https://site.test/scans/r3) · 1 run · [details](https://slack.test/p3.0)', False),
         ('delete', '4.0', None),
         ('edit', '1.0', '⚠️ Open: [probe](https://slack.test/p5.0) failed: 4 failed · since 11/04 08:00Z (1 run)\n\nstatus\nThis month: 4 runs'
                         + card_line(CARD1, '11/04 08:00Z')),
@@ -1813,14 +1834,17 @@ def test_an_issue_is_one_channel_message_edited_as_runs_repeat_it_and_deleted_on
 
 def test_an_issue_opens_on_its_runs_own_alert_and_its_lines_go_under_its_line():
     """A run's steps' alerts (top-level, posted while it ran) become its issues' messages, each the one about its phase
-    (so a discussion under it stays about it), their lines under the run's line in its week's reply. Resolved, an issue
-    whose message has replies is struck through and kept; one without is deleted."""
+    and of its kind (so a discussion under it stays about it), their lines under the run's line in its week's reply; each
+    is then the report's own message, no longer the run's alert. Resolved, an issue whose message has replies is struck
+    through and kept; one without is deleted."""
     m = Monthly()
     m.run([row(0)], T0 + 120)
     thread(m.slack)
     link = 'https://site.test/scans/r1'
-    probe = m.slack.top_alert(link, f'*⚠️ Test scans 2026-11-02T0800*\nprobe failed (exit 1): 4 failed\n<https://logs.test/u1|task logs> · <{link}|scan>')
-    digest = m.slack.top_alert(link, f'*⚠️ Test scans 2026-11-02T0800*\ndigest failed (exit 1): msg_too_long\n<https://logs.test/u2|task logs> · <{link}|scan>', replies=1)
+    probe = m.slack.top_alert(link, f'*⚠️ Test scans 2026-11-02T0800*\nprobe failed (exit 1): 4 failed\n<https://logs.test/u1|task logs> · <{link}|scan>',
+                              step_alert('⚠️ Test scans 2026-11-02T0800', ('probe failed (exit 1): 4 failed', 'https://logs.test/u1')))
+    digest = m.slack.top_alert(link, f'*⚠️ Test scans 2026-11-02T0800*\ndigest failed (exit 1): msg_too_long\n<https://logs.test/u2|task logs> · <{link}|scan>',
+                               step_alert('⚠️ Test scans 2026-11-02T0800', ('digest failed (exit 1): msg_too_long', 'https://logs.test/u2')), replies=1)
     assert (probe, digest) == ('3.0', '4.0')
     r1 = row(1, issues=[{'phase': 'digest', 'outcome': 'failed', 'detail': 'msg_too_long'}, {'phase': 'probe', 'outcome': 'failed', 'detail': '4 failed'}])
     m.run([r1, row(0)], T0 + 86400 + 120)
@@ -1830,20 +1854,187 @@ def test_an_issue_opens_on_its_runs_own_alert_and_its_lines_go_under_its_line():
     since = 'since [11/02 08:00Z](https://site.test/scans/r1) · 1 run · [details](https://slack.test/p5.0)'
     assert thread(m.slack) == [
         ('post', '5.0', '1.0', week('11/02'), f'{head}\n↳ {probe_line}\n↳ {digest_line}', False),
-        ('edit', '4.0', f'⚠️ **Test scans: digest** failed: msg_too_long · {since}\n{digest_line}'),
-        ('edit', '3.0', f'⚠️ **Test scans: probe** failed: 4 failed · {since}\n{probe_line}'),
+        ('edit', '4.0', f'**digest** failed: msg_too_long · {since}\n{digest_line}'),
+        ('edit', '3.0', f'**probe** failed: 4 failed · {since}\n{probe_line}'),
         ('edit', '1.0', '⚠️ Open: [digest](https://slack.test/p4.0) failed: msg_too_long · since 11/02 08:00Z (1 run)\n'
                         '⚠️ Open: [probe](https://slack.test/p3.0) failed: 4 failed · since 11/02 08:00Z (1 run)\n\n'
                         'status\nThis month: 2 runs' + card_line(CARD1, '11/02 08:00Z')),
     ]
     assert (m.saved['months']['2026-11']['details'], m.saved['unfolded']) == ({'r0': [], 'r1': [probe_line, digest_line]}, {})
+    assert (m.slack.alert_messages(link, 0), {k: v['kind'] for k, v in m.saved['issues'].items()}) == ([], {'digest': 'issues', 'probe': 'issues'})
     # someone replied under the digest issue: resolving keeps it, struck through
     m.slack.messages_by_id['9.0'] = dict(ts='9.0', parent='4.0', operation=None, text='looking', bot_id='U9', sender=None)
     m.run([row(2), r1, row(0)], T0 + 2 * 86400 + 120)
     assert [c for c in thread(m.slack) if c[1] in ('3.0', '4.0')] == [
-        ('edit', '4.0', f'~⚠️ **Test scans: digest** failed: msg_too_long · {since}~\n✅ resolved [11/03 08:00Z](https://site.test/scans/r2)'),
+        ('edit', '4.0', f'~**digest** failed: msg_too_long · {since}~\n✅ resolved [11/03 08:00Z](https://site.test/scans/r2)'),
         ('delete', '3.0', None),
     ]
+
+
+BUCKET_CHECK = {'phase': 'bucket-check', 'outcome': 'failed', 'detail': 'ListBuckets'}
+
+
+@pytest.mark.parametrize('replies, left', [(0, ('delete', '3.0', None)), (2, ('edit', '3.0', '↪ in the [month thread](https://slack.test/p4.0)'))])
+def test_a_failure_never_takes_over_a_warnings_post(replies, left):
+    """cw 2026-12-09: a run's only alert was its `bucket-check` warning, and the report edited it into the run's failure:
+    ⚠️ in its sender, ❌ in its text, and nobody notified. A failure posts under its own ❌ sender; the warning, about no
+    open issue, goes (with replies: a pointer, its title its sender's to say)."""
+    m = Monthly()
+    m.run([row(0)], T0 + 120)
+    thread(m.slack)
+    link = 'https://site.test/scans/r1'
+    m.slack.top_alert(link, f'bucket-check failed (exit 1): ListBuckets · <https://logs.test/u1|task logs>\n<{link}|scan>',
+                      step_alert('⚠️ Test scans 2026-11-02T0800', ('bucket-check failed (exit 1): ListBuckets', 'https://logs.test/u1'),
+                                 sender='Test scans 2026-11-02T0800'), replies=replies)
+    m.run([F1, row(0)], T0 + 86400 + 120)
+    line = 'bucket-check failed (exit 1): ListBuckets · [task logs](https://logs.test/u1)'
+    assert thread(m.slack) == [
+        ('post', '4.0', '1.0', week('11/02'), f'❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s · failed in index: boom\n↳ {line}', False),
+        ('post', '5.0', None, {'username': 'Test scans · failing', 'icon_emoji': ':x:'},
+         f'**index** failed: boom · since [11/02 08:00Z]({link}) · 1 run · [details](https://slack.test/p4.0)\n{line}', False),
+        left,
+        ('edit', '1.0', '❌ Open: [index](https://slack.test/p5.0) failed: boom · since 11/02 08:00Z (1 run)\n\nstatus\nThis month: 2 runs'
+                        + card_line(CARD1, '11/02 08:00Z')),
+    ]
+
+
+def test_a_failed_runs_other_issues_are_warnings_and_keep_their_own_alert():
+    """A run that failed in one phase and only warned in another opens two issues, each of its own kind: ❌ for the phase
+    it failed in, ⚠️ for the other, on that step's own alert."""
+    m = Monthly()
+    m.run([row(0)], T0 + 120)
+    thread(m.slack)
+    link = 'https://site.test/scans/r1'
+    m.slack.top_alert(link, f'bucket-check failed (exit 1)\n<{link}|scan>', step_alert('⚠️ s', ('bucket-check failed (exit 1)', 'https://logs.test/u1'), sender='s'))
+    m.run([row(1, 'failed', failed_phase='index', error='boom', issues=[BUCKET_CHECK]), row(0)], T0 + 86400 + 120)
+    since = f'since [11/02 08:00Z]({link}) · 1 run · [details](https://slack.test/p4.0)'
+    assert [c for c in thread(m.slack) if c[1] not in ('1.0', '4.0')] == [
+        ('post', '5.0', None, {'username': 'Test scans · failing', 'icon_emoji': ':x:'}, f'**index** failed: boom · {since}', False),
+        ('edit', '3.0', f'**bucket-check** failed: ListBuckets · {since}\nbucket-check failed (exit 1) · [task logs](https://logs.test/u1)'),
+    ]
+    assert m.slack.messages_by_id['1.0']['text'].split('\n')[:2] == [
+        '❌ Open: [index](https://slack.test/p5.0) failed: boom · since 11/02 08:00Z (1 run)',
+        '⚠️ Open: [bucket-check](https://slack.test/p3.0) failed: ListBuckets · since 11/02 08:00Z (1 run)']
+
+
+@pytest.mark.parametrize('replied', [False, True])
+def test_an_issue_whose_kind_changes_is_posted_again_under_its_new_sender(replied):
+    """A phase that warned in one run and failed the next: its ⚠️ post can't become ❌ (Slack fixes a sender), so the issue
+    posts again under ❌ and the old post goes (with replies: a pointer)."""
+    m = Monthly()
+    r1 = row(1, issues=[{'phase': 'index', 'outcome': 'failed', 'detail': 'slow'}])
+    m.run([r1, row(0)], T0 + 86400 + 120)
+    assert [(c[1], c[3]) for c in thread(m.slack) if c[2] is None] == [
+        ('1.0', RUNS), ('4.0', {'username': 'Test scans · phase issues', 'icon_emoji': ':warning:'})]
+    if replied:
+        m.slack.messages_by_id['9.0'] = dict(ts='9.0', parent='4.0', operation=None, text='looking', bot_id='U9', sender=None)
+    f2 = row(2, 'failed', failed_phase='index', error='boom')
+    m.run([f2, r1, row(0)], T0 + 2 * 86400 + 120)
+    new = '6.0' if replied else '5.0'
+    assert [c for c in thread(m.slack) if c[1] in ('4.0', new)] == [
+        ('post', new, None, {'username': 'Test scans · failing', 'icon_emoji': ':x:'},
+         '**index** failed: boom · since [11/02 08:00Z](https://site.test/scans/r1) · 2 runs, latest [11/03 08:00Z](https://site.test/scans/r2) · '
+         '[details](https://slack.test/p3.0)', False),
+        ('edit', '4.0', '↪ index: in the [month thread](https://slack.test/p3.0)') if replied else ('delete', '4.0', None),
+    ]
+    assert (m.saved['issues']['index']['ts'], m.saved['issues']['index']['kind']) == (new, 'failed')
+    m.run([f2, r1, row(0)], T0 + 2 * 86400 + 120)
+    assert thread(m.slack) == []
+
+
+def test_a_message_deleted_in_slack_is_posted_again_and_never_fails_the_report():
+    """cw 2026-12-08: an issue's post was deleted, and each of the next three days' reports died editing it. An open
+    issue's post and a week's reply are posted again, linked anew; a deleted alert with replies is skipped."""
+    m = Monthly()
+    m.run([F1, row(0)], T0 + 86400 + 120)
+    assert (m.saved['months']['2026-11']['weeks'], m.saved['issues']['index']['ts']) == ({'2026-W44': '2.0', '2026-W45': '3.0'}, '4.0')
+    for ts in ('3.0', '4.0'):
+        m.slack.delete(ts)
+    thread(m.slack)
+    link = 'https://site.test/scans/r2'
+    ghost = m.slack.top_alert(link, f'probe slow\n<{link}|scan>', step_alert('⚠️ s', ('probe slow', 'https://logs.test/u1'), sender='s'), replies=1)
+    read = m.slack.alert_messages
+    def then_deleted(*args):
+        found = read(*args)
+        m.slack.messages_by_id.pop(ghost, None)
+        m.slack.deleted += 1 if found else 0
+        return found
+    m.slack.alert_messages = then_deleted
+    f2 = row(2, 'failed', failed_phase='index', error='boom')
+    m.run([f2, F1, row(0)], T0 + 2 * 86400 + 120)
+    assert [(c[0], c[1], c[2]) for c in thread(m.slack)] == [('post', '6.0', '1.0'), ('post', '7.0', None), ('edit', '1.0', m.slack.messages_by_id['1.0']['text'])]
+    assert m.slack.messages_by_id['7.0']['text'].split('\n')[0] == (
+        '**index** failed: boom · since [11/02 08:00Z](https://site.test/scans/r1) · 2 runs, latest [11/03 08:00Z](https://site.test/scans/r2) · '
+        '[details](https://slack.test/p6.0)')
+    assert (m.saved['months']['2026-11']['weeks'], m.saved['posted'], m.saved['issues']['index']['ts'], m.saved['unfolded']) == (
+        {'2026-W44': '2.0', '2026-W45': '6.0'}, {'r0': '2.0', 'r1': '6.0', 'r2': '6.0'}, '7.0', {})
+
+
+def test_a_report_after_one_that_failed_reads_the_alert_that_said_so():
+    """A report that fails partway alerts (`report_job`), after it already read the run's alerts; the next report reads
+    that run's again, so the alert saying it failed goes under the run's line and leaves the channel, once."""
+    m = Monthly()
+    m.run([row(0)], T0 + 120)
+    link = 'https://site.test/scans/r1'
+    m.slack.top_alert(link, f'index failed\n<{link}|scan>', step_alert('❌ s', ('index failed', 'https://logs.test/u1'), priority=1, sender='s'))
+    pin, m.site = m.site, None  # the site's `month-op` route down
+    with pytest.raises(TypeError):
+        N.converge_monthly(m.cfg, [F1, row(0)], deepcopy(m.saved), m.slack, m.save, lambda: None, m.site, now=lambda: T0 + 86400 + 120)
+    assert ([a['title'] for a in m.saved['unfolded']['r1']], m.saved['issues']['index']['ts']) == ([], '3.0')
+    said = "channel report failed: HTTP 500. Its issues and threads are out of date until a run's report succeeds"
+    late = m.slack.top_alert(link, f'{said}\n<{link}|scan>', step_alert('⚠️ s', (said, 'https://logs.test/u1'), sender='s'))
+    m.site = pin
+    thread(m.slack)
+    m.run([F1, row(0)], T0 + 86400 + 300)
+    assert m.slack.messages_by_id['4.0']['text'].split('\n')[1:] == [
+        '↳ index failed · [task logs](https://logs.test/u1)', f'↳ {said} · [task logs](https://logs.test/u1)']
+    assert ([c[1] for c in thread(m.slack) if c[0] == 'delete'], m.saved['unfolded']) == ([late], {})
+
+
+def test_the_real_transport_names_a_gone_message_and_marks_a_takeover_its_own():
+    """Over thrds's own errors, whose text ends with the request's sizes (`chat.update: text 667 chars / …`): an edit of a
+    deleted message is `Gone`, another error is not; a deleted head's thread reads as empty; a takeover's edit replaces
+    the alert's metadata."""
+    from thrds.slack import SlackApiError
+
+    from dt_cloud import slack_api
+
+    gone = SlackApiError('chat.update', 'message_not_found', shape='text 667 chars / 679 stored bytes, 0 blocks')
+    assert (str(gone), slack_api.error_code(gone)) == (
+        'Slack API error: message_not_found (chat.update: text 667 chars / 679 stored bytes, 0 blocks)', 'message_not_found')
+    assert [slack_api.error_code(e) for e in (RuntimeError('Slack API error: invalid_blocks (chat.postMessage: text 3 chars)'),
+                                              RuntimeError('Slack API error: not_in_channel'), RuntimeError('boom'), ValueError('x'))] == [
+        'invalid_blocks', 'not_in_channel', None, None]
+    edits, fail = [], []
+    def edit(ts, body, **kw):
+        if fail:
+            raise fail[0]
+        edits.append((ts, body, kw))
+    def request(api, args, **kw):
+        raise fail[0]
+    slack = N.Slack.__new__(N.Slack)
+    slack._have = None
+    slack.client = SimpleNamespace(channel='C123', edit=edit, _request=request)
+    slack.edit('2.0', 'plain')
+    slack.edit('2.0', 'taken over', 'op')
+    assert edits == [('2.0', 'plain', {}), ('2.0', 'taken over', {'metadata': {'event_type': 'disky_nominal', 'event_payload': {'operation': 'op'}}})]
+    fail.append(gone)
+    for call in (lambda: slack.edit('2.0', 'b'), lambda: slack.edit_sections('2.0', 'b')):
+        with pytest.raises(N.Gone, match='message_not_found'):
+            call()
+    fail[:] = [SlackApiError('chat.update', 'msg_too_long', shape='text 4000 chars')]
+    with pytest.raises(SlackApiError, match='msg_too_long'):
+        slack.edit('2.0', 'b')
+    fail[:] = [SlackApiError('conversations.replies', 'thread_not_found')]
+    assert slack.messages('2.0') == []
+
+
+def test_without_senders_an_issues_post_says_its_deployment_and_kind():
+    cfg = replace(MONTHLY, senders=False)
+    o = N.open_issues([F1])['index']
+    assert [N.issue_text(c, 'index', o, [], None) for c in (cfg, MONTHLY)] == [
+        '❌ **Test scans: index** failed: boom · since [11/02 08:00Z](https://site.test/scans/r1) · 1 run',
+        '**index** failed: boom · since [11/02 08:00Z](https://site.test/scans/r1) · 1 run']
 
 
 def test_an_issue_without_lines_of_its_own_carries_no_other_issues_lines_and_each_line_once():
@@ -1988,7 +2179,7 @@ def test_the_old_failure_replies_are_read_into_their_weeks_then_deleted_and_the_
         ('edit', '3.0', f'❌ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s · failed in index: boom\n↳ {line}'),
         ('delete', '4.0', None),
         ('post', '7.0', None, {'username': 'Test scans · failing', 'icon_emoji': ':x:'},
-         '❌ **Test scans: index** failed: boom · since [11/02 08:00Z](https://site.test/scans/r1) · 1 run · '
+         '**index** failed: boom · since [11/02 08:00Z](https://site.test/scans/r1) · 1 run · '
          f'[details](https://slack.test/p3.0)\n{line}', False),
         ('edit', '1.0', '❌ Open: [index](https://slack.test/p7.0) failed: boom · since 11/02 08:00Z (1 run)\n\nstatus\nThis month: 2 runs'
                         + card_line(CARD1, '11/02 08:00Z')),
@@ -2274,14 +2465,15 @@ def test_the_cutover_from_a_failure_thread_finishes_it_and_a_new_failure_opens_i
         ['clean_since', 'issues', 'months', 'namespace', 'posted', 'since', 'status_thread', 'unfolded'], '3.0',
         {'r0': '7.0', 'r1': '8.0', 'r2': '8.0', 'r3': '8.0', 'r4': '8.0'})
     link = 'https://site.test/scans/r4'
-    alert = m.slack.top_alert(link, f'*⚠️ Test scans 2026-11-05T0800*\nprobe failed (exit 1): 4 failed\n<https://logs.test/u2|task logs> · <{link}|scan>')
+    alert = m.slack.top_alert(link, f'*⚠️ Test scans 2026-11-05T0800*\nprobe failed (exit 1): 4 failed\n<https://logs.test/u2|task logs> · <{link}|scan>',
+                              step_alert('⚠️ Test scans 2026-11-05T0800', ('probe failed (exit 1): 4 failed', 'https://logs.test/u2')))
     assert alert == '9.0'
     r4 = row(4, issues=[{'phase': 'probe', 'outcome': 'failed', 'detail': '4 failed'}])
     m.run([r4, F3, *history(2)], T0 + 4 * 86400 + 120)
     line = 'probe failed (exit 1): 4 failed · [task logs](https://logs.test/u2)'
     assert thread(m.slack) == [
         ('edit', '8.0', f'{WEEK_TRAIL}\n{f3}\n⚠️ :alarm_clock: [11/05 08:00Z](https://site.test/scans/r4) 1m 00s · phase issues: probe\n↳ {line}'),
-        ('edit', '9.0', '⚠️ **Test scans: probe** failed: 4 failed · since [11/05 08:00Z](https://site.test/scans/r4) · 1 run · '
+        ('edit', '9.0', '**probe** failed: 4 failed · since [11/05 08:00Z](https://site.test/scans/r4) · 1 run · '
                         f'[details](https://slack.test/p8.0)\n{line}'),
         ('edit', '6.0', '⚠️ Open: [probe](https://slack.test/p9.0) failed: 4 failed · since 11/05 08:00Z (1 run)\n\nstatus\nThis month: 5 runs'
                         + card_line(CARD1, '11/05 08:00Z')),

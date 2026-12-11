@@ -279,7 +279,7 @@ def test_an_alert_is_titled_by_its_jobs_component_and_stage(monkeypatch):
     monkeypatch.setattr(batch_events, "err", logged.append)  # bound to the import's stderr: neither capsys nor capfd sees it
     post({"DISKY_NOTIFY": "slack", "SLACK_BOT_TOKEN": "t", "SLACK_ALERT_CHANNEL": "C"}, "fail", "static-names coordinator", "it failed")
     post({}, "warn", "interval-store compact", "no profile")
-    assert (sent, logged) == ([(push.Notice("❌ static-names coordinator", "it failed", priority=1), ["slack"])], [
+    assert (sent, logged) == ([(push.Notice("❌ static-names coordinator", "it failed", priority=1, icon=":x:", sender="static-names coordinator"), ["slack"])], [
         "batch-events: alert: slack: sent",
         "batch-events: alert (no channel configured): ⚠️ interval-store compact: no profile",
     ])

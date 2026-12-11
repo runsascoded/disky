@@ -16,7 +16,8 @@ import math
 import re
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -730,20 +731,35 @@ def is_folded(text: str) -> bool:
 
 
 def alert_lines(alert: dict) -> tuple[str, list[str]]:
-    """A run's top-level alert as its title and its lines (each step's message, with its own links, e.g. a busy skip's
-    lease holder, then its task logs), in the thread's markdown: from its `disky_alert` metadata (`push.Notice.group`),
-    else parsed from an ungrouped alert's text."""
+    """A run's top-level alert as its title ('' when its sender says it, `push.Notice.sender`) and its lines (each step's
+    message, with its own links, e.g. a busy skip's lease holder, then its task logs), in the thread's markdown: from its
+    `disky_alert` metadata (`push.Notice.group`), else parsed from an ungrouped alert's text."""
     payload = alert.get('metadata', {}).get('event_payload') or {}
     if alert.get('metadata', {}).get('event_type') == 'disky_alert' and payload.get('lines'):
         def links(line: dict) -> list[tuple[str, str]]:
             return [(label, url) for label, url in line.get('links') or []] + ([(line.get('url_title') or 'logs', line['url'])] if line.get('url') else [])
-        return payload['title'], [line['message'] + ''.join(f" · [{label}]({url})" for label, url in links(line)) for line in payload['lines']]
+        return '' if payload.get('sender') else payload['title'], [line['message'] + ''.join(f" · [{label}]({url})" for label, url in links(line)) for line in payload['lines']]
     head, *rest = alert['text'].split('\n')
+    if not re.fullmatch(r'\*.+\*', head):
+        head, rest = '', [head, *rest]
     logs = ''
     if rest and rest[-1].startswith('<'):
         hit = re.search(r'<([^|>]+)\|task logs>', rest.pop())
         logs = f" · [task logs]({hit.group(1)})" if hit else ''
     return head.strip('*'), [' '.join(rest) + logs] if rest else []
+
+
+def alert_kind(alert: dict) -> str | None:
+    """A run's top-level alert's outcome kind, which its icon shows for good: `failed` for a `fail` one, `issues` for a
+    warning; None when its metadata doesn't say."""
+    priority = ((alert.get('metadata') or {}).get('event_payload') or {}).get('priority')
+    return None if priority is None else 'failed' if priority >= 1 else 'issues'
+
+
+def pointer(title: str, where: str | None) -> str:
+    """The `↪` line an alert with replies of its own becomes: its title (unless its sender says it), then the link where
+    its lines went (None: unknown)."""
+    return f"{FOLDED} " + ': '.join(x for x in (title, f'in the {where}' if where else '') if x).rstrip()
 
 
 def fold(cfg: Config, slack: Transport, row: dict) -> tuple[list[dict], str]:
@@ -760,7 +776,8 @@ def folded(slack: Transport, alerts: list[dict], reply_ts: str, where: str = 'fa
     for a in alerts:
         if a.get('replies'):
             link = link or slack.permalink(reply_ts)
-            slack.edit(a['ts'], f"{FOLDED} {alert_lines(a)[0]}: in the [{where}]({link})")
+            with suppress(Gone):
+                slack.edit(a['ts'], pointer(alert_lines(a)[0], f'[{where}]({link})'))
         else:
             slack.delete(a['ts'])
 
@@ -812,17 +829,20 @@ def issue_what(row: dict, key: str) -> str:
     return str(i.get('outcome') or 'issue') + (f": {clipped(more)}" if more else '')
 
 
-def issue_kind(row: dict) -> str:
-    """An issue's outcome kind (its emoji and sender): its latest run's, `failed` or `issues`."""
-    return 'failed' if row['run']['status'] == 'failed' else 'issues'
+def issue_kind(row: dict, key: str) -> str:
+    """An issue's outcome kind (its sender and emoji) in its latest run: `failed` for the phase that run failed in, else
+    `issues`, whatever became of the run (a step that only warned isn't what failed it)."""
+    run = row['run']
+    return 'failed' if run['status'] == 'failed' and (run.get('failed_phase') or 'run') == key else 'issues'
 
 
 def issue_text(cfg: Config, key: str, o: dict, lines: list[str], url: str | None) -> str:
     """An open issue's channel message: the phase and what went wrong in its latest run, since which run and over how
     many (the latest linked), a link to the latest run's week's reply (`url`, its details), then that run's detail
-    lines about it."""
+    lines about it. Its sender says the deployment and the kind (`Config.senders`; off, its first line does)."""
     first, latest, n = o['first'], o['latest'], o['runs']
-    head = (f"{cfg.mark(issue_kind(latest))} **{cfg.title}: {key}** {issue_what(latest, key)} · "
+    name = f"**{key}**" if cfg.senders else f"{cfg.mark(issue_kind(latest, key))} **{cfg.title}: {key}**"
+    head = (f"{name} {issue_what(latest, key)} · "
             f"since [{stamp(first)}]({cfg.link(first['run'])}) · {plural(n, 'run')}"
             + (f", latest [{stamp(latest)}]({cfg.link(latest['run'])})" if n > 1 else '')
             + (f" · [details]({url})" if url else ''))
@@ -845,7 +865,7 @@ def issue_lines(
 
 def op_issues(cfg: Config, want: Mapping[str, dict], have: Mapping[str, dict]) -> str:
     """The open issues' lines above the month's OP, each linking its channel message, then a blank line; else nothing."""
-    lines = [f"{cfg.mark(issue_kind(o['latest']))} Open: [{k}]({have[k]['url']}) {issue_what(o['latest'], k)} · since "
+    lines = [f"{cfg.mark(issue_kind(o['latest'], k))} Open: [{k}]({have[k]['url']}) {issue_what(o['latest'], k)} · since "
              f"{stamp(o['first'])} ({plural(o['runs'], 'run')})" for k, o in want.items() if have.get(k, {}).get('url')]
     return '\n'.join(lines) + '\n\n' if lines else ''
 
@@ -874,19 +894,31 @@ def missing(good: list[dict], posted: dict) -> list[dict]:
     return good[:known] if known is not None else good[:10]
 
 
+class Gone(RuntimeError):
+    """An edit of a message that is no longer in Slack (deleted by hand, or by the alert writer)."""
+
+
 class Transport(Protocol):
     @property
     def have(self) -> set[str] | None:
         """The workspace's custom emoji names (None: unknown), for `faces`; read-only (`Slack` reads them once)."""
         ...
 
-    def messages(self, parent: str) -> list[dict]: ...
+    def messages(self, parent: str) -> list[dict]:
+        """A thread's messages, its head first; none when the head is gone."""
+        ...
+
     def owns(self, message: dict) -> bool: ...
     def find(self, operation: str, parent: str | None, since: float) -> str | None: ...
     def post(self, body: str, parent: str | None, operation: str, sender: Mapping[str, str] | None = None) -> str: ...
     def post_sections(self, body: str, parent: str | None, operation: str, sender: Mapping[str, str] | None = None,
                       broadcast: bool = False) -> str: ...
-    def edit(self, ts: str, body: str) -> None: ...
+    def edit(self, ts: str, body: str, operation: str | None = None) -> None:
+        """Replace a message's text; with `operation`, also its metadata by `post`'s, so a run's alert taken over as an
+        issue's post is no longer the run's alert to `push.slack`, which would add to it or delete it. `Gone` when the
+        message is."""
+        ...
+
     def edit_sections(self, ts: str, body: str) -> None: ...
     def delete(self, ts: str) -> None: ...
     def alert(self, link: str, since: float) -> str | None: ...
@@ -899,6 +931,17 @@ class Transport(Protocol):
     def canvas_create(self, body: str, title: str) -> str: ...
     def canvas_edit(self, canvas: str, body: str) -> bool: ...
     def canvas_rename(self, canvas: str, title: str) -> bool: ...
+
+
+@contextmanager
+def or_gone() -> Iterator[None]:
+    """Slack's `message_not_found` from an edit, as `Gone`."""
+    try:
+        yield
+    except RuntimeError as e:
+        if slack_api.error_code(e) == 'message_not_found':
+            raise Gone(str(e)) from e
+        raise
 
 
 class Slack:
@@ -938,7 +981,12 @@ class Slack:
             args['cursor'] = cursor
 
     def messages(self, parent: str) -> list[dict]:
-        return self._read(parent)
+        try:
+            return self._read(parent)
+        except RuntimeError as e:
+            if slack_api.error_code(e) == 'thread_not_found':
+                return []
+            raise
 
     def find(self, operation: str, parent: str | None, since: float) -> str | None:
         matches = [m['ts'] for m in self._read(parent, since) if self.owns(m) and
@@ -955,14 +1003,19 @@ class Slack:
         # credentials.
         body = V.fallback(body, self.have)
         previous = self.client._metadata_by_content
-        self.client._metadata_by_content = {body: {'event_type': 'disky_nominal', 'event_payload': {'operation': operation}}}
+        self.client._metadata_by_content = {body: self._metadata(operation)}
         try:
             return self.client.post(body, thread_id=parent, **dict(sender or {})).id
         finally:
             self.client._metadata_by_content = previous
 
-    def edit(self, ts: str, body: str) -> None:
-        self.client.edit(ts, V.fallback(body, self.have))
+    @staticmethod
+    def _metadata(operation: str) -> dict:
+        return {'event_type': 'disky_nominal', 'event_payload': {'operation': operation}}
+
+    def edit(self, ts: str, body: str, operation: str | None = None) -> None:
+        with or_gone():
+            self.client.edit(ts, V.fallback(body, self.have), **({'metadata': self._metadata(operation)} if operation else {}))
 
     def _sections(self, body: str) -> dict:
         """`body` (markdown, converted as thrds converts a post, a missing vocabulary emoji as its stock one) as one
@@ -978,8 +1031,7 @@ class Slack:
                       broadcast: bool = False) -> str:
         """One message of `section` blocks (`_sections`: a body past a section's 3,000 characters in several), with
         `post`'s metadata and sender; `broadcast`: a reply also sent to the channel (`reply_broadcast`)."""
-        data = {**self._sections(body), **dict(sender or {}),
-                'metadata': {'event_type': 'disky_nominal', 'event_payload': {'operation': operation}}}
+        data = {**self._sections(body), **dict(sender or {}), 'metadata': self._metadata(operation)}
         if parent:
             data['thread_ts'] = parent
             if broadcast:
@@ -988,7 +1040,8 @@ class Slack:
 
     def edit_sections(self, ts: str, body: str) -> None:
         """Replace a `post_sections` message's sections (an edit keeps its sender, metadata and broadcast)."""
-        self.client._request('chat.update', {**self._sections(body), 'ts': ts})
+        with or_gone():
+            self.client._request('chat.update', {**self._sections(body), 'ts': ts})
 
     def delete(self, ts: str) -> None:
         """Delete our message (a reply with no replies of its own leaves no tombstone); one already gone is not an
@@ -1038,7 +1091,7 @@ class Slack:
             return self.client._request('conversations.canvases.create', {
                 'channel_id': self.client.channel, 'title': title, 'document_content': content})['canvas_id']
         except RuntimeError as e:
-            if str(e) != 'Slack API error: channel_canvas_already_exists':
+            if slack_api.error_code(e) != 'channel_canvas_already_exists':
                 raise
         info = self.client._request('conversations.info', {'channel': self.client.channel}, method='GET')
         canvas = info['channel']['properties']['canvas']['file_id']
@@ -1094,7 +1147,7 @@ class DryRun:
                       broadcast: bool = False) -> str:
         return self._record('post', self._new(), parent, body)
 
-    def edit(self, ts: str, body: str) -> None:
+    def edit(self, ts: str, body: str, operation: str | None = None) -> None:
         self._record('edit', ts, None, body)
 
     def edit_sections(self, ts: str, body: str) -> None:
@@ -1834,9 +1887,15 @@ def converge_monthly(
     re-rendered again, only relinked when the next month opens (`relink_op`).
 
     The channel holds only what is broken now: one top-level message per open issue (`open_issues`, by phase), opened
-    by the first run with it (that run's own alert, its text edited, when it posted one; else posted), edited as later
-    runs repeat it, and deleted once it resolves (struck through instead when it has replies). A run's other alerts are
-    deleted once their lines are in its week's reply (a pointer when they have replies). Nothing is broadcast.
+    by the first run with it, edited as later runs repeat it, and deleted once it resolves (struck through instead when
+    it has replies). It opens as a post of its own, under its kind's sender, or as that run's own alert, its text edited,
+    when one is about that phase and of that kind (`alert_kind`): an alert's sender is fixed and an edit notifies nobody,
+    so a warning never becomes the failure's post. An issue whose kind changes is posted again, the old post retired as
+    an alert is. A run's other alerts are deleted once their lines are in its week's reply (a pointer when they have
+    replies). Nothing is broadcast.
+
+    A message someone deleted in Slack doesn't fail the report (`Gone`): an open issue's or a week's reply is posted
+    again, a retired one skipped. Only a month's OP, its thread's head, still raises.
 
     `posted` maps each of those months' runs to its week's reply, for `link_threads`. Every post is a persisted send
     intent (`recover`) and every edit is made only when its text changed, so a report with nothing new writes nothing.
@@ -1847,8 +1906,11 @@ def converge_monthly(
 
     State: `months` = `{YYYY-MM: {op_ts, op_url, op_text, op_card, weeks: {iso_week: ts}, week_bodies: {iso_week: text},
     week_urls: {iso_week: permalink}, details: {run_id: [line]}, prev_url, next_url, closed}}`, `since`, `posted`,
-    `issues` = `{phase: {ts, url, body}}` (the open issues' channel messages), `unfolded` = `{run_id: [{ts, replies,
-    title, lines}]}` (a run's alerts read but not yet adopted or deleted), `clean_since` (when its reports began reading
+    `issues` = `{phase: {ts, url, body, kind}}` (the open issues' channel messages; no `kind` on one from before it was
+    kept: its sender's isn't known, so it's only ever edited), `unfolded` = `{run_id: [{ts, replies, title, lines, kind}]}`
+    (a run's alerts read but not yet adopted or deleted; a run stays listed until a whole report of it is done
+    (`finish_report`), so one listed when a report starts has alerts from since the last read, e.g. the one saying that
+    report failed, and they're read too), `clean_since` (when its reports began reading
     clean runs' alerts)."""
     if state.get('namespace') != cfg.namespace:
         raise ValueError('nominal: state belongs to another site/store/channel')
@@ -1868,13 +1930,16 @@ def converge_monthly(
             ms['weeks'][item] = ts
             ms['week_bodies'][item] = pending['body']
         elif kind == 'issue':
-            state.setdefault('issues', {})[pending['issue']] = {'ts': ts, 'body': pending['body']}
+            state.setdefault('issues', {})[pending['issue']] = {'ts': ts, 'body': pending['body'], 'kind': pending.get('outcome')}
         state.pop('pending', None)
         state.pop('operator_required', None)
         persist()
 
+    def operation_of(key: str) -> str:
+        return str(uuid5(NAMESPACE_URL, f'{cfg.namespace}|monthly|{key}'))
+
     def send(key: str, body: str, parent: str | None, post: Callable[[str], str], **extra: object) -> None:
-        operation = str(uuid5(NAMESPACE_URL, f'{cfg.namespace}|monthly|{key}'))
+        operation = operation_of(key)
         pending = {'key': key, 'body': body, 'parent': parent, 'operation': operation, 'since': now() - 1, **extra}
         state['pending'] = pending
         persist()
@@ -1938,14 +2003,20 @@ def converge_monthly(
         details = months[m].setdefault('details', {})
         for r in by_month.get(m, []):
             rid = r['run']['run_id']
-            if live(r) or rid in details:
+            if live(r) or (rid in details and rid not in unfolded):
                 continue
             fin = r['run']['finished_ts']
             ours = grade(r) in OWN_REPLY or cfg.cleanup or fin >= state['clean_since']
-            alerts = fold(cfg, slack, r)[0] if fin >= since and ours else []
-            details[rid] = [line for a in alerts for line in alert_lines(a)[1]]
-            if alerts:
-                unfolded[rid] = [{'ts': a['ts'], 'replies': a['replies'], 'title': alert_lines(a)[0], 'lines': alert_lines(a)[1]} for a in alerts]
+            if fin < since or not ours:
+                details[rid] = []
+                persist()
+                continue
+            had, held = details.get(rid, []), unfolded.setdefault(rid, [])
+            known = {a['ts'] for a in [*held, *state.get('issues', {}).values()]}
+            alerts = [a for a in fold(cfg, slack, r)[0] if a['ts'] not in known]
+            details[rid] = [*had, *(line for a in alerts for line in alert_lines(a)[1] if line not in had)]
+            held += [{'ts': a['ts'], 'replies': a['replies'], 'title': alert_lines(a)[0], 'lines': alert_lines(a)[1],
+                      'kind': alert_kind(a)} for a in alerts]
             persist()
     posted: dict[str, str] = {}
     at = {r['run']['run_id']: i for i, r in enumerate(chrono)}
@@ -1957,13 +2028,17 @@ def converge_monthly(
         for wk, wruns in weeks.items():
             before = next((r for r in reversed(chrono[:at[wruns[0]['run']['run_id']]]) if counted(r)), None)
             text = week_text(cfg, wk, wruns, ms['details'], ms.get('failure_urls'), before)
+            if wk in ms['weeks'] and ms['week_bodies'].get(wk) != text:
+                check()
+                try:
+                    slack.edit_sections(ms['weeks'][wk], text)
+                    ms['week_bodies'][wk] = text
+                except Gone:
+                    for of in ('weeks', 'week_bodies', 'week_urls'):
+                        ms.get(of, {}).pop(wk, None)
+                persist()
             if wk not in ms['weeks']:
                 send(f'week:{m}:{wk}', text, ms['op_ts'], lambda op: slack.post_sections(text, ms['op_ts'], op, week_sender(cfg, wk)))
-            elif ms['week_bodies'].get(wk) != text:
-                check()
-                slack.edit_sections(ms['weeks'][wk], text)
-                ms['week_bodies'][wk] = text
-                persist()
             posted.update({r['run']['run_id']: (ms.get('failures') or {}).get(r['run']['run_id']) or ms['weeks'][wk] for r in wruns})
         for ts in list(ms.get('retire', [])):
             check()
@@ -1987,48 +2062,59 @@ def converge_monthly(
     have: dict[str, dict] = state.setdefault('issues', {})
     for k, o in want.items():
         latest = o['latest']
-        body = issue_text(cfg, k, o, issue_lines(months.get(month_of(latest), {}).get('details', {}).get(latest['run']['run_id'], []), k, want),
-                          week_url(latest))
-        if k not in have:
-            mine = unfolded.get(latest['run']['run_id']) or []
-            if mine:
-                # the alert about this phase (its thread, if any, stays about it), else the run's first
-                pick = next((a for a in mine if any(line.startswith(k) for line in a.get('lines') or [])), mine[0])
-                check()
-                slack.edit(pick['ts'], body)
-                have[k] = {'ts': pick['ts'], 'body': body}
-                mine.remove(pick)
-                persist()
-            else:
-                send(f"issue:{k}:{o['first']['run']['run_id']}", body, None,
-                     lambda op: slack.post(body, None, op, cfg.sender(issue_kind(latest))), issue=k)
-        elif have[k]['body'] != body:
-            check()
-            slack.edit(have[k]['ts'], body)
-            have[k]['body'] = body
+        rid, kind = latest['run']['run_id'], issue_kind(latest, k)
+        body = issue_text(cfg, k, o, issue_lines(months.get(month_of(latest), {}).get('details', {}).get(rid, []), k, want), week_url(latest))
+        key = f"issue:{k}:{o['first']['run']['run_id']}"
+        if k in have and cfg.senders and have[k].get('kind') not in (None, kind):
+            # Posted under the other kind's sender, for good: retired below, as an alert is, and posted again
+            old = have.pop(k)
+            unfolded.setdefault(rid, []).append({'ts': old['ts'], 'replies': max(len(slack.messages(old['ts'])) - 1, 0), 'title': k, 'lines': [], 'kind': None})
+            key += f':{rid}'
             persist()
+        if k in have and have[k]['body'] != body:
+            check()
+            try:
+                slack.edit(have[k]['ts'], body)
+                have[k]['body'] = body
+            except Gone:
+                del have[k]
+                key += f':{rid}'
+            persist()
+        mine = unfolded.get(rid) or []
+        # The run's alert about this phase, of its kind (its thread, if any, stays about it)
+        while k not in have and (pick := next((a for a in mine if a.get('kind') == kind and any(line.startswith(k) for line in a['lines'])), None)):
+            check()
+            with suppress(Gone):
+                slack.edit(pick['ts'], body, operation_of(key))
+                have[k] = {'ts': pick['ts'], 'body': body, 'kind': kind}
+            mine.remove(pick)
+            persist()
+        if k not in have:
+            send(key, body, None, lambda op: slack.post(body, None, op, cfg.sender(kind)), issue=k, outcome=kind)
         if not have[k].get('url'):
             have[k]['url'] = slack.permalink(have[k]['ts'])
             persist()
     for k in [k for k in have if k not in want]:
         check()
         if len(slack.messages(have[k]['ts'])) > 1:
-            slack.edit(have[k]['ts'], resolved_issue(cfg, have[k]['body'], done[-1] if done else None))
+            with suppress(Gone):
+                slack.edit(have[k]['ts'], resolved_issue(cfg, have[k]['body'], done[-1] if done else None))
         else:
             slack.delete(have[k]['ts'])
         del have[k]
         persist()
-    for rid in list(unfolded):
-        for a in unfolded[rid]:
+    for rid, held in unfolded.items():
+        for a in list(held):
             check()
             if a['replies']:
                 row = next((r for r in chrono if r['run']['run_id'] == rid), None)
                 where = week_url(row) if row else None
-                slack.edit(a['ts'], f"{FOLDED} {a['title']}" + (f": in the [month thread]({where})" if where else ''))
+                with suppress(Gone):
+                    slack.edit(a['ts'], pointer(a['title'], where and f'[month thread]({where})'))
             else:
                 slack.delete(a['ts'])
-        del unfolded[rid]
-        persist()
+            held.remove(a)
+            persist()
     for m in todo:
         ms, runs = months[m], by_month.get(m, [])
         prev, nxt = months.get(prior(m), {}).get('op_url'), months.get(following(m), {}).get('op_url')
@@ -2067,6 +2153,14 @@ def converge_monthly(
         state['posted'] = posted
         persist()
     return state
+
+
+def finish_report(state: dict, save: Callable[[dict], None]) -> None:
+    """The whole report is done, pin and canvas included: no run's alerts are left to read again (`converge_monthly`'s
+    `unfolded`)."""
+    if state.get('unfolded'):
+        state['unfolded'] = {}
+        save(state)
 
 
 def pin_month(state: dict, slack: Transport, save: Callable[[dict], None]) -> None:
@@ -2278,6 +2372,9 @@ def run(
                 link_threads(state, slack, lambda links: sink.execute([thread_url_sql(rid, url) for rid, url in links]), save)
             except Exception as e:  # noqa: BLE001 — the thread is posted; its links on /scans are a convenience
                 print(f'nominal: thread links not recorded ({type(e).__name__}: {e})', file=sys.stderr)
+        if cfg.monthly:
+            check()
+            finish_report(state, save)
     if final is not None:
         final.append(state)
     if cfg.monthly:
@@ -2329,15 +2426,16 @@ def report_start(job: JobRun) -> None:
 
 
 def report_job(job: JobRun) -> None:
-    """Opt-in finalizer: failure is logged/redacted, never substituted for the scan's exit status. A run's deferred
-    `fail` alerts post top-level unless the run is now in its thread: a reply in a failure thread, or (`monthly`) its
-    line in the month thread, its channel issue opened or updated."""
+    """Opt-in finalizer: failure is logged/redacted, never substituted for the scan's exit status, and alerted, so a
+    report that fails run after run is seen (cw's did for three days, 2026-12-08: the channel just stopped changing). A
+    run's deferred `fail` alerts post top-level unless the run is now in its thread: a reply in a failure thread, or
+    (`monthly`) its line in the month thread, its channel issue opened or updated."""
     if not job.profile.nominal or not job.recording or job.dry_run or (job.env.get('DT_ALERTS') or '').strip() in ('stderr', 'off', '0'):
         return
     from .scan_runs import err
 
     deferred = list(job.state().get('deferred_alerts') or [])
-    threaded = False
+    threaded, failure = False, None
     try:
         facts = job.state()
         cfg = config(job.profile.nominal)
@@ -2349,8 +2447,11 @@ def report_job(job: JobRun) -> None:
         threaded = (any(job.run_id in ms.get('details', {}) for ms in (state.get('months') or {}).values()) if cfg.monthly
                     else state.get('key', 'clean') != 'clean' and job.run_id in state.get('posted', {}))
     except (Exception, SystemExit) as exc:  # Reporting must not fail (or end) the job; its failure remains visible in the head log.
-        err(job.redact(f'nominal report failed: {type(exc).__name__}: {exc}'))
+        failure = f'{type(exc).__name__}: {exc}'
+        err(job.redact(f'nominal report failed: {failure}'))
     finally:
         if deferred and not threaded:
             for message in deferred:
                 job.post_alert('fail', message)
+        if failure:  # after the run's own failure, whose post it then joins (`push.Notice.group`)
+            job.post_alert('warn', f"channel report failed: {failure}. Its issues and threads are out of date until a run's report succeeds")

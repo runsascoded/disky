@@ -171,7 +171,7 @@ class SlackGroups:
             return 200, '{"ok":false,"error":"invalid_metadata_format"}'
         if method == 'chat.postMessage':
             self.posts += 1
-            self.messages.append({'ts': f'{self.posts}.0', 'text': p['text'], **{k: p[k] for k in ('metadata', 'icon_emoji') if k in p}})
+            self.messages.append({'ts': f'{self.posts}.0', 'text': p['text'], **{k: p[k] for k in ('metadata', 'username', 'icon_emoji') if k in p}})
         elif method == 'chat.delete':
             self.messages = [m for m in self.messages if m['ts'] != p['ts']]
         else:
@@ -248,12 +248,38 @@ def test_an_alerts_icon_is_its_kind_and_a_failure_joining_a_warning_posts_the_gr
     ]
 
 
-def test_a_grouped_alert_whose_message_cant_be_looked_up_posts_its_own():
+def test_an_alerts_sender_says_its_title_and_its_text_doesnt():
+    """`sender`: a Slack post's name (cut to Slack's 80 characters), its first line then the message's own, alone or in a
+    group; the group keeps it, and takes the higher notice's when it posts again. Other channels show the title."""
+    ch, long = SlackGroups(), 'x' * 90
+    for n in (Notice('⚠️ job', 'it failed', icon=':warning:', sender=long),
+              replace(step('⚠️ s', 'probe failed (exit 1)', 'u1'), icon=':warning:', sender='s'),
+              replace(step('⚠️ s', 'digest failed (exit 1)', 'u2'), icon=':warning:', sender='s'),
+              replace(step('❌ s', 'run failed (exit 1)', 'u3', priority=1), icon=':x:', sender='s, failed')):
+        assert send(n, ['slack'], env=SLACK, post=ch) == [('slack', None)]
+    assert ch.methods == ['chat.postMessage', 'conversations.history', 'chat.postMessage', 'conversations.history', 'chat.update',
+                          'conversations.history', 'chat.postMessage', 'chat.delete']
+    assert [(m['username'], m['icon_emoji'], m['text'], m.get('metadata', {}).get('event_payload', {}).get('sender')) for m in ch.messages] == [
+        ('x' * 80, ':warning:', 'it failed', None),
+        ('s, failed', ':x:', 'probe failed (exit 1) · <https://logs.test/q?uid=u1|task logs>\n'
+                             'digest failed (exit 1) · <https://logs.test/q?uid=u2|task logs>\n'
+                             'run failed (exit 1) · <https://logs.test/q?uid=u3|task logs>\n'
+                             '<https://site.test/scans/r1|scan> · <https://site.test/scans|all scans>', 's, failed'),
+    ]
+    rec = Recorder()
+    assert send(Notice('⚠️ job', 'it failed', icon=':warning:', sender='job'), ['discord'], env=ENV, post=rec) == [('discord', None)]
+    assert json.loads(rec.calls[0][1]) == {'content': '**⚠️ job**\nit failed', 'username': 'disky', 'allowed_mentions': {'parse': []}, 'flags': 4}
+
+
+def test_a_grouped_alert_whose_message_cant_be_looked_up_posts_its_own(capsys):
+    """And says so: cw's runs had two or three ungrouped alerts each (2026-12-09), with nothing in the logs about why."""
     ch = SlackGroups(fail_history=True)
     for uid in ('u1', 'u2'):
         assert send(step('⚠️ t', 'm', uid), ['slack'], env=SLACK, post=ch) == [('slack', None)]
     assert ch.methods == ['conversations.history', 'chat.postMessage'] * 2
     assert [m['ts'] for m in ch.messages] == ['1.0', '2.0']
+    assert capsys.readouterr().err.splitlines() == [
+        'slack: no look for r1\'s earlier alert (slack: HTTP 200: {"ok":false,"error":"missing_scope"}): posting a new one'] * 2
 
 
 def test_a_grouped_alert_slack_refuses_posts_plain():

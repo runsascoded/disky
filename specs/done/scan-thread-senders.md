@@ -45,7 +45,10 @@ From the r2 session, 2026-11-21: Ryan's design for `#<deploy>-admin`'s scan thre
 | a quiet clean thread's rolling reply | `<title> · runs` | the app's |
 | a run's reply (red threads; `quiet: false`) | `<stamp> · <duration> · <outcome>`, e.g. `11/21 19:31Z · 115m 54s · phase issues: static-names` | the outcome's: ✅ ⚠️ ❌ 🚫 |
 | a run's ⏳ reply | `<stamp> · running` | ⏳ `:hourglass_flowing_sand:` |
-| a step alert (`push.Notice.icon`) | the app's | ⚠️ `:warning:` / ❌ `:x:` |
+| a step alert (`push.Notice.sender`, `.icon`) | `<alert label> <scan>`, e.g. `CoreWeave scan 2026-12-09T1321` | ⚠️ `:warning:` / ❌ `:x:` |
+| a channel issue (`converge_monthly`) | `<title> · failing` / `<title> · phase issues`, its kind's | ❌ / ⚠️ |
+| a Batch job's alert (`batch_events.post`) | the job's title, e.g. `static-names coordinator` | ⚠️ / ❌ |
+| a Monitoring incident (`monitoring_relay`) | the policy, `resolved: <policy>`, `<policy> (still open)` | ⚠️ / ✅ |
 
 Names are plain text, ≤ 80 characters: a head's clips the title (`…`), a run reply's the outcome. `<outcome>` is `short`: `clean`, `failed in <phase>`, `phase issues: <phases>`, `cancelled`; a failure's error stays in the text. A head's name is its kind and never changes; its icon is the outcome of the run that opened it (a failure thread opened by a run with phase issues says ⚠️, as its head text does).
 
@@ -60,7 +63,7 @@ Names are plain text, ≤ 80 characters: a head's clips the title (`…`), a run
 - elsewhere (the kind flipped, or under `clean` grouping a failure closed the thread): the ⏳ reply is deleted and nothing more is posted in the old thread; the run is the new thread's (its head; in a red thread its reply too, carrying its folded alert lines);
 - cancelled: the ⏳ reply is deleted and a 🚫 reply posted where it stood.
 
-**Step alerts.** `scan-run`'s alerts carry `icon` `:x:` / `:warning:` (`push.Notice.icon`; titles keep their emoji, which the other channels show). A grouped alert whose priority rises (a failure joining a warning's message) is posted again under ❌ with every line, and the ⚠️ message deleted (a delete that fails leaves it beside the new one); a lower notice joining is an edit, as before. Without `icon` nothing changes.
+**Step alerts.** `scan-run`'s alerts carry `icon` `:x:` / `:warning:` and `sender`, the alert's title without its emoji (Ryan, 2026-12-11, over `⚠️ CoreWeave scan …` said twice, by the icon and by the first line: "Sender should subsume L1 right?"). A Slack post with a sender leaves the title out of its text; the other channels show the title whole, emoji first. `nominal.senders: false` (a bot that can't post as a sender) keeps it in the text. A grouped alert whose priority rises (a failure joining a warning's message) is posted again under ❌ with every line, and the ⚠️ message deleted (a delete that fails leaves it beside the new one); a lower notice joining is an edit, as before. Without `icon` nothing changes.
 
 **Deploy notices** (`site/deploy-notify`). The emoji moved from the name into the icon: `username` `HF dev deployment succeeded`, `icon_emoji` `:test_tube:` (`ICON_CODES`: 🚀 🧪 💥 ⏹️ ✅ ❌ 🧫 🔥 🛳️ 🎉 ⚠️). A `deploy_emoji` character without a code leads the name as before. `SENDER` matches a name with or without a leading emoji, so threads posted before keep running; the review output (`render`, `send` without `-x`) still prints the emoji first (`display`). Under `deploy_quiet` a green edits its head, whose sender stays 🚀 / 🧪.
 
@@ -75,7 +78,6 @@ Names are plain text, ≤ 80 characters: a head's clips the title (`…`), a run
 ## Follow-ups
 
 - **The starter's face as the badge** (Ryan, 2026-11-22: ❌ + the starter's face for a manual run). `badges` takes static per-outcome-and-trigger images only. A face needs a hosted image per person and outcome: a site endpoint that mints `/a/<sha>.png` with `_lib/badgedAvatar.ts` and stores it in `public_avatars`, as staged-deletion posts do, which the job calls (with its grant) before posting a manual run's reply. That is a site route, a gate row and a job call, not a config change; left for its own spec. `run_sender` is the one place it would plug in.
-- **Alert senders' names** are the app's; only their icons say their kind.
 
 <!-- Claude-Session: https://claude.ai/code/session_01MJgqTbCPPaPpxRYa9ujuVB -->
 <!-- Claude-Session: https://claude.ai/code/session_019krTiwBTwBWLFiX3NU1CM1 -->

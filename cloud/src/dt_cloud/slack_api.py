@@ -9,9 +9,14 @@ ERROR_PREFIX = "Slack API error: "
 
 
 def error_code(e: BaseException) -> str | None:
-    """The Slack error a `_request` failure names (`not_in_channel`, `missing_scope`, …), else None."""
+    """The Slack error a `_request` failure names (`not_in_channel`, `missing_scope`, …), else None: thrds's
+    `SlackApiError.code`, else its message's, less the request sizes a text or blocks request's ends with."""
+    if not isinstance(e, RuntimeError):
+        return None
+    if isinstance(code := getattr(e, "code", None), str):
+        return code
     s = str(e)
-    return s[len(ERROR_PREFIX):] if isinstance(e, RuntimeError) and s.startswith(ERROR_PREFIX) else None
+    return s[len(ERROR_PREFIX):].split(" (")[0] if s.startswith(ERROR_PREFIX) else None
 
 
 def call_ok(client: Any, method: str, args: dict, *benign: str) -> dict:
