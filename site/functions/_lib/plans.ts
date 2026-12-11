@@ -347,7 +347,10 @@ export interface EmptiedBatch extends StageBatchRow {
 
 export interface CompletionBand { run_id: string; prefix: string; bytes: number; objects: number }
 
-interface Fate { prefixes: Set<string>; staged: number; covered: number; absorbed: Map<number, number>; unstaged: number; deleted: number; deletion?: BatchDeletion }
+/** A path a real run took out of a stage batch (`unstageDeleted`), and the band it recorded for it (null: none). */
+export interface DeletedPath { prefix: string; band: { bytes: number; objects: number } | null }
+
+interface Fate { prefixes: Set<string>; staged: number; covered: number; absorbed: Map<number, number>; unstaged: number; deleted: DeletedPath[] }
 
 /** Every stage batch's fate so far, by replaying the plan's `plan_items` audit trail (pure): who held each prefix, and
  *  which gesture took it away. */
@@ -361,7 +364,7 @@ function batchFates(edits: readonly PlanEdit[], bands: readonly CompletionBand[]
   const strs = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
   const owner = new Map<string, number | null>()
   const fate = new Map<number, Fate>()
-  const of = (b: number) => { let f = fate.get(b); if (!f) fate.set(b, f = { prefixes: new Set(), staged: 0, covered: 0, absorbed: new Map(), unstaged: 0, deleted: 0 }); return f }
+  const of = (b: number) => { let f = fate.get(b); if (!f) fate.set(b, f = { prefixes: new Set(), staged: 0, covered: 0, absorbed: new Map(), unstaged: 0, deleted: [] }); return f }
   for (const e of edits) {
     const o = parse(e.old_json)
     const n = parse(e.new_json)
@@ -390,8 +393,7 @@ function batchFates(edits: readonly PlanEdit[], bands: readonly CompletionBand[]
         if (!f) continue
         const t = of(into)
         for (const p of f.prefixes) t.prefixes.add(p)
-        t.staged += f.staged; t.covered += f.covered; t.unstaged += f.unstaged; t.deleted += f.deleted
-        t.deletion = addBatchDeletion(t.deletion, f.deletion)
+        t.staged += f.staged; t.covered += f.covered; t.unstaged += f.unstaged; t.deleted.push(...f.deleted)
         for (const [k, v] of f.absorbed) t.absorbed.set(k, (t.absorbed.get(k) ?? 0) + v)
         fate.delete(b)
       }
@@ -410,9 +412,8 @@ function batchFates(edits: readonly PlanEdit[], bands: readonly CompletionBand[]
         if (was != null) {
           const f = of(was)
           if (byRun) {
-            f.deleted++
             const band = completionBands.get(String(o.deleted_by))?.get(p)
-            if (band) f.deletion = addBatchDeletion(f.deletion, { bytes: band.bytes, objects: band.objects, prefixes: 1 })
+            f.deleted.push({ prefix: p, band: band ? { bytes: band.bytes, objects: band.objects } : null })
           } else f.unstaged++
         }
         owner.delete(p)
@@ -423,21 +424,20 @@ function batchFates(edits: readonly PlanEdit[], bands: readonly CompletionBand[]
 }
 
 /** What real runs have deleted of each stage batch so far (`unstageDeleted`'s audit rows), live or emptied: the batches
- *  with a deletion only. `deleted` counts its paths taken out; `deletion` sums their bands (absent: none had one). */
-export function batchDeletions(edits: readonly PlanEdit[], bands: readonly CompletionBand[]): Map<number, { deleted: number; deletion?: BatchDeletion }> {
-  const out = new Map<number, { deleted: number; deletion?: BatchDeletion }>()
-  for (const [b, f] of batchFates(edits, bands)) if (f.deleted) out.set(b, { deleted: f.deleted, ...(f.deletion ? { deletion: f.deletion } : {}) })
-  return out
+ *  with a deletion only, each path they lost in the order it went. */
+export function batchDeletions(edits: readonly PlanEdit[], bands: readonly CompletionBand[]): Map<number, DeletedPath[]> {
+  return new Map([...batchFates(edits, bands)].flatMap(([b, f]): [number, DeletedPath[]][] => f.deleted.length ? [[b, f.deleted]] : []))
 }
 
 /** The plan's emptied stage batches, and what became of what each staged (`batchFates`). */
 export function emptiedBatches(batches: readonly StageBatchRow[], items: readonly PlanItemRow[], edits: readonly PlanEdit[], bands: readonly CompletionBand[] = []): EmptiedBatch[] {
   const live = new Set(items.map(i => i.batch_id))
   const fate = batchFates(edits, bands)
-  const empty: Fate = { prefixes: new Set(), staged: 0, covered: 0, absorbed: new Map(), unstaged: 0, deleted: 0 }
+  const empty: Fate = { prefixes: new Set(), staged: 0, covered: 0, absorbed: new Map(), unstaged: 0, deleted: [] }
   return batches.filter(b => !live.has(b.id)).map(b => {
     const f = fate.get(b.id) ?? empty
-    return { ...b, prefixes: [...f.prefixes].sort(), staged: f.staged, covered: f.covered, absorbed: [...f.absorbed].map(([into, n]) => ({ into, n })).sort((x, y) => x.into - y.into), unstaged: f.unstaged, deleted: f.deleted, ...(f.deletion ? { deletion: f.deletion } : {}) }
+    const deletion = f.deleted.reduce<BatchDeletion | undefined>((d, { band }) => band ? addBatchDeletion(d, { ...band, prefixes: 1 }) : d, undefined)
+    return { ...b, prefixes: [...f.prefixes].sort(), staged: f.staged, covered: f.covered, absorbed: [...f.absorbed].map(([into, n]) => ({ into, n })).sort((x, y) => x.into - y.into), unstaged: f.unstaged, deleted: f.deleted.length, ...(deletion ? { deletion } : {}) }
   })
 }
 

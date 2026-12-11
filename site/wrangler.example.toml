@@ -214,7 +214,7 @@ ROOT_LABEL = "my buckets"                   # the store root's crumb label
 # secret GCS_HMAC_SECRET
 # secret GCP_SA_KEY                         a service-account key that submits Batch jobs and acts as JOB_SA
 # secret SLACK_BOT_TOKEN                    staged-plan threads (with SLACK_ADMIN_CHANNEL); `/admin/slack`'s re-apply review checks and applies with it (the digest's bot: the same token the job posts with)
-# secret SLACK_SIGNING_SECRET               Slack's interactive buttons (`/slack/actions`)
+# secret SLACK_SIGNING_SECRET               only where old staged-plan messages still carry buttons: `/slack/actions` answers a click with a link to /staged
 # secret VM_KEY                            VM mode (with VMD_URL + VM_TENANT): the tenant's HMAC key, the value `vmd` reads as `VMD_KEY_<TENANT>`
 #
 # Not set here:

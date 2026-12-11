@@ -121,7 +121,7 @@ describe('stagedCard', () => {
     const card = await stagedCard({ DB: await threadPlan(['s3://b/cw/empty/x/']) } as never, { name: 'cw', scheme: 's3' }, 'Staged', {}, 'full')
     expect([card.subtitle, card.total, card.tiles.map(t => [t.name, t.color, t.kids?.map(k => [k.name, k.color])]), card.legend, card.empty]).toEqual([
       `plan #1 · scan ${SCAN}`,
-      '1 prefixes · 3.00 TiB · 30 objects · all deleted',
+      '1 prefix · 3.00 TiB · 30 objects · all deleted',
       [['b/cw', DELETED_COLOR, [['big/', DELETED_COLOR]]]],
       [{ label: 'deleted', color: DELETED_COLOR, b: 3 * TiB }],
       undefined,

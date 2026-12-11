@@ -132,7 +132,6 @@ Branch refs (`job/*.sh`, m3 files) are on the deployment branches (`gcs`, `cw-s3
   - scan-arg resolution (`_lib/scanArg.ts:30-33`);
   - the scan picker's times (`_lib/scanTimes.ts`);
   - `/data` listings (`data/[[path]].ts:61`);
-  - the Slack action's newest scan (`slack/actions.ts:45`);
   - health coverage (`_lib/health.ts:116`, `src/healthModel.ts:199-232`).
 
   Built for the scan list and scan resolution (S1, above): under `PATH_STORE=intervals` they also list the store's scans, so `scan retire -P` is safe there for any scan the store holds. Health's coverage reads the same list. Still on `index_schema`: date-only scans' starts. The original proposal: all of them key on `variant = 'path'` rows. list scans from the store (`ivScans`, `_lib/index.ts:710`, already per isolate), and carry each scan's `started` into its run's `scans.json` / manifest `stamps` (from the snapshot `meta.json`, which `index-sync -m` reads today). Then `index_schema` keeps only the age-pyramid and over-time rows.

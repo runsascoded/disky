@@ -226,7 +226,7 @@ export async function stagedCard(env: Env, site: Site, title: string, params: Re
   return {
     ...base,
     subtitle: `plan #${plan}${date ? ` · scan ${date}` : ''}${params.q ? ` · filter “${params.q}”` : ''}`,
-    total: `${fmtN(items.length)} prefixes · ${fmtB(b)} · ${fmtN(o)} objects${state}`,
+    total: `${fmtN(items.length)} ${items.length === 1 ? 'prefix' : 'prefixes'} · ${fmtB(b)} · ${fmtN(o)} objects${state}`,
     tiles,
     legend,
     ...(b ? {} : { empty: params.q ? 'no matches' : 'nothing left at this scan' }),

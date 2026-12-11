@@ -141,7 +141,7 @@ From `site/schema.sql` (cloud) and each deployment branch's. Paths are under `si
 | `activity_kinds` | `log` `notify` `who` `ts` | log on/off; `off\|count\|line`; editor; time | `log_enabled` `notify_mode` `updated_by` `updated_at` | `activity.ts` (`setKind`) | `activity.ts`, `site/src/ActivityKinds.tsx` |
 | `activity_posts` | `part` | `parent` or a line kind's reply | `post_part` | `activity.ts` | same |
 | `admin_edits` | `tbl` `pk` `who` `ts` | table edited; its key; editor; time | `table_name` `row_key` `edited_by` `edited_at` | `activity.ts`, `annotations.ts`, `plans.ts`, `sweepSettings.ts`, `api/admins.ts`, `api/db/[[path]].ts`, `api/digest-settings.ts`, `api/session-log/[[path]].ts`, `api/sweep/settings.ts` | `api/activity/[[path]].ts`, `site/src/Admins.tsx` |
-| `admin_emails` | `who` / `ts` | who added the row / when | `added_by` / `added_at` | `api/admins.ts`, `slack/actions.ts`, py `admins.py` | `_lib/auth.ts`, `tables.ts`, `site/src/AdminPage.tsx` |
+| `admin_emails` | `who` / `ts` | who added the row / when | `added_by` / `added_at` | `api/admins.ts`, py `admins.py` | `_lib/auth.ts`, `tables.ts`, `site/src/AdminPage.tsx` |
 | `agent_tokens` | `created` | mint time | `created_at` | `api/token.ts` | same |
 | `chart_annotations` | `at` / `created` / `updated` | scan id the note sits on / times | `scan` / `created_at` / `updated_at` | `_lib/annotations.ts` | same; `site/src/chartNotes.ts`, `NoteWidgets.tsx`, `SizeOverTime.tsx` |
 | `digest_reapply` | `out` / `ts` | output log URI / time | `output_uri` / `requested_at` | `api/digest-reapply.ts` | same |

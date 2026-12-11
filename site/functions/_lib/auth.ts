@@ -571,8 +571,8 @@ const withAdmin = (id: Omit<Identity, 'admin'>): Identity => ({ ...id, admin: id
 
 /**
  * Whether `email` is an admin of this deployment: the one answer every email identity's admin comes from (`scopesFor`
- * puts the `admin` scope on a session by it, so `requireAdmin`, `Identity.admin`, whoami and the client follow; a
- * Slack click asks it directly, `slack/actions.ts`). Where admins come from is this function's alone to change.
+ * puts the `admin` scope on a session by it, so `requireAdmin`, `Identity.admin`, whoami and the client follow). Where
+ * admins come from is this function's alone to change.
  *
  * - `ADMIN_LIST`: the explicit list (an `admin_emails` row) or the break-glass `ADMIN_BOOTSTRAP`. Never the staff
  *   domain, and never a fallback to it: an empty or missing list means no admins (`adminRoster().none`).

@@ -4,7 +4,8 @@
  * `SLACK_ADMIN_CHANNEL`), a plan's thread staying in the channel it started in (a moved `SLACK_STAGED_CHANNEL` takes
  * the threads that start after it, not the ones already running). The parent message is re-rendered on
  * every event (counts, size, the latest dry-run, whether it still matches the
- * plan, the action buttons); each event is a reply. A stager's stages within
+ * plan); each event is a reply, a stage's naming its paths. Nothing here acts: the
+ * messages link to `/staged`, where dry runs, deletes and unstaging are. A stager's stages within
  * `COALESCE_S` of their reply's last update edit that one reply in place. A ✅
  * on the parent (or an emptied queue) moves the plan to a new thread on the
  * next event. Automatic posts name people in plain text, never by mention.
@@ -14,7 +15,7 @@
  */
 import type { D1Database } from '@cloudflare/workers-types'
 import type { RunOutcome } from '../../src/runs.js'
-import { batchDeletions, type FinishedRun, openPlanId, planDigest, planHistory, planItemLines, planRuns, type RunRow, scanDeletions, unstageDeleted } from './plans.js'
+import { batchDeletions, type DeletedPath, type FinishedRun, openPlanId, planDigest, planHistory, planItemLines, planRuns, type RunRow, scanDeletions, unstageDeleted } from './plans.js'
 import { withoutDeleted } from '../../src/stagedScan.js'
 import { slackApi, slackPeople, type SlackPerson, slackReady, stagedChannel, type SlackEnv, type SlackResult } from './slack.js'
 import { badgedAvatarUrl, badgeOf, type Badge } from './badgedAvatar.js'
@@ -49,6 +50,13 @@ const fmtCount = (n: number): string => n < 1e6 ? fmtN(n) : n < 1e9 ? `${(n / 1e
 const utc = (ts: number): string => new Date(ts * 1000).toISOString().slice(0, 16).replace('T', ' ') + 'Z'
 const plural = (n: number, one: string, many = `${one}s`): string => `${fmtN(n)} ${n === 1 ? one : many}`
 
+/** `s` in Slack's markup as itself: no link, mention or entity of its own. */
+const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+/** `s` as a code span. */
+const code = (s: string): string => `\`${esc(s.replace(/`/g, "'"))}\``
+/** The staged page, or one batch of it, opened and scrolled to (`src/stagedParams.ts` `sectionOfHash`). */
+const stagedUrl = (siteUrl: string, batch?: number): string => `${siteUrl}/staged${batch == null ? '' : `#batch-${batch}`}`
+
 /** Lowercased email → how automatic posts name them (their Slack name; absent
  *  = the email's local part). Never a mention: these posts notify no one. */
 export type Names = Record<string, string>
@@ -64,8 +72,6 @@ export interface ParentView {
   stagers: string[]
   runs: RunRow[]
   digest: string
-  /** Offer Dry-run and the link to delete (the deployment's executor is wired). */
-  actions: boolean
   closed: boolean
   names?: Names
   /** The staged set's size at the latest scan. */
@@ -194,7 +200,8 @@ function titled(title: string, stagers: readonly string[], items: number, v: Pic
 /** The thread's parent message: `{ text, blocks }` for chat.postMessage / chat.update. */
 export function renderParent(v: ParentView): { text: string; blocks: unknown[] } {
   const q = v.queued ?? { items: v.items, batches: v.batches, stagers: v.stagers }
-  const title = v.closed ? `*Staged plan #${v.planId}* (closed)` : `*Staged for deletion* · plan #${v.planId}`
+  const page = stagedUrl(v.siteUrl)
+  const title = v.closed ? `*<${page}|Staged plan #${v.planId}>* (closed)` : `*<${page}|Staged for deletion>* · plan #${v.planId}`
   const head = titled(title, v.done && v.stagedBy ? v.stagedBy : q.stagers, q.items, v)
   const now = v.now ?? Math.floor(Date.now() / 1000)
   // Only what bears on the current set: a dry-run of a set since changed, or a real run past its undo window, is history (the thread and www keep it).
@@ -209,22 +216,11 @@ export function renderParent(v: ParentView): { text: string; blocks: unknown[] }
     : lastReal.finished_ts == null ? `Real run in progress (${who(lastReal.actor, v.names)}).`
     : lastReal.undo_deadline != null && lastReal.undo_deadline > now ? `Last real run ${v.lastOutcome?.unread ? 'recorded' : v.lastOutcome?.attempted ? 'attempted' : 'deleted'} ${v.lastOutcome?.totals === 'lower-bound' ? 'at least ' : ''}${fmtBytes(lastReal.deleted_bytes)} / ${fmtN(lastReal.deleted_objects)} objects${undoClause(lastReal, lastReal.undo_deadline, v)}.${skipsLine(v.lastOutcome ?? undefined)}`
     : null
-  const buttons: unknown[] = [
-    { type: 'button', action_id: 'staged_open', text: { type: 'plain_text', text: 'Open in www' }, url: `${v.siteUrl}/staged` },
-  ]
-  // While a run is underway (dry or real) the thread says so, and nothing offers to start another or reject what it acts on.
-  const running = v.runs.some(r => r.finished_ts == null)
-  if (v.actions && !v.closed && v.items && !running) {
-    buttons.push({ type: 'button', action_id: 'staged_dry', value: String(v.planId), text: { type: 'plain_text', text: 'Dry-run' } })
-    // A link: a real delete needs a site session, and no dry run (`plans.realRun`). Its own `action_id`: Slack refuses two alike in a block.
-    buttons.push({ type: 'button', action_id: 'staged_delete_link', text: { type: 'plain_text', text: 'Delete for real…' }, url: `${v.siteUrl}/staged` })
-  }
   const status = [dryLine, realLine].filter(Boolean).join('\n')
   const blocks = [
     { type: 'section', text: { type: 'mrkdwn', text: head.join('\n') } },
     // Slack refuses a section with no text.
     ...(status ? [{ type: 'section', text: { type: 'mrkdwn', text: status } }] : []),
-    { type: 'actions', elements: buttons },
     ...(v.image && (v.items || v.done) ? [{ type: 'image', image_url: v.image, alt_text: `Plan #${v.planId}: what its thread staged, as a treemap` }] : []),
   ]
   return { text: `Staged for deletion: plan #${v.planId}, ${plural(q.items, 'prefix', 'prefixes')}`, blocks }
@@ -258,8 +254,7 @@ export function closedParent(planId: number, siteUrl: string, link: string | nul
   return {
     text: `Staged plan #${planId}: continued in a new thread`,
     blocks: [
-      { type: 'section', text: { type: 'mrkdwn', text: [`*Staged plan #${planId}* · this thread is done; continued in ${to}.`, ...summary].join('\n') } },
-      { type: 'actions', elements: [{ type: 'button', action_id: 'staged_open', text: { type: 'plain_text', text: 'Open in www' }, url: `${siteUrl}/staged` }] },
+      { type: 'section', text: { type: 'mrkdwn', text: [`*<${stagedUrl(siteUrl)}|Staged plan #${planId}>* · this thread is done; continued in ${to}.`, ...summary].join('\n') } },
       ...(image ? [{ type: 'image', image_url: image, alt_text: `Plan #${planId}: what this thread staged, as a treemap` }] : []),
     ],
   }
@@ -306,12 +301,12 @@ export function topFolders(prefixes: readonly string[], stats: Record<string, Pr
   const shared = top.length > 1 ? commonFolder(top.map(t => t.path)) : ''
   const root = shared.split('/').filter(Boolean).length > 1 ? shared : ''  // just the bucket: not worth a line of its own
   const shown = top.map(({ path, g }) => {
-    const name = `\`${root ? relPath(path.slice(root.length)) : shortPath(path)}\``
+    const name = code(root ? relPath(path.slice(root.length)) : shortPath(path))
     const count = g.k > 1 ? ` (${fmtN(g.k)})` : ''
     return `${name}${count}${stats ? ` ${fmtBytes(g.b)}` : ''}`
   })
   const more = sorted.length - shown.length
-  return (root ? `in \`${shortPath(root)}\`: ` : '') + shown.join(', ') + (more > 0 ? `, +${fmtN(more)} more` : '')
+  return (root ? `in ${code(shortPath(root))}: ` : '') + shown.join(', ') + (more > 0 ? `, +${fmtN(more)} more` : '')
 }
 
 /** The deepest folder (ending in `/`) that every path lies under; '' if none. */
@@ -335,22 +330,44 @@ export function relPath(rel: string, max = 52): string {
   return segs.length === 1 ? `${first}/` : segs.length === 2 ? `${first}/${segs[1]}/` : `${first}/…/${segs[segs.length - 1]}/`
 }
 
+/** Up to this many paths, a post names each on a line of its own; past it, the largest folders (`topFolders`). */
+const LISTED_PATHS = 5
+/** A named path is shown whole up to this long (it wraps), then as `shortPath` cuts it. */
+const PATH_CHARS = 160
+const namedPath = (p: string): string => shortPath(p, PATH_CHARS)
+
+/** A path a post names: its size (null: unknown), and whether a real run deleted it. */
+interface PathRow { prefix: string; bytes: number | null; deleted: boolean }
+
+/** Paths one per line, what is still staged first, then by size: `• b/x/ 1.0 TiB · deleted`. */
+function pathList(rows: readonly PathRow[]): string {
+  const order = (a: PathRow, b: PathRow) => Number(a.deleted) - Number(b.deleted) || (b.bytes ?? 0) - (a.bytes ?? 0) || (a.prefix < b.prefix ? -1 : a.prefix > b.prefix ? 1 : 0)
+  return [...rows].sort(order).map(r => `• ${code(namedPath(r.prefix))}${r.bytes == null ? '' : ` ${fmtBytes(r.bytes)}`}${r.deleted ? ' · deleted' : ''}`).join('\n')
+}
+
+/** A verb and the paths it was done to, linked to `href`: one named (`<staged> path`; the verb is the link, since Slack
+ *  draws a linked code span as plain code), several counted (`staged <3 paths>`). */
+const didPaths = (verb: string, prefixes: readonly string[], href: string): string =>
+  prefixes.length === 1 ? `<${href}|${verb}> ${code(namedPath(prefixes[0]))}` : `${verb} <${href}|${plural(prefixes.length, 'path')}>`
+
+/** An unstage's (or an admin's add's) reply: the one path in the sentence, a few listed under it, more counted. */
+export function itemsEvent(name: string, verb: 'added' | 'unstaged', prefixes: readonly string[], siteUrl: string): string {
+  const n = prefixes.length
+  const list = n > 1 && n <= LISTED_PATHS ? `\n${pathList(prefixes.map(prefix => ({ prefix, bytes: null, deleted: false })))}` : n > 1 ? `\n${topFolders(prefixes, null)}` : ''
+  return `:leftwards_arrow_with_hook: ${name} ${didPaths(verb, prefixes, stagedUrl(siteUrl))}${list}`
+}
+
 /** A stage reply: one stager's batches (one, or several coalesced). */
 export interface ReplyView {
-  planId: number
-  /** The `stage_replies` row (its reject button rejects every batch it covers);
-   *  null for a pre-coalescing single-batch reply, whose button names `batchId`. */
-  replyId: number | null
-  batchId?: number
   /** The stager, as named (`who`). */
   by: string
-  /** Every batch it covers, live or not (named only once nothing is left). */
-  batches: number
+  /** Every batch it covers, live or not (counted only once nothing is left). */
+  batchIds: number[]
   /** What its batches still have staged. */
   prefixes: string[]
-  /** What real runs deleted of its batches (`batchDeletions`): paths, their bands' totals, and the batches they were in.
-   *  Absent: nothing yet. The reply then reads staged (deleted + left) / deleted / left, as the parent does. */
-  deleted?: { paths: number; bytes: number; objects: number; batches: number[] }
+  /** What real runs deleted of its batches (`batchDeletions`), each path with the batch it was in. The reply then reads
+   *  staged (deleted + left) / deleted / left, as the parent does. */
+  deleted?: (DeletedPath & { batch: number })[]
   /** Each prefix's batch: the counts shown are of the batches still holding a
    *  path (a batch absorbed or unstaged entirely drops out), as the parent's are. */
   batchOf: Record<string, number>
@@ -359,104 +376,64 @@ export interface ReplyView {
   /** The latest batch note, if any. */
   note: string | null
   siteUrl: string
-  /** A run of the plan is underway: no Reject (the run acts on what was dispatched). */
-  running?: boolean
 }
 
-/** A stage reply, compact enough for a phone: who staged how many paths in how
- *  many batches and their size, the largest folders, the latest note. */
+/** A stage reply, compact enough for a phone: who staged what, linked to its batch on `/staged`, and its size. One path
+ *  is named in the sentence; up to `LISTED_PATHS` each get a line; more, their largest folders. Then the latest note.
+ *  Once a real run deleted some of it, the first line sizes what it staged (the deleted bands plus what is left at the
+ *  latest scan, as the parent's tally does) and the second splits that into deleted and left. */
 export function stageReply(v: ReplyView): { text: string; blocks: unknown[] } {
-  const n = v.prefixes.length
+  const gone = v.deleted ?? []
   // Sized, the paths empty at the scan are left out of the counts and named apart.
   const held = v.stats ? v.prefixes.filter(p => !emptyAt(v.stats![p])) : v.prefixes
-  const empty = n - held.length
-  let b = 0, o = 0
-  for (const p of held) { b += v.stats?.[p]?.bytes ?? 0; o += v.stats?.[p]?.objects ?? 0 }
-  const batchesOf = (ps: readonly string[]) => new Set(ps.map(p => v.batchOf[p])).size
-  // The batches holding what is shown (the title), and what a reject unstages (the button).
-  const shown = batchesOf(held.length ? held : v.prefixes)
-  const live = batchesOf(v.prefixes)
-  if (v.deleted?.paths) return withDeleted(v, v.deleted, { held, empty, b, o, live })
-  const inBatches = shown > 1 ? ` in ${plural(shown, 'batch', 'batches')}` : ''
+  const empty = v.prefixes.length - held.length
+  const allEmpty = !gone.length && !held.length && empty > 0
+  const sum = (xs: readonly ({ bytes: number; objects: number } | null | undefined)[]) => xs.reduce<{ bytes: number; objects: number }>((t, x) => ({ bytes: t.bytes + (x?.bytes ?? 0), objects: t.objects + (x?.objects ?? 0) }), { bytes: 0, objects: 0 })
+  const left = sum(held.map(p => v.stats?.[p]))
+  const lost = sum(gone.map(d => d.band))
+  const all = sum([left, lost])
+  const objects = (o: number) => o === 1 ? '1 object' : `${fmtCount(o)} objects`
+
+  const rows: PathRow[] = [
+    ...(allEmpty ? v.prefixes : held).map(prefix => ({ prefix, bytes: allEmpty ? null : v.stats?.[prefix]?.bytes ?? null, deleted: false })),
+    ...gone.map(d => ({ prefix: d.prefix, bytes: d.band?.bytes ?? null, deleted: true })),
+  ]
+  const batches = [...new Set([...(allEmpty ? v.prefixes : held).map(p => v.batchOf[p]), ...gone.map(d => d.batch)])]
+  const href = stagedUrl(v.siteUrl, Math.max(...(batches.length ? batches : v.batchIds)))
+  const note = v.note ? `\n> ${esc((v.note.length > 140 ? `${v.note.slice(0, 139)}…` : v.note).replace(/\s*\n\s*/g, ' '))}` : ''
+  const say = (mark: string, text: string, body: string) => ({ text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `${mark} *${v.by}* ${body}${note}` } }] })
+
+  if (!rows.length) {
+    const n = plural(v.batchIds.length, 'batch', 'batches')
+    return say(':wastebasket:', `${v.by} staged ${n}: nothing left staged`, `staged <${href}|${n}> · nothing left staged`)
+  }
+  const one = rows.length === 1
+  const inBatches = batches.length > 1 ? ` in ${plural(batches.length, 'batch', 'batches')}` : ''
+  const plain = `${v.by} staged ${one ? esc(namedPath(rows[0].prefix)) : plural(rows.length, 'path')}${inBatches}`
+  const what = didPaths('staged', rows.map(r => r.prefix), href) + inBatches
+  if (allEmpty) {
+    const said = ` · ${one ? '' : 'all '}empty at scan`
+    return say(':wastebasket:', plain + said, what + said + (one ? '' : `\n${rows.length <= LISTED_PATHS ? pathList(rows) : topFolders(v.prefixes, null)}`))
+  }
+  const sized = v.stats || gone.some(d => d.band)
   const emptyNote = empty ? ` (+${fmtN(empty)} empty at scan)` : ''
-  const size = v.stats ? ` · *${fmtBytes(b)}* · ${plural(o, 'object')}${emptyNote}` : ''
-  const note = v.note ? `\n> ${(v.note.length > 140 ? `${v.note.slice(0, 139)}…` : v.note).replace(/\s*\n\s*/g, ' ')}` : ''
-  const view = { type: 'button', action_id: 'staged_open', text: { type: 'plain_text', text: 'View in www' }, url: `${v.siteUrl}/staged` }
-  if (!n) {
-    return {
-      text: `${v.by} staged ${plural(v.batches, 'batch', 'batches')}: nothing left staged`,
-      blocks: [
-        { type: 'section', text: { type: 'mrkdwn', text: `:wastebasket: *${v.by}* staged ${plural(v.batches, 'batch', 'batches')} · nothing left staged${note}` } },
-        { type: 'actions', elements: [view] },
-      ],
-    }
+  const size = sized ? ` · *${fmtBytes(all.bytes)}* · ${objects(all.objects)}` : ''
+  const list = one ? '' : `\n${rows.length <= LISTED_PATHS ? pathList(rows) : topFolders(held.length ? held : gone.map(d => d.prefix), held.length ? v.stats : bandStats(gone))}`
+  if (!gone.length) return say(':wastebasket:', plain + (sized ? ` · ${fmtBytes(all.bytes)}${emptyNote}` : ''), what + size + emptyNote + list)
+  if (!v.prefixes.length) {
+    const done = one ? 'deleted' : 'all deleted'
+    return say(':white_check_mark:', `${plain}${sized ? ` · ${fmtBytes(all.bytes)}` : ''}: ${done}`, `${what}${size} · *${done}*${list}`)
   }
-  const many = live > 1
-  const reject = {
-    type: 'button', action_id: 'staged_reject', value: v.replyId != null ? `${v.planId}:r${v.replyId}` : `${v.planId}:${v.batchId}`,
-    text: { type: 'plain_text', text: many ? `Reject ${fmtN(live)} batches` : 'Reject batch' },
-    confirm: {
-      title: { type: 'plain_text', text: many ? `Reject these ${fmtN(live)} batches?` : 'Reject this batch?' },
-      text: { type: 'mrkdwn', text: `Unstages the ${plural(n, 'path')} ${many ? 'they' : 'it'} staged. Nothing is deleted.` },
-      confirm: { type: 'plain_text', text: 'Reject' },
-      deny: { type: 'plain_text', text: 'Cancel' },
-    },
-  }
-  if (!held.length) {
-    const head = `${v.by} staged ${plural(n, 'path')}${inBatches} · all empty at scan`
-    return { text: head, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `:wastebasket: *${v.by}* staged ${plural(n, 'path')}${inBatches} · all empty at scan${note}` } }, { type: 'actions', elements: v.running ? [view] : [reject, view] }] }
-  }
-  return {
-    text: `${v.by} staged ${plural(held.length, 'path')}${inBatches}${v.stats ? ` · ${fmtBytes(b)}${emptyNote}` : ''}`,
-    blocks: [
-      { type: 'section', text: { type: 'mrkdwn', text: `:wastebasket: *${v.by}* staged ${plural(held.length, 'path')}${inBatches}${size}\n${topFolders(held, v.stats)}${note}` } },
-      { type: 'actions', elements: v.running ? [view] : [reject, view] },
-    ],
-  }
+  const split = (n: number, t: { bytes: number; objects: number }, known: boolean) => `${fmtN(n)}${known ? ` · ${fmtBytes(t.bytes)} · ${objects(t.objects)}` : ''}`
+  const tally = [`deleted ${split(gone.length, lost, gone.some(d => d.band))}`, `left ${split(held.length, left, !!v.stats)}${emptyNote}`]
+  return say(':wastebasket:', `${plain}: ${tally.join(', ')}`, `${what}${size}\n${tally[0]} · *${tally[1]}*${list}`)
 }
 
-/** `stageReply` once a real run deleted some of what the reply staged: the first line what it staged (deleted + left, sized
- *  as the parent sizes its tally: the deleted bands plus what is left at the latest scan), the second what was deleted and
- *  what is left; Reject only while something is left and no run is underway. */
-function withDeleted(v: ReplyView, d: NonNullable<ReplyView['deleted']>, at: { held: string[]; empty: number; b: number; o: number; live: number }): { text: string; blocks: unknown[] } {
-  const { held, empty, b, o, live } = at
-  const batches = new Set([...held.map(p => v.batchOf[p]), ...d.batches]).size
-  const inBatches = batches > 1 ? ` in ${plural(batches, 'batch', 'batches')}` : ''
-  const sized = (bytes: number, objects: number) => ` · ${fmtBytes(bytes)} · ${fmtCount(objects)} objects`
-  const staged = `staged ${plural(d.paths + held.length, 'path')}${inBatches}${v.stats ? sized(d.bytes + b, d.objects + o) : ''}`
-  const deleted = `deleted ${fmtN(d.paths)}${sized(d.bytes, d.objects)}`
-  const emptyNote = empty ? ` (+${fmtN(empty)} empty at scan)` : ''
-  const left = `left ${fmtN(held.length)}${v.stats ? sized(b, o) : ''}${emptyNote}`
-  const note = v.note ? `\n> ${(v.note.length > 140 ? `${v.note.slice(0, 139)}…` : v.note).replace(/\s*\n\s*/g, ' ')}` : ''
-  const view = { type: 'button', action_id: 'staged_open', text: { type: 'plain_text', text: 'View in www' }, url: `${v.siteUrl}/staged` }
-  if (!v.prefixes.length) {
-    return {
-      text: `${v.by} ${staged}: all deleted`,
-      blocks: [
-        { type: 'section', text: { type: 'mrkdwn', text: `:white_check_mark: *${v.by}* ${staged} · *all deleted*${note}` } },
-        { type: 'actions', elements: [view] },
-      ],
-    }
-  }
-  const many = live > 1
-  const reject = {
-    type: 'button', action_id: 'staged_reject', value: v.replyId != null ? `${v.planId}:r${v.replyId}` : `${v.planId}:${v.batchId}`,
-    text: { type: 'plain_text', text: many ? `Reject ${fmtN(live)} batches` : 'Reject batch' },
-    confirm: {
-      title: { type: 'plain_text', text: many ? `Reject these ${fmtN(live)} batches?` : 'Reject this batch?' },
-      text: { type: 'mrkdwn', text: `Unstages the ${plural(v.prefixes.length, 'path')} left. Nothing is deleted.` },
-      confirm: { type: 'plain_text', text: 'Reject' },
-      deny: { type: 'plain_text', text: 'Cancel' },
-    },
-  }
-  const folders = held.length ? `\n${topFolders(held, v.stats)}` : ''
-  return {
-    text: `${v.by} ${staged}: ${deleted}, ${left}`,
-    blocks: [
-      { type: 'section', text: { type: 'mrkdwn', text: `:wastebasket: *${v.by}* ${staged}\n${deleted} · *${left}*${folders}${note}` } },
-      { type: 'actions', elements: v.running ? [view] : [reject, view] },
-    ],
-  }
+/** Deleted paths' bands by path, as `topFolders` sizes them. */
+const bandStats = (gone: readonly DeletedPath[]): Record<string, PrefixStat> => {
+  const out: Record<string, PrefixStat> = {}
+  for (const { prefix, band } of gone) out[prefix] = { bytes: (out[prefix]?.bytes ?? 0) + (band?.bytes ?? 0), objects: (out[prefix]?.objects ?? 0) + (band?.objects ?? 0) }
+  return out
 }
 
 /** A run's page on the site: `/staged?run=<id>` opens and scrolls to its row
@@ -512,9 +489,7 @@ export function queueWasEmpty(items: readonly string[], fresh: ReadonlySet<strin
 
 // ── I/O ────────────────────────────────────────────────────────────────────
 
-/** `GCP_SA_KEY` = the deployment can dispatch (either executor), so the
- * parent message offers the dispatch buttons. */
-export type NotifyEnv = SlackEnv & { GCP_SA_KEY?: string; EXECUTOR?: string }
+export type NotifyEnv = SlackEnv
 
 /** A stager's stages within this many seconds of their reply's last update
  *  edit that reply instead of posting a new one. */
@@ -556,7 +531,7 @@ export async function stagedImageVersion(env: Env, digest: string): Promise<stri
 }
 /** The staged card's renderer, in its URL's version: Slack keeps an image by its URL, so a change to how the card looks
  *  (`og/pages.ts` `stagedCard`) bumps this and every re-render carries the new card. */
-const STAGED_CARD_V = 'c2'
+const STAGED_CARD_V = 'c3'
 
 /** A stage batch, announced (with its stager's other recent batches) in one reply. */
 export interface StageArgs { stage: { planId: number; batchId: number; by: string; prefixes: string[]; covered: number; note: string | null; siteUrl: string } }
@@ -661,7 +636,7 @@ export function queuedOf(held: readonly QueuedItem[]): NonNullable<ParentView['q
   }
 }
 
-async function loadView(db: D1Database, planId: number, siteUrl: string, actions: boolean): Promise<(ParentView & { slack_ts: string | null; slack_channel: string | null; deleted: Set<string>; prefixes: string[]; live: QueuedItem[] }) | null> {
+async function loadView(db: D1Database, planId: number, siteUrl: string): Promise<(ParentView & { slack_ts: string | null; slack_channel: string | null; deleted: Set<string>; prefixes: string[]; live: QueuedItem[] }) | null> {
   const plan = await db.prepare('SELECT id, state, slack_ts, slack_channel FROM plans WHERE id = ?').bind(planId)
     .first<{ id: number; state: string; slack_ts: string | null; slack_channel: string | null }>()
   if (!plan) return null
@@ -683,7 +658,7 @@ async function loadView(db: D1Database, planId: number, siteUrl: string, actions
     live,
     deleted,
     prefixes: items.map(i => i.prefix),
-    planId, siteUrl, actions, runs,
+    planId, siteUrl, runs,
     items: items.length,
     batches: batches?.n ?? 0,
     stagers: [...new Set(items.map(i => i.added_by))].sort(),
@@ -787,7 +762,7 @@ async function detach(db: D1Database, planId: number, ts: string): Promise<{ won
 
 /** A stage reply's content from D1: a coalesced reply (`replyId`: its batches)
  *  or a pre-coalescing one (`batchId`). Null when it no longer exists. */
-async function loadReply(db: D1Database, planId: number, ref: { replyId: number } | { batchId: number }): Promise<{ by: string; batches: number; batchIds: number[]; prefixes: string[]; batchOf: Record<string, number>; note: string | null } | null> {
+async function loadReply(db: D1Database, planId: number, ref: { replyId: number } | { batchId: number }): Promise<{ by: string; batchIds: number[]; prefixes: string[]; batchOf: Record<string, number>; note: string | null } | null> {
   const batches = 'replyId' in ref
     ? (await db.prepare('SELECT id, note, created_by FROM stage_batches WHERE reply_id = ? AND plan_id = ? ORDER BY id').bind(ref.replyId, planId).all<{ id: number; note: string | null; created_by: string }>()).results
     : (await db.prepare('SELECT id, note, created_by FROM stage_batches WHERE id = ? AND plan_id = ?').bind(ref.batchId, planId).all<{ id: number; note: string | null; created_by: string }>()).results
@@ -795,28 +770,19 @@ async function loadReply(db: D1Database, planId: number, ref: { replyId: number 
   const ids = batches.map(b => b.id)
   const items = (await db.prepare('SELECT prefix, batch_id FROM plan_items WHERE plan_id = ? AND batch_id IN (SELECT value FROM json_each(?)) ORDER BY prefix').bind(planId, JSON.stringify(ids)).all<{ prefix: string; batch_id: number }>()).results
   const note = [...batches].reverse().find(b => b.note)?.note ?? null
-  return { by: batches[0].created_by, batches: batches.length, batchIds: ids, prefixes: items.map(i => i.prefix), batchOf: Object.fromEntries(items.map(i => [i.prefix, i.batch_id])), note }
+  return { by: batches[0].created_by, batchIds: ids, prefixes: items.map(i => i.prefix), batchOf: Object.fromEntries(items.map(i => [i.prefix, i.batch_id])), note }
 }
 
 /** `deletions`: each batch's deletions so far (`batchDeletions`). */
-interface ReplyCtx { planId: number; siteUrl: string; names: Names; stats: Record<string, PrefixStat> | null; deletions: ReturnType<typeof batchDeletions>; running?: boolean }
+interface ReplyCtx { planId: number; siteUrl: string; names: Names; stats: Record<string, PrefixStat> | null; deletions: ReturnType<typeof batchDeletions> }
 
-/** A reply's batches' deletions summed (`ReplyView.deleted`); undefined when none. */
-function replyDeleted(c: ReplyCtx, batchIds: readonly number[]): ReplyView['deleted'] {
-  let paths = 0, bytes = 0, objects = 0
-  const batches: number[] = []
-  for (const id of batchIds) {
-    const d = c.deletions.get(id)
-    if (!d) continue
-    paths += d.deleted; bytes += d.deletion?.bytes ?? 0; objects += d.deletion?.objects ?? 0
-    batches.push(id)
-  }
-  return paths ? { paths, bytes, objects, batches } : undefined
-}
 async function renderReply(db: D1Database, c: ReplyCtx, ref: { replyId: number } | { batchId: number }): Promise<{ text: string; blocks: unknown[] } | null> {
   const r = await loadReply(db, c.planId, ref)
   if (!r) return null
-  return stageReply({ planId: c.planId, replyId: 'replyId' in ref ? ref.replyId : null, batchId: 'batchId' in ref ? ref.batchId : undefined, by: who(r.by, c.names), batches: r.batches, prefixes: r.prefixes, batchOf: r.batchOf, deleted: replyDeleted(c, r.batchIds), stats: c.stats, note: r.note, siteUrl: c.siteUrl, running: c.running })
+  return stageReply({
+    by: who(r.by, c.names), batchIds: r.batchIds, prefixes: r.prefixes, batchOf: r.batchOf, stats: c.stats, note: r.note, siteUrl: c.siteUrl,
+    deleted: r.batchIds.flatMap(batch => (c.deletions.get(batch) ?? []).map(d => ({ ...d, batch }))),
+  })
 }
 
 /** A claimed reply not posted within this many seconds was claimed by a
@@ -915,7 +881,7 @@ export async function notifyPlan(env: NotifyEnv, db: D1Database, planId: number,
   let replied: string | null = null
   const now = opts.now ?? Math.floor(Date.now() / 1000)
   try {
-    const v = await loadView(db, planId, siteUrl, !!env.GCP_SA_KEY)
+    const v = await loadView(db, planId, siteUrl)
     if (!v) return null
     const full = env as NotifyEnv & Env
     const stage = ev && 'stage' in ev ? ev.stage : null
@@ -1017,8 +983,7 @@ export async function notifyPlan(env: NotifyEnv, db: D1Database, planId: number,
       await slackApi(env, 'chat.update', { channel: oldChannel, ts: old, ...closedParent(planId, siteUrl, link, summary, oldImage) })
     }
     const { edits, bands } = await planHistory(db, planId)
-    const running = v.runs.some(r => r.finished_ts == null)
-    const ctx: ReplyCtx = { planId, siteUrl, names, stats: at?.stats ?? null, deletions: batchDeletions(edits, bands), running }
+    const ctx: ReplyCtx = { planId, siteUrl, names, stats: at?.stats ?? null, deletions: batchDeletions(edits, bands) }
     if (stage) {
       await announceStage(env, db, {
         channel, thread: ts, batchId: stage.batchId, stager: stage.by, now, ctx,
@@ -1028,8 +993,8 @@ export async function notifyPlan(env: NotifyEnv, db: D1Database, planId: number,
       const r = await slackApi(env, 'chat.postMessage', { channel, thread_ts: ts, text: event.text as string, ...(event.blocks ? { blocks: event.blocks } : {}), ...(event.sender ? await senderFields(env, db, siteUrl, event.sender) : PLAN_SENDER), unfurl_links: false })
       if (r.ok && typeof r.ts === 'string') replied = `${channel}/${r.ts}`
     }
-    // A run starting or ending shows or hides each stage reply's Reject.
-    if (runEv) await updateReplies(env, db, planId, siteUrl).catch(e => console.log(`staged slack replies refresh failed for plan ${planId}: ${(e as Error).message}`))
+    // What a run deleted, or someone unstaged, the stage replies say too.
+    if (event && runEv?.phase !== 'dispatched') await updateReplies(env, db, planId, siteUrl).catch(e => console.log(`staged slack replies refresh failed for plan ${planId}: ${(e as Error).message}`))
     // Batches no reply shows (their own notify died) are announced now, by
     // whichever notify runs next, each in its stager's reply.
     if (!opts.quiet) for (const s of await unshownStagers(db, planId, now)) {
@@ -1039,7 +1004,7 @@ export async function notifyPlan(env: NotifyEnv, db: D1Database, planId: number,
     // checks after sending: if the queue has moved on it renders again, and the last sender can't leave a stale thread.
     let shown = v.digest
     for (let i = 0; i < SETTLE_ROUNDS; i++) {
-      const now2 = await loadView(db, planId, siteUrl, !!env.GCP_SA_KEY)
+      const now2 = await loadView(db, planId, siteUrl)
       if (!now2 || now2.digest === shown || now2.slack_ts !== ts) break
       shown = now2.digest
       const again = await render(now2)
@@ -1076,8 +1041,7 @@ export async function updateReplies(env: NotifyEnv, db: D1Database, planId: numb
     slackNames(env, [...new Set(batchBy)]),
     planHistory(db, planId),
   ])
-  const running = !!(await db.prepare('SELECT 1 AS x FROM deletion_runs WHERE plan_id = ? AND finished_ts IS NULL LIMIT 1').bind(planId).first())
-  const ctx: ReplyCtx = { planId, siteUrl, names, stats: at?.stats ?? null, deletions: batchDeletions(edits, bands), running }
+  const ctx: ReplyCtx = { planId, siteUrl, names, stats: at?.stats ?? null, deletions: batchDeletions(edits, bands) }
   for (const r of posted) {
     const m = await renderReply(db, ctx, { replyId: r.id })
     if (!m) { out.coalesced[r.id] = 'no batches'; continue }
@@ -1195,7 +1159,7 @@ export async function announceFinished(env: NotifyEnv, db: D1Database, runs: rea
     const r = await db.prepare('SELECT * FROM deletion_runs WHERE run_id = ?').bind(run_id).first<RunRow & { plan_id: number | null }>()
     if (r?.plan_id == null) continue
     // What the run deleted leaves the queue before the thread re-renders; the run event then re-renders every stage reply
-    // (`notifyPlan` → `updateReplies`), so each shows what was deleted and what is left, and gets its Reject back.
+    // (`notifyPlan` → `updateReplies`), so each shows what was deleted and what is left.
     if (ok) await unstageDeleted(db, r.plan_id, [run_id])
     if (!target) continue
     const claim = await db.prepare('INSERT OR IGNORE INTO deletion_run_posts (run_id, target, post_id, posted_ts) VALUES (?, ?, NULL, ?)').bind(run_id, target, now).run()

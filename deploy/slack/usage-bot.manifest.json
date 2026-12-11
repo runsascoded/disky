@@ -5,7 +5,7 @@
   },
   "display_information": {
     "name": "<Store> Usage Bot",
-    "description": "Storage-usage digest and staged-deletion review for <what> \u2014 <host>",
+    "description": "Storage-usage digest and staged-deletion threads for <what> \u2014 <host>",
     "background_color": "#0d1117"
   },
   "features": {
@@ -38,8 +38,7 @@
     "socket_mode_enabled": false,
     "token_rotation_enabled": false,
     "interactivity": {
-      "is_enabled": true,
-      "request_url": "https://<host>/slack/actions"
+      "is_enabled": false
     }
   }
 }

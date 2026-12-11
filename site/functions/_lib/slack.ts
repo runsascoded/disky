@@ -64,17 +64,6 @@ export function slackScopes(env: SlackEnv): Promise<ReadonlySet<string>> {
 /** Forget the cached scopes (tests). */
 export const resetSlackScopes = (): void => scopeCache.clear()
 
-/** A Slack user's email (`users.info`, needs `users:read.email`), lowercased, or null. */
-export async function slackUserEmail(env: SlackEnv, userId: string): Promise<string | null> {
-  if (!env.SLACK_BOT_TOKEN) return null
-  const r = await fetch(`https://slack.com/api/users.info?user=${encodeURIComponent(userId)}`, {
-    headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}` },
-  })
-  const j = (await r.json().catch(() => null)) as { ok?: boolean; user?: { profile?: { email?: string }; deleted?: boolean; is_bot?: boolean } } | null
-  if (!j?.ok || j.user?.deleted || j.user?.is_bot) return null
-  return j.user?.profile?.email?.toLowerCase() ?? null
-}
-
 const hex = (buf: ArrayBuffer): string => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('')
 
 /** Slack's v0 request signature: `v0=` HMAC-SHA256(secret, `v0:<ts>:<body>`),

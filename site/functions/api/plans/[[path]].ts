@@ -24,7 +24,7 @@ import { audit, canonicalPrefix, mergeBatches, NO_SHAPE, openPlanId, planDetail,
 import { pathScans, storeReady, withPathStore } from "../../_lib/index.js"
 import { MAX_PREFIXES, prefixesAt } from "../../_lib/prefixes.js"
 import { parseStageRefuse } from "../../_lib/stageRefuse.js"
-import { notifyPlan, refreshClosed, refreshStagedCard, refreshThread, type NotifyEnv } from "../../_lib/stagedSlack.js"
+import { itemsEvent, notifyPlan, refreshClosed, refreshStagedCard, refreshThread, type NotifyEnv } from "../../_lib/stagedSlack.js"
 import { batchConfig, type BatchEnv } from "../../_lib/batchConfig.js"
 import { gcpToken } from "../../_lib/gcp.js"
 import { readRunJson } from "../../_lib/runReflect.js"
@@ -284,10 +284,10 @@ export const onRequest = async (ctx0: Ctx & { env: Env; waitUntil?: Bg }): Promi
     const res = await editItems(db, who, id, method === "POST", await readBody(ctx.request), shape, !gated.admin)
     if (res.ok) {
       const body = (await res.clone().json()) as { added?: string[]; removed?: string[] }
-      const n = (body.added ?? body.removed ?? []).length
+      const prefixes = body.added ?? body.removed ?? []
       const verb = body.added ? "added" : "unstaged"
-      background(ctx, notifyPlan(ctx.env, db, id, new URL(ctx.request.url).origin,
-        { text: (name: string) => `:leftwards_arrow_with_hook: ${name} ${verb} ${n} ${n === 1 ? "prefix" : "prefixes"}`, by: { email: who, verb } }))
+      const siteUrl = new URL(ctx.request.url).origin
+      if (prefixes.length) background(ctx, notifyPlan(ctx.env, db, id, siteUrl, { text: (name: string) => itemsEvent(name, verb, prefixes, siteUrl), by: { email: who, verb } }))
     }
     return res
   }

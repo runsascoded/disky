@@ -1,10 +1,10 @@
 /**
  * The dispatch seam (specs/done/staged-slack.md): one code path per executor,
- * shared by the /staged console's HTTP routes (`api/plan-sweep/dispatch`,
- * `api/sweep/dispatch`) and `/slack/actions`. The deployment names its
+ * behind the /staged console's HTTP routes (`api/plan-sweep/dispatch`,
+ * `api/sweep/dispatch`). The deployment names its
  * executor with the `[vars]` `EXECUTOR` (= its `Store.executor` in
  * `src/stores.ts`): `plan-sweep` (cw's plan-first Batch bridge, the default)
- * or `sweep` (gcs's). An HTTP route passes its own kind; Slack uses the var.
+ * or `sweep` (gcs's). An HTTP route passes its own kind.
  *
  * `dispatchPlan` owns what both executors share: request validation, the
  * item set the run acts on (the rows checked on /staged, `req.items`; the whole
@@ -109,7 +109,7 @@ export async function dispatchPlan(
   return { ok: true, job_id: launched.job_id, plan_id: req.planId, mode: req.mode, date, actor: req.actor, digest, ...(req.expected ? { expected: req.expected } : {}), extra: launched.extra }
 }
 
-/** Announce a dispatch in the plan's thread (`via`: www / Slack). */
+/** Announce a dispatch in the plan's thread (`via`: www). */
 export async function notifyDispatched(env: ExecEnv, r: DispatchOk, via: string, siteUrl: string): Promise<void> {
   if (!env.DB) return
   const row: RunRow = {
