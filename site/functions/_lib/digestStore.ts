@@ -5,7 +5,8 @@
  * deployment's converge reads and writes exactly what the job's `blobfs` does, at the same keys.
  *
  * A write names the version it read (R2's etag, GCS's generation; null: the object must not exist yet) and is refused,
- * not applied, when another writer moved it meanwhile: the caller re-reads and re-plans.
+ * not applied, when another writer moved it meanwhile: the caller re-reads and re-plans. A call the service fails
+ * (`transient`) is made again (`retrying`).
  */
 import type { R2Bucket } from '@cloudflare/workers-types'
 import { gcpToken } from './gcp.js'
@@ -29,6 +30,48 @@ export interface SnapshotStore {
 }
 
 const LIST_PAGE = 1000
+
+/** A store's HTTP error. */
+export class StoreError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
+/** Whether ``e`` is the service's own trouble, which a retry gets past: R2's internal error (10001), unavailable (10043)
+ *  and too many requests (10058), GCS's 429 and 5xx, a lost connection. */
+const transient = (e: unknown): boolean => e instanceof StoreError ? e.status === 429 || e.status >= 500
+  : /\((10001|10043|10058)\)\s*$|Network connection lost/.test(String((e as Error | null)?.message ?? e))
+
+/** The waits before a call that failed (`transient`) is made again: four tries in all, well inside a step's lease. */
+export const STORE_RETRY_MS = [500, 1_500, 4_000]
+
+/** ``store`` with each call the service fails made again, after each of ``waits``. A converge saves a message's ts right
+ *  after posting it, so a save given up on posts that message twice. A write answered with an error may have landed: its
+ *  retry is then refused (the version moved), and what's there being what was written says it was this one. */
+export function retrying(store: SnapshotStore, waits: readonly number[] = STORE_RETRY_MS): SnapshotStore {
+  async function tries<T>(what: string, call: (again: boolean) => Promise<T>): Promise<T> {
+    for (let n = 0; ; n++) {
+      try {
+        return await call(n > 0)
+      } catch (e) {
+        if (n >= waits.length || !transient(e)) throw e
+        console.warn(`${store.where}/${what}: ${(e as Error).message}: again in ${waits[n] / 1000} s`)
+        await new Promise(r => setTimeout(r, waits[n]))
+      }
+    }
+  }
+  return {
+    where: store.where,
+    list: prefix => tries(prefix, () => store.list(prefix)),
+    getText: key => tries(key, () => store.getText(key)),
+    getJson: <T>(key: string) => tries(key, () => store.getJson<T>(key)),
+    putJson: (key, value, ifVersion) => tries(key, async again => {
+      const version = await store.putJson(key, value, ifVersion)
+      if (version !== null || !again) return version
+      const there = await store.getJson<unknown>(key)
+      return there && JSON.stringify(there.value) === JSON.stringify(value) ? there.version : null
+    }),
+  }
+}
 
 /** An R2 bucket through its binding. */
 export function r2Store(bucket: R2Bucket, name: string): SnapshotStore {
@@ -69,7 +112,7 @@ export function gcsStore(saKey: string, name: string, fetcher: typeof fetch = fe
   const get = async (key: string): Promise<Response | null> => {
     const r = await fetcher(`${obj(key)}?alt=media`, { headers: await auth() })
     if (r.status === 404) return null
-    if (!r.ok) throw new Error(`gs://${name}/${key}: ${r.status} ${await r.text()}`)
+    if (!r.ok) throw new StoreError(r.status, `gs://${name}/${key}: ${r.status} ${await r.text()}`)
     return r
   }
   return {
@@ -81,7 +124,7 @@ export function gcsStore(saKey: string, name: string, fetcher: typeof fetch = fe
         const q = new URLSearchParams({ prefix, fields: 'items(name),nextPageToken', maxResults: String(LIST_PAGE) })
         if (pageToken) q.set('pageToken', pageToken)
         const r = await fetcher(`${GCS}/storage/v1/b/${encodeURIComponent(name)}/o?${q}`, { headers: await auth() })
-        if (!r.ok) throw new Error(`gs://${name}/${prefix}: list ${r.status} ${await r.text()}`)
+        if (!r.ok) throw new StoreError(r.status, `gs://${name}/${prefix}: list ${r.status} ${await r.text()}`)
         const page = (await r.json()) as { items?: { name: string }[]; nextPageToken?: string }
         out.push(...(page.items ?? []).map(i => i.name))
         pageToken = page.nextPageToken
@@ -105,7 +148,7 @@ export function gcsStore(saKey: string, name: string, fetcher: typeof fetch = fe
         method: 'POST', headers: { ...(await auth()), 'content-type': 'application/json' }, body: JSON.stringify(value, null, 2),
       })
       if (r.status === 412) return null
-      if (!r.ok) throw new Error(`gs://${name}/${key}: write ${r.status} ${await r.text()}`)
+      if (!r.ok) throw new StoreError(r.status, `gs://${name}/${key}: write ${r.status} ${await r.text()}`)
       return ((await r.json()) as { generation: string }).generation
     },
   }
@@ -121,15 +164,15 @@ export function parseRoot(root: string): { scheme: 'r2' | 'gs'; bucket: string; 
 export interface StoreEnv { INDEX_R2?: R2Bucket; STORE_BUCKET?: string; GCP_SA_KEY?: string }
 
 /** ``root``'s store: an `r2://` root on the bucket the site binds (`INDEX_R2`, named by `STORE_BUCKET`), or a `gs://`
- *  root through `GCP_SA_KEY`. Anything else is a config error, said as one. */
+ *  root through `GCP_SA_KEY`; either `retrying`. Anything else is a config error, said as one. */
 export function storeFor(env: StoreEnv, root: string): SnapshotStore {
   const { scheme, bucket } = parseRoot(root)
   if (scheme === 'r2') {
     if (!env.INDEX_R2 || env.STORE_BUCKET !== bucket) throw new Error(`digest root ${root}: the site binds no R2 bucket ${bucket} (INDEX_R2 is ${env.STORE_BUCKET ?? 'unset'})`)
-    return r2Store(env.INDEX_R2, bucket)
+    return retrying(r2Store(env.INDEX_R2, bucket))
   }
   if (!env.GCP_SA_KEY) throw new Error(`digest root ${root}: no GCP_SA_KEY to read GCS with`)
-  return gcsStore(env.GCP_SA_KEY, bucket)
+  return retrying(gcsStore(env.GCP_SA_KEY, bucket))
 }
 
 /** The number of meta reads in flight at once (Workers allow 6 open connections an invocation). */

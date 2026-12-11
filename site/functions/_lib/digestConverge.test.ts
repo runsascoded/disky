@@ -431,10 +431,15 @@ describe('relinkDesired', () => {
   })
 })
 
-/** An R2 binding over ``objects`` (key → text), its conditional puts as R2's. */
-function r2Bucket(objects: Record<string, string>): R2Bucket {
+/** R2's answer while it's unavailable (`digest early`, 2026-12-11). */
+const UNAVAILABLE = 'put: Please look at https://www.cloudflarestatus.com for issues or contact customer support. (10043)'
+
+/** An R2 binding over ``objects`` (key → text), its conditional puts as R2's. ``broken``: what the nth put answers with
+ *  `UNAVAILABLE` (`lost`: nothing written; `landed`: written all the same). */
+function r2Bucket(objects: Record<string, string>, broken: (nth: number) => 'lost' | 'landed' | null = () => null): R2Bucket {
   const at = new Map(Object.entries(objects).map(([k, v]) => [k, { v, etag: 'e0' }]))
   let n = 0
+  let puts = 0
   return {
     list: async ({ prefix }: { prefix: string }) => ({ objects: [...at.keys()].filter(k => k.startsWith(prefix)).map(key => ({ key })), truncated: false }),
     get: async (key: string) => {
@@ -442,27 +447,30 @@ function r2Bucket(objects: Record<string, string>): R2Bucket {
       return o ? { etag: o.etag, text: async () => o.v, json: async () => JSON.parse(o.v) as unknown } : null
     },
     put: async (key: string, v: string, { onlyIf }: { onlyIf: Headers | { etagMatches: string } }) => {
+      const bad = broken(++puts)
+      if (bad === 'lost') throw new Error(UNAVAILABLE)
       if ((at.get(key)?.etag ?? null) !== ('etagMatches' in onlyIf ? onlyIf.etagMatches : null)) return null
       const etag = `e${++n}`
       at.set(key, { v, etag })
+      if (bad === 'landed') throw new Error(UNAVAILABLE)
       return { etag }
     },
   } as unknown as R2Bucket
 }
 
-describe('a converge whose message Slack refuses (`invalid_blocks`)', () => {
+describe('a converge stepped as its driver does', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
   const PLOT = 'https://r2.oa.dev/a/ab.png'
   const WHY = '[ERROR] downloading image failed [json-pointer:/blocks/1/image_url]'
   /** December's job stepped as its driver does (again once `retry_at` is due) until it ends, Slack refusing each send
-   *  ``refuse`` picks: what each step ended as, and every post sent. */
-  async function drive(refuse: (image: boolean, nth: number) => boolean) {
+   *  ``refuse`` picks and R2 each put ``broken`` does: what each step ended as, and every post sent. */
+  async function drive(refuse: (image: boolean, nth: number) => boolean, broken?: (nth: number) => 'lost' | 'landed' | null) {
     const { db } = await sqliteD1()
     const meta = (tb: number) => JSON.stringify({ total_bytes: tb * 1e12, total_objects: 1000, buckets: { 'marin-na': { total_bytes: tb * 1e12, total_objects: 1000 } } })
     const env = {
       DB: db, DIGEST_CFN: '1', DIGEST_CONFIG: JSON.stringify(CFG), SLACK_DIGEST_CHANNEL: 'C1', SLACK_BOT_TOKEN: 'test', STORE_BUCKET: 'oa-r2-usage-index',
-      INDEX_R2: r2Bucket({ 'snapshots/r2/2026-11-30T0702/meta.json': meta(280), 'snapshots/r2/2026-12-01T0702/meta.json': meta(281) }),
+      INDEX_R2: r2Bucket({ 'snapshots/r2/2026-11-30T0702/meta.json': meta(280), 'snapshots/r2/2026-12-01T0702/meta.json': meta(281) }, broken),
     }
     const sent: string[] = []
     let ts = 0
@@ -488,14 +496,14 @@ describe('a converge whose message Slack refuses (`invalid_blocks`)', () => {
   }
   const refused = `chat.postMessage: invalid_blocks (${WHY}): image ${PLOT}`
 
-  it('over its image: sends it again after a wait, then converges the rest', async () => {
+  it('refused over its image (`invalid_blocks`): sends it again after a wait, then converges the rest', async () => {
     expect(await drive((image, nth) => image && nth === 1)).toEqual({
       steps: [['running', `${refused} (refused 1 of 3 tries): sent again in 5 s`, 5_000], ['done', null, null]],
       sent: [`chat.postMessage ${PLOT}`, `chat.postMessage ${PLOT}`, 'chat.postMessage'],
     })
   })
 
-  it('over its image every time (or malformed, the same code): fails on the third, naming Slack\'s reason and the image', async () => {
+  it('refused over its image every time (or malformed, the same code): fails on the third, naming Slack\'s reason and the image', async () => {
     expect(await drive(image => image)).toEqual({
       steps: [
         ['running', `${refused} (refused 1 of 3 tries): sent again in 5 s`, 5_000],
@@ -506,11 +514,23 @@ describe('a converge whose message Slack refuses (`invalid_blocks`)', () => {
     })
   })
 
-  it('with no image in it: fails at once', async () => {
+  it('refused with no image in it: fails at once', async () => {
     expect(await drive(image => !image)).toEqual({
       steps: [['failed', 'chat.postMessage: invalid_blocks', null]],
       sent: [`chat.postMessage ${PLOT}`, 'chat.postMessage'],
     })
+  })
+
+  const posted = { steps: [['done', null, null]], sent: [`chat.postMessage ${PLOT}`, 'chat.postMessage'] }
+
+  it('R2 unavailable for one put: writes it again in the same step, whether it was lost (the thread lease: 2026-12-11) or landed', async () => {
+    expect(await drive(() => false, nth => (nth === 1 ? 'lost' : null))).toEqual(posted)
+    expect(await drive(() => false, nth => (nth === 1 ? 'landed' : null))).toEqual(posted)
+  })
+
+  it('R2 unavailable for the save after the OP\'s post: no second OP, whether the save was lost or landed', async () => {
+    expect(await drive(() => false, nth => (nth === 2 ? 'lost' : null))).toEqual(posted)
+    expect(await drive(() => false, nth => (nth === 2 ? 'landed' : null))).toEqual(posted)
   })
 })
 
