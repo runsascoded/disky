@@ -1187,6 +1187,25 @@ def test_hf_list_then_index(tmp_path, env, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("option, earlier, args, logged", [
+    ({}, True, " -l <tmp>/data/raw/2026-10-15T0800/ns", []),
+    ({}, False, "", ["no earlier completed listing of ns: not checking for buckets/repos the token no longer sees"]),
+    ({"last": False}, True, "", []),
+])
+def test_hf_lists_against_the_last_listing(tmp_path, env, monkeypatch, capsys, option, earlier, args, logged):
+    """`-l`: the source's newest earlier listing that completed, which the lister checks what it no longer sees against."""
+    for scan, done in (("2026-10-14T0800", earlier), ("2026-10-15T0800", earlier), ("2026-10-16T0800", False)):
+        (tmp_path / f"data/raw/{scan}/ns").mkdir(parents=True)
+        if done:
+            (tmp_path / f"data/raw/{scan}/ns/_SUCCESS.json").write_text("{}")
+    p = hf_profile()
+    p["options"]["list"].update(option)
+    c = ctx(tmp_path, env, **p)
+    S.list_source(c, "hf://ns")
+    assert c.sh_impl.calls == [f"disk-tree bulk-list hf://ns -o <tmp>/data/raw/2026-10-16T1200/ns -w 3 -x clear{args}"]
+    assert [line for line in capsys.readouterr().err.splitlines() if "earlier completed listing" in line] == logged
+
+
 @pytest.mark.parametrize("has_gen, has_successor, pointer, sub, threads", [
     (True, False, None, ["add"], None),
     (False, False, None, ["build"], None),

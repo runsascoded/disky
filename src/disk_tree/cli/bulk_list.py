@@ -39,6 +39,7 @@ def _bucket(host: str | None, uri: str) -> str:
 @option('-D', '--no-commit-dates', is_flag=True, help="hf:// only: date repo files by the repo's `lastModified` instead of each file's last commit (tree pages of 1000 entries instead of 50)")
 @option('-E', '--endpoint-url', default=None, help='S3-compatible endpoint URL (required for r2://; also usable for MinIO / non-AWS S3)')
 @option('-f', '--profile', default=None, help='AWS credential profile to authenticate with (for a cross-account source/target); default: ambient credentials')
+@option('-l', '--last', default=None, metavar='DIR', help="hf:// only: the last completed listing's dir (local path or fsspec URL). Each bucket or repo it had that the Hub's list now omits is asked for by name first: refused (401/403), or a private one answering 404 while the token sees nothing private, fails the listing (lost access, not a drop); deleted or renamed is logged")
 @option('-L', '--lfs-files', is_flag=True, help='hf:// only: list old versions per LFS object (`@history/<ref>/<file>`, by the ref each was pushed to) via `lfs-files`, which needs a token with write access (`HF_LFS_TOKEN`, else `HF_TOKEN`); default: one `@history/@unlisted` row per repo for the bytes `usedStorage` bills beyond the current tree')
 @option('-o', '--out', 'out_dir', required=True, help='Output dir for listing shards (local path or fsspec URL such as `gs://...`)')
 @option('-p', '--prefix', default=None, help='Restrict listing to this bucket-relative prefix')
@@ -55,6 +56,7 @@ def bulk_list_cmd(
     no_commit_dates: bool,
     endpoint_url: str | None,
     profile: str | None,
+    last: str | None,
     lfs_files: bool,
     out_dir: str,
     prefix: str | None,
@@ -69,16 +71,16 @@ def bulk_list_cmd(
     """Bulk-list `URI` (e.g. `gcs://bucket`, `hf://<namespace>`) to sharded listing parquet at `--out`."""
     if uri.startswith('hf://'):
         if adaptive or weights_from or warm_from or prefix or procs or endpoint_url or profile or region:
-            raise ValueError("hf:// takes only -w, -x, -L and -D (narrow with the URI: hf://<ns>/<kind>/<name>)")
+            raise ValueError("hf:// takes only -w, -x, -l, -L and -D (narrow with the URI: hf://<ns>/<kind>/<name>)")
         from disk_tree.find.bulk_hf import list_hf_to_parquet
         total = list_hf_to_parquet(
             uri, out_dir=out_dir, threads=threads, exists=exists,
-            lfs_files=lfs_files, commit_dates=not no_commit_dates,
+            lfs_files=lfs_files, commit_dates=not no_commit_dates, last=last,
         )
         err(f"listed {total:,} objects to {out_dir}")
         return
-    if lfs_files or no_commit_dates:
-        raise ValueError("-L/--lfs-files and -D/--no-commit-dates apply to hf:// only")
+    if last or lfs_files or no_commit_dates:
+        raise ValueError("-l/--last, -L/--lfs-files and -D/--no-commit-dates apply to hf:// only")
     if crc32c and not uri.startswith('gcs://'):
         raise ValueError("-c/--crc32c applies to gcs:// only (S3/R2 list no checksum)")
     if adaptive:

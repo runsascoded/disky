@@ -53,7 +53,7 @@ def test_unknown_keys_refused():
         "colour: unknown key",
         "executor.zone: unknown key",
         "sources[0].size: unknown key",
-        "options.list.turbo: unknown key (known: import, bulk_args, import_args, threads, weights, secrets)",
+        "options.list.turbo: unknown key (known: import, bulk_args, import_args, last, threads, weights, secrets)",
         "options.nope: unknown step",
     ]
 

@@ -43,6 +43,13 @@ lists at size 0), plus old versions:
 A bucket's rows sum to its ``size`` (the tree is flat and versionless); a
 mismatch warns.
 
+**Lost access.** The Hub's lists answer 200 with whatever the token may see: an
+invalid or unscoped token gets the public ones, and a member without the 2FA
+the org requires still gets the private repos' names but not its private
+buckets. With ``last`` (``-l``), each bucket or repo the last listing had that
+the lists now omit is asked for by name before anything is listed
+(:func:`check_omitted`), so lost access fails the listing and a deletion doesn't.
+
 **Columns.** ``created`` is a repo file's last-commit date
 (``expand=true`` with explicit 100-entry pages, rather than the 50-entry
 default; ``commit_dates=False`` uses the repo's ``lastModified`` instead,
@@ -164,6 +171,10 @@ class HfError(RuntimeError):
     def __init__(self, status: int, url: str, body: bytes):
         self.status = status
         super().__init__(f"HTTP {status} for {url}: {body[:300].decode(errors='replace')}")
+
+
+class LostAccess(RuntimeError):
+    """The token no longer sees buckets / repos the last listing had: what it lists now would read as a drop."""
 
 
 @dataclass
@@ -413,7 +424,7 @@ class Unit:
 
 
 def enumerate_units(client: HfClient, target: HfTarget) -> "list[Unit]":
-    """Every bucket / repo the target covers, sorted by (kind, name)."""
+    """Every bucket / repo the target covers that the token may see, sorted by (kind, name)."""
     ns = target.namespace
     kinds = [target.kind] if target.kind else list(KINDS)
     units = []
@@ -429,8 +440,84 @@ def enumerate_units(client: HfClient, target: HfTarget) -> "list[Unit]":
             units.append(Unit(kind, target.name))
         else:
             for r in client.paginate(f"/api/{kind}", [("author", ns), ("limit", "1000")]):
-                units.append(Unit(kind, r["id"].split("/", 1)[1]))
+                units.append(Unit(kind, r["id"].split("/", 1)[1], r.get("private")))
     return sorted(units, key=lambda u: (u.kind, u.name))
+
+
+def listed_units(listing: str) -> "dict[str, bool]":
+    """The buckets / repos (``<kind>/<name>``) with files in a completed listing, each with whether it was private."""
+    import fsspec
+    import pyarrow.parquet as pq
+
+    from disk_tree.find.bulk import SUCCESS_MARKER
+
+    fs, root = fsspec.core.url_to_fs(listing)
+    if not fs.exists(f"{root}/{SUCCESS_MARKER}"):
+        raise ValueError(f"{listing}: not a completed listing (no {SUCCESS_MARKER})")
+    units: "dict[str, bool]" = {}
+    for path in sorted(fs.glob(f"{root}/*.parquet")):
+        with fs.open(path) as f:
+            for batch in pq.ParquetFile(f).iter_batches(columns=["name", "storage_class_id"]):
+                for name, cls in zip(*(c.to_pylist() for c in batch.columns)):
+                    unit = "/".join(name.split("/", 2)[:2])
+                    units[unit] = units.get(unit, False) or cls == HF_CLASS_IDS["private"]
+    return units
+
+
+def _some(names: "list[str]", n: int = 5) -> str:
+    return ", ".join(names[:n]) + (", …" if len(names) > n else "")
+
+
+def _count(n: int) -> str:
+    return f"{n:,} bucket/repo" if n == 1 else f"{n:,} buckets/repos"
+
+
+def check_omitted(client: HfClient, target: HfTarget, units: "list[Unit]", last: "dict[str, bool]", threads: int = 4) -> "list[Unit]":
+    """``units``, once each bucket / repo of the ``last`` listing (:func:`listed_units`) that they omit is accounted for.
+
+    The Hub's lists answer 200 with what the token may see, so lost access looks like a deletion. Each omitted unit is
+    asked for by name: 401 / 403 is lost access (:class:`LostAccess`); 404 is a deletion, or a private unit the token may
+    not see, so for one that was private it counts as a deletion only while the token still lists something private;
+    another name's answer is a rename; and one still there is added to the units. Any other error raises."""
+    ns = target.namespace
+    have = {f"{u.kind}/{u.name}" for u in units}
+    omitted = sorted(u for u in last if u not in have and f"{u}/".startswith(target.prefix))
+
+    def ask(unit: str) -> "dict | HfError":
+        kind, name = unit.split("/", 1)
+        try:
+            return client.get_json(f"/api/{kind}/{ns}/{quote(name)}")
+        except HfError as e:
+            if e.status not in (401, 403, 404):
+                raise
+            return e
+
+    with ThreadPoolExecutor(max(threads, 1)) as ex:
+        answers = dict(zip(omitted, ex.map(ask, omitted)))
+    sees_private = any(u.private for u in units)
+    refused = [u for u, a in answers.items() if isinstance(a, HfError) and a.status != 404]
+    absent = [u for u, a in answers.items() if isinstance(a, HfError) and a.status == 404]
+    hidden = [] if sees_private else [u for u in absent if last[u]]
+    omits = f"the Hub's list of {ns} omits {_count(len(omitted))} the last listing had, and"
+    if refused:
+        raise LostAccess(f"{omits} refuses {len(refused):,} of them to this token: {_some(refused)} ({answers[refused[0]]})")
+    if hidden:
+        raise LostAccess(
+            f"{omits} answers 404 for {len(hidden):,} private one{'' if len(hidden) == 1 else 's'} of them while showing this token "
+            f"nothing private, which a deletion and a token without access to {ns} look alike in: {_some(hidden)}. "
+            "If they were deleted, list once without `-l`"
+        )
+    there = {u: a for u, a in answers.items() if not isinstance(a, HfError)}
+    still = [u for u, a in there.items() if a["id"].lower() == f"{ns}/{u.split('/', 1)[1]}".lower()]
+    renamed = [u for u in there if u not in still]
+    if still:
+        err(f"WARN: hf: the Hub's list omits {_count(len(still))} it still has (listed all the same): {_some(still)}")
+    if renamed:
+        err(f"hf: {_count(len(renamed))} renamed since the last listing: {_some(renamed)}")
+    if absent:
+        err(f"hf: {_count(len(absent))} deleted since the last listing: {_some(absent)}")
+    added = [Unit(*u.split("/", 1), there[u].get("private"), there[u].get("size")) for u in still]
+    return sorted([*units, *added], key=lambda u: (u.kind, u.name))
 
 
 def list_hf(
@@ -440,15 +527,19 @@ def list_hf(
     commit_dates: bool = True,
     threads: int = 4,
     progress_s: float = 60,
+    last: "Optional[dict[str, bool]]" = None,
 ) -> "Iterator[tuple[list, UnitTotals]]":
     """``(rows, totals)`` per bucket / repo, units fetched ``threads`` at a time
     (the client still bounds requests in flight), yielded in (kind, name) order.
     A progress line at most every ``progress_s`` seconds: a rate-bound listing
-    otherwise says nothing for its whole run."""
+    otherwise says nothing for its whole run. ``last``: the last listing's units,
+    none of which may go missing unexplained (:func:`check_omitted`)."""
     units = enumerate_units(client, target)
+    if last is not None:
+        units = check_omitted(client, target, units, last, threads)
     err(f"hf://{target.namespace}/{target.prefix}: {len(units)} buckets/repos")
     lock = threading.Lock()
-    done, last = 0, time.monotonic()
+    done, logged = 0, time.monotonic()
 
     def listed(u: Unit):
         if u.kind == "buckets":
@@ -456,14 +547,14 @@ def list_hf(
         return list_repo(client, u.kind, target.namespace, u.name, lfs_files=lfs_files, commit_dates=commit_dates)
 
     def one(u: Unit):
-        nonlocal done, last
+        nonlocal done, logged
         res = listed(u)
         with lock:
             done += 1
             now = time.monotonic()
-            if done < len(units) and now - last >= progress_s:
+            if done < len(units) and now - logged >= progress_s:
                 err(f"hf: {done}/{len(units)} buckets/repos, {client.requests:,} requests, waited {client.waited:.0f}s")
-                last = now
+                logged = now
         return res
 
     with ThreadPoolExecutor(max(threads, 1)) as ex:
@@ -478,12 +569,15 @@ def list_hf_to_parquet(
     lfs_files: bool = False,
     commit_dates: bool = True,
     client: Optional[HfClient] = None,
+    last: Optional[str] = None,
 ) -> int:
     """List ``hf://…`` into canonical listing shards + ``_SUCCESS.json`` at ``out_dir``.
 
     The marker carries the reconciliation totals (``expected`` = Σ bucket
     ``size`` + Σ repo ``usedStorage``, i.e. the billing page's total) and the
-    request count. Returns the object count.
+    request count. ``last``: the last completed listing's dir; a bucket or repo
+    it had that the token no longer sees fails this one (:func:`check_omitted`).
+    Returns the object count.
     """
     import fsspec
 
@@ -492,6 +586,7 @@ def list_hf_to_parquet(
     )
 
     target = parse_hf_uri(uri)
+    last_units = None if last is None else listed_units(last)
     out_fs, out_root = fsspec.core.url_to_fs(out_dir)
     out_fs.makedirs(out_root, exist_ok=True)
     reused = resolve_existing(out_fs, out_root, exists)
@@ -518,7 +613,7 @@ def list_hf_to_parquet(
             n_shards += 1
             buffer = []
 
-    for rows, t in list_hf(client, target, lfs_files=lfs_files, commit_dates=commit_dates, threads=threads):
+    for rows, t in list_hf(client, target, lfs_files=lfs_files, commit_dates=commit_dates, threads=threads, last=last_units):
         buffer.extend(rows)
         total += len(rows)
         for k in sums:

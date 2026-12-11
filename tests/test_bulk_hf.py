@@ -22,8 +22,9 @@ import pandas as pd
 import pytest
 from click.testing import CliRunner
 
-from disk_tree.find import bulk_hf
-from disk_tree.find.bulk_hf import HfClient, HfError, HfTarget, Response, UnitTotals, parse_hf_uri
+from disk_tree.find import bulk, bulk_hf
+from disk_tree.find.bulk_hf import HfClient, HfError, HfTarget, LostAccess, Response, UnitTotals, parse_hf_uri
+from disk_tree.listing import HF_CLASS_IDS
 
 FIXTURE = Path(__file__).parent / "fixtures" / "hf" / "open-athena.json"
 E = bulk_hf.DEFAULT_ENDPOINT
@@ -347,6 +348,121 @@ def test_connection_errors_raise_after_the_retries():
     assert (clock.sleeps, c.requests) == ([1.0, 2.0], 3)
 
 
+# ---------- what the last listing had and the Hub's list now omits ----------
+
+TWO_FACTOR = {"error": "You need to enable two-factor authentication to access resources of open-athena."}
+NOT_FOUND = {"error": "Repository not found"}
+BUCKET = "/api/buckets/open-athena/closed"
+
+
+def refuse(status: int, body: dict) -> dict:
+    return {"status": status, "headers": {}, "body": body}
+
+
+def last_listing(tmp_path: Path, *units: "tuple[str, str]") -> str:
+    """A completed earlier listing with one file per `(unit, class)`, beside what the fixture's Hub still lists."""
+    out = tmp_path / "last"
+    rows = [*EXPECTED_ROWS, *(row(f"{u}/f.bin", 80, "2026-10-01T00:00:00.000Z", cls, "v") for u, cls in units)]
+    bulk._write_shard(str(out), "shard-0000", bulk.entries_to_frame("open-athena", rows, HF_CLASS_IDS))
+    (out / "_SUCCESS.json").write_text("{}")
+    return str(out)
+
+
+def relist(tmp_path: Path, extra: dict, *units: "tuple[str, str]", uri: str = "hf://open-athena", **kw) -> "tuple[list[str] | str, Replay]":
+    """List again after `last_listing(*units)`: the units listed, or the error that stopped it (with no listing left)."""
+    c, replay = client(extra, **kw)
+    out = tmp_path / "now"
+    try:
+        bulk_hf.list_hf_to_parquet(uri, str(out), threads=1, client=c, last=last_listing(tmp_path, *units))
+    except (LostAccess, HfError) as e:
+        assert list(out.iterdir()) == []
+        return f"{type(e).__name__}: {e}", replay
+    return sorted({"/".join(n.split("/")[:2]) for n in pd.read_parquet(out / "shard-0000.parquet")["name"]}), replay
+
+
+UNITS = ["buckets/biotasks", BFCL, EXP75, "spaces/README"]
+PRIVATE_MODEL = {"/api/models?author=open-athena&limit=1000": ok([{"id": "open-athena/marinfold-exp75", "private": True}])}
+
+
+@pytest.mark.parametrize("status, body", [(403, TWO_FACTOR), (401, {"error": "Invalid username or password."})])
+def test_an_omitted_bucket_the_hub_refuses_fails_the_listing(tmp_path: Path, status: int, body: dict):
+    """As the Hub answers: where the org requires 2FA and the token's user has none, the bucket list is a 200 without the
+    private buckets, each a 403 by name; an invalid token gets the public list, and 401 by name."""
+    got, replay = relist(tmp_path, {BUCKET: refuse(status, body)}, ("buckets/closed", "private"))
+    assert got == (
+        "LostAccess: the Hub's list of open-athena omits 1 bucket/repo the last listing had, and refuses 1 of them to this token: "
+        f"buckets/closed (HTTP {status} for {E}{BUCKET}: {json.dumps(body)})"
+    )
+    assert [u[len(E):] for u, _ in replay.calls] == [
+        "/api/buckets/open-athena", *(f"/api/{k}?author=open-athena&limit=1000" for k in ("models", "datasets", "spaces")), BUCKET,
+    ]
+
+
+def test_a_refusal_names_the_first_few(tmp_path: Path):
+    names = [f"private-{i}" for i in range(7)]
+    got, _ = relist(tmp_path, {
+        f"/api/datasets/open-athena/{n}": refuse(403, TWO_FACTOR) for n in names
+    } | {BUCKET: refuse(404, NOT_FOUND)}, ("buckets/closed", "public"), *((f"datasets/{n}", "private") for n in names))
+    assert got == (
+        "LostAccess: the Hub's list of open-athena omits 8 buckets/repos the last listing had, and refuses 7 of them to this token: "
+        "datasets/private-0, datasets/private-1, datasets/private-2, datasets/private-3, datasets/private-4, … "
+        f"(HTTP 403 for {E}/api/datasets/open-athena/private-0: {json.dumps(TWO_FACTOR)})"
+    )
+
+
+@pytest.mark.parametrize("extra, cls", [(PRIVATE_MODEL, "private"), ({}, "public"), ({}, "git")])
+def test_a_deleted_bucket_is_logged_and_the_listing_goes_on(tmp_path: Path, capsys, extra: dict, cls: str):
+    """404 is a deletion when the unit was public, or when this token still sees something private in the namespace."""
+    got, _ = relist(tmp_path, {**extra, BUCKET: refuse(404, NOT_FOUND)}, ("buckets/closed", cls))
+    assert got == UNITS
+    assert capsys.readouterr().err.splitlines()[0] == "hf: 1 bucket/repo deleted since the last listing: buckets/closed"
+
+
+def test_a_404_for_private_units_fails_when_the_token_sees_nothing_private(tmp_path: Path):
+    """A valid token outside the namespace's scope gets 404 for its private repos, exactly as for a deleted one."""
+    got, _ = relist(tmp_path, {BUCKET: refuse(404, NOT_FOUND)}, ("buckets/closed", "private"))
+    assert got == (
+        "LostAccess: the Hub's list of open-athena omits 1 bucket/repo the last listing had, and answers 404 for 1 private one of them "
+        "while showing this token nothing private, which a deletion and a token without access to open-athena look alike in: "
+        "buckets/closed. If they were deleted, list once without `-l`"
+    )
+
+
+def test_a_renamed_unit_is_logged_and_an_omitted_one_still_there_is_listed(tmp_path: Path, capsys):
+    got, _ = relist(tmp_path, {
+        "/api/models/open-athena/old-name": ok({"id": "open-athena/marinfold-exp75", "private": False}),   # (the redirect's answer)
+        BUCKET: ok({"id": "open-athena/closed", "private": True, "size": 7}),
+        f"{BUCKET}/tree?recursive=true&limit=5000": ok([{"type": "file", "path": "x.bin", "size": 7, "uploadedAt": "2026-10-01T00:00:00.000Z", "xetHash": "h"}]),
+    }, ("models/old-name", "public"), ("buckets/closed", "private"))
+    assert got == ["buckets/biotasks", "buckets/closed", BFCL, EXP75, "spaces/README"]
+    assert capsys.readouterr().err.splitlines()[:2] == [
+        "WARN: hf: the Hub's list omits 1 bucket/repo it still has (listed all the same): buckets/closed",
+        "hf: 1 bucket/repo renamed since the last listing: models/old-name",
+    ]
+
+
+def test_another_error_is_retried_then_fails(tmp_path: Path):
+    got, replay = relist(tmp_path, {BUCKET: refuse(502, {"error": "bad gateway"})}, ("buckets/closed", "private"), max_retries=2)
+    assert got == f'HfError: HTTP 502 for {E}{BUCKET}: {{"error": "bad gateway"}}'
+    assert [u for u, _ in replay.calls].count(f"{E}{BUCKET}") == 3
+
+
+def test_only_the_targets_own_units_are_asked_for(tmp_path: Path):
+    """A listing narrowed to a kind or a name omits the rest of the namespace on purpose."""
+    got, replay = relist(tmp_path, {}, ("buckets/closed", "private"), uri="hf://open-athena/models")
+    assert got == [EXP75]
+    assert BUCKET not in {u[len(E):] for u, _ in replay.calls}
+
+
+def test_the_last_listing_must_be_complete(tmp_path: Path):
+    last = last_listing(tmp_path)
+    (tmp_path / "last/_SUCCESS.json").unlink()
+    c, replay = client()
+    with pytest.raises(ValueError) as e:
+        bulk_hf.list_hf_to_parquet("hf://open-athena", str(tmp_path / "now"), client=c, last=last)
+    assert (str(e.value), replay.calls) == (f"{last}: not a completed listing (no _SUCCESS.json)", [])
+
+
 # ---------- shards + CLI ----------
 
 def test_list_hf_to_parquet(tmp_path: Path):
@@ -378,11 +494,12 @@ def test_cli_hf_rejects_bucket_options(args, tmp_path: Path):
     from disk_tree.cli.base import cli
 
     r = CliRunner().invoke(cli, ["bulk-list", *args, "-o", str(tmp_path), "hf://open-athena"])
-    assert (r.exit_code, str(r.exception)) == (1, "hf:// takes only -w, -x, -L and -D (narrow with the URI: hf://<ns>/<kind>/<name>)")
+    assert (r.exit_code, str(r.exception)) == (1, "hf:// takes only -w, -x, -l, -L and -D (narrow with the URI: hf://<ns>/<kind>/<name>)")
 
 
-def test_cli_hf_flags_rejected_for_buckets(tmp_path: Path):
+@pytest.mark.parametrize("flag", [["-L"], ["-D"], ["-l", "last"]])
+def test_cli_hf_flags_rejected_for_buckets(flag, tmp_path: Path):
     from disk_tree.cli.base import cli
 
-    r = CliRunner().invoke(cli, ["bulk-list", "-L", "-o", str(tmp_path), "gcs://b"])
-    assert (r.exit_code, str(r.exception)) == (1, "-L/--lfs-files and -D/--no-commit-dates apply to hf:// only")
+    r = CliRunner().invoke(cli, ["bulk-list", *flag, "-o", str(tmp_path), "gcs://b"])
+    assert (r.exit_code, str(r.exception)) == (1, "-l/--last, -L/--lfs-files and -D/--no-commit-dates apply to hf:// only")

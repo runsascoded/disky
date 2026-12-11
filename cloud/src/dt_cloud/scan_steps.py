@@ -723,12 +723,14 @@ def _import(ctx: Ctx, bucket: str, kind: str, listing: Path) -> None:
 
 
 @step("list", skippable=False, stage="list", arg=True, requires=_list_check,
-      options={"import": bool, "bulk_args": list, "import_args": list, "threads": int, "weights": bool})
+      options={"import": bool, "bulk_args": list, "import_args": list, "last": bool, "threads": int, "weights": bool})
 def list_source(ctx: Ctx, uri: str | None) -> None:
     """One source's listing (`disk-tree bulk-list`, `-x clear`: a retried task never merges a half-finished attempt's
     shards), and with `options.list.import` its layer-2 at once (the per-source machine imports what it listed; the
     layer-2 goes to the data store, the canonical input every later one-shot reads). Skips when its output exists.
-    `options.list.weights`: chunk weights (`-W`) from the source's newest earlier listing in the data store."""
+    `options.list.weights`: chunk weights (`-W`) from the source's newest earlier listing in the data store. An `hf://`
+    source is listed against that same earlier listing (`-l`: what the token no longer sees fails the task, where the Hub
+    would just leave it out) unless `options.list.last` is false, for a scan after the last private unit was deleted."""
     if not uri:
         raise StepFailed(2, "list needs the source URI")
     src = ctx.profile.source(uri)
@@ -755,12 +757,19 @@ def list_source(ctx: Ctx, uri: str | None) -> None:
             err(f"WARN: no earlier completed listing of {b}: listing with unweighted chunks")
         else:
             weights = ["-W", f"{prior}/*.parquet"]
+    last: list[object] = []
+    if src.kind == "hf" and ctx.opt("list", "last", True):
+        prior = ctx.prior_listing(b)
+        if prior is None:
+            err(f"no earlier completed listing of {b}: not checking for buckets/repos the token no longer sees")
+        else:
+            last = ["-l", prior]
     with ctx.phase(f"list {b}"):
         ctx.sh(["disk-tree", "bulk-list", *ctx.opt("list", "bulk_args", []), uri,
                 *(["-E", endpoint] if endpoint else []), "-o", ctx.listing_out(b),
                 # the Hub lister is one rate-limited process (`-w` requests in flight); it refuses `-P`
                 *(["-P", src.procs or ctx.nproc] if src.kind != "hf" else []),
-                *(["-w", threads] if threads else []), "-x", "clear", *weights, *src.args])
+                *(["-w", threads] if threads else []), "-x", "clear", *weights, *last, *src.args])
     if imports:
         with ctx.phase(f"import {b}"):
             _import(ctx, b, src.kind, listing)
