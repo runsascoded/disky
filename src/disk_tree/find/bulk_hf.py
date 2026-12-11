@@ -516,7 +516,7 @@ def check_omitted(client: HfClient, target: HfTarget, units: "list[Unit]", last:
         err(f"hf: {_count(len(renamed))} renamed since the last listing: {_some(renamed)}")
     if absent:
         err(f"hf: {_count(len(absent))} deleted since the last listing: {_some(absent)}")
-    added = [Unit(*u.split("/", 1), there[u].get("private"), there[u].get("size")) for u in still]
+    added = [Unit(kind, name, there[u].get("private"), there[u].get("size")) for u in still for kind, name in [u.split("/", 1)]]
     return sorted([*units, *added], key=lambda u: (u.kind, u.name))
 
 
