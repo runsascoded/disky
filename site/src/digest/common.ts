@@ -82,12 +82,18 @@ export interface DigestCfg {
 /** Which look-backs a pool's runway is measured over (`digest.RunwayRules`, the quota config's `runway` block; `pools.growth`
  *  applies them): every scan from the latest at or before `reach_days` back; one under `short_days` back only once the pool
  *  filled `short_share` of what is free since it; one `short_days` or more back that reads a fill only while the pool's
- *  recent rate is at least `trend_share` of that look-back's own rate (null: always). */
+ *  recent rate is at least `trend_share` of that look-back's own rate (null: always). When that drops
+ *  one, a pool between bursts (two or more scans of the last `repeat_days`, null: off, added at least `repeat_share` of what
+ *  the biggest did, and the quiet since the last is at most `repeat_quiet` times the longest gap between them) counts the
+ *  scans that ended them. */
 export interface RunwayRules {
   reach_days: number
   short_days: number
   short_share: number
   trend_share: number | null
+  repeat_days: number | null
+  repeat_share: number
+  repeat_quiet: number
 }
 
 /** What the page can vary (specs/slack-preview-page.md); `DEFAULT_PARAMS` is what the job posts. */

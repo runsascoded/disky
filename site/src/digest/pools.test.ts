@@ -134,7 +134,7 @@ describe('quota pressure', () => {
     expect(growth(climb, t, 0.25, 99.75)).toEqual([perDay, '7d', t - 7 * D])
   })
 
-  it('the known cost: a pool that writes 10 of its 100 every 3 days alerts only after each write, and fills with no alert on (#122)', () => {
+  it('a pool that writes 10 of its 100 every 3 days stays on alert between writes, by its bursts’ pattern (repeat_days)', () => {
     const levels = (rules: typeof RUNWAY_RULES): [number, number[]][] => {
       const t0 = Date.UTC(2026, 8, 23, 12)
       const pts: [number, number][] = []
@@ -153,9 +153,37 @@ describe('quota pressure', () => {
       }
       return out.filter(([, on]) => on.length)
     }
-    expect(levels(RUNWAY_RULES)).toEqual([[60, [0, 6, 12]], [70, [0, 6, 12, 18]], [80, [0, 6, 12, 18]], [90, [0, 6, 12, 18]]])
-    expect(levels({ ...RUNWAY_RULES, trend_share: null })).toEqual([
+    expect(levels(RUNWAY_RULES)).toEqual([[60, [0, 6, 12]], [70, [0, 6, 12, 18]], [80, [0, 6, 12, 18]], [90, [0, 6, 12, 18, 24, 30, 36, 42]]])
+    // without it, between bursts a pool reads as stopped (`trend_share`'s cost, #122)
+    expect(levels({ ...RUNWAY_RULES, repeat_days: null })).toEqual([[60, [0, 6, 12]], [70, [0, 6, 12, 18]], [80, [0, 6, 12, 18]], [90, [0, 6, 12, 18]]])
+    expect(levels({ ...RUNWAY_RULES, trend_share: null, repeat_days: null })).toEqual([
       [60, [0, 6, 12]], [70, [0, 6, 12, 18]], [80, [0, 6, 12, 18, 24, 30]], [90, [0, 6, 12, 18, 24, 30, 36, 42, 48, 54, 60, 66]]])
+  })
+
+  it('repeated bursts are a trend and one burst is not: repeat_days, repeat_share, repeat_quiet (digest_quota._repeats)', () => {
+    const t = Date.UTC(2026, 8, 23, 12)
+    const ago = (days: number) => t - days * 86400_000
+    /** A pool at 20 of its 100, scanned daily for 14 days, that added each of `writes` ([days ago, size]). */
+    const read = (writes: [number, number][], rules: Partial<typeof RUNWAY_RULES> = {}) => {
+      const at = (d: number) => writes.reduce((v, [w, x]) => v + (w >= d ? x : 0), 20)
+      const pts = [14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((d): [number, number] => [ago(d), at(d)])
+      return growth(pts, t, at(0), 100 - at(0), { ...RUNWAY_RULES, ...rules })
+    }
+    // 20 every 3 days, the last 2 days ago: 40 since the first one ended, 8 days back (past `reach_days`)
+    const three: [number, number][] = [[8, 20], [5, 20], [2, 20]]
+    expect(read(three)).toEqual([5, '8d', ago(8)])
+    expect(read(three, { repeat_days: null })).toEqual([0, '2d', ago(2)])
+    // quiet for up to 1.5 times its longest gap, then it has missed its own next write: stopped
+    expect(read([[10, 20], [7, 20], [4, 20]])).toEqual([4, '10d', ago(10)])
+    expect(read([[11, 20], [8, 20], [5, 20]])).toEqual([0, '5d', ago(5)])
+    expect(read([[10, 20], [7, 20], [4, 20]], { repeat_quiet: 1 })).toEqual([0, '4d', ago(4)])
+    // one burst is no pattern, nor is one after a write a tenth its size, unless the config calls that comparable
+    expect(read([[2, 60]])).toEqual([0, '2d', ago(2)])
+    expect(read([[5, 5], [2, 55]])).toEqual([0, '2d', ago(2)])
+    expect(read([[5, 5], [2, 55]], { repeat_share: 0.05 })).toEqual([11, '5d', ago(5)])
+    // only writes in reach count, and a cleanup since that undid the fill leaves none to read
+    expect(read(three, { repeat_days: 3 })).toEqual([0, '2d', ago(2)])
+    expect(read([[8, 20], [5, 20], [3, -45], [2, 20]])).toEqual([0, '2d', ago(2)])
   })
 
   it('the runway rules are config knobs: reach, the short look-back and its share, the trend share (digest.RunwayRules)', () => {
@@ -171,8 +199,8 @@ describe('quota pressure', () => {
     expect(growth(near, t, 80, 20, { ...RUNWAY_RULES, short_share: 0 })).toEqual([8, '12h', t - 12 * H])
     // a config's `runway` block overlays the defaults; absent, the defaults
     const base = { template: 'quota', title: '', site_url: '', host: '', unit: { name: 'TiB', bytes: 2 ** 40, short: 'Ti' }, primary: null, buckets: {}, prices: {}, icons_base: '' } as DigestCfg
-    expect(runwayRules(base)).toEqual({ reach_days: 7, short_days: 1, short_share: 0.25, trend_share: 0.01 })
-    expect(runwayRules({ ...base, runway: { reach_days: 3, trend_share: null } })).toEqual({ reach_days: 3, short_days: 1, short_share: 0.25, trend_share: null })
+    expect(runwayRules(base)).toEqual({ reach_days: 7, short_days: 1, short_share: 0.25, trend_share: 0.01, repeat_days: 14, repeat_share: 0.5, repeat_quiet: 1.5 })
+    expect(runwayRules({ ...base, runway: { reach_days: 3, trend_share: null } })).toEqual({ ...RUNWAY_RULES, reach_days: 3, trend_share: null })
   })
 
   it('a runway as shown: rounded half to even, 0 under a day, not filling as is (digest_quota.shown_days, what alert_days reads)', () => {

@@ -460,10 +460,10 @@ def test_a_slow_steady_climb_counts_however_small():
     assert D._growth(climb, t, 0.25, 99.75) == (per_day, "7d", t - dt.timedelta(days=7))
 
 
-def test_a_pool_that_writes_every_three_days_alerts_only_after_each_write():
-    """The rule's known cost (#122): between bursts a pool reads as stopped, so one writing 10 of its 100 every 3 days, with
-    nothing between, alerts only for up to 18 hours after each write, and fills up with no alert on.
-    With the rule off it alerts from its last write until full. A pause and a stop look the same until the next write."""
+def test_a_pool_that_writes_every_three_days_stays_on_alert_between_writes():
+    """A pool writing 10 of its 100 every 3 days, with nothing between, reads its bursts' pattern (`RunwayRules.repeat_days`):
+    on its way from 90 to full it alerts for 42 hours of the 3 days, not 18. Without that rule, between bursts a pool reads
+    as stopped (`trend_share`'s cost, #122); with neither, it alerts from its last write until full."""
     def alerts(rules: E.RunwayRules) -> list[tuple[float, list[int]]]:
         """Per level from the first with an alert: the hours after its write whose scan reads 3 days to full or less."""
         t0, v, pts, out = dt.datetime(2026, 9, 23, 12, tzinfo=UTC), 20.0, [], []
@@ -480,14 +480,45 @@ def test_a_pool_that_writes_every_three_days_alerts_only_after_each_write():
         raise AssertionError("never filled")
 
     levels = lambda rules: [x for x in alerts(rules) if x[1]]
-    assert levels(E.RunwayRules()) == [(60.0, [0, 6, 12]), (70.0, [0, 6, 12, 18]), (80.0, [0, 6, 12, 18]), (90.0, [0, 6, 12, 18])]
-    assert levels(E.RunwayRules(trend_share=None)) == [
+    assert levels(E.RunwayRules()) == [
+        (60.0, [0, 6, 12]), (70.0, [0, 6, 12, 18]), (80.0, [0, 6, 12, 18]), (90.0, [0, 6, 12, 18, 24, 30, 36, 42])]
+    assert levels(E.RunwayRules(repeat_days=None)) == [
+        (60.0, [0, 6, 12]), (70.0, [0, 6, 12, 18]), (80.0, [0, 6, 12, 18]), (90.0, [0, 6, 12, 18])]
+    assert levels(E.RunwayRules(trend_share=None, repeat_days=None)) == [
         (60.0, [0, 6, 12]), (70.0, [0, 6, 12, 18]), (80.0, [0, 6, 12, 18, 24, 30]), (90.0, list(range(0, 72, 6)))]
+
+
+def test_repeated_bursts_are_a_trend_and_one_burst_is_not():
+    """A pool that keeps writing in bursts reads the fill since an earlier one over the time since it, for as long as it
+    keeps its own pace (`RunwayRules.repeat_days` / `repeat_share` / `repeat_quiet`)."""
+    t = dt.datetime(2026, 9, 23, 12, tzinfo=UTC)
+    ago = lambda days: t - dt.timedelta(days=days)
+
+    def read(writes: dict[int, float], **rules) -> tuple[float, str, dt.datetime] | None:
+        """A pool at 20 of its 100, scanned daily for 14 days, that added each of ``writes`` that many days ago."""
+        pts = [(ago(d), 20.0 + sum(x for w, x in writes.items() if w >= d)) for d in range(14, -1, -1)]
+        return D._growth(pts[:-1], t, pts[-1][1], 100 - pts[-1][1], E.RunwayRules(**rules))
+
+    # 20 every 3 days, the last 2 days ago: 40 since the first one ended, 8 days back (past `reach_days`)
+    three = {8: 20.0, 5: 20.0, 2: 20.0}
+    assert read(three) == (5.0, "8d", ago(8))
+    assert read(three, repeat_days=None) == (0.0, "2d", ago(2))
+    # quiet for up to 1.5 times its longest gap (4 days of 4.5), then it has missed its own next write: stopped
+    assert read({10: 20.0, 7: 20.0, 4: 20.0}) == (4.0, "10d", ago(10))
+    assert read({11: 20.0, 8: 20.0, 5: 20.0}) == (0.0, "5d", ago(5))
+    assert read({10: 20.0, 7: 20.0, 4: 20.0}, repeat_quiet=1) == (0.0, "4d", ago(4))
+    # one burst is no pattern, nor is one after a write a tenth its size, unless the config calls that comparable
+    assert read({2: 60.0}) == (0.0, "2d", ago(2))
+    assert read({5: 5.0, 2: 55.0}) == (0.0, "2d", ago(2))
+    assert read({5: 5.0, 2: 55.0}, repeat_share=0.05) == (11.0, "5d", ago(5))
+    # only writes in reach count, and a cleanup since that undid the fill leaves none to read
+    assert read(three, repeat_days=3) == (0.0, "2d", ago(2))
+    assert read({8: 20.0, 5: 20.0, 3: -45.0, 2: 20.0}) == (0.0, "2d", ago(2))
 
 
 def test_runway_rules_are_config_knobs():
     """`runway` in a quota digest config (`RunwayRules`): the look-back's reach, the short look-back's length and share,
-    and the trend share, each optional; `cfg_json` carries those that differ from the defaults, for the site's mirror."""
+    the trend share, and the repeated bursts' reach, share and quiet, each optional; `cfg_json` carries those that differ from the defaults, for the site's mirror."""
     t = dt.datetime(2026, 9, 23, 12, tzinfo=UTC)
     days = {d: t - dt.timedelta(days=d) for d in (7, 3, 2, 1)}
     climb = [(days[7], 0.0), (days[3], 50.0), (days[2], 60.0), (days[1], 70.0)]
@@ -501,9 +532,9 @@ def test_runway_rules_are_config_knobs():
     assert D._growth(near, t, 80.0, 20.0) == (4.0, "1d", days[1])
     assert D._growth(near, t, 80.0, 20.0, E.RunwayRules(short_days=0.5, short_share=0.5)) == (8.0, "12h", h12)
     assert D._growth(near, t, 80.0, 20.0, E.RunwayRules(short_share=0)) == (8.0, "12h", h12)
-    cfg = E.config_from_dict({"template": "quota", "runway": {"reach_days": 3, "trend_share": None}})
-    assert cfg.runway == E.RunwayRules(reach_days=3, short_days=1, short_share=0.25, trend_share=None)
-    assert E.cfg_json(cfg)["runway"] == {"reach_days": 3, "trend_share": None}
+    cfg = E.config_from_dict({"template": "quota", "runway": {"reach_days": 3, "trend_share": None, "repeat_days": None}})
+    assert cfg.runway == E.RunwayRules(reach_days=3, short_days=1, short_share=0.25, trend_share=None, repeat_days=None)
+    assert E.cfg_json(cfg)["runway"] == {"reach_days": 3, "trend_share": None, "repeat_days": None}
     # a block that only restates the defaults changes nothing the site reads
     assert E.cfg_json(E.config_from_dict({"template": "quota", "runway": {"short_share": 0.25}})) == E.cfg_json(E.config_from_dict({"template": "quota"}))
     assert E.config_from_dict({"template": "quota", "runway": None}).runway == E.RunwayRules()
@@ -519,6 +550,11 @@ def test_runway_rules_are_config_knobs():
     ({"short_share": 1.5}, "digest config runway.short_share: 1.5 is not a share of the free space [0, 1]"),
     ({"trend_share": 1.1}, "digest config runway.trend_share: 1.1 is not a share of a look-back's rate [0, 1]"),
     ({"trend_share": -0.1}, "digest config runway.trend_share: -0.1 is not a share of a look-back's rate [0, 1]"),
+    ({"repeat_days": 0.5}, "digest config runway.repeat_days: 0.5 is not a number of days in [short_days 1, 30]"),
+    ({"repeat_days": 31}, "digest config runway.repeat_days: 31 is not a number of days in [short_days 1, 30]"),
+    ({"repeat_share": 0}, "digest config runway.repeat_share: 0 is not a share of the biggest write (0, 1]"),
+    ({"repeat_share": None}, "digest config runway.repeat_share: expected a number, got None"),
+    ({"repeat_quiet": 0.5}, "digest config runway.repeat_quiet: 0.5 is not a multiple of the longest gap (1 or more)"),
 ])
 def test_runway_rules_are_validated(runway, msg):
     with pytest.raises(ValueError) as e:

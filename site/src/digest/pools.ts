@@ -82,7 +82,9 @@ export const QUIET_PCT = 25
 /** `quotas: 'runway'` (specs/digest-runway-marks.md §2; `digest_quota.RUNWAY_*` / `_growth` / `_runway_mark` /
  *  `_runway_text`, the replies' rule — keep both identical): growth is the fastest net fill per day over the look-backs
  *  the config's rules admit (`growth`); these are the defaults (`digest.RunwayRules`). */
-export const RUNWAY_RULES: RunwayRules = { reach_days: 7, short_days: 1, short_share: 0.25, trend_share: 0.01 }
+export const RUNWAY_RULES: RunwayRules = {
+  reach_days: 7, short_days: 1, short_share: 0.25, trend_share: 0.01, repeat_days: 14, repeat_share: 0.5, repeat_quiet: 1.5,
+}
 
 /** The config's runway rules: `RUNWAY_RULES` under its `runway` block. */
 export const runwayRules = (cfg: DigestCfg): RunwayRules => ({ ...RUNWAY_RULES, ...cfg.runway })
@@ -102,6 +104,24 @@ export interface Runway { days: number; growth: number | null; span?: string | n
 /** The look-back a→b (ms) in whole hours, rounded as `span` rounds it (`digest_quota._hours`). */
 const hours = (a: number, b: number): number => pyRound((b - a) / 3600_000)
 
+/** The `hist` points, `short_days` or more before `t` (ms), that ended a write of a pool between bursts
+ *  (`RunwayRules.repeat_days`); none when the rule is off, the pool made fewer than two comparable writes, or it has been
+ *  quiet past its own pace (`digest_quota._bursts`). */
+function bursts(hist: [number, number][], t: number, v: number, rules: RunwayRules): [number, number][] {
+  const days = rules.repeat_days
+  if (days === null) return []
+  const near = hist.filter(([x]) => x >= t - (days + 1) * 86400_000 && x < t)
+  const old = near.filter(([x]) => x <= t - days * 86400_000)
+  const pts: [number, number][] = [...near.filter(([x]) => !old.length || x >= old[old.length - 1][0]), [t, v]]
+  const added = pts.slice(1).map((p, i) => ({ p, by: p[1] - pts[i][1] }))
+  const biggest = Math.max(0, ...added.map(a => a.by))
+  const ends = added.filter(a => a.by > 0 && a.by >= rules.repeat_share * biggest).map(a => a.p)
+  const gaps = ends.slice(1).map((p, i) => hours(ends[i][0], p[0]))
+  const shortH = 24 * rules.short_days
+  if (!gaps.length || hours(ends[ends.length - 1][0], t) > Math.max(shortH, rules.repeat_quiet * Math.max(...gaps))) return []
+  return ends.filter(([x]) => hours(x, t) >= shortH)
+}
+
 /** The fastest net fill per day reaching `v` at `t` (ms) from an earlier `hist` point ([ms, value], in order), the
  *  look-back it spans (`span`) and the point (ms) (`digest_quota._growth`). Of the points in the `rules.reach_days + 1`
  *  days before `t`, every one from the latest at or before `reach_days` back on counts (all of them when none is that
@@ -109,7 +129,9 @@ const hours = (a: number, b: number): number => pyRound((b - a) / 3600_000)
  *  of `free` (what the quota has left at `t`), and one `short_days` or more back that reads a fill only while the
  *  pool's recent rate, the larger of its rate since the latest such point and since its latest scan, is at least
  *  `trend_share` of that point's own rate (null: always); one that reads none (flat, or draining: its arrow points
- *  down) counts as ever. null when no point counts. A tie names the longest look-back. */
+ *  down) counts as ever. When that last rule drops a point, the pool has stopped or is between bursts: if its earlier
+ *  ones make a pattern, the points that ended them (`bursts`) count too, where they read a fill. null when no point
+ *  counts. A tie names the longest look-back. */
 export function growth(hist0: [number, number][], t: number, v: number, free: number, rules: RunwayRules = RUNWAY_RULES): [number, string, number] | null {
   const hist = hist0.filter(([x]) => x >= t - (rules.reach_days + 1) * 86400_000 && x < t)
   const old = hist.filter(([x]) => x <= t - rules.reach_days * 86400_000)
@@ -119,13 +141,21 @@ export function growth(hist0: [number, number][], t: number, v: number, free: nu
   const perDay = ([t0, v0]: [number, number]): number => (v - v0) / ((t - t0) / 86400_000)
   const recent = longs.length ? Math.max(perDay(longs[longs.length - 1]), perDay(hist[hist.length - 1])) : 0
   let best: [number, string, number] | null = null
+  let dropped = false
   for (const [t0, v0] of hist) {
     if (t0 < from) continue
     const rate = perDay([t0, v0])
     if (hours(t0, t) < shortH) {
       if (v - v0 < rules.short_share * free) continue
-    } else if (v > v0 && rules.trend_share !== null && recent < rules.trend_share * rate) continue
+    } else if (v > v0 && rules.trend_share !== null && recent < rules.trend_share * rate) {
+      dropped = true
+      continue
+    }
     if (!best || rate > best[0]) best = [rate, span(t0, t), t0]
+  }
+  for (const [t0, v0] of dropped ? bursts(hist0, t, v, rules) : []) {
+    const rate = perDay([t0, v0])
+    if (v > v0 && (!best || rate > best[0])) best = [rate, span(t0, t), t0]
   }
   return best
 }

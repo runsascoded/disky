@@ -294,6 +294,25 @@ def _hours(a: dt.datetime, b: dt.datetime) -> int:
     return round((b - a).total_seconds() / 3600)
 
 
+def _bursts(hist: list[tuple[dt.datetime, float]], t: dt.datetime, v: float, rules: RunwayRules) -> list[tuple[dt.datetime, float]]:
+    """The ``hist`` points, ``short_days`` or more before ``t``, that ended a write of a pool between bursts
+    (`RunwayRules.repeat_days`); none when the rule is off, the pool made fewer than two comparable writes, or it has been
+    quiet past its own pace."""
+    if rules.repeat_days is None:
+        return []
+    pts = [(ts, x) for ts, x in hist if t - dt.timedelta(days=rules.repeat_days + 1) <= ts < t]
+    old = [ts for ts, _ in pts if ts <= t - dt.timedelta(days=rules.repeat_days)]
+    pts = [p for p in pts if not old or p[0] >= old[-1]] + [(t, v)]
+    added = [(b, b[1] - a[1]) for a, b in zip(pts, pts[1:])]
+    biggest = max((x for _, x in added), default=0.0)
+    ends = [p for p, x in added if x > 0 and x >= rules.repeat_share * biggest]
+    gaps = [_hours(a[0], b[0]) for a, b in zip(ends, ends[1:])]
+    short_h = 24 * rules.short_days
+    if not gaps or _hours(ends[-1][0], t) > max(short_h, rules.repeat_quiet * max(gaps)):
+        return []
+    return [p for p in ends if _hours(p[0], t) >= short_h]
+
+
 def _growth(hist: list[tuple[dt.datetime, float]], t: dt.datetime, v: float, free: float,
             rules: RunwayRules = RunwayRules()) -> tuple[float, str, dt.datetime] | None:
     """The fastest net fill per day reaching ``v`` at ``t`` from an earlier ``hist`` point (in order), the look-back it
@@ -304,7 +323,10 @@ def _growth(hist: list[tuple[dt.datetime, float]], t: dt.datetime, v: float, fre
     - one ``short_days`` or more back that reads a fill counts only while the pool's recent rate, the larger of its rate
       since the latest such point and since its latest scan, is at least ``trend_share`` of that point's own rate (None:
       always). One that reads none (flat, or draining: its arrow points down) counts as ever.
+    When that last rule drops a point, the pool has stopped or is between bursts: if its earlier ones make a pattern, the
+    points that ended them (`_bursts`) count too, where they read a fill.
     None when no point counts. A tie names the longest look-back."""
+    every = hist
     hist = [(ts, x) for ts, x in hist if t - dt.timedelta(days=rules.reach_days + 1) <= ts < t]
     old = [ts for ts, _ in hist if ts <= t - dt.timedelta(days=rules.reach_days)]
     short_h = 24 * rules.short_days
@@ -314,7 +336,7 @@ def _growth(hist: list[tuple[dt.datetime, float]], t: dt.datetime, v: float, fre
 
     longs = [p for p in hist if _hours(p[0], t) >= short_h]
     recent = max(per_day(*longs[-1]), per_day(*hist[-1])) if longs else 0.0
-    best = None
+    best, dropped = None, False
     for ts0, v0 in hist:
         if old and ts0 < old[-1]:
             continue
@@ -323,8 +345,13 @@ def _growth(hist: list[tuple[dt.datetime, float]], t: dt.datetime, v: float, fre
             if v - v0 < rules.short_share * free:
                 continue
         elif v > v0 and rules.trend_share is not None and recent < rules.trend_share * rate:
+            dropped = True
             continue
         if best is None or rate > best[0]:
+            best = (rate, _span(ts0, t), ts0)
+    for ts0, v0 in _bursts(every, t, v, rules) if dropped else ():
+        rate = per_day(ts0, v0)
+        if v > v0 and (best is None or rate > best[0]):
             best = (rate, _span(ts0, t), ts0)
     return best
 

@@ -181,12 +181,21 @@ class RunwayRules:
       not once it ages out of ``reach_days``, while a slow, steady climb counts however small it is beside the quota. A
       look-back that reads no fill (the pool holds as much now as then, or less) always counts, so a draining pool's
       arrow still points down. Its cost: a pool that writes in bursts with quiet days between reads as stopped between
-      them, so its alert drops about a day after each burst and comes back with the next. None turns this rule off:
-      every such look-back counts."""
+      them, unless the next rule sees their pattern. None turns this rule (and so the next) off: every such look-back
+      counts.
+    - ``repeat_days``, ``repeat_share``, ``repeat_quiet``: when ``trend_share`` drops a look-back, whether the pool has
+      stopped or is between bursts. Its writes are the scans of the last ``repeat_days`` that added at least
+      ``repeat_share`` of what the biggest one did. With two or more, and the quiet since the last at most
+      ``repeat_quiet`` times the longest gap between them (or ``short_days``, if longer), it is between bursts, and the
+      scan that ended each write ``short_days`` or more back counts: the fill since an earlier burst, over the time since
+      it. So one burst is no pattern, and a pool that misses its own next one has stopped. None turns it off."""
     reach_days: float = 7
     short_days: float = 1
     short_share: float = 0.25
     trend_share: float | None = 0.01
+    repeat_days: float | None = 14
+    repeat_share: float = 0.5
+    repeat_quiet: float = 1.5
 
     def json(self) -> dict:
         """The fields that differ from the defaults (the site's `DigestCfg.runway`; none: absent)."""
@@ -196,9 +205,10 @@ class RunwayRules:
 def _runway_rules(d: Any) -> RunwayRules:
     """A config's ``runway`` block, validated: each key one of `RunwayRules`' fields, a number in its range."""
     d = _keys("runway", d or {}, {f.name for f in fields(RunwayRules)})
+    nullable = {"trend_share", "repeat_days"}
     for k, v in d.items():
-        if not (isinstance(v, (int, float)) and not isinstance(v, bool)) and not (k == "trend_share" and v is None):
-            raise ValueError(f"digest config runway.{k}: expected a number{' or null' if k == 'trend_share' else ''}, got {v!r}")
+        if not (isinstance(v, (int, float)) and not isinstance(v, bool)) and not (k in nullable and v is None):
+            raise ValueError(f"digest config runway.{k}: expected a number{' or null' if k in nullable else ''}, got {v!r}")
     r = RunwayRules(**d)
     if not 0 < r.short_days <= r.reach_days:
         raise ValueError(f"digest config runway: short_days {r.short_days} is not a number of days in (0, reach_days {r.reach_days}]")
@@ -206,6 +216,12 @@ def _runway_rules(d: Any) -> RunwayRules:
         raise ValueError(f"digest config runway.short_share: {r.short_share} is not a share of the free space [0, 1]")
     if r.trend_share is not None and not 0 <= r.trend_share <= 1:
         raise ValueError(f"digest config runway.trend_share: {r.trend_share} is not a share of a look-back's rate [0, 1]")
+    if r.repeat_days is not None and not r.short_days <= r.repeat_days <= 30:
+        raise ValueError(f"digest config runway.repeat_days: {r.repeat_days} is not a number of days in [short_days {r.short_days}, 30]")
+    if not 0 < r.repeat_share <= 1:
+        raise ValueError(f"digest config runway.repeat_share: {r.repeat_share} is not a share of the biggest write (0, 1]")
+    if not r.repeat_quiet >= 1:
+        raise ValueError(f"digest config runway.repeat_quiet: {r.repeat_quiet} is not a multiple of the longest gap (1 or more)")
     return r
 
 
