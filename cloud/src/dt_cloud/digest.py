@@ -41,6 +41,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, fields, replace
 from functools import partial
+from math import copysign
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -652,10 +653,12 @@ def deg(pct_signed: float, mult: float = 1.0) -> int:
 
 
 def _tb(v: float) -> str:
-    """A signed size delta to one place: a delta that rounds to zero is `+0.0` whichever its sign (`-0.0 >= 0` is true,
-    so a small negative sum rendered `+-0.0`: r2's weekly reply for 11/16, 2026-11-26)."""
+    """A signed size delta to one place, its sign the delta's: a decrease too small to show reads `−0.0`, only no change
+    at all `+0.0` (gcs's −22 GiB day, 12/12, read `+0.0`). A delta already rounded to one place (a row's `dtb`) carries
+    such a decrease as `-0.0`, which `copysign` reads as negative where `<` doesn't; the digits are `abs(v)`'s, never
+    `+-0.0` (`-0.0 >= 0` is true: r2's weekly reply for 11/16)."""
     s = f"{abs(v):.1f}"
-    return f"{MINUS}{s}" if v < 0 and s != "0.0" else f"+{s}"
+    return f"{MINUS}{s}" if copysign(1.0, v) < 0 else f"+{s}"
 
 
 def _pct(dtb: float, tb: float) -> str:

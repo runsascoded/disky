@@ -747,7 +747,7 @@ def _headline(day: DayRow, cfg: DigestConfig) -> tuple[float, float]:
     """A reply's headline size and change: the primary's, or (`total_headline`) every bucket's, a bucket with no
     earlier scan adding to the size but not the change, as the OP's `layout: pools` totals."""
     if not cfg.total_headline:
-        return day.tb, day.dtb or 0
+        return day.tb, 0.0 if day.dtb is None else day.dtb  # a rounded decrease's `-0.0` kept (`_tb`)
     moved = (day.dtb or 0) + sum(v for v in day.dextra.values() if v is not None)
     return round(day.tb + sum(day.extra.values()), 1), round(moved, 1)
 

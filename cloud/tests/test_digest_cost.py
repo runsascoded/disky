@@ -5,6 +5,7 @@ paths, the Discord converge).
 Exact-equality against a hand-built month (no Slack, no GCS): a lead-in scan
 (8/2) plus two in-month scans (8/3 Mon, 8/4 Tue — same ISO week, so the label is
 unambiguous). Totals chosen so every derived string is checkable by hand."""
+import math
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -74,6 +75,21 @@ def test_reply_shrink():
         "$19,374/mo (−$410) [\u2197\ufe0e](https://site.example.org/?d=260804#diff)",
         icon_url="https://icons.example.org/arrows/av_deg-40.png?v=4",
     )
+
+
+def test_reply_tiny_shrink_reads_minus_zero():
+    """A day down by less than 0.05 TiB reads `−0.0` (its row's `dtb` is `round(…, 1)`'s `-0.0`, which `reply` keeps and
+    `_tb` reads as negative: gcs's −22 GiB day, 12/12, read `+0.0`); a day with no change at all stays `+0.0`."""
+    gib = 1 / 1024
+    rows = D.rows_from_meta([
+        ("2026-08-02", _meta(3000, 300, 600, 1500, 600)),
+        ("2026-08-03", _meta(3000 - 22 * gib, 300 - 22 * gib, 600, 1500, 600)),
+        ("2026-08-04", _meta(3000 - 22 * gib, 300 - 22 * gib, 600, 1500, 600)),
+    ], CFG.prices)[1:]
+    assert [(math.copysign(1.0, r.dtb), D.reply(r, CFG).username) for r in rows] == [
+        (-1.0, "8/3 — 3,000 TiB (−0.0, 0.0%)"),
+        (1.0, "8/4 — 3,000 TiB (+0.0, 0.0%)"),
+    ]
 
 
 def test_weekly_variant_is_a_reply_per_week():

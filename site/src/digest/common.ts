@@ -149,10 +149,11 @@ export function deg(pct: number, mult = 1): number {
   return pct < 0 ? -d : d
 }
 
-/** A signed size change: `+1.5`, `−0.3` (`digest._tb`). */
+/** A signed size change: `+1.5`, `−0.3`, and `−0.0` for a decrease too small to show (a delta already rounded to one
+ *  place carries it as `-0`); only no change at all reads `+0.0` (`digest._tb`). */
 export const tb = (v: number): string => {
   const s = fixed(Math.abs(v), 1)
-  return v < 0 && s !== '0.0' ? `${MINUS}${s}` : `+${s}`
+  return v < 0 || Object.is(v, -0) ? `${MINUS}${s}` : `+${s}`
 }
 
 /** A change's percent of its baseline, unsigned (`digest._pct`). */

@@ -148,7 +148,7 @@ def reply(r: Scan, cfg: DigestConfig, platform: str = "slack") -> Reply:
     The avatar is the day's colour-coded trend arrow (URL carries AVATAR_REV --
     Slack caches avatars per-URL, so glyph redesigns must bust it)."""
     d = r.day
-    dtb = r.dtb or 0
+    dtb = 0.0 if r.dtb is None else r.dtb  # `or 0` would drop a rounded decrease's `-0.0` (`_tb`)
     dcost = r.dcost or 0
     sender = f"{d.month}/{d.day} — {r.tb:,.0f} TiB ({_tb(dtb)}, {_pct(dtb, r.tb)}%)"
     url = f"{cfg.site_url}/?d={_dlink(r.date, r.slug)}#diff"
@@ -172,7 +172,7 @@ def _deg(r: Scan) -> int:
 
 def day_line(r: Scan, cfg: DigestConfig) -> DayLine:
     """``r``'s line in a weekly reply: its arrow, its day linked to its diff, the size and $/mo with their changes."""
-    d, dtb, dcost = r.day, r.dtb or 0, r.dcost or 0
+    d, dtb, dcost = r.day, 0.0 if r.dtb is None else r.dtb, r.dcost or 0
     url = f"{cfg.site_url}/?d={_dlink(r.date, r.slug)}#diff"
     return DayLine(d, r.date, f"{V.trend(_deg(r))} [{d.month}/{d.day}]({url}) — **{r.tb:,.0f} TiB** ({_tb(dtb)}, "
                               f"{_pct(dtb, r.tb)}%) · ${r.cost:,}/mo ({_usd(dcost)})")
