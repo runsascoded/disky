@@ -28,5 +28,7 @@
   "access-jobs": {"leaves": "the previous days' job tables not written: a later run's job writes every missing day in its window", "side": true, "converges": true, "checks": false},
   "egress": {"leaves": "the previous days' VM egress not read or not attributed: a later run's step does every day in its window", "side": true, "converges": true, "checks": false},
   "vm-pack": {"leaves": "VM mode's pack not written: the VM serves the previous one until a later run writes it", "side": true, "converges": true, "checks": false},
-  "run-cost": {"leaves": "this run's cost report not written: `dt-cloud scan-run cost -s <scan> <run> -O …` writes it later", "side": true, "converges": false, "checks": false}
+  "run-cost": {"leaves": "this run's cost report not written: `dt-cloud scan-run cost -s <scan> <run> -O …` writes it later", "side": true, "converges": false, "checks": false},
+  "lifecycle": {"leaves": "the buckets' lifecycle rules not recorded for this scan: its Bucket lifecycle section has none", "side": true, "converges": false, "checks": false},
+  "rules": {"leaves": "the attribution rules not refreshed: the site keeps the last ones written", "side": true, "converges": false, "checks": false}
 }

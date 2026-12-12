@@ -331,9 +331,10 @@ export interface PhaseIssue { phase: string; outcome: string; recovery: ScanRun 
  * doesn't). */
 export interface StepFailure { leaves: string; side: boolean; converges: boolean; checks: boolean }
 
-/** The failure fields of the step a phase is named for; undefined for a phase no soft step names (a core stage's
- * nonfatal command), which reads as leaving the scan short. The table is the registry's own: `scanSteps.json` is
- * `dt-cloud scan steps`' output, and `cloud/tests/test_scan_steps.py` fails when they differ. */
+/** The failure fields of the step a phase is named for, or of a core step's soft phase (`SOFT_PHASES`: publish's
+ * `lifecycle` and `rules`); undefined for any other phase (a core stage's nonfatal command), which reads as leaving the
+ * scan short. The table is the registry's own: `scanSteps.json` is `dt-cloud scan steps`' output, and
+ * `cloud/tests/test_scan_steps.py` fails when they differ. */
 export const stepFailure = (phase: string): StepFailure | undefined =>
   (Object.hasOwn(STEP_FAILURES, phase) ? (STEP_FAILURES as Record<string, StepFailure>)[phase] : undefined)
 

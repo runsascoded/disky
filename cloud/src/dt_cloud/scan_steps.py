@@ -147,10 +147,22 @@ def step(name: str, *, core: bool = True, skippable: bool = True, stage: str = "
     return deco
 
 
+#: A core step's nonfatal parts that run as phases of their own (`_publish`'s side outputs), so a failure reads as
+#: that part's, with its own failure fields, and not as the core step's phase, which would say the scan is short.
+SOFT_PHASES: dict[str, dict[str, str | bool | None]] = {
+    "lifecycle": {"leaves": "the buckets' lifecycle rules not recorded for this scan: its Bucket lifecycle section has none",
+                  "side": True, "converges": False, "checks": False},
+    "rules": {"leaves": "the attribution rules not refreshed: the site keeps the last ones written",
+              "side": True, "converges": False, "checks": False},
+}
+
+
 def failure_table() -> dict[str, dict[str, str | bool | None]]:
-    """Each soft step's failure fields, in registry order: what /scans classifies a succeeded run's failed (or
-    skipped) phase by. A phase named for no soft step isn't here, and reads as leaving the scan short."""
-    return {n: {"leaves": s.leaves, "side": s.side, "converges": s.converges, "checks": s.checks} for n, s in STEPS.items() if s.soft}
+    """Each soft step's failure fields, in registry order, then each of `SOFT_PHASES`: what /scans classifies a
+    succeeded run's failed (or skipped) phase by. A phase named for neither isn't here, and reads as leaving the scan
+    short."""
+    return {**{n: {"leaves": s.leaves, "side": s.side, "converges": s.converges, "checks": s.checks} for n, s in STEPS.items() if s.soft},
+            **SOFT_PHASES}
 
 
 def failure_json() -> str:
@@ -895,14 +907,16 @@ def _age_floor(ctx: Ctx) -> list[str]:
 
 
 def _publish(ctx: Ctx, web: Path) -> None:
-    """The snapshot JSONs in `web` to `snapshots/<subdir>/<scan>/` (+ the sources' `lifecycle.json`, and with
-    `options.index.rules` the attribution rules' `snapshots/<subdir>/rules.json`; both never fatal)."""
+    """The snapshot JSONs in `web` to `snapshots/<subdir>/<scan>/`, then, each in a phase of its own (`SOFT_PHASES`:
+    never fatal, and a failure leaves the scan whole), the sources' `lifecycle.json` (`lifecycle`) and with
+    `options.index.rules` the attribution rules' `snapshots/<subdir>/rules.json` (`rules`)."""
     dest = ctx.data_root / ctx.snapshots / ctx.scan
     with ctx.phase("publish"):
         dest.mkdir(parents=True, exist_ok=True)
         for f in sorted(web.glob("*.json")):
             copy_atomic(f, dest / f.name)
-        if ctx.opt("index", "lifecycle", False):
+    if ctx.opt("index", "lifecycle", False):
+        with ctx.phase("lifecycle"):
             # a GCS source by its `gs://` URI (the pull picks the cloud by scheme); `-k`: an unreadable bucket is left out
             # the S3 sources' endpoint from the profile (one per pull: they share a store), not the sweep's env var
             eps = sorted({src.endpoint for src in ctx.profile.sources if src.kind != "gcs" and src.endpoint})
@@ -912,7 +926,8 @@ def _publish(ctx: Ctx, web: Path) -> None:
             ctx.sh(["dt-cloud", "lifecycle", "pull", "-k", *(["-E", eps[0]] if eps else []),
                     *[a for s in ctx.profile.sources for a in ("-b", f"gs://{s.bucket}" if s.kind == "gcs" else s.bucket)],
                     "-o", dest / "lifecycle.json"], fatal=False, warn="lifecycle pull failed")
-        if ctx.opt("index", "rules", False):
+    if ctx.opt("index", "rules", False):
+        with ctx.phase("rules"):
             rules = ctx.work / "rules.json"
             ctx.sh(["dt-cloud", "rules", "-o", rules], fatal=False, allowed_codes=(1,), warn="attribution rules failed")
             if rules.exists():

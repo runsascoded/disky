@@ -801,7 +801,7 @@ def test_failure_table_rows():
     """The kinds /scans tells apart: a side step nothing redoes, a side step a later run converges, a serving step (the
     scan is short until a later run appends it), and a check (nothing redoes it; a later run's passes or doesn't)."""
     table = S.failure_table()
-    assert list(table) == [n for n, s in S.STEPS.items() if s.soft]
+    assert list(table) == [*(n for n, s in S.STEPS.items() if s.soft), "lifecycle", "rules"]
     assert {k: table[k] for k in ("warm-cache", "digest", "interval-store", "probe")} == {
         "warm-cache": {"leaves": "cache not pre-warmed: this scan's first views load cold", "side": True, "converges": False, "checks": False},
         "digest": {"leaves": "usage digest not posted", "side": True, "converges": True, "checks": False},
@@ -844,6 +844,8 @@ def test_soft_steps_classification():
         "egress": "side converges",
         "vm-pack": "side converges",
         "run-cost": "side",
+        "lifecycle": "side",
+        "rules": "side",
     }
 
 
@@ -1133,6 +1135,27 @@ def test_interval_store_adds_from_the_store_or_the_data_store(tmp_path, env, mon
     with pytest.raises(ValueError) as e:
         gcs_ctx(tmp_path, dict(env), monkeypatch, **{"interval-store": {"source": "r2"}})
     assert str(e.value) == "profile: options.interval-store.source: 'r2' (one of store, data)"
+
+
+@pytest.mark.parametrize("fail,ends", [
+    ((), [("begin", "publish"), ("end", "publish", 0, False, None), ("begin", "lifecycle"), ("end", "lifecycle", 0, False, None),
+          ("begin", "rules"), ("end", "rules", 0, False, None)]),
+    (("dt-cloud lifecycle pull",), [("begin", "publish"), ("end", "publish", 0, False, None),
+                                    ("begin", "lifecycle"), ("end", "lifecycle", 1, True, "lifecycle pull failed"),
+                                    ("begin", "rules"), ("end", "rules", 0, False, None)]),
+])
+def test_publish_side_outputs_are_phases_of_their_own(tmp_path, env, fail, ends):
+    """The lifecycle pull and the attribution rules run as phases of their own after `publish` (`SOFT_PHASES`): a failed
+    pull is `lifecycle`'s, a side issue (cw's key that can't read bucket settings, 2026-12-09: `incomplete · publish`
+    on scans that were whole), and `publish` stays done."""
+    c = ctx(tmp_path, env, Runner(tmp_path, fail=fail))
+    c.profile.options["index"] = {**c.profile.opts("index"), "lifecycle": True, "rules": True}
+    c.run = Ends()
+    web = tmp_path / "web"
+    web.mkdir()
+    S._publish(c, web)
+    assert c.run.calls == ends
+    assert {p: S.failure_table()[p]["side"] for p in ("lifecycle", "rules")} == {"lifecycle": True, "rules": True}
 
 
 def test_lifecycle_pull_takes_the_s3_sources_endpoint(tmp_path, env, monkeypatch):
