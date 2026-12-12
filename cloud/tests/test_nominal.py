@@ -1,4 +1,5 @@
 """Exact nominal-thread copy, authoritative outcomes, adoption and interrupted/concurrent writer behavior."""
+import json
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -804,6 +805,33 @@ def test_a_failing_report_posts_the_deferred_alert(tmp_path, monkeypatch):
     N.report_job(job)
     assert posted == [('fail', 'run failed (exit 1)'), (
         'warn', "channel report failed: ValueError: ledger HTTP 500. Its issues and threads are out of date until a run's report succeeds")]
+
+
+HELD_BODY = ('**bucket-check** failed · since [11/02 08:00Z](https://site.test/scans/r1) · 1 run\n'
+             'bucket-check failed (exit 1): ListBuckets · [task logs](https://logs.test/u1)')
+
+
+@pytest.mark.parametrize('monthly, issues, message, held', [
+    (True, {'bucket-check': {'ts': '3.0', 'body': HELD_BODY, 'kind': 'issues'}}, 'bucket-check failed (exit 1): ListBuckets', True),
+    (True, {'bucket-check': {'ts': '3.0', 'body': HELD_BODY, 'kind': 'issues'}}, 'bucket-check failed (exit 1): AccessDenied', False),
+    (True, {'probe': {'ts': '3.0', 'body': HELD_BODY, 'kind': 'issues'}}, 'bucket-check failed (exit 1): ListBuckets', False),
+    (True, None, 'bucket-check failed (exit 1): ListBuckets', False),
+    (False, {'bucket-check': {'ts': '3.0', 'body': HELD_BODY, 'kind': 'issues'}}, 'bucket-check failed (exit 1): ListBuckets', False),
+])
+def test_a_warning_its_open_issue_already_says_is_held(tmp_path, monkeypatch, monthly, issues, message, held):
+    """A failed soft phase's warning isn't posted when the month thread's open issue for that phase already says it
+    (cw's `bucket-check`, a new top-level post every run from 2026-12-09 until the report deleted it): the report counts
+    the run on the issue's message. One that says something new, a phase with no open issue (its first failure, or no
+    report state yet), or a report without channel issues (not `monthly`), posts."""
+    job, posted = deferring_job(tmp_path, 'color', monkeypatch)
+    cfg = replace(CFG, group='color', monthly=monthly, state=str(tmp_path / 'state'))
+    job.profile.nominal = asdict(cfg)
+    if issues is not None:
+        key = tmp_path / 'state' / N.state_key(cfg)
+        key.parent.mkdir(parents=True)
+        key.write_text(json.dumps({'namespace': cfg.namespace, 'issues': issues}))
+    job.alert('warn', message, phase='bucket-check')
+    assert (posted, job.state().get('deferred_alerts')) == ([] if held else [('warn', message)], None)
 
 
 @pytest.mark.parametrize('group, env', [('clean', {}), ('color', {'DT_ALERTS': 'stderr'})])
@@ -1872,6 +1900,33 @@ def test_an_issue_opens_on_its_runs_own_alert_and_its_lines_go_under_its_line():
 
 
 BUCKET_CHECK = {'phase': 'bucket-check', 'outcome': 'failed', 'detail': 'ListBuckets'}
+
+
+def test_a_run_whose_warning_was_held_is_counted_on_its_issue_which_keeps_its_lines():
+    """A run repeating an open issue, its warning held (`defers_warning`: no alert of its own), edits the issue's message
+    to count it and name it latest, and the message keeps the lines it had (the run has none about it)."""
+    m = Monthly()
+    m.run([row(0)], T0 + 120)
+    thread(m.slack)
+    link = 'https://site.test/scans/r1'
+    alert = m.slack.top_alert(link, f'bucket-check failed (exit 1): ListBuckets · <https://logs.test/u1|task logs>\n<{link}|scan>',
+                              step_alert('⚠️ Test scans 2026-11-02T0800', ('bucket-check failed (exit 1): ListBuckets', 'https://logs.test/u1'),
+                                         sender='Test scans 2026-11-02T0800'))
+    r1 = row(1, issues=[BUCKET_CHECK])
+    m.run([r1, row(0)], T0 + 86400 + 120)
+    thread(m.slack)
+    line = 'bucket-check failed (exit 1): ListBuckets · [task logs](https://logs.test/u1)'
+    r2 = row(2, issues=[BUCKET_CHECK])
+    m.run([r2, r1, row(0)], T0 + 2 * 86400 + 120)
+    head = '⚠️ :alarm_clock: [{} 08:00Z](https://site.test/scans/{}) 1m 00s · phase issues: bucket-check'
+    assert thread(m.slack) == [
+        ('edit', '4.0', f"{head.format('11/02', 'r1')}\n↳ {line}\n{head.format('11/03', 'r2')}"),
+        ('edit', alert, f'**bucket-check** failed: ListBuckets · since [11/02 08:00Z]({link}) · 2 runs, latest '
+                        f'[11/03 08:00Z](https://site.test/scans/r2) · [details](https://slack.test/p4.0)\n{line}'),
+        ('edit', '1.0', f'⚠️ Open: [bucket-check](https://slack.test/p{alert}) failed: ListBuckets · since 11/02 08:00Z (2 runs)\n\n'
+                        'status\nThis month: 3 runs' + card_line(CARD1, '11/03 08:00Z')),
+    ]
+    assert m.saved['issues']['bucket-check']['ts'] == alert
 
 
 @pytest.mark.parametrize('replies, left', [(0, ('delete', '3.0', None)), (2, ('edit', '3.0', '↪ in the [month thread](https://slack.test/p4.0)'))])

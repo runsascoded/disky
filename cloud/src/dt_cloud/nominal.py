@@ -1888,7 +1888,8 @@ def converge_monthly(
 
     The channel holds only what is broken now: one top-level message per open issue (`open_issues`, by phase), opened
     by the first run with it, edited as later runs repeat it, and deleted once it resolves (struck through instead when
-    it has replies). It opens as a post of its own, under its kind's sender, or as that run's own alert, its text edited,
+    it has replies). A later run's warning that would only say what the message already says isn't posted
+    (`defers_warning`), so the message keeps its lines until a run of it has lines of its own. It opens as a post of its own, under its kind's sender, or as that run's own alert, its text edited,
     when one is about that phase and of that kind (`alert_kind`): an alert's sender is fixed and an edit notifies nobody,
     so a warning never becomes the failure's post. An issue whose kind changes is posted again, the old post retired as
     an alert is. A run's other alerts are deleted once their lines are in its week's reply (a pointer when they have
@@ -2063,7 +2064,11 @@ def converge_monthly(
     for k, o in want.items():
         latest = o['latest']
         rid, kind = latest['run']['run_id'], issue_kind(latest, k)
-        body = issue_text(cfg, k, o, issue_lines(months.get(month_of(latest), {}).get('details', {}).get(rid, []), k, want), week_url(latest))
+        lines = issue_lines(months.get(month_of(latest), {}).get('details', {}).get(rid, []), k, want)
+        if not lines and k in have:
+            # The latest run has no line about it (its warning held: `defers_warning`): the message keeps the lines it has
+            lines = have[k]['body'].split('\n')[1:]
+        body = issue_text(cfg, k, o, lines, week_url(latest))
         key = f"issue:{k}:{o['first']['run']['run_id']}"
         if k in have and cfg.senders and have[k].get('kind') not in (None, kind):
             # Posted under the other kind's sender, for good: retired below, as an alert is, and posted again
@@ -2255,7 +2260,7 @@ def run(
         raise ValueError('nominal: need SITE_TOKEN or site_token_secret')
     store = Store(cfg.state)
     prefix = str(uuid5(NAMESPACE_URL, cfg.namespace))
-    key = f'{prefix}/state.json'
+    key = state_key(cfg)
     url = urlparse(cfg.state)
     lease = GcsLeaseFile(url.netloc, f"{url.path.strip('/')}/{prefix}/coordinator.lease.json".lstrip('/')) if url.scheme else LocalLeaseFile(Path(cfg.state) / prefix / 'lease.json')
 
@@ -2382,6 +2387,29 @@ def run(
         return (f"nominal: month {month} thread {ms.get('op_ts', 'none')}; {len(ms.get('weeks', {}))} weekly, "
                 f"{plural(len(state.get('issues') or {}), 'open issue')}")
     return f"nominal: parent {state.get('parent', 'none')}; {len(state.get('posted', {}))} run replies"
+
+
+def state_key(cfg: Config) -> str:
+    """The report's state's key under `Config.state`."""
+    return f'{uuid5(NAMESPACE_URL, cfg.namespace)}/state.json'
+
+
+def defers_warning(job: JobRun, phase: str, message: str) -> bool:
+    """Whether this run's warning about `phase` (`message`, as it would post) is held: a month thread (`monthly`)
+    reports the run (`defers_failures`' terms), and that phase's channel issue is open with `message` already in its
+    text. The run's report then edits that message to count the run, keeping its lines (`converge_monthly`); posted
+    too, the warning was a second message about the same thing until the report deleted it (cw's `bucket-check`, every
+    run from 2026-12-09). A first failure, or one that says something new, posts."""
+    if not defers_failures(job):
+        return False
+    cfg = config(job.profile.nominal)
+    if not cfg.monthly:
+        return False
+    from .blobstore import Store
+
+    store, key = Store(cfg.state), state_key(cfg)
+    issue = (store.read_json(key).get('issues') or {}).get(phase) if store.exists(key) else None
+    return bool(issue) and message in str(issue.get('body') or '')
 
 
 def defers_failures(job: JobRun) -> bool:

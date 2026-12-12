@@ -1692,18 +1692,22 @@ class JobRun:
         except (KeyError, IndexError, ValueError):
             return None
 
-    def alert(self, level: str, message: str, links: Sequence[tuple[str, str]] = ()) -> None:
+    def alert(self, level: str, message: str, links: Sequence[tuple[str, str]] = (), phase: str | None = None) -> None:
         """Post a `fail` / `warn` alert through `disk-tree notify`'s channels (or print it, under `DT_ALERTS=stderr`),
         `links` (`(label, url)`) beside its message: what it names (a skip's lease holder, `scan_steps.busy_links`).
         A `fail` waits for the run's scan-health thread when it groups failures (`nominal.defers_failures`): the report
-        posts it then, unless the run became a reply in a failure thread. Never raises: alerting must never mask the
-        failure it reports."""
+        posts it then, unless the run became a reply in a failure thread. A `warn` about `phase` (a failed soft phase's,
+        from `end`) isn't posted when that phase's channel issue is open and already says it (`nominal.defers_warning`):
+        the run's report counts the run on that message. Never raises: alerting must never mask the failure it reports."""
         try:
-            from .nominal import defers_failures
+            from .nominal import defers_failures, defers_warning
 
             if level == "fail" and defers_failures(self):
                 self.save(deferred_alerts=[*(self.state().get("deferred_alerts") or []), message])
                 err(self.redact(f"alert deferred to the scan-health thread: {message}"))
+                return
+            if level == "warn" and phase and defers_warning(self, phase, self.redact(message)):
+                err(self.redact(f"alert held: the open {phase} issue's message already says it: {message}"))
                 return
         except Exception as e:  # noqa: BLE001 — a broken nominal config posts the alert now
             err(self.redact(f"alert deferral failed (posting now): {type(e).__name__}: {e}"))
@@ -1838,7 +1842,7 @@ class JobRun:
         if resume:
             text += f"\nResume: `{resume}`"
         if warn:
-            self.alert("warn", text)
+            self.alert("warn", text, phase=name)
             return 0
         self.save(failed_phase=name)
         self.mark_alerted()  # first: a `finish` racing this post must not send a second
