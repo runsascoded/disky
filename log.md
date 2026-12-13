@@ -2,6 +2,18 @@
 
 Running record of disk-cleanup passes on this Mac. Newest first. Each entry: what was scanned (free space before/after), what was deleted, and the **measured** bytes freed (`reclaim`/`overcount`, not apparent size).
 
+## Pass (2026-12-12): back to 8 GiB free; worktrees removed, NAS offload, Superhuman caches
+
+- **Free space:** 32.88 GiB on 12/08 → **8.04 GiB** on 12/12. The path index grew +29.3 GiB apparent from `2026-12-09T2307` to `2026-12-12T2314` (`tmp/du-growth-1209-1212.txt`):
+  - `~/c/nvr-archive/tmp/doors/scan`: 7.45 GiB, a new project's scratch.
+  - Chrome's `$TMPDIR/X/com.google.Chrome.code_sign_clone`: 7 copies of Chrome, one per launch, 14.6 GiB apparent. The six from before Chrome's update would free only 689 MiB (`disk-tree reclaim`, the rest is shared with the current app). Chrome deletes its own on a clean quit.
+  - `/private/tmp/claude-501`: 3.2 GiB, mostly one session's scratchpad `mirrors/` (2.69 GiB).
+  - Refills: uv +1.27, pnpm +1.23 GiB.
+  - Swap went 19 → 11 GiB.
+- **Root agent worktrees: 85 removed, `df` +7.45 GiB** (→ 15.37 GiB free). The 90 idle candidates from 12/08 were re-checked after `git fetch r o`: still clean and idle; 77 had HEAD on a remote ref, and 8 more had every unpushed commit matching a remote commit by patch-id. Five hold 8 commits that match nothing upstream and were kept (`tmp/wt-unpushed-commits-1212.tsv`). Their ignored `tmp/` dirs (84, 10,777 files, 2.4 GiB) went to `nas:/mnt/user/backups/m3/offload/2026-12-12/disky-agent-wt-tmp/` first, verified by `sha256sum -c`. Root was told. (`scripts/worktree-audit` / `scripts/worktree-cleanup` exist and should have been used instead of `tmp/wt-audit.py`.)
+- **ctbk / crashes data:** handed to their sessions (moving untracked data and worktrees). dvx can't drop live, pushed artifacts, so `~/c/dvx/specs/drop-verified-local-copies.md` specs `dvx drop`, with `dvx drop -n` on crashes `njdot/data` and ctbk `s3/` as its acceptance test.
+- **Superhuman caches:** `tmp/sh-cache-rm.py` removes the `:attachment:` and `:renders:` caches (7.63 GiB in five profiles); armed to run when Chrome quits.
+
 ## Pass (2026-12-08): tool caches, worktree audit, offload and Chrome findings
 
 - **Free space:** 5.5 G at the start (`tmp/df-1208.txt`); 12.83 GiB after Ryan closed apps and Chrome windows; **32.88 GiB** after this pass. Swap (the VM volume) was 19.0 GiB; only a restart frees it.

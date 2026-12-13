@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Move a dormant local directory to the NAS, verified, then free it locally.
+#
+#   nas-offload copy SRC NAME   copy SRC to $NAS:$ROOT/<today>/NAME/data/ with a SHA-256 manifest,
+#                               verified there by `sha256sum -c`. Touches nothing local.
+#   nas-offload drop SRC NAME DATE
+#                               re-hash SRC against that manifest (refuses on any added, removed or changed
+#                               file, or any open file), then removes SRC and leaves SRC/OFFLOADED.md with
+#                               the restore command. Prints the measured `df` gain.
+#
+# Reproducible trees (node_modules, .venv, caches) are not copied; a restore reinstalls them.
+# Env: NAS (ssh host, default `nas`), NAS_ROOT (default /mnt/user/backups/m3/offload).
+set -uo pipefail
+
+NAS=${NAS:-nas}
+ROOT=${NAS_ROOT:-/mnt/user/backups/m3/offload}
+PRUNE=(node_modules .venv __pycache__ .pytest_cache .mypy_cache .ruff_cache .wrangler .turbo .vite)
+
+die() { echo "nas-offload: $*" >&2; exit 1; }
+free_kib() { df -k /System/Volumes/Data | awk 'NR==2{print $4}'; }
+
+# SRC's entries, NUL-separated, relative to SRC, pruning reproducible trees. Extra args select types.
+list() {
+  local src=$1 args=() p; shift
+  for p in "${PRUNE[@]}"; do args+=(-name "$p" -o); done
+  (cd "$src" && find . \( "${args[@]}" -false \) -prune -o \( "$@" \) -print0)
+}
+
+manifest() {  # SRC → `sha256  ./path` lines for its regular files, sorted
+  list "$1" -type f | (cd "$1" && xargs -0 shasum -a 256) | LC_ALL=C sort -k2
+}
+
+cmd=${1:-}; shift || true
+case "$cmd" in
+copy)
+  [ $# -eq 2 ] || die "usage: copy SRC NAME"
+  src=$(cd "$1" && pwd) || die "no such dir: $1"; name=$2
+  dest="$ROOT/$(date +%F)/$name"
+  ssh "$NAS" "test ! -e '$dest/data'" || die "$NAS:$dest/data exists; never copying over a snapshot"
+  local_man=$(mktemp); trap 'rm -f "$local_man"' EXIT
+  manifest "$src" > "$local_man" || die "manifest failed"
+  n=$(wc -l < "$local_man" | tr -d ' ')
+  ssh "$NAS" "mkdir -p '$dest/data'" || die "mkdir failed"
+  list "$src" -type f -o -type l | (cd "$src" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-recursion --null -T - -cf -) \
+    | ssh "$NAS" "tar -xf - -C '$dest/data'" || die "copy failed"
+  scp -q "$local_man" "$NAS:$dest/SHA256SUMS" || die "manifest upload failed"
+  ssh "$NAS" "cd '$dest/data' && sha256sum -c --quiet ../SHA256SUMS" || die "verification FAILED on $NAS:$dest"
+  size=$(ssh "$NAS" "du -sh '$dest/data' | cut -f1")
+  ssh "$NAS" "cat > '$dest/README.md'" <<EOF
+# $name
+
+Offloaded $(date +%F) from \`$src\` by \`scripts/nas-offload\` (disky m3). $n files, $size.
+Not copied (reproducible): ${PRUNE[*]}.
+
+Verify: \`cd data && sha256sum -c ../SHA256SUMS\`
+Restore: \`mkdir -p '$src' && ssh $NAS "tar -cf - -C '$dest/data' ." | tar -xf - -C '$src'\`
+EOF
+  echo "copied $src → $NAS:$dest/data ($n files, $size), verified"
+  ;;
+drop)
+  [ $# -eq 3 ] || die "usage: drop SRC NAME DATE"
+  src=$(cd "$1" && pwd) || die "no such dir: $1"; name=$2; dest="$ROOT/$3/$name"
+  remote_man=$(mktemp); local_man=$(mktemp); trap 'rm -f "$remote_man" "$local_man"' EXIT
+  scp -q "$NAS:$dest/SHA256SUMS" "$remote_man" || die "no manifest at $NAS:$dest"
+  ssh "$NAS" "cd '$dest/data' && sha256sum -c --quiet ../SHA256SUMS" || die "NAS copy no longer verifies"
+  manifest "$src" > "$local_man" || die "manifest failed"
+  if ! cmp -s "$remote_man" "$local_man"; then
+    diff "$remote_man" "$local_man" | head -20 >&2
+    die "$src changed since the copy; re-run copy"
+  fi
+  open=$(lsof +D "$src" 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
+  [ "$open" = 0 ] || die "$open open files under $src"
+  before=$(free_kib)
+  rm -rf "$src" || die "rm failed"
+  mkdir -p "$src"
+  cat > "$src/OFFLOADED.md" <<EOF
+# Offloaded to the NAS ($3)
+
+\`$NAS:$dest/data\` holds this directory (minus ${PRUNE[*]}), checksum-verified; see its README.md.
+Restore: \`ssh $NAS "tar -cf - -C '$dest/data' ." | tar -xf - -C '$src'\` (then remove this file).
+EOF
+  after=$(free_kib)
+  awk -v a="$after" -v b="$before" -v s="$src" 'BEGIN{printf "dropped %s: df +%.2f GiB (free %.2f GiB)\n", s, (a-b)/1048576, a/1048576}'
+  ;;
+*) die "usage: copy SRC NAME | drop SRC NAME DATE" ;;
+esac
