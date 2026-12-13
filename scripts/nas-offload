@@ -30,6 +30,13 @@ manifest() {  # SRC → `sha256  ./path` lines for its regular files, sorted
   list "$1" -type f | (cd "$1" && xargs -0 shasum -a 256) | LC_ALL=C sort -k2
 }
 
+dirs() {  # SRC → its directories (empty ones included), one per line, sorted
+  list "$1" -type d | tr '\0' '\n' | LC_ALL=C sort
+}
+
+# Directories on the NAS copy must equal DIRS exactly.
+check_dirs() { ssh "$NAS" "cd '$1/data' && find . -type d | LC_ALL=C sort | cmp -s - ../DIRS"; }
+
 cmd=${1:-}; shift || true
 case "$cmd" in
 copy)
@@ -37,14 +44,16 @@ copy)
   src=$(cd "$1" && pwd) || die "no such dir: $1"; name=$2
   dest="$ROOT/$(date +%F)/$name"
   ssh "$NAS" "test ! -e '$dest/data'" || die "$NAS:$dest/data exists; never copying over a snapshot"
-  local_man=$(mktemp); trap 'rm -f "$local_man"' EXIT
+  local_man=$(mktemp); local_dirs=$(mktemp); trap 'rm -f "$local_man" "$local_dirs"' EXIT
   manifest "$src" > "$local_man" || die "manifest failed"
+  dirs "$src" > "$local_dirs" || die "dir list failed"
   n=$(wc -l < "$local_man" | tr -d ' ')
   ssh "$NAS" "mkdir -p '$dest/data'" || die "mkdir failed"
-  list "$src" -type f -o -type l | (cd "$src" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-recursion --null -T - -cf -) \
+  list "$src" -type d -o -type f -o -type l | (cd "$src" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-fflags --no-recursion --null -T - -cf -) \
     | ssh "$NAS" "tar -xf - -C '$dest/data'" || die "copy failed"
-  scp -q "$local_man" "$NAS:$dest/SHA256SUMS" || die "manifest upload failed"
+  scp -q "$local_man" "$NAS:$dest/SHA256SUMS" && scp -q "$local_dirs" "$NAS:$dest/DIRS" || die "manifest upload failed"
   ssh "$NAS" "cd '$dest/data' && sha256sum -c --quiet ../SHA256SUMS" || die "verification FAILED on $NAS:$dest"
+  check_dirs "$dest" || die "directory set differs on $NAS:$dest"
   size=$(ssh "$NAS" "du -sh '$dest/data' | cut -f1")
   ssh "$NAS" "cat > '$dest/README.md'" <<EOF
 # $name
@@ -52,7 +61,7 @@ copy)
 Offloaded $(date +%F) from \`$src\` by \`scripts/nas-offload\` (disky m3). $n files, $size.
 Not copied (reproducible): ${PRUNE[*]}.
 
-Verify: \`cd data && sha256sum -c ../SHA256SUMS\`
+Verify: \`cd data && sha256sum -c ../SHA256SUMS\` (files), \`find . -type d | LC_ALL=C sort | cmp - ../DIRS\` (directories)
 Restore: \`mkdir -p '$src' && ssh $NAS "tar -cf - -C '$dest/data' ." | tar -xf - -C '$src'\`
 EOF
   echo "copied $src → $NAS:$dest/data ($n files, $size), verified"
@@ -60,12 +69,14 @@ EOF
 drop)
   [ $# -eq 3 ] || die "usage: drop SRC NAME DATE"
   src=$(cd "$1" && pwd) || die "no such dir: $1"; name=$2; dest="$ROOT/$3/$name"
-  remote_man=$(mktemp); local_man=$(mktemp); trap 'rm -f "$remote_man" "$local_man"' EXIT
-  scp -q "$NAS:$dest/SHA256SUMS" "$remote_man" || die "no manifest at $NAS:$dest"
+  remote_man=$(mktemp); local_man=$(mktemp); remote_dirs=$(mktemp); local_dirs=$(mktemp)
+  trap 'rm -f "$remote_man" "$local_man" "$remote_dirs" "$local_dirs"' EXIT
+  scp -q "$NAS:$dest/SHA256SUMS" "$remote_man" && scp -q "$NAS:$dest/DIRS" "$remote_dirs" || die "no manifests at $NAS:$dest"
   ssh "$NAS" "cd '$dest/data' && sha256sum -c --quiet ../SHA256SUMS" || die "NAS copy no longer verifies"
-  manifest "$src" > "$local_man" || die "manifest failed"
-  if ! cmp -s "$remote_man" "$local_man"; then
-    diff "$remote_man" "$local_man" | head -20 >&2
+  check_dirs "$dest" || die "NAS directory set no longer matches DIRS"
+  manifest "$src" > "$local_man" && dirs "$src" > "$local_dirs" || die "manifest failed"
+  if ! cmp -s "$remote_man" "$local_man" || ! cmp -s "$remote_dirs" "$local_dirs"; then
+    diff "$remote_man" "$local_man" | head -10 >&2; diff "$remote_dirs" "$local_dirs" | head -10 >&2
     die "$src changed since the copy; re-run copy"
   fi
   open=$(lsof +D "$src" 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
