@@ -29,10 +29,8 @@ def history(n):
 
 
 def sections(body):
-    """`body`'s `section` blocks' texts, as thrds splits a message (`section_blocks`)."""
-    from thrds.slack import section_blocks
-
-    return [b['text']['text'] for b in section_blocks(body, lines=True)]
+    """`body`'s `section` blocks' texts, as `Slack.post_sections` splits a message (`section_texts`)."""
+    return N.section_texts(body)
 
 
 class Slack:
@@ -2354,8 +2352,9 @@ def test_a_weeks_runs_reply_past_a_sections_limit_is_one_message_of_several_sect
 def test_a_weeks_reply_reads_a_repeated_issue_once_and_says_when_it_cleared():
     """Ryan, 2026-11-30 (cw's week of 11/23: 13 ⚠️ lines for 4 issues): a day's runs in a row alike (same outcome,
     trigger and reason) share a line, each run's time linked with its duration; a detail line its runs repeat (numbers and
-    links aside) reads once, a later run's own marked with its time; the clean line after them says `cleared`, and a
-    clean run's notes are notes (ℹ️), not warnings. A run going has its own line; another day starts another line."""
+    links aside) reads once, a later run's own marked with its time, and a later line's too (11/02's busy skip, said
+    under 11/01's); the clean line after them says `cleared`, and a clean run's notes are notes (ℹ️), not warnings. A
+    run going has its own line; another day starts another line."""
     def at(day, hour, i, **kw):
         t = T0 + 86400 * day + 3600 * (hour - 8)
         return row(i, **{'run_id': f'w{i}', 'started_ts': t, 'finished_ts': t + 60, **kw})
@@ -2377,7 +2376,6 @@ def test_a_weeks_reply_reads_a_repeated_issue_once_and_says_when_it_cleared():
         '↳ static-names skipped (busy): a compaction holds the lock · [task logs](https://logs.test/u0)',
         '↳ static name index lags: 2 published scans behind (18:00Z) · [task logs](https://logs.test/u1)',
         f'⚠️ :alarm_clock: [11/02 00:00Z]({link(2)}) 1m 00s · phase issues: static-names',
-        '↳ static-names skipped (busy): a compaction holds the lock · [task logs](https://logs.test/u2)',
         f'✅ :alarm_clock: [11/02 06:00Z]({link(3)}) 1m 00s · [12:00Z]({link(4)}) 1m 00s · cleared',
         '↳ ℹ️ static name index: 9 unmerged runs (12:00Z) · [task logs](https://logs.test/u4)',
         f'⏳ :alarm_clock: [11/02 18:00Z]({link(5)}) · running',
@@ -2392,6 +2390,53 @@ def test_a_weeks_reply_reads_a_repeated_issue_once_and_says_when_it_cleared():
         f'❌ :alarm_clock: [11/01 00:00Z]({link(0)}) 1m 00s · [06:00Z]({link(1)}) 1m 00s · [12:00Z]({link(2)}) 1m 00s · failed in index: boom 1',
         '↳ failed: disk full (12:00Z)',
     ]
+
+
+def test_an_issue_that_lasts_the_week_reads_its_lines_once():
+    """Ryan, 2026-12-14 (gcs's week of 12/07: the same `non-live` and `egress` lines under each of 7 runs, a day or a
+    trigger apart): a detail line an earlier line of the week shows (numbers and links aside) is left out of later ones;
+    a line new to the week still reads, under the run it came with."""
+    def at(day, i, trigger='schedule', hour=8):
+        t = T0 + 86400 * day + 3600 * (hour - 8)
+        return row(i, issues=[{'phase': 'non-live', 'outcome': 'failed'}], run_id=f'w{i}', started_ts=t, finished_ts=t + 60, trigger=trigger)
+
+    logs = ' · [task logs](https://logs.test/{})'.format
+    refused = 'non-live failed (exit 3): Cloud Monitoring refused the read (403)'
+    runs = [at(0, 0), at(1, 1), at(1, 2, 'manual', 11), at(2, 3)]
+    details = {'w0': [refused + logs('u0')], 'w1': [refused + logs('u1')], 'w2': [refused + logs('u2')],
+               'w3': [refused + logs('u3'), 'egress failed (exit 1): VM egress not read' + logs('u3')]}
+    link = 'https://site.test/scans/w{}'.format
+    assert N.week_text(MONTHLY, '2026-W44', runs, details).split('\n') == [
+        f'⚠️ :alarm_clock: [11/01 08:00Z]({link(0)}) 1m 00s · phase issues: non-live',
+        f'↳ {refused} · [task logs](https://logs.test/u0)',
+        f'⚠️ :alarm_clock: [11/02 08:00Z]({link(1)}) 1m 00s · phase issues: non-live',
+        f'⚠️ :bust_in_silhouette: [11/02 11:00Z]({link(2)}) 1m 00s · phase issues: non-live',
+        f'⚠️ :alarm_clock: [11/03 08:00Z]({link(3)}) 1m 00s · phase issues: non-live',
+        '↳ egress failed (exit 1): VM egress not read · [task logs](https://logs.test/u3)',
+    ]
+
+
+def test_a_week_past_a_sections_limit_is_cut_between_runs_never_inside_ones_lines():
+    """Slack sets a message's sections apart with a gap; cut after a run's first detail line (thrds' line split), its
+    others read under the gap as if under no run (gcs's week of 12/07). A run's line and its detail lines share a
+    section; a body without detail lines splits as thrds does."""
+    runs = [f'✅ run {i:02d} ' + 'x' * 59 for i in range(41)]  # 68 characters a line: 41 lines, 2,828
+    run = ['⚠️ run 41 ' + 'y' * 60, *(f'↳ detail {k} ' + 'z' * 60 for k in range(3))]  # 70, then 3 × 71
+    wire = '\n'.join([*runs, *run])
+    assert N.section_texts(wire) == ['\n'.join(runs), '\n'.join(run)]
+    # thrds alone: the run's line and first detail line fit (2,971), its other two start the next section
+    assert sections_by_line(wire) == ['\n'.join([*runs, *run[:2]]), '\n'.join(run[2:])]
+    plain = '\n'.join(runs + runs[:3])
+    assert N.section_texts(plain) == sections_by_line(plain) == ['\n'.join(runs + runs[:2]), runs[2]]
+    assert N.expanded_sections(wire) == [{'type': 'section', 'text': {'type': 'mrkdwn', 'text': t}, 'expand': True}
+                                         for t in N.section_texts(wire)]
+
+
+def sections_by_line(body):
+    """`body` split as thrds alone splits it (`section_blocks(lines=True)`)."""
+    from thrds.slack import section_blocks
+
+    return [b['text']['text'] for b in section_blocks(body, lines=True)]
 
 
 def test_the_next_months_first_report_opens_it_closes_the_last_and_links_both_ways():

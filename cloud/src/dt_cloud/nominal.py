@@ -485,15 +485,40 @@ def running(cfg: Config, row: dict) -> str:
 OUTCOME_WORD = {'failed': 'failed', 'issues': 'phase issues', 'cancelled': 'cancelled'}
 
 
-def expanded_sections(wire: str) -> list[dict]:
-    """`wire` (Slack mrkdwn) as `section` blocks: thrds' `section_blocks`, one block, else split at its blank lines, and a
-    paragraph past the limit at its line breaks (`lines=True`: nominal keeps its bodies and only ever writes them whole),
-    into blocks of at most 3,000 characters each. Each is `expand`ed: Slack otherwise folds a section after about five
-    lines behind "Show more", so a week's runs reply showed its first five runs, then the next section's first five
-    (Ryan, 2026-11-26)."""
-    from thrds.slack import section_blocks
+def section_texts(wire: str) -> list[str]:
+    """`wire` (Slack mrkdwn) as its `section` blocks' texts, at most 3,000 characters each: thrds' `section_blocks`, one
+    block, else split at its blank lines, and a paragraph past the limit at its line breaks (`lines=True`: nominal keeps
+    its bodies and only ever writes them whole). A body with detail lines (`DETAIL`, a week's: `week_text`) is cut only
+    before a line that isn't one, so each run's lines share its section: Slack sets sections apart with a gap, which
+    left a run's last `↳` lines reading as if under none (gcs's week of 12/07, twice). A line and its detail lines past
+    the limit alone are split at their lines."""
+    from thrds.slack import SLACK_SECTION_LIMIT, section_blocks
 
-    return [{**b, 'expand': True} for b in section_blocks(wire, lines=True)]
+    def split(text: str) -> list[str]:
+        return [b['text']['text'] for b in section_blocks(text, lines=True)]
+
+    if len(wire) <= SLACK_SECTION_LIMIT or f"\n{DETAIL}" not in wire:
+        return split(wire)
+    groups: list[str] = []
+    for line in wire.split('\n'):
+        if groups and line.startswith(DETAIL):
+            groups[-1] += '\n' + line
+        else:
+            groups.append(line)
+    out: list[str] = []
+    for g in groups:
+        if out and len(out[-1]) + 1 + len(g) <= SLACK_SECTION_LIMIT:
+            out[-1] += '\n' + g
+        else:
+            out += split(g) if len(g) > SLACK_SECTION_LIMIT else [g]
+    return [t for c in out if (t := c.strip('\n'))]
+
+
+def expanded_sections(wire: str) -> list[dict]:
+    """`wire` (Slack mrkdwn) as `section` blocks (`section_texts`), each `expand`ed: Slack otherwise folds a section after
+    about five lines behind "Show more", so a week's runs reply showed its first five runs, then the next section's
+    first five (Ryan, 2026-11-26)."""
+    return [{'type': 'section', 'text': {'type': 'mrkdwn', 'text': t}, 'expand': True} for t in section_texts(wire)]
 
 
 def fallback_text(wire: str, limit: int = FALLBACK_MAX) -> str:
@@ -1754,12 +1779,14 @@ def tagged(line: str, at: str) -> str:
 
 
 def week_line(cfg: Config, rows: list[dict], details: Mapping[str, list[str]], replies: Mapping[str, str],
-              after: dict | None) -> str:
+              after: dict | None, seen: set[str] | None = None) -> str:
     """One line of a week's reply (`week_text`): `rows` (a `line_key` group, oldest first) as their outcome's emoji, the
     trigger, each run's time (its date on the first) linked to its record with its duration, who started them, then a
     clean line's `deferred` and, after an unclean run (`after`: the counted run before them), `cleared`; an unclean
     line's reason (`describe`, the first run's error). Each run's detail lines go under it once (`same_line`), a later
-    run's marked with its time, a clean line's as notes (`NOTE`); a later failed run's own error, when it differs, too."""
+    run's marked with its time, a clean line's as notes (`NOTE`); a later failed run's own error, when it differs, too.
+    `seen`: the detail lines (`same_line`) the week's earlier lines show, which this one leaves out (and adds its own
+    to): an issue that lasts the week reads its lines once, under the line where it began."""
     first = rows[0]
     if live(first):
         return running(cfg, first)
@@ -1768,7 +1795,7 @@ def week_line(cfg: Config, rows: list[dict], details: Mapping[str, list[str]], r
     times = ' · '.join(f"[{stamp(r) if r is first else f'{started(r):%H:%MZ}'}]({cfg.link(r['run'])}) {took(r)}"
                        + (f" ([reply]({replies[r['run']['run_id']]}))" if r['run']['run_id'] in replies else '') for r in rows)
     tail = (deferred(first) + (' · cleared' if after is not None and not clean(after) else '')) if ok else f" · {describe(first)}"
-    seen: set[str] = set()
+    seen = set() if seen is None else seen
     lines: list[str] = []
     for r in rows:
         own = details.get(r['run']['run_id'], [])
@@ -1787,10 +1814,12 @@ def week_text(cfg: Config, week: str, runs: list[dict], details: Mapping[str, li
               replies: Mapping[str, str] | None = None, before: dict | None = None) -> str:
     """A week's rolling runs reply, oldest first: a line per run of runs alike (`line_key`: a day's same outcome and
     reason, so a repeated issue reads once; `week_line`), a live run's its own (`running`), each run's detail lines
-    (`details`: its folded alerts' lines, each step's message and task logs) under its line, a run with an old failure
+    (`details`: its folded alerts' lines, each step's message and task logs) under its line, each once a week (gcs's
+    week of 12/07 repeated the same `non-live` and `egress` lines under each of 7 runs), a run with an old failure
     reply still standing (`replies`, without `Config.cleanup`) linking it. A clean line after an unclean run says
     `cleared` (`before`: the counted run before the week's first). With senders off, headed by the week, which the
-    sender says. Past a `section`'s 3,000 characters the message splits between lines (`Slack.post_sections`)."""
+    sender says. Past a `section`'s 3,000 characters the message splits between lines, never between a line and its
+    detail lines (`section_texts`)."""
     head = [] if cfg.senders else [f"**{week_label(week)} · runs**"]
     groups: list[list[dict]] = []
     for r in runs:
@@ -1800,8 +1829,9 @@ def week_text(cfg: Config, week: str, runs: list[dict], details: Mapping[str, li
         else:
             groups.append([r])
     out, after = [], before
+    seen: set[str] = set()
     for g in groups:
-        out.append(week_line(cfg, g, details, replies or {}, after))
+        out.append(week_line(cfg, g, details, replies or {}, after, seen))
         after = next((r for r in reversed(g) if counted(r)), after)
     return '\n'.join(head + out)
 
