@@ -184,6 +184,17 @@ METRIC_CLASSES = {"gs": ("soft-deleted", "noncurrent", "mpu")}
 #: How far back a newest sample may be and still count as "now" (samples come every 5 min).
 METRIC_FRESH = 3600
 DAY = 86400
+#: `non-live -s metric`'s exit when Cloud Monitoring refuses the read (`Refused`), so its step can say so.
+REFUSED = 3
+
+
+class Refused(RuntimeError):
+    """Cloud Monitoring refused a `timeSeries.list` on `project` (HTTP 403): the account can't read its buckets' metrics
+    there, whatever they hold (gcs, every scan from 2026-12-08: its warning listed six buckets and never said why)."""
+
+    def __init__(self, project: str):
+        super().__init__(f"Cloud Monitoring refused the read (403) on project {project}")
+        self.project = project
 
 
 def clock() -> float:
@@ -272,7 +283,10 @@ def daily_series(pages: list[dict], buckets: list[str], start_day: str, end_day:
 
 def measure_metric(uris: list[str], classes: list[str], project: str | None, now: float, history_days: int | None) -> tuple[list[list[Total]], dict | None]:
     """`classes` of each `gs://` bucket now, from the metric (per URI, as `measure` gives), and (`history_days`) the
-    daily history series over that many days before today. A prefix or a class the metric lacks is refused."""
+    daily history series over that many days before today. A prefix or a class the metric lacks is refused; a project
+    whose metrics the account can't read raises `Refused`."""
+    from requests import HTTPError  # `gcp`'s transport, imported where it's used (as `gcp` does)
+
     split = [split_uri(u) for u in uris]
     if bad := [u for u, (s, _, p) in zip(uris, split) if s not in METRIC_CLASSES or p]:
         raise SystemExit(f"-s metric: whole GCS buckets only (no prefix): {', '.join(bad)}")
@@ -286,10 +300,15 @@ def measure_metric(uris: list[str], classes: list[str], project: str | None, now
     history_pages: list[dict] = []
     midnight = now - now % DAY
     for pr, bs in by_project.items():
-        bp, cp = (fetch_metric(m, pr, bs, now - METRIC_FRESH, now) for m in (METRIC_BYTES, METRIC_COUNT))
+        try:
+            bp, cp = (fetch_metric(m, pr, bs, now - METRIC_FRESH, now) for m in (METRIC_BYTES, METRIC_COUNT))
+            if history_days:
+                history_pages += fetch_metric(METRIC_BYTES, pr, bs, midnight - history_days * DAY, midnight, daily=True)
+        except HTTPError as e:
+            if e.response is not None and e.response.status_code == 403:
+                raise Refused(pr) from e
+            raise
         totals |= {f"{t.bucket}\0{t.cls}": t for t in latest_totals(bp, cp, bs, classes)}
-        if history_days:
-            history_pages += fetch_metric(METRIC_BYTES, pr, bs, midnight - history_days * DAY, midnight, daily=True)
     per = [[totals[f"{b}\0{c}"] for c in classes] for b in buckets]
     series = None
     if history_days:
@@ -354,8 +373,8 @@ def non_live_cmd(classes, endpoint, json_out, out, history_days, project, procs,
     """Total the non-live bytes of each bucket (URIS: `gs://`, `s3://`, `r2://`, optionally with a prefix): per class, its
     bytes, objects, oldest/newest and expiry where known (specs/non-live-bytes.md, phase 1), `-P` buckets at once.
     Read-only. The JSON is merged once, after every bucket. `-s metric` reads the buckets' Cloud Monitoring totals
-    instead of listing (one query for them all; `monitoring.timeSeries.list` on their project), and `-S` writes their
-    daily history beside."""
+    instead of listing (one query for them all; `monitoring.timeSeries.list` on their project, exit 3 when that's
+    refused), and `-S` writes their daily history beside."""
     from concurrent.futures import ThreadPoolExecutor
 
     want = [c.strip() for c in classes.split(",") if c.strip()]
@@ -366,7 +385,11 @@ def non_live_cmd(classes, endpoint, json_out, out, history_days, project, procs,
     if series_out and source != "metric":
         raise SystemExit("-S: the history comes from the metric (-s metric)")
     if source == "metric":
-        per, series = measure_metric(list(uris), want, project, clock(), history_days if series_out else None)
+        try:
+            per, series = measure_metric(list(uris), want, project, clock(), history_days if series_out else None)
+        except Refused as e:
+            err(f"non-live: {e}: nothing measured")
+            raise SystemExit(REFUSED) from e
         for dest in series_out:
             write_series(series, dest)
     else:

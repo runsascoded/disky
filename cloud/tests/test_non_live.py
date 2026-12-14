@@ -209,6 +209,29 @@ def test_metric_refuses_what_it_cant_measure(monkeypatch, args, msg):
     assert (res.exit_code, res.output.strip().splitlines()[-1]) == (1, msg)
 
 
+def test_metric_refused_exits_3_saying_so(monkeypatch, tmp_path):
+    """A 403 from Monitoring (gcs's every scan from 2026-12-08) exits `REFUSED` with one line naming it, writing nothing;
+    any other failed read is raised as it was."""
+    import requests
+
+    def answer(status):
+        def fetch(*args, **kw):
+            r = requests.Response()
+            r.status_code = status
+            raise requests.HTTPError(f"{status} Client Error", response=r)
+        return fetch
+
+    fake_metric(monkeypatch, {})
+    monkeypatch.setattr(nl, "fetch_metric", answer(403))
+    snap, series = tmp_path / "non-live.json", tmp_path / "series.json"
+    res = CliRunner().invoke(nl.non_live_cmd, ["-s", "metric", "-c", "mpu", "-j", str(snap), "-S", str(series), "gs://a"])
+    assert (res.exit_code, res.output.strip().splitlines(), snap.exists(), series.exists()) == (
+        nl.REFUSED, ["non-live: Cloud Monitoring refused the read (403) on project 748: nothing measured"], False, False)
+    monkeypatch.setattr(nl, "fetch_metric", answer(500))
+    res = CliRunner().invoke(nl.non_live_cmd, ["-s", "metric", "-c", "mpu", "gs://a"])
+    assert (res.exit_code, type(res.exception)) == (1, requests.HTTPError)
+
+
 def test_metric_history_is_one_total_per_day_and_class(monkeypatch, tmp_path):
     """-S: daily means over `-H` days before today, summed over storage classes, labelled by the day each aligned
     point closes; a day with no `live` point is null in every class, a non-live class missing that day is 0, and a class

@@ -1935,12 +1935,12 @@ def non_live(ctx: Ctx, arg: str | None) -> None:
     (`dt-cloud non-live -s metric`: whole buckets, every `gs://` source in one query; it also sees what a soft-deleted
     listing can't once a bucket's policy is off), plus their daily history (`history` days, default the CLI's) as
     `<data>/snapshots/non-live/series.json` (+ the R2 archive's copy, which `/api/non-live` reads). Needs
-    `monitoring.timeSeries.list` on the buckets' project."""
+    `monitoring.timeSeries.list` on the buckets' project: its warning says when Monitoring refuses that (`REFUSED`)."""
     classes = ctx.opt("non-live", "classes", [])
     if not classes:
         err("non-live: no options.non-live.classes: nothing measured")
         return
-    from .non_live import METRIC_CLASSES, PROVIDER_CLASSES, split_uri
+    from .non_live import METRIC_CLASSES, PROVIDER_CLASSES, REFUSED, split_uri
 
     snap = ctx.data_root / ctx.snapshots / ctx.scan / "non-live.json"
     out = ctx.data_root / ctx.layer2 / "non-live" / "{bucket}.parquet"
@@ -1957,6 +1957,9 @@ def non_live(ctx: Ctx, arg: str | None) -> None:
             ctx.sh(["dt-cloud", "non-live", "-s", "metric", "-c", ",".join(classes), *(["-H", str(history)] if history else []),
                     "-j", snap, "-o", out, *(a for d in series for a in ("-S", d)), *uris],
                    fatal=False, warn=f"non-live (metric) failed on {', '.join(uris)} (the scan's other outputs stand)")
+            if ctx.failure and ctx.last is not None and ctx.last.returncode == REFUSED:
+                ctx.failure = (REFUSED, "non-live (metric): Cloud Monitoring refused the read (403) on the buckets' project: "
+                                        "nothing measured (the scan's other outputs stand)")
         return
     if source != "listing":
         raise ValueError(f"non-live: source {source!r}: listing or metric")

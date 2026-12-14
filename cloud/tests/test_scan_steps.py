@@ -1865,6 +1865,23 @@ def test_non_live_metric_source_measures_every_gcs_bucket_in_one_call(tmp_path, 
     assert str(e.value) == "non-live: source 'api': listing or metric"
 
 
+@pytest.mark.parametrize("code, msg", [
+    (3, "non-live (metric): Cloud Monitoring refused the read (403) on the buckets' project: nothing measured (the scan's "
+        "other outputs stand)"),
+    (1, "non-live (metric) failed on gcs://a, gcs://b (the scan's other outputs stand)"),
+])
+def test_non_live_metric_says_when_monitoring_refuses_the_read(tmp_path, env, code, msg):
+    """`dt-cloud non-live -s metric`'s exit 3 (`REFUSED`): the step's warning says Monitoring refused the read, not which
+    buckets failed (gcs's six, every scan from 2026-12-08); any other failure still names them."""
+    c = ctx(tmp_path, env, runner=Runner(tmp_path, codes={"dt-cloud non-live -s": code}), steps=["non-live"],
+            sources=["gcs://a", "gcs://b"], options={"non-live": {"classes": ["mpu"], "source": "metric"}, **NL_OPTS})
+    calls = []
+    c.run.begin = lambda name: calls.append(("begin", name))
+    c.run.end = lambda name, rc=0, **kw: calls.append(("end", name, rc, kw))
+    S.non_live(c, None)
+    assert calls == [("begin", "non-live"), ("end", "non-live", code, {"warn": True, "msg": msg, "note": None})]
+
+
 def test_dups_reads_the_size_sort_and_writes_beside_the_index(tmp_path, env):
     """`dups` (listed in `steps`): `dt-cloud dups` over the scan's `bysize` sort (else its `path` sort) with the
     profile's options, both files copied beside the index (`dups.json` the skip mark); a second run skips."""
