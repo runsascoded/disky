@@ -3,7 +3,7 @@ import { compactQuietLines } from './compact'
  * (the job sends them: `QuotaTemplate.rows_json`; goldens: `./parity.test.ts`). The replies: `./quotaReply.ts`. Pure; DOM-free. */
 import { encodeScan, scanTime } from '../scanSlug'
 import { type BucketCfg, cfgAt, deg, diffUrl, type DigestCfg, type DigestParams, monthLinks, type OpLinks, qlabel, type Quota, quotaAt, tb, weekOf, windowLabel, windowStart } from './common'
-import { type Pool, poolRows, pools, quotaLine, QUIET_PCT, shownMembers, used } from './pools'
+import { type Pool, poolRows, pools, quotaLine, quietPct, shownMembers, used } from './pools'
 import { addDays, dayOf, fixed, grouped, hhmm, iso, md, mon3, monthYear, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 
@@ -165,7 +165,7 @@ function poolsText(m: QuotaRows, month: number, cfg0: DigestCfg, p: DigestParams
     ...compactQuietLines([
       ...rows.map(({ p: pl, v, mark, text, pct, tail }) => ({
         text: `${mark}${name(pl)}${size(pl, v)}${poolChange(pl)}${members(pl)}${size(pl, v) || members(pl) ? ' · ' : ': '}${text}`,
-        quiet: !poolChange(pl) && pct < QUIET_PCT && !tail,
+        quiet: !poolChange(pl) && pct < quietPct(cfg) && !tail,
       })),
       ...Object.keys(last.extra).filter(b => !inPool.has(b)).map(b => ({
         text: `${bucketLink(b, last, mtdSince, cfg)} ${grouped(last.extra[b], 0)} ${u.short}${change([b])}`,

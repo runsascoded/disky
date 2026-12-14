@@ -75,6 +75,8 @@ export interface DigestCfg {
   runway_text_days?: number
   /** A quota change this many days out or nearer is named and can raise the alert (`digest.DigestConfig.quota_notice_days`); absent: `QUOTA_NOTICE_D`. */
   quota_notice_days?: number
+  /** Under a brief mark style, a pool under this share reads as just `NN% of <quota>` (`digest.DigestConfig.quiet_pct`); absent: `QUIET_PCT`. */
+  quiet_pct?: number
   /** The runway's look-back rules that differ from `RUNWAY_RULES` (`digest.RunwayRules`); absent: none. */
   runway?: Partial<RunwayRules>
 }

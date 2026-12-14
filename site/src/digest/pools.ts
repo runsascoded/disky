@@ -76,8 +76,10 @@ export function mark(pct: number, alertAt: number): string {
   return ':large_green_circle: '
 }
 
-/** Below this share, a pool's clause is just its name and whole percent. */
+/** Below this share, a pool's clause is just its name and whole percent (the config's default `quiet_pct`). */
 export const QUIET_PCT = 25
+/** The share under which a pool's clause is brief: the config's `quiet_pct` (`digest_quota._brief`), else `QUIET_PCT`. */
+export const quietPct = (cfg: DigestCfg): number => cfg.quiet_pct ?? QUIET_PCT
 
 /** `quotas: 'runway'` (specs/digest-runway-marks.md §2; `digest_quota.RUNWAY_*` / `_growth` / `_runway_mark` /
  *  `_runway_text`, the replies' rule — keep both identical): growth is the fastest net fill per day over the look-backs
@@ -248,7 +250,7 @@ export interface PoolRow { p: Pool; v: number; pct: number; mark: string; tail: 
 
 /** Every pool the scan `r` has, marked and with its headroom. `circles`: most full first, marked by share; `runway`:
  *  the replies' order, marked by runway over `seen` (every scan, in order); `runway-hue`: the same, as `:runway-N:`
- *  steps in each pool's shape. `text`: its share (below `QUIET_PCT`, a whole percent of the quota, no headroom) and runway. */
+ *  steps in each pool's shape. `text`: its share (below `quietPct`, a whole percent of the quota, no headroom) and runway. */
 export function poolRows(r: QuotaScan, cfg: DigestCfg, alertAt: number, mode: 'circles' | PoolMark = 'circles', seen: QuotaScan[] = []): PoolRow[] {
   const u = cfg.unit
   const rows = (mode === 'circles' ? pools(cfg) : ordered(r, cfg)).flatMap(p => {
@@ -271,7 +273,7 @@ export function poolRows(r: QuotaScan, cfg: DigestCfg, alertAt: number, mode: 'c
     }
     // a quota change due soon (`quotaNotice`; `cfg` resolved at `r`, `cfgAt`) as the replies name it
     const n = quotaNotice(p.quota)
-    if (pct < QUIET_PCT) return { p, v, pct, mark: m, tail, text: `${fixed(pct, 0)}% of ${p.quota.short ?? p.quota.name}${n ? ` (${n})` : ''}${tail}` }
+    if (pct < quietPct(cfg)) return { p, v, pct, mark: m, tail, text: `${fixed(pct, 0)}% of ${p.quota.short ?? p.quota.name}${n ? ` (${n})` : ''}${tail}` }
     const free = p.quota.bytes / u.bytes - v
     const room = free >= 0 ? `${fixed(free, 1)} ${u.short} free` : `${fixed(-free, 1)} ${u.short} over`
     return { p, v, pct, mark: m, tail, text: `${fixed(pct, 1)}% of ${p.quota.short ?? p.quota.name} (${room}${n ? `; ${n}` : ''})${tail}` }

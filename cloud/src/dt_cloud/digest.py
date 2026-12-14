@@ -304,6 +304,9 @@ class DigestConfig:
     # quota: a scheduled quota change (`Quota.changes`) this many days out or nearer is named in the replies and the
     # OP (`0.1T private from 2/10`), and raises the alert when the pool would be at or over `alert_pct` (else full) under it
     quota_notice_days: float = 30
+    # quota: under a brief `quota_marks` (`digest_quota.BRIEF_MARKS`), a pool under this share of its quota reads as just
+    # `NN% of <quota>` (no headroom) and can share a line with the other quiet ones; 0: every pool its headroom (hf)
+    quiet_pct: float = 25
     quota_marks: str = "warning"
     params: str = ""
     preview: str | None = None
@@ -433,7 +436,7 @@ _SCALAR_TYPES: dict[str, tuple[type, ...]] = {
     "discord_state": (str,), "discord_webhook_env": (str, type(None)), "icons_base": (str,),
     "icons_dir": (str,), "op_icon": (str,), "plot_project": (str,), "plot_branch": (str,), "plot_base": (str,),
     "variant": (str,), "reply_hour": (int,), "provisional": (bool,), "primary": (str, type(None)),
-    "units": (str,), "alert_pct": (int, float, type(None)), "alert_days": (int, float, type(None)), "runway_text_days": (int, float), "quota_notice_days": (int, float), "quota_marks": (str,), "params": (str,),
+    "units": (str,), "alert_pct": (int, float, type(None)), "alert_days": (int, float, type(None)), "runway_text_days": (int, float), "quota_notice_days": (int, float), "quiet_pct": (int, float), "quota_marks": (str,), "params": (str,),
     "preview": (str, type(None)), "pin": (bool,), "split_reply": (bool,), "backlinks": (bool,),
 }
 
@@ -569,6 +572,8 @@ def config_from_dict(d: dict, base: DigestConfig | None = None) -> DigestConfig:
         raise ValueError(f"digest config alert_days: {d['alert_days']} is not a positive number of days")
     if "quota_notice_days" in d and not d["quota_notice_days"] > 0:
         raise ValueError(f"digest config quota_notice_days: {d['quota_notice_days']} is not a positive number of days")
+    if "quiet_pct" in d and not 0 <= d["quiet_pct"] <= 100:
+        raise ValueError(f"digest config quiet_pct: {d['quiet_pct']} is not a percent [0–100]")
     if "runway_text_days" in d and not d["runway_text_days"] > 0:
         raise ValueError(f"digest config runway_text_days: {d['runway_text_days']} is not a positive number of days")
     if "quota_marks" in d and d["quota_marks"] not in QUOTA_MARKS:
@@ -934,7 +939,7 @@ PREVIEW_VERSION = 1
 def cfg_json(cfg: DigestConfig) -> dict:
     """The config fields the OP renders from (the site's `DigestCfg`): title, site, units, the primary and each
     bucket's label, path, quotas (each one's ``changes`` when it has any) and shape (absent: a circle), prices,
-    ``runway_text_days`` / ``quota_notice_days`` (absent: the default), and ``runway``'s non-default rules (absent: none)."""
+    ``runway_text_days`` / ``quota_notice_days`` / ``quiet_pct`` (absent: the default), and ``runway``'s non-default rules (absent: none)."""
     u = cfg.unit
     return {
         "template": cfg.template, "title": cfg.title, "site_url": cfg.site_url, "host": cfg.host,
@@ -952,6 +957,7 @@ def cfg_json(cfg: DigestConfig) -> dict:
         "prices": dict(cfg.prices), "icons_base": cfg.icons_base,
         **({} if cfg.runway_text_days == DigestConfig.runway_text_days else {"runway_text_days": cfg.runway_text_days}),
         **({} if cfg.quota_notice_days == DigestConfig.quota_notice_days else {"quota_notice_days": cfg.quota_notice_days}),
+        **({} if cfg.quiet_pct == DigestConfig.quiet_pct else {"quiet_pct": cfg.quiet_pct}),
         **({"runway": rules} if (rules := cfg.runway.json()) else {}),
     }
 

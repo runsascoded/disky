@@ -172,14 +172,15 @@ def test_class_scoped_quotas():
         E.Reply("10/1 — 16 TB (+1.0, 6.7%)", f"6.1% of 253T public (237.5 T free), 9.8% of 5.1T private (4.6 T free) [↗︎]({SITE}/?d=261001-1d#over-time)\n_as of 10/1 08:00Z_",
                 icon_url="https://icons.example.org/arrows/av_deg70.png?v=4"),
     ]
-    # under runway marks each quota is its own pool: its chip, brief clause and runway (the filling one's linked over its
-    # look-back), each on its own line under `reply_lines`, ` · `-joined without
+    # under runway marks each quota is its own pool: its chip, size and change since the prior scan, brief clause and
+    # runway (the filling one's linked over its look-back), each on its own line under `reply_lines`, ` · `-joined without
     link = f"{SITE}/?d=261001-1d#over-time"
-    priv = f":pool-chip-4-80: 10% of 5.1T private, +0.5 T/d [over 1d]({link}), ≈10d to full"
+    pub = ":pool-chip-8-60: 16 T (+0.5) · 6% of 253T public"
+    priv = f":pool-chip-4-80: 0 T (+0.5) · 10% of 5.1T private, +0.5 T/d [over 1d]({link}), ≈10d to full"
     assert [D.reply(d, "sender", replace(cfg, quota_marks="arrow-chip", reply_lines=lines)).body
             for lines in (True, False) for d in D.day_rows(month, "sender", 0)] == [
-        f":pool-chip-8-60: 6% of 253T public\n{priv} [↗︎]({link})\n_as of 10/1 08:00Z_",
-        f":pool-chip-8-60: 6% of 253T public · {priv} [↗︎]({link})\n_as of 10/1 08:00Z_",
+        f"{pub}\n{priv} [↗︎]({link})\n_as of 10/1 08:00Z_",
+        f"{pub} · {priv} [↗︎]({link})\n_as of 10/1 08:00Z_",
     ]
     # a class-scoped quota over a meta without `class_bytes` refuses rather than counting every byte
     bare = D.rows_from_meta([("2026-10-01T0800", {"total_bytes": TB, "total_objects": 1})], "org", unit=TB)
@@ -345,12 +346,15 @@ def test_tail_circles_fullest_first():
     u = lambda b: f"{SITE}/{b}?d=2609231201#over-time"  # noqa: E731
     main = f"[main]({u('main-data')}): 90.8% of 1P (84.1 Ti free)"
     zone = f"[hot]({u('hot-data')}) 82 + [side]({u('side-data')}) 3 Ti: 85.0% of 100Ti (15.0 Ti free)"
-    cold = f":large_green_circle: [cold]({u('cold-data')}): 12% of 100Ti"  # under `QUIET_PCT`: the share of its quota, no headroom
+    cold = f":large_green_circle: [cold]({u('cold-data')}): 12% of 100Ti"  # under `quiet_pct`: the share of its quota, no headroom
     more = f"[more-data]({u('more-data')}): 2 Ti"
     assert D._tail(day, cfg).split(" · ") == [f":red_circle: {main}", f":large_orange_circle: {zone}", cold, more]
     assert D._tail(day, replace(cfg, alert_pct=95)).split(" · ") == [f":large_orange_circle: {main}", f":large_orange_circle: {zone}", cold, more]
     assert D._tail(day, replace(cfg, alert_pct=96)).split(" · ") == [f":large_orange_circle: {main}", f":large_yellow_circle: {zone}", cold, more]
     assert D._tail(day, replace(cfg, alert_pct=85)).split(" · ") == [f":red_circle: {main}", f":red_circle: {zone}", cold, more]
+    # `quiet_pct: 0`: every pool its headroom, however empty
+    assert D._tail(day, replace(cfg, quiet_pct=0)).split(" · ") == [
+        f":red_circle: {main}", f":large_orange_circle: {zone}", f":large_green_circle: [cold]({u('cold-data')}): 12.4% of 100Ti (87.6 Ti free)", more]
     # past its quota a pool reads `over`, and stays red whatever `alert_pct` is
     full = replace(day, extra={**day.extra, "cold-data": 101.3})
     assert D._tail(full, replace(cfg, alert_pct=100)).split(" · ") == [

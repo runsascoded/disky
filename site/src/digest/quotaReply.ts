@@ -5,7 +5,7 @@ import { compactQuietLines } from './compact'
 import { scanTime } from '../scanSlug'
 import { cfgAt, type DigestCfg, deg, diffUrl, pct, qlabel, quotaNotice, tb as signed, type Quota, weekOf } from './common'
 import { bucketLink, type QuotaRows, type QuotaScan, dextra, dlink, scoped } from './quota'
-import { growth, hueStep, mark, poolMark, type PoolMark, poolUrl, QUIET_PCT, runway, type Runway, runwayRules, runwayText, shownDays, shownMembers, weeklyDeg } from './pools'
+import { growth, hueStep, mark, poolMark, type PoolMark, poolUrl, quietPct, runway, type Runway, runwayRules, runwayText, shownDays, shownMembers, weeklyDeg } from './pools'
 import { dayOf, fixed, grouped, hhmm, iso, md, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 
@@ -64,6 +64,8 @@ interface DayRow {
   provisional: boolean
   /** The scans up to and including `s`, its runway's history (`growth` keeps those within its look-back). */
   hist: QuotaScan[]
+  /** The prior day's reply scan (each pool's change, `poolChange`); null: none. */
+  prev: QuotaScan | null
 }
 
 const dateOf = (r: QuotaScan): string => r.scan.slice(0, 10)
@@ -77,6 +79,7 @@ function row(date: string, s: QuotaScan, prev: QuotaScan | null, seen: QuotaScan
     since: prev ? scanTime(prev.scan) : null,
     dextra: dextra(s, prev),
     hist: seen.filter(x => x.scan <= s.scan),
+    prev,
   }
 }
 
@@ -113,7 +116,7 @@ function quotaClause(v: number, q: Quota, cfg: DigestCfg, brief = false): string
   const qt = q.bytes / u.bytes
   const share = (v / qt) * 100
   const n = quotaNotice(q)
-  if (brief && share < QUIET_PCT) return `${fixed(share, 0)}% of ${q.short || qlabel(q.bytes)}${n ? ` (${n})` : ''}`
+  if (brief && share < quietPct(cfg)) return `${fixed(share, 0)}% of ${q.short || qlabel(q.bytes)}${n ? ` (${n})` : ''}`
   const room = v <= qt ? `${grouped(qt - v, 1)} ${u.short} free` : `${grouped(v - qt, 1)} ${u.short} over`
   return `${fixed(share, 1)}% of ${q.short || qlabel(q.bytes)} (${room}${n ? `; ${n}` : ''})`
 }
@@ -206,6 +209,16 @@ function clause(g: Member[], day: DayRow, cfg: DigestCfg, marks: ReplyMarks): st
   return `${parts} ${u.short}` + (q ? `: ${quotaClause(total, q, cfg, brief)}` : '')
 }
 
+/** What `q`'s pool gained since the prior day's reply scan (`_pool_change`); null without one, or without its per-class sizes. */
+function poolChange(day: DayRow, q: Quota): number | null {
+  const p = day.prev
+  if (!p || (q.classes.length && !p.classes)) return null
+  return scoped(day.s.tb, day.s.classes, q) - scoped(p.tb, p.classes, q)
+}
+
+/** ` (+3.7)` (`_change`), as the OP's pool line shows its change; '' for none, or one too small to show. */
+const change = (d: number | null): string => (d === null || Math.abs(d) < 0.05 ? '' : ` (${signed(d)})`)
+
 /** The reply's per-bucket tail (`_tail`), against each quota as in force at the day's scan (`cfgAt`). */
 function tail(day: DayRow, cfg0: DigestCfg, rc: ReplyCfg, marks: ReplyMarks, sep: string): string {
   const cfg = cfgAt(cfg0, scanTime(day.s.scan))
@@ -214,12 +227,15 @@ function tail(day: DayRow, cfg0: DigestCfg, rc: ReplyCfg, marks: ReplyMarks, sep
     const qs = b?.quotas ?? []
     const link = diffUrl(day.s.scan, dlink(day.s), day.since, cfg.site_url, !b || b.path === null ? cfg.primary! : b.path)
     if (qs.length && b && RUNWAY_MARKS.includes(marks)) {
-      // under runway marks each quota is a pool of its own (hf: public, private): its mark, brief clause and runway
+      // under runway marks each quota is a pool of its own (hf: public, private), as the OP's pool line reads: its mark,
+      // size and change since the prior reply scan, brief clause and runway
       const rows = qs.map(q => {
         const { r, v } = quotaRunway([cfg.primary!], day, q, cfg)
         const f = (v / (q.bytes / cfg.unit.bytes)) * 100
         const t = runwayText(r, cfg, r.since != null ? poolUrl([cfg.primary!], day.s, r.since, cfg) : undefined)
-        return { text: `${poolMark(marks as PoolMark, r, f, v, b.shape ?? 'circle')}${quotaClause(v, q, cfg, true)}${t}`, quiet: f < QUIET_PCT && !t }
+        const c = change(poolChange(day, q))
+        const lead = `${grouped(v, 0)} ${cfg.unit.short}${c} · `
+        return { text: `${poolMark(marks as PoolMark, r, f, v, b.shape ?? 'circle')}${lead}${quotaClause(v, q, cfg, true)}${t}`, quiet: f < quietPct(cfg) && !t && !c }
       })
       return `${(sep === '\n' ? compactQuietLines(rows) : rows.map(x => x.text)).join(sep)} [${LINK_ARROW}](${link})`
     }
@@ -240,7 +256,7 @@ function tail(day: DayRow, cfg0: DigestCfg, rc: ReplyCfg, marks: ReplyMarks, sep
     } else if (marks === 'circles' && f !== null) text = `${mark(f, rc.alert_pct ?? 90)}${c}`
     else if (!RUNWAY_MARKS.includes(marks) && marks !== 'circles' && over) text = `${ALERT_MARK} ${c}`
     // low-info: the line says only a size or a brief `NN%` (no headroom, no runway), whatever the bytes behind it
-    return { text, quiet: !over && (f === null || f < QUIET_PCT) && !(rw && runwayText(rw.r, cfg)) }
+    return { text, quiet: !over && (f === null || f < quietPct(cfg)) && !(rw && runwayText(rw.r, cfg)) }
   })
   return (sep === '\n' ? compactQuietLines(lines) : lines.map(x => x.text)).join(sep)
 

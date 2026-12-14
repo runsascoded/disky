@@ -37,6 +37,11 @@ SCHEDULED = replace(CLASSES, alert_pct=90, buckets={"main-data": E.Bucket(
         E.QuotaChange(dt.datetime(2026, 11, 2, tzinfo=dt.timezone.utc), 200 * TIB, "200 TiB private", "200Ti private", "a grant"),
         E.QuotaChange(dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc), 30 * TIB, "30 TiB private", "30Ti private", "the grant ends"),
     )),))})
+#: CLASSES with room to spare (hf's 526T private): the private pool under `quiet_pct`'s default 25%, so brief, unless
+#: `quiet_pct: 0` gives it its headroom
+ROOMY = replace(CLASSES, buckets={"main-data": E.Bucket(
+    "main", E.Quota(910 * TIB, "910 TiB public", "910Ti public", (1,)), more=(E.Quota(500 * TIB, "500 TiB private", "500Ti private", (5,)),))})
+ROOMY_LOUD = replace(ROOMY, quiet_pct=0)
 #: A scan a day at 00, 06, 12 and 18Z from 10/28 to 11/5's 06Z: November's reply scans, its open day's provisional one;
 #: 11/2's 12Z is by hand, so its 18Z replies; 11/3 has no scan past 06Z, which stands in; `new-data` joins on 11/4.
 SCANS = [f"{d}T{h}01" for d in (f"2026-{m}" for m in ("10-28", "10-29", "10-30", "10-31", "11-01", "11-02", "11-03", "11-04"))
@@ -75,6 +80,8 @@ CASES = {
     "solo-sender": (SOLO, "sender", False),
     "classes-chip-sender": (CLASSES, "sender", False),
     "classes-schedule-sender": (SCHEDULED, "sender", False),
+    "classes-roomy-sender": (ROOMY, "sender", False),
+    "classes-roomy-loud-sender": (ROOMY_LOUD, "sender", False),
     # the weekly style (r2's): a reply a week under the OP's sender, each day's `body` line over the `sender` day
     "warning-weekly": (CFG, "weekly", False),
     "runway-total-weekly": (replace(CFG, quota_marks="runway", total_headline=True), "weekly", True),
@@ -94,7 +101,7 @@ CASES = {
 
 def golden(name: str) -> dict:
     cfg, variant, closed = CASES[name]
-    data = _month(cfg.primary, solo=cfg is SOLO, closed=closed, classes=cfg is CLASSES or cfg is SCHEDULED)
+    data = _month(cfg.primary, solo=cfg is SOLO, closed=closed, classes=cfg in (CLASSES, SCHEDULED, ROOMY, ROOMY_LOUD))
     tpl = E.template(cfg)
     # the quota alert's body and its resolved note (`converge_slack`); no note without a threshold on an open month
     resolved = tpl.alert_resolved(data) if cfg.alert_pct is not None or cfg.alert_days is not None or closed else None

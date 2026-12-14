@@ -115,10 +115,14 @@ def _bucket_link(bucket: str, scan: str, since: dt.datetime | None, cfg: DigestC
     return f"[{(b.label if b else None) or bucket}]({_diff_url(scan, since, cfg.site_url, path, slug)})"
 
 
-#: `quota_marks: circles` / `runway`: a pool under this share renders as a bare `NN%` (no quota, no headroom).
-QUIET_PCT = 25
-#: The `quota_marks` whose clauses are brief (`QUIET_PCT`) and marked by a circle.
+#: The `quota_marks` whose clauses are brief (a pool under `DigestConfig.quiet_pct`: `NN% of <quota>`, no headroom) and
+#: marked by a circle.
 BRIEF_MARKS = ("circles", "runway", "runway-hue", "arrow-chip")
+
+
+def _brief(cfg: DigestConfig) -> float | None:
+    """The share under which a clause is brief: ``quiet_pct`` under a `BRIEF_MARKS` style, else None (never)."""
+    return cfg.quiet_pct if cfg.quota_marks in BRIEF_MARKS else None
 #: The `quota_marks` that mark each pool by its runway, in config order.
 RUNWAY_MARKS = ("runway", "runway-hue", "arrow-chip")
 
@@ -132,14 +136,14 @@ def _notice(q: Quota) -> str:
     return f"{c.short or _qlabel(c.bytes)} from {c.at.month}/{c.at.day}"
 
 
-def _quota_clause(tb: float, q: Quota, u: Units = UNITS["TiB"], brief: bool = False) -> str:
-    """`NN.N% of <quota> (<n> Ti free)` (`over` past the quota); ``brief`` (`quota_marks: circles`): under
-    `QUIET_PCT`, just `NN% of <quota>`. A change due soon (`_notice`) closes the parenthesis: `(<n> Ti free; 0.1T
-    private from 2/10)`, or opens one after a brief share."""
+def _quota_clause(tb: float, q: Quota, u: Units = UNITS["TiB"], quiet: float | None = None) -> str:
+    """`NN.N% of <quota> (<n> Ti free)` (`over` past the quota); under ``quiet`` percent (`_brief`), just `NN% of
+    <quota>`. A change due soon (`_notice`) closes the parenthesis: `(<n> Ti free; 0.1T private from 2/10)`, or opens
+    one after a brief share."""
     qt = q.bytes / u.bytes
     pct = tb / qt * 100
     n = _notice(q)
-    if brief and pct < QUIET_PCT:
+    if quiet is not None and pct < quiet:
         return f"{pct:.0f}% of {q.short or _qlabel(q.bytes)}" + (f" ({n})" if n else "")
     room = f"{qt - tb:,.1f} {u.short} free" if tb <= qt else f"{tb - qt:,.1f} {u.short} over"
     return f"{pct:.1f}% of {q.short or _qlabel(q.bytes)} ({room}{f'; {n}' if n else ''})"
@@ -155,7 +159,7 @@ def _bucket_clause(bucket: str, tb: float, scan: str, since: dt.datetime | None,
     link = _bucket_link(bucket, scan, since, cfg, slug)
     if not qs:
         return f"{link}: {tb:,.0f} {cfg.unit.short}"
-    return f"{link}: " + ", ".join(_quota_clause(_scoped(tb, classes, q), q, cfg.unit, cfg.quota_marks in BRIEF_MARKS) for q in qs)
+    return f"{link}: " + ", ".join(_quota_clause(_scoped(tb, classes, q), q, cfg.unit, _brief(cfg)) for q in qs)
 
 
 def _zone_clause(members: list[tuple[str, float]], scan: str, since: dt.datetime | None, cfg: DigestConfig, slug: str | None = None) -> str:
@@ -167,9 +171,9 @@ def _zone_clause(members: list[tuple[str, float]], scan: str, since: dt.datetime
     shown = shown_members(members)
     if len(shown) <= 1:
         link = _bucket_link((shown or members)[0][0], scan, since, cfg, slug)
-        return f"{link}: " + (_quota_clause(total, q, cfg.unit, cfg.quota_marks in BRIEF_MARKS) if q else f"{total:,.0f} {cfg.unit.short}")
+        return f"{link}: " + (_quota_clause(total, q, cfg.unit, _brief(cfg)) if q else f"{total:,.0f} {cfg.unit.short}")
     parts = " + ".join(f"{_bucket_link(b, scan, since, cfg, slug)} {tb:,.0f}" for b, tb in shown)
-    return f"{parts} {cfg.unit.short}" + (f": {_quota_clause(total, q, cfg.unit, cfg.quota_marks in BRIEF_MARKS)}" if q else "")
+    return f"{parts} {cfg.unit.short}" + (f": {_quota_clause(total, q, cfg.unit, _brief(cfg))}" if q else "")
 
 
 def shown_members(members: list[tuple[str, float]]) -> list[tuple[str, float]]:
@@ -200,13 +204,27 @@ def _compact_quiet_lines(rows: list[tuple[str, bool]]) -> list[str]:
     return out
 
 
+def _pool_change(day: DayRow, q: Quota) -> float | None:
+    """What ``q``'s pool gained since the prior day's reply scan; None without one, or without its per-class sizes."""
+    p = day.prev
+    if p is None or (q.classes and p.classes is None):
+        return None
+    return _scoped(day.tb, day.classes, q) - _scoped(p.tb, p.classes, q)
+
+
+def _change(d: float | None) -> str:
+    """` (+3.7)` (`_tb`), as the OP's pool line shows its change; '' for none, or one too small to show."""
+    return "" if d is None or abs(d) < 0.05 else f" ({_tb(d)})"
+
+
 def _tail(day: DayRow, cfg: DigestConfig) -> str:
     """The daily reply's per-bucket tail: the primary then each extra bucket as
     a linked `% of quota (free)` clause, joined by `_tail_sep`. Buckets sharing a
     ``zone`` collapse into one clause at the first one's position. A store of
     one configured bucket (hf: the whole org) drops the label, which would only
     repeat the store: its clause, then a trailing `[↗︎]` over-time link (`LINK_ARROW`). Under `RUNWAY_MARKS` each of
-    its quotas is a pool of its own (hf: public, private): its mark, brief clause and runway, joined by `_tail_sep`.
+    its quotas is a pool of its own (hf: public, private), as the OP's pool line reads: its mark, size and change since
+    the prior reply scan (`_pool_change`), brief clause and runway, joined by `_tail_sep`.
     Each quota is the one in force at the day's scan (`DigestConfig.quotas_at`)."""
     cfg = cfg.quotas_at(scan_ts(day.scan))
     if len(cfg.buckets) <= 1 and not day.extra:
@@ -221,8 +239,10 @@ def _tail(day: DayRow, cfg: DigestConfig) -> str:
                 fill = v / (q.bytes / cfg.unit.bytes) * 100
                 url = _pool_url([cfg.primary], day.scan, r.since, cfg, day.slug) if r.since else None
                 tail = _runway_text(r, cfg, url)
-                rows.append((f"{_pool_mark(r, fill, b.shape, cfg)} {_quota_clause(v, q, cfg.unit, brief=True)}{tail}",
-                             fill < QUIET_PCT and not tail))
+                change = _change(_pool_change(day, q))
+                rows.append((f"{_pool_mark(r, fill, b.shape, cfg)} {v:,.0f} {cfg.unit.short}{change} · "
+                             f"{_quota_clause(v, q, cfg.unit, quiet=cfg.quiet_pct)}{tail}",
+                             fill < cfg.quiet_pct and not tail and not change))
             body = _tail_sep(cfg).join(_compact_quiet_lines(rows) if cfg.reply_lines else [text for text, _ in rows])
         else:
             body = ", ".join(_quota_clause(_scoped(day.tb, day.classes, q), q, cfg.unit) for q in qs) if qs else f"{day.tb:,.0f} {cfg.unit.short}"
@@ -239,7 +259,7 @@ def _tail(day: DayRow, cfg: DigestConfig) -> str:
             mark = _mark(fill, over, cfg)
             text = f"{mark} {c}" if mark else c
         # low-info: the line says only a size or a brief `NN%` (no headroom, no runway), whatever the bytes behind it
-        quiet = not over and (fill is None or fill < QUIET_PCT) and not (r and _runway_text(r, cfg))
+        quiet = not over and (fill is None or fill < cfg.quiet_pct) and not (r and _runway_text(r, cfg))
         lines.append((text, quiet))
     return _tail_sep(cfg).join(_compact_quiet_lines(lines) if cfg.reply_lines else [text for text, _ in lines])
 
@@ -685,6 +705,8 @@ class DayRow:
     classes: dict[int, float] | None = field(default=None, compare=False)  # `scan`'s primary per class (`Scan.classes`)
     # the scans up to and including `scan`, its runway's history (`_growth` keeps those within its look-back)
     hist: tuple[Scan, ...] = field(default=(), compare=False)
+    # the prior day's reply scan (each pool's change, `_pool_change`); None: none
+    prev: Scan | None = field(default=None, compare=False)
 
 
 def day_rows(month: Month, variant: str, reply_hour: int, provisional: bool = False) -> list[DayRow]:
@@ -739,6 +761,7 @@ def _row(date: str, s: Scan, prev: Scan | None, provisional: bool = False, seen:
         provisional=provisional,
         slug=s.slug,
         classes=s.classes,
+        prev=prev,
     )
 
 
