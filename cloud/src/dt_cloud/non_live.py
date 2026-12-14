@@ -31,7 +31,7 @@ from urllib.parse import urlparse
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from click import Choice, IntRange, argument, command, option
+from click import Choice, IntRange, argument, command, echo, option
 
 from .static_names import err
 
@@ -388,7 +388,7 @@ def non_live_cmd(classes, endpoint, json_out, out, history_days, project, procs,
         try:
             per, series = measure_metric(list(uris), want, project, clock(), history_days if series_out else None)
         except Refused as e:
-            err(f"non-live: {e}: nothing measured")
+            echo(f"non-live: {e}: nothing measured", err=True)  # the stderr of the call (`err` binds the import's)
             raise SystemExit(REFUSED) from e
         for dest in series_out:
             write_series(series, dest)
