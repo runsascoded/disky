@@ -106,6 +106,9 @@ function KeysCheckbox({ sel, keys, label }: { sel: { selected: Set<string>; setK
   return <input type="checkbox" checked={all} ref={el => { if (el) el.indeterminate = n > 0 && !all }} onChange={() => sel.setKeys(keys, !all)} aria-label={label} />
 }
 
+/** Does any node of the staged map carry an owner other than "unowned"? */
+const anyOwned = (t: TreeNode): boolean => (t.owners ?? []).some(([u]) => u !== 'unowned') || (t.children ?? []).some(anyOwned)
+
 /** A fold triangle (▾ open / ▸ closed), drawn: the text glyphs render tiny. */
 function Tri({ open = false }: { open?: boolean }) {
   return <svg className="tri" viewBox="0 0 10 10" width="10" height="10" aria-hidden><path d={open ? 'M1 2.5h8L5 8z' : 'M2.5 1v8L8 5z'} fill="currentColor" /></svg>
@@ -473,6 +476,9 @@ export function StagedPage() {
     const t = stats && selected.length ? stagedMapTree(selected, stats, 'selected') : null
     return t ? overlay(t) : null
   }, [selKey, stats, ownerIdx]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Colour by owner when anything staged has one; otherwise (a store without attribution, like cw) by tree, as the
+  // staged card does (`og/pages.ts` `stagedCard`), not every cell "unowned" grey.
+  const mapMode = useMemo(() => (tree && anyOwned(tree) ? 'user' : 'tree'), [tree])
 
   const sizesNote = !date ? null : sizing ? 'sizing…' : stats ? null : 'sizes unavailable'
   const loadingContents = items.length > 0 && (!date || sizing || history.isLoading || progressQs.some(query => query.isLoading))
@@ -620,14 +626,14 @@ export function StagedPage() {
             <section className="staged-map">
               <h3>{q.trim() ? <>staged, matching “{q.trim()}”</> : 'everything staged'}</h3>
               <div className="map-box">
-                <Treemap key={`all:${date}`} root={tree} stagedRings={false} mode="user" userIdx={userIdx} dateRange={null} scheme={store.scheme} />
+                <Treemap key={`all:${date}`} root={tree} stagedRings={false} mode={mapMode} userIdx={userIdx} dateRange={null} scheme={store.scheme} />
               </div>
             </section>
             {selTree && (
               <section className="staged-map">
                 <h3>selected · {selected.length} · {fmtBytes(selTotal.b)}</h3>
                 <div className="map-box">
-                  <Treemap key={`sel:${date}:${selKey}`} root={selTree} stagedRings={false} mode="user" userIdx={userIdx} dateRange={null} scheme={store.scheme} />
+                  <Treemap key={`sel:${date}:${selKey}`} root={selTree} stagedRings={false} mode={mapMode} userIdx={userIdx} dateRange={null} scheme={store.scheme} />
                 </div>
               </section>
             )}
