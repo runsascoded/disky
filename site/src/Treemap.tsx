@@ -273,7 +273,10 @@ export function Treemap({ root, mode, shade = 'none', userIdx, dateRange, readRa
   const drillLen = (path ?? initialPath)?.length ?? 1
   const slotOf = useCallback(
     (kidPath: TreeNode[]): { slot: number; i: number; n: number } | null => {
-      const rootIdx = drillLen - 1
+      let rootIdx = drillLen - 1
+      // A single-child chain under the view root is drawn as one tile (`/staged`'s `bucket/marin/grug`): rank the
+      // cells below it, else every cell takes the chain's slot-0 hue.
+      while (kidPath[rootIdx + 2] && kidPath[rootIdx]?.children?.length === 1) rootIdx++
       const viewRoot = kidPath[rootIdx]
       const l1 = kidPath[rootIdx + 1]
       if (!viewRoot || !l1 || l1.name.startsWith('(')) return null
