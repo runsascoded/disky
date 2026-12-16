@@ -1015,6 +1015,34 @@ def lost_reason(job: Mapping | None) -> tuple[str, int | None] | None:
     return clip_error(f"lost: {what}" + (f"; last event: {last}" if last else "")), ended
 
 
+def aws_batch_lookup(job_id: str, region: str) -> Mapping | None:
+    """AWS Batch retains ended jobs for a limited time; an empty response is unknown history."""
+    import boto3
+
+    jobs = boto3.client("batch", region_name=region).describe_jobs(jobs=[job_id])["jobs"]
+    return jobs[0] if jobs else None
+
+
+def aws_lost_reason(job: Mapping | None) -> tuple[str, int | None] | None:
+    if job is None:
+        return "lost: AWS Batch job not found (outside retention or deleted)", None
+    state = job.get("status")
+    if state not in ("SUCCEEDED", "FAILED"):
+        return None
+    what = f"lost: AWS Batch job {state}"
+    if state == "SUCCEEDED":
+        what += ", but the run never recorded its end"
+    reason = " ".join((job.get("statusReason") or "").split())
+    ended = job.get("stoppedAt")
+    return clip_error(what + (f"; {reason}" if reason else "")), int(ended // 1000) if ended else None
+
+
+def aws_run_job(row: Mapping) -> str | None:
+    """A recorded AWS run uses its Batch UUID, optionally followed by the secondary meta run's suffix."""
+    rid = row["run_id"].removesuffix("-meta")
+    return rid if re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", rid) else None
+
+
 def reconcile(
     sink: Sink,
     profile: Profile,
@@ -1024,6 +1052,8 @@ def reconcile(
     out: Sink | None = None,
     skip: str | None = None,
     log: Callable[[str], None] | None = None,
+    job_key: Callable[[Mapping], str | None] | None = None,
+    reason: Callable[[Mapping | None], tuple[str, int | None] | None] = lost_reason,
     iris: Callable[[str, str], tuple[str, int | None] | None] | None = None,
 ) -> list[Lost]:
     """Mark failed the profile store's `running` rows quiet for over `after_s` whose Batch job (`lookup(job_name,
@@ -1045,7 +1075,8 @@ def reconcile(
         rid = row["run_id"]
         if rid == skip:
             continue
-        if not row["job_name"] or not row["region"]:
+        key = job_key(row) if job_key else row["job_name"]
+        if not key or not row["region"]:
             log(f"scan-run reconcile: {rid} ({row['scan']}): no Batch job recorded; left running")
             continue
         cluster = cluster_of(row["region"])
@@ -1053,7 +1084,7 @@ def reconcile(
             log(f"scan-run reconcile: {rid} ({row['scan']}): an Iris job ({cluster}) and no Iris lookup; left running")
             continue
         try:
-            why = iris(cluster, row["job_name"]) if cluster is not None else lost_reason(lookup(row["job_name"], row["region"]))
+            why = iris(cluster, row["job_name"]) if cluster is not None else reason(lookup(key, row["region"]))
         except Exception as e:  # noqa: BLE001 — one row's lookup never stops the others'
             log(f"scan-run reconcile: {rid} ({row['scan']}): {'Iris' if cluster else 'Batch'} lookup failed: {type(e).__name__}: {e}")
             continue
@@ -1282,12 +1313,13 @@ def recovery_cmd(
 
 @cli.command("reconcile")
 @option("-a", "--after", default="30m", help="Reconcile `running` rows with no write (phase, heartbeat) for this long (N[s|m|h|d]; default 30m: 30 missed heartbeats)")
+@option("-b", "--backend", type=Choice(["gcp", "aws"]), default="gcp", help="The Batch provider whose job state settles the runs (default gcp)")
 @option("-c", "--profile", "profile_path", default=None, help=f"The deployment's profile JSON (default ${PROFILE_ENV})")
 @option("-d", "--d1", default=None, help="D1 database id (default $D1_DB_ID)")
 @option("-K", "--store", "store_key", default=None, help="The store whose runs to reconcile (default the profile's `store`)")
 @option("-n", "--dry-run", is_flag=True, help="Read the record and Batch, print the SQL instead of writing it")
 @option("-s", "--sqlite", default=None, help="Use a local scan-run SQLite database instead of D1")
-def reconcile_cmd(after, profile_path, d1, store_key, dry_run, sqlite) -> None:
+def reconcile_cmd(after, backend, profile_path, d1, store_key, dry_run, sqlite) -> None:
     """Mark failed the `running` runs whose Batch job ended without recording it (maxRunDuration, a lost VM, a delete):
     the error names the job's state and last status event; a cancelled job's run is marked cancelled, unless a step had
     failed on its own before the cancel. Runs whose job still runs are left alone; no alerts. A run whose head was an
@@ -1298,8 +1330,12 @@ def reconcile_cmd(after, profile_path, d1, store_key, dry_run, sqlite) -> None:
     if store_key:
         profile = replace(profile, store=store_key)
     sink = sink_for(False, sqlite, d1)
-    lost = reconcile(sink, profile, _now(), partial(batch_lookup, profile.project) if profile.project else no_batch,
-                     int(duration(after)), out=PrintSink() if dry_run else None, iris=iris_cluster.lookup())
+    if backend == "aws":
+        lookup, opts = aws_batch_lookup, {"job_key": aws_run_job, "reason": aws_lost_reason}
+    else:
+        lookup, opts = (partial(batch_lookup, profile.project) if profile.project else no_batch), {}
+    lost = reconcile(sink, profile, _now(), lookup, int(duration(after)), out=PrintSink() if dry_run else None,
+                     iris=iris_cluster.lookup(), **opts)
     err(f"scan-run reconcile: {len(lost)} lost run{'' if len(lost) == 1 else 's'}{' (dry run)' if dry_run else ''}")
 
 
