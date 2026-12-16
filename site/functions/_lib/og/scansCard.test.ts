@@ -48,9 +48,8 @@ describe('`/scans`\' card', () => {
     expect([r.status, r.headers.get('x-og-tier'), r.headers.get('cache-control')]).toEqual([200, 'anon', 'public, max-age=300'])
     expect(await textNodes(r)).toEqual([
       'CW storage', 'last 1 scan runs', '2026-10-26 12:00 UTC',
-      'list 49m', 'other steps 60s', 'overhead 10m',
+      'list 49m', 'other steps 60s', 'overhead 10m', 'times: newest run',
       '15m', '30m', '45m', '1h',
-      'key times: newest run',
       'data', '2 TB', 'objects', '1K', '$/run', '$2.00', 'run time', '60m',
     ])
     const key = `https://cw.example/og/scans.png?v=1.${NOW - DAY + 3600}&r=8&c=1&bld=${BUILD.sha}`

@@ -383,8 +383,9 @@ function keyItems(bars: Bar[], hued: string[], theme: Theme, mode: BarMode): Ite
   return items
 }
 
-/** `items` in rows from `x0`, the first row's top at `y`, wrapping at `right`: the last row's top. */
-function drawItems(out: string[], items: Item[], P: Palette, x0: number, y: number, right: number): number {
+/** `items` in rows from `x0`, the first row's top at `y`, wrapping at `right`, then `note` after them, dimmer: the last
+ *  row's top. */
+function drawItems(out: string[], items: Item[], P: Palette, x0: number, y: number, right: number, note?: string): number {
   let x = x0
   for (const it of items) {
     const w = 12 + interWidth(it.label, 10.5) + (it.strong ? interWidth(it.strong, 10.5, 600) : 0) + 10
@@ -393,6 +394,10 @@ function drawItems(out: string[], items: Item[], P: Palette, x0: number, y: numb
     out.push(text(x + 12, y + 9, it.label, 10.5, { fill: P.ink2 }))
     if (it.strong) out.push(text(x + 12 + interWidth(it.label, 10.5), y + 9, it.strong, 10.5, { fill: P.ink, weight: 600 }))
     x += w
+  }
+  if (note && items.length) {
+    if (x + interWidth(note, 9.5) > right && x > x0) { x = x0; y += 15 }
+    out.push(text(x, y + 9, note, 9.5, { fill: P.ink3 }))
   }
   return y
 }
@@ -482,9 +487,9 @@ function drawBars(out: string[], c: DeployCardInput, bars: Bar[], hued: string[]
   return dateY
 }
 
-/** The marks' key (open issue, failed, step failed, cancelled, running, manual), in rows of 14 from `y`, wrapping at
- *  `right`: the y under it. */
-function drawMarks(out: string[], c: DeployCardInput, bars: Bar[], y: number, right: number): number {
+/** The marks' key (open issue, failed, step failed, cancelled, running, manual; then, unless `note` is false, what the
+ *  family key's times are), in rows of 14 from `y`, wrapping at `right`: the y under it. */
+function drawMarks(out: string[], c: DeployCardInput, bars: Bar[], y: number, right: number, note = true): number {
   const P = THEMES[c.theme]
   const O = OUTCOME_COLOR[c.theme]
   const mode = c.mode ?? 'family'
@@ -500,7 +505,7 @@ function drawMarks(out: string[], c: DeployCardInput, bars: Bar[], y: number, ri
   }
   if (bars.some(b => b.manual)) key('{person}', 'manual')
   // the times in the family key are the newest finished run's
-  if (mode === 'family') key('', 'key times: newest run')
+  if (mode === 'family' && note) key('', 'key times: newest run')
   for (const [draw, label] of keys) {
     // wrap to a second line rather than run off the card
     if (kx > PAD && kx + (draw ? 13 : 0) + interWidth(label, 9.5) > right) { kx = PAD; y += 14 }
@@ -567,7 +572,8 @@ export function deployCardSvg(c: DeployCardInput): string {
 }
 
 /** The link-preview layout (`/scans`' `og:image`): `OG_W` × `OG_H`, rasterized at `OG_ZOOM` to the 1200 × 630 a preview
- *  takes. The same bars, key and marks on the left, the strip's 4 cells stacked in a column on the right; no footnote. */
+ *  takes. The same bars, key and marks on the left, the strip's 4 cells stacked in a column on the right; no footnote. What
+ *  the key's times are follows the key, where its last row has room, rather than taking a row of the marks' from the bars. */
 export const OG_W = 480
 export const OG_H = 252
 export const OG_ZOOM = 2.5
@@ -581,13 +587,14 @@ export function deployOgSvg(c: DeployCardInput): string {
   const right = colX - 8
   const bottom = OG_H - PAD
   drawHeader(out, c, bars.length, OG_W - PAD)
-  const y = drawItems(out, keyItems(bars, hued, c.theme, c.mode ?? 'family'), P, PAD, PAD + 30, right) + 18
+  const mode = c.mode ?? 'family'
+  const y = drawItems(out, keyItems(bars, hued, c.theme, mode), P, PAD, PAD + 30, right, mode === 'family' ? 'times: newest run' : undefined) + 18
   // the marks' rows set the bars' height: measured first, then drawn under the dates
-  const marks = drawMarks([], c, bars, 0, right)
+  const marks = drawMarks([], c, bars, 0, right, false)
   const dateY = bottom - (marks ? marks + 5 : 3)
   const y0 = y + 8
   drawBars(out, c, bars, hued, PAD + AXIS, right, y0, dateY - 21 - y0)
-  drawMarks(out, c, bars, dateY + 8, right)
+  drawMarks(out, c, bars, dateY + 8, right, false)
 
   // the strip, as a column from the key's top to the bottom
   const gap = 6

@@ -106,15 +106,15 @@ describe('the card', () => {
       '%: change over 7 days. $/run, run time: the median of the last 7 days’ clean runs',
     ])
   })
-  it('the link-preview layout: 480 × 252 (1200 × 630 at its zoom), the same text in the same order less the note', () => {
+  it('the link-preview layout: 480 × 252 (1200 × 630 at its zoom), the same text less the footnote, the key\'s times named after it', () => {
     const svg = deployOgSvg({ name: 'gcs', color: '#EA4335', theme: 'dark', now: NOW, runs: RUNS, points: POINTS })
     expect([/^<svg[^>]* width="(\d+)" height="(\d+)"/.exec(svg)?.slice(1), OG_W * OG_ZOOM, OG_H * OG_ZOOM]).toEqual([['480', '252'], 1200, 630])
     expect([...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(m => m[1])).toEqual([
       'gcs', 'last 3 scan runs', '1970-01-31 12:00 UTC',
-      'list 70s', 'digest 38s', 'other steps 2s', 'overhead 10s',
+      'list 70s', 'digest 38s', 'other steps 2s', 'overhead 10s', 'times: newest run',
       '1m', '2m',
       '1/29',
-      'open issue', 'step failed', 'running', 'manual', 'key times: newest run',
+      'open issue', 'step failed', 'running', 'manual',
       'data', '2.20 TB', '+10%', 'objects', '1.1K', '+10%', '$/run', '$2.50', 'run time', '2m',
     ])
   })
