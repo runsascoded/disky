@@ -81,6 +81,34 @@ def test_staging_older_scan_holds_etag_only_replacement(tmp_path: Path) -> None:
     assert summary["objects"] == 0
 
 
+@pytest.mark.parametrize("then_versions", [None, [None, None, None]], ids=["no-column", "nulls"])
+def test_staging_scan_without_versions_vouches_by_size_and_mtime(tmp_path: Path, then_versions) -> None:
+    # A retired staging scan rebuilt from an interval store that records no object versions (`review_source`;
+    # cw's, 2026-12-16): an unknown reviewed version can't tell a replacement apart, so size and mtime decide.
+    # The delete still sends the dispatch scan's ETag as its precondition.
+    then, now = tmp_path / "then.parquet", tmp_path / "now.parquet"
+    reviewed = {"path": ["p/f", "p/grown", "p/touched"], "kind": ["file"] * 3, "size": [7, 7, 7], "mtime": [100] * 3}
+    if then_versions is not None:
+        reviewed["version"] = pa.array(then_versions, pa.string())
+    pq.write_table(pa.table(reviewed), then)
+    pq.write_table(pa.table({"path": ["p/f", "p/grown", "p/new", "p/touched"], "kind": ["file"] * 4,
+                             "size": [7, 8, 7, 7], "mtime": [100, 100, 100, 200],
+                             "version": ['"reviewed"', '"grown"', '"new"', '"touched"']}), now)
+    out = tmp_path / "run"
+    summary = build_manifest(str(now), Plan(name="p", bucket="b", sweep=["p/"], as_of={"p/": "then"}),
+                             str(out), date="now", l2_for=lambda _: str(then))
+    assert (summary["objects"], summary["bytes"]) == (1, 7)
+    assert summary["skipped_after_as_of"] == {"objects": 3, "bytes": 22, "new_objects": 1, "changed_objects": 2}
+    assert pq.read_table(out / "manifest/b-preserved.parquet").to_pylist() == [
+        {"name": "p/grown", "reason": "changed_since_review"},
+        {"name": "p/new", "reason": "new_since_review"},
+        {"name": "p/touched", "reason": "changed_since_review"},
+    ]
+    store = ConditionalStore()
+    assert execute_plan(str(out), for_real=True, client=store)["deleted_objects"] == 1
+    assert store.calls == _deleted("p/f")
+
+
 def test_preserved_analytics_distinguishes_new_changed_and_post_scan_keys(tmp_path: Path) -> None:
     then, now = tmp_path / "then.parquet", tmp_path / "now.parquet"
     def write(path: Path, names: list[str], times: list[int], tokens: list[str]) -> None:

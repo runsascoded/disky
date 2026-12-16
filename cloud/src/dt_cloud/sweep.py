@@ -17,7 +17,10 @@ check at LIST. Unknown identities cannot authorize deletion.
 
 A plan item staged "as of" another scan than the pinned one (plan.json
 `as_of`) holds back what changed since: a key under it is swept only if that
-scan's layer-2 has it with the same size, mtime and object version.
+scan's layer-2 has it with the same size, mtime and object version. A
+reviewed version that scan doesn't know (a retired layer-2 rebuilt from an
+interval store that records none) vouches by size and mtime alone; the delete
+still sends the pinned scan's ETag as its precondition.
 What is held back is counted as `skipped_after_as_of`.
 
 A plan's `objects` are exact items (specs/done/file-assign.md): relative keys that
@@ -260,7 +263,7 @@ def build_manifest(
               AND len(list_filter($current, p -> starts_with(e.name, p))) = 0
               AND NOT list_contains($current_x, e.name)
               AND NOT EXISTS (SELECT 1 FROM ref WHERE ref.path = e.name AND ref.mtime = e.mtime
-                AND ref.size = e.size_bytes AND ref.version IS NOT DISTINCT FROM e.version)
+                AND ref.size = e.size_bytes AND (ref.version IS NULL OR ref.version IS NOT DISTINCT FROM e.version))
             ) AS skip,
               EXISTS (SELECT 1 FROM ref WHERE ref.path = e.name) AS reviewed_path_exists
             FROM e
