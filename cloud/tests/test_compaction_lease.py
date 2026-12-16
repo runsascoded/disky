@@ -9,6 +9,7 @@ from datetime import timedelta
 
 import pytest
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import interval_compact as ic
 from dt_cloud import interval_store as ist
@@ -43,10 +44,11 @@ def test_append_refuses_while_its_generation_is_compacted(tmp_path):
     lease = tmp_path / "compacting.lease.json"
     f = IvFake(["2026-08-04"])
     _write(lease, "iv-compact-x", "g1", NOW - timedelta(seconds=ar.COORD_TTL_S - 1))
-    with pytest.raises(ar.Busy) as e:
+    with pytest.raises(ar.Compacting) as e:
         f.runner(compacting=lambda: ar.LocalLeaseFile(lease)).run("2026-08-04")
-    assert (str(e.value), f.calls()) == (
-        "generation g1 is being compacted by iv-compact-x (since 2026-08-05T00:47:04+00:00): the append waits for its successor", [])
+    assert (str(e.value), (e.value.gen, e.value.holder, e.value.since), f.calls()) == (
+        "generation g1 is being compacted by iv-compact-x (since 2026-08-05T00:47:04+00:00): the append waits for its successor",
+        ("g1", "iv-compact-x", "2026-08-05T00:47:04+00:00"), [])
     _write(lease, "iv-compact-x", "g0", NOW)
     assert f.runner(compacting=lambda: ar.LocalLeaseFile(lease), merge=False).run("2026-08-04") == ["2026-08-04"]
 
@@ -88,10 +90,26 @@ def test_compact_stage_writes_the_lease_for_its_job_before_submitting_it(tmp_pat
     r.compact_now = True
     r.carries()
     name = f.jobs[0][0]
-    want = {"owner": "<owner>", "holder": name, "at": NOW.isoformat(), "ttl_s": ar.COMPACT_START_S, "gen": "g1"}
+    want = {"owner": "<owner>", "holder": name, "at": NOW.isoformat(), "since": NOW.isoformat(), "ttl_s": ar.COMPACT_START_S, "region": "us-east1",
+            "gen": "g1"}
     assert ([s for s, _ in f.calls()], seen, _record(lease)) == (["compact"], [want], want)
     with pytest.raises(ar.Busy):
         IvFake(["2026-08-05"]).runner(compacting=lambda: ar.LocalLeaseFile(lease)).run("2026-08-05")
+
+
+def test_compact_stage_takes_a_lease_whose_holder_ended(tmp_path):
+    """A lease left by a compaction job that ended (cancelled by hand, its renewals stopped) is taken at once, not after
+    its TTL: the next compaction is submitted. Its record names no region: the stage's own (where it submits its
+    compaction jobs) is asked."""
+    lease = tmp_path / "compacting.lease.json"
+    f = IvFake(["2026-08-03"], compact_level=1)
+    _one_scan(f)
+    _write(lease, "iv-compact-other", "g0", NOW)
+    r = f.runner(compacting=lambda: ar.LocalLeaseFile(lease), merge_wait=None, job_ended=lambda job, region: f"{job} CANCELLED in {region}")
+    r.compact_now = True
+    r.carries()
+    assert ([s for s, _ in f.calls()], [m for m in f.log if m.startswith("compaction lease:")], _record(lease)["holder"]) == (
+        ["compact"], ["compaction lease: its holder ended (iv-compact-other CANCELLED in us-east1): taking it"], f.jobs[0][0])
 
 
 def test_compact_stage_submits_nothing_while_another_compaction_holds_the_lease(tmp_path):
@@ -114,7 +132,8 @@ def test_the_job_adopts_its_submitters_record_and_refuses_another_live_one(tmp_p
     clock = Clock()
     _write(lease, "job-c", "g", clock(), ttl_s=ar.COMPACT_START_S)
     with ar.compaction_lease(ar.LocalLeaseFile(lease), "g", holder="job-c", now=clock) as held:
-        assert _record(lease) == {"owner": "<owner>", "holder": "job-c", "at": clock().isoformat(), "ttl_s": ar.COORD_TTL_S, "gen": "g"}
+        assert _record(lease) == {"owner": "<owner>", "holder": "job-c", "at": clock().isoformat(), "since": clock().isoformat(),
+                                  "ttl_s": ar.COORD_TTL_S, "gen": "g"}
         with pytest.raises(ar.Busy) as e:
             with ar.compaction_lease(ar.LocalLeaseFile(lease), "g", holder="job-d", now=clock):
                 pass
@@ -167,10 +186,10 @@ def test_run_compaction_holds_the_lease_through_the_fold(tmp_path, monkeypatch):
     during = []
 
     def fold(*a, **kw):
-        during.append({k: v for k, v in _record(lease).items() if k != "at"})
+        during.append({k: v for k, v in _record(lease).items() if k not in ("at", "since")})
         return c.fold(*a, **kw)
 
-    kw = dict(threads=2, mem="1GB", log=lambda m: None, now=0.0, force=True, policy=ar.NEVER)
+    kw = dict(threads=2, mem=tree_mem(), log=lambda m: None, now=0.0, force=True, policy=ar.NEVER)
     doc = ar.run_compaction(store, replace(c, fold=fold), "g", store_dir, tmp_path / "w1", lease=ar.LocalLeaseFile(lease), **kw)
     assert (doc["compact"]["gen"], during, lease.exists()) == (
         "g.c001", [{"owner": "<owner>", "holder": "iv-compact-1", "ttl_s": ar.COORD_TTL_S, "gen": "g"}], False)
@@ -202,7 +221,7 @@ def _poll(monkeypatch, outcomes: list) -> tuple[list, list]:
             raise o
         return {"status": {"state": o}}
 
-    monkeypatch.setattr(batch, "submit_job", lambda spec, name, region: None)
+    monkeypatch.setattr(batch, "submit_job", lambda spec, name, region, project, **kw: None)
     monkeypatch.setattr(gcp, "batch_job", job)
     monkeypatch.setattr(ar.time, "sleep", sleeps.append)
     return sleeps, logs
@@ -210,14 +229,14 @@ def _poll(monkeypatch, outcomes: list) -> tuple[list, list]:
 
 def test_batch_runner_retries_a_transient_poll_error(monkeypatch):
     sleeps, logs = _poll(monkeypatch, ["RUNNING", ConnectionResetError(54, "Connection reset by peer"), HTTPError(503), "RUNNING", "SUCCEEDED"])
-    ar.BatchRunner(ar.Profile(region="r", project="p"), logs.append)("j", {})
+    ar.BatchRunner(ar.Profile(region="r", project="p"), logs.append, clock=lambda: 0.0)("j", {})
     assert (sleeps, logs) == ([10, 10, 20, 20], [
         "submitted j",
-        "j RUNNING ",
+        "j RUNNING for 0s",
         "j: polling failed (ConnectionResetError: [Errno 54] Connection reset by peer): retry 1/5 in 10s",
         "j: polling failed (HTTPError: 503 error): retry 2/5 in 20s",
-        "j RUNNING ",
-        "j SUCCEEDED ",
+        "j RUNNING for 0s",
+        "j SUCCEEDED after 0s",
     ])
 
 

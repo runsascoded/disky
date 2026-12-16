@@ -6,7 +6,9 @@
  * - `FLEET_REPO`, `FLEET_REF`: where the docs' relative links point (default this repo's `cloud` on GitHub).
  *
  * The docs are read from disk here into the virtual module `virtual:fleet-docs` (`src/docs.ts`): the index, the
- * project README (`/docs/disky`), and every other `fleet/docs/*.md` and `docs/**\/*.md` (`/docs/<name>`). The card
+ * project README (`/docs/disky`, unless it is the index), and every other `fleet/docs/*.md` and `docs/**\/*.md`
+ * (`/docs/<name>`; the fallback `fleet/docs/index.md` only when it is the index). The nav links only the index and
+ * `/fleet`; the other pages are reached by the docs' own links. The card
  * fonts are `site/`'s (`public/_fonts/Inter-{400,600}.ttf`), served and emitted at the same paths.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
@@ -32,9 +34,13 @@ const mdFiles = (dir: string): string[] =>
 export function docPages(): DocPage[] {
   const index = resolve(REPO, process.env.FLEET_DOCS_INDEX ?? 'fleet/docs/index.md')
   const page = (slug: string, p: string): DocPage => ({ slug, path: relative(REPO, p), md: readFileSync(p, 'utf8') })
-  const rest = [...mdFiles(resolve(HERE, 'docs')), ...mdFiles(resolve(REPO, 'docs'))].filter(p => p !== index)
+  // `fleet/docs/index.md` is only the fallback index: another configured index leaves it unpublished
+  const fallback = resolve(HERE, 'docs/index.md')
+  const rest = [...mdFiles(resolve(HERE, 'docs')), ...mdFiles(resolve(REPO, 'docs'))].filter(p => p !== index && p !== fallback)
   const slugOf = (p: string) => relative(p.startsWith(resolve(HERE, 'docs')) ? resolve(HERE, 'docs') : resolve(REPO, 'docs'), p).replace(/\.md$/, '').toLowerCase()
-  return [page('', index), page('disky', resolve(REPO, 'README.md')), ...rest.map(p => page(slugOf(p), p))]
+  // The project README is `/docs/disky`, unless it is the index itself (front-door's), which `/` already serves
+  const readme = resolve(REPO, 'README.md')
+  return [page('', index), ...(readme === index ? [] : [page('disky', readme)]), ...rest.map(p => page(slugOf(p), p))]
 }
 
 function docs(): Plugin {
@@ -69,12 +75,36 @@ function fonts(): Plugin {
   }
 }
 
+const MOCK_FACE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#7c5cd6"/><circle cx="12" cy="9" r="4.5" fill="#fff"/><path d="M3 24a9 8 0 0 1 18 0z" fill="#fff"/></svg>')}`
+
+/** `FLEET_MOCK=1 pnpm dev`: `/api/fleet` answers with the test fleet (`functions/_lib/testFleet.ts`, read through
+ *  `readFleet` as the route reads the deployments; no card, a drawn face for its hand starter) and `/api/whoami` with a
+ *  signed-in staff address, so the page can be looked at with no Functions, tokens or deployments. Dev server only. */
+function mock(): Plugin {
+  return {
+    name: 'fleet-mock',
+    apply: 'serve',
+    configureServer(server) {
+      if (!process.env.FLEET_MOCK) return
+      server.middlewares.use(async (req, res, next) => {
+        const path = req.url?.split('?')[0]
+        if (path !== '/api/fleet' && path !== '/api/whoami') return next()
+        res.setHeader('content-type', 'application/json')
+        if (path === '/api/whoami') return res.end(JSON.stringify({ email: 'staff@example.test', signIn: true }))
+        const fx = await server.ssrLoadModule('/functions/_lib/testFleet.ts')
+        const { readFleet } = await server.ssrLoadModule('/functions/_lib/fleet.ts')
+        res.end(JSON.stringify({ ...await readFleet(fx.fleetEnv(), fx.NOW, fx.stubFetch(fx.ANSWERS)), card: null, faces: { [fx.STARTER]: MOCK_FACE } }))
+      })
+    },
+  }
+}
+
 function origin(): Plugin {
   return { name: 'fleet-origin', transformIndexHtml: html => html.replaceAll('%ORIGIN%', (process.env.FLEET_ORIGIN ?? '').replace(/\/+$/, '')) }
 }
 
 export default defineConfig({
-  plugins: [react(), docs(), fonts(), origin()],
+  plugins: [react(), docs(), fonts(), mock(), origin()],
   build: { rollupOptions: { input: { index: resolve(HERE, 'index.html'), fleet: resolve(HERE, 'fleet.html') } } },
   server: {
     port: 3870,

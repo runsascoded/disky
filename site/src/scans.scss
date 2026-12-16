@@ -44,16 +44,22 @@
     &.succeeded { color: var(--grew); background: color-mix(in srgb, var(--grew) 10%, var(--surface)); }
     &.failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
     &.running { color: var(--s1); background: color-mix(in srgb, var(--s1) 10%, var(--surface)); }
+    // cancelled: stopped on purpose, not a failure (the chip's own quiet ink)
+    &.cancelled { color: var(--ink-3); background: var(--panel); }
     // incomplete: published, but the scan's data or serving is short (the one to look at)
     &.warn { color: color-mix(in srgb, var(--s4) 75%, var(--ink)); background: color-mix(in srgb, var(--s4) 14%, var(--surface)); }
     // partial: only a side step failed, the scan is whole (the chip's own quiet ink); passing: a check failed and has
     // passed in a later run (the same quiet ink: nothing to look at). The steps (or `passing since <scan>`) beside any
     // outcome are lighter, and wrap under it as one piece in a narrow column (never mid-name).
     .sr-steps { font-weight: 400; display: inline-block; white-space: nowrap; }
-    // search behind: the data is published, only the static name index lags it (neither a failure nor a warning)
+    // search behind: the data is published, only the static name index lags it (neither a failure nor a warning); a
+    // deferred store append (a compaction held it; a later run's takes the scan) reads the same
     &.behind { color: var(--ink-2); background: var(--panel); outline: 1px dashed var(--ink-3, currentColor); outline-offset: -1px; }
     &.lost { color: var(--danger); background: var(--surface); outline: 1px dashed color-mix(in srgb, var(--danger) 60%, transparent); outline-offset: -1px; }
   }
+  // the newest run of its kind, beside its status on the run page
+  .sr-latest { display: inline-block; font-size: 12px; font-weight: 600; padding: 0 5px; border-radius: 4px; color: var(--s1); outline: 1px solid color-mix(in srgb, var(--s1) 60%, transparent); outline-offset: -1px; }
+  .sr-when { border-bottom: 1px dotted currentColor; }
   .grew { color: var(--grew); }
   .shrank { color: var(--shrank); }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -93,7 +99,17 @@
     .dur { margin-left: auto; padding-left: 8px; font-variant-numeric: tabular-nums; color: var(--ink); white-space: nowrap; }
     // each phase's share of the run fills its cell from the left, in its own color
     &.readout { .sr-phases-grid > span:not(.absent) { background: linear-gradient(to right, color-mix(in srgb, var(--fill, transparent) 40%, transparent) var(--pct, 0%), color-mix(in srgb, var(--ink) 6%, transparent) var(--pct, 0%)); }
-      .absent { opacity: 0.35; } .failed .dur { color: var(--danger); } } }
+      .absent { opacity: 0.35; } .failed .dur { color: var(--danger); } }
+    // a legend item isolates its phases on hover (`.isolated`), and stays isolating when clicked (`.pinned`)
+    .sr-iso-item { cursor: pointer; outline-offset: -1px;
+      &.isolated { outline: 1px solid var(--ink-3, var(--ink-2)); }
+      &.pinned { outline: 1.5px solid var(--ink); } }
+    .sw-fam { width: 18px; }
+    .sr-fam-toggle { font: inherit; font-size: 11px; color: var(--ink-2); background: none; border: 0; padding: 0 2px; cursor: pointer; }
+    .sr-fam-member { padding-left: 14px; } }
+  // the bars outside an isolated phase, on the duration strip and the table's phase bars
+  .sr-iso-dim, .sr-bar.isolating rect.dim { opacity: 0.18; }
+  .sr-phase-filter { font: inherit; width: 12em; }
   .sr-chart { margin-top: 8px; }
   .sr-chart-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-top: 10px;
     h3 { margin: 0; padding: 0; }
@@ -150,6 +166,7 @@
       &.running rect { stroke: var(--ink); stroke-dasharray: 4 3; fill: color-mix(in srgb, var(--ink) 6%, var(--surface)); }
       &.failed rect { stroke: var(--danger); fill: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
       &.failed .sub { fill: var(--danger); }
+      &.cancelled rect { stroke: var(--ink-3); stroke-dasharray: 4 3; }
       &.pending .name, &.unrecorded .name { fill: var(--ink-3); } }
     .node.brushed rect { stroke-width: 3; } .node.to rect { stroke-dasharray: 5 3; } .node.dimmed { opacity: 0.3; }
     .node.pinned rect { stroke: var(--ink); } }
@@ -168,9 +185,9 @@
   .sr-bar { vertical-align: middle; .sr-bar-bg { fill: var(--other); } }
   .sr-runs .links, .runs .links { color: var(--ink-3); }
   .sr-failure { margin: 10px 0; padding: 8px 12px; border-left: 3px solid var(--danger); background: color-mix(in srgb, var(--danger) 6%, var(--surface)); font-size: 13.5px;
-    &.recovered, &.behind { border-color: var(--grew); background: color-mix(in srgb, var(--grew) 6%, var(--surface)); }
+    &.recovered, &.behind, &.deferred { border-color: var(--grew); background: color-mix(in srgb, var(--grew) 6%, var(--surface)); }
     // a side step that failed and stays failed (the scan is whole), and a failed check that has passed since
-    &.side, &.passing { border-color: var(--ink-3); background: var(--panel); }
+    &.side, &.passing, &.cancelled { border-color: var(--ink-3); background: var(--panel); }
     code { white-space: pre-wrap; word-break: break-word; } }
   .sr-recovery { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; font-size: 13px; p { margin: 6px 0 0; } }
   .sr-facts { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 10px 0 0; font-size: 13px;
@@ -181,6 +198,25 @@
     .fold-pad { display: inline-block; width: 14px; }
   }
   @media (max-width: 640px) { h1 { font-size: 19px; } }
+  // Store upkeep (UpkeepStrip.tsx, HealthPage.tsx's block; specs/store-upkeep-monitoring.md §3): the strip's chips
+  // wrap; each wide fact takes its own line, and on a phone its label sits over its text.
+  .upk-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 10px 0 0; font-size: 13px;
+    a { text-decoration: none; } }
+  h3 > a.sr-status { text-decoration: none; vertical-align: 1px; }
+  .upk-block { margin: 10px 0 0; padding: 6px 0 0; border-top: 1px dashed var(--line); }
+  .upk-facts { margin-top: 0;
+    .upk-wide { flex-basis: 100%; }
+    @media (max-width: 640px) { .upk-wide { flex-direction: column; gap: 0; } } }
+  .hl-store { scroll-margin-top: 20px; }
+  .upk-err { overflow-wrap: anywhere; }
+  .upk-clip { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .upk-more { font: inherit; font-size: 12px; border: 0; background: none; color: var(--s1); cursor: pointer; padding: 0 0 0 4px; }
+  .upk-history { margin: 8px 0 0; font-size: 13px;
+    summary { cursor: pointer; color: var(--ink-2); }
+    ul { list-style: none; margin: 6px 0 0; padding: 0; }
+    li { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+    .upk-h3 { flex-basis: 100%; color: var(--ink-2); }
+    @media (max-width: 640px) { .upk-h2 { flex-basis: 100%; } } }
 }
 .sr-tip { border-collapse: collapse; td { padding: 1px 6px 1px 0; } .num { text-align: right; } }
 // A status tip's issues (`IssueList`; in the tooltip's portal, so outside `.scans-page`): one block each.
@@ -194,6 +230,11 @@
     padding: 4px 12px; cursor: pointer;
     &:hover:not(:disabled) { border-color: var(--ink-3); }
     &:disabled { opacity: 0.5; cursor: default; }
+  }
+  .sr-cancel-scan {
+    font: inherit; font-size: 12px; color: var(--danger); background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+    padding: 1px 10px; margin-left: 4px; cursor: pointer; vertical-align: 1px;
+    &:hover { border-color: var(--danger); }
   }
   .sr-kind { font-size: 12px; color: var(--ink-3); }
   .sr-live { display: block; font-size: 12px; color: var(--ink-2); white-space: nowrap; .sr-quiet { color: var(--danger); }
@@ -211,3 +252,11 @@
 }
 // "Run a scan"'s confirm (`RunScan.tsx`; a portal-less fixed modal, outside `.scans-page`'s rules for buttons)
 .run-scan-modal .token-actions .run-scan-go { border-color: var(--s1); font-weight: 600; }
+.run-scan-modal .token-actions .sr-cancel-go { border-color: var(--danger); color: var(--danger); }
+
+// A run's cost by stage → job (`RunCost`): stage rows carry the subtotal, job rows indent under them.
+.sr-cost {
+  .sr-cost-stage td { border-top: 1px solid var(--border, #8884); padding-top: 0.4em; }
+  .sr-cost-job { padding-left: 1.4em; }
+}
+.sr-cost-basis { text-decoration: underline dotted; cursor: help; }

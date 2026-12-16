@@ -20,6 +20,7 @@ describe('cache keys', () => {
     expect(kinds()).toEqual([
       // Immutable store objects and versioned parses of them (`coloKey`: `&d=<doc version>`), the same bytes on every host.
       '_lib/edgeCache.ts: ${kind}',          // `cacheKeyFor`: every `cacheEnvTag` key (colo + KV)
+      '_lib/extras.ts: extras',              // a store listing's verdict (`hasExtras`), per production host and store
       '_lib/index.ts: index-blob',
       '_lib/index.ts: index-footer',
       '_lib/union.ts: union-observations',   // tagged: `~<cacheEnvTag>/`

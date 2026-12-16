@@ -115,34 +115,90 @@ def test_r2_copy_raises_past_its_attempts_or_on_any_other_error(monkeypatch, msg
     assert (str(e.value), len(tries)) == (msg, attempts)
 
 
+def test_r2_copy_logs_what_reached_r2_even_when_a_copy_fails(monkeypatch):
+    """Each copy ends with `log_egress` of the bytes it sent (what R2 already held isn't), a failed one's too: the
+    objects copied before it went out all the same."""
+    r2 = R2(["a/b", "a/c", "a/d"])
+    r2.patch(monkeypatch, {"runs": []})
+    r2.r2 = ["a/b"]
+    events: list[tuple[int, int]] = []
+    monkeypatch.setattr(pub, "log_egress", lambda nbytes, objects: events.append((nbytes, objects)))
+    doc = ar.r2_copy("data", list(r2.gcs.values()), workers=1, log=lambda m: None)
+    assert (doc["copied"], doc["bytes"], events) == (2, 20, [(20, 2)])
+
+    r2 = R2(["a/b", "a/c"])
+    r2.patch(monkeypatch, {"runs": []})
+
+    denied = "An error occurred (AccessDenied) when calling the PutObject operation"
+
+    def copy(bucket, s3, dst, o):
+        if o.key == "a/c":
+            raise RuntimeError(denied)
+        r2.r2.append(o.key)
+    monkeypatch.setattr(pub, "copy_one", copy)
+    with pytest.raises(RuntimeError) as e:
+        ar.r2_copy("data", list(r2.gcs.values()), workers=1, log=lambda m: None)
+    assert (str(e.value), r2.r2, events) == (denied, ["a/b"], [(20, 2), (10, 1)])
+
+
 def test_batch_runner_polls_at_most_every_30s(monkeypatch):
     from dt_cloud import batch, gcp
 
     sleeps = []
     states = iter(["QUEUED", "RUNNING", "RUNNING", "RUNNING", "RUNNING", "SUCCEEDED"])
-    monkeypatch.setattr(batch, "submit_job", lambda spec, name, region: None)
+    monkeypatch.setattr(batch, "submit_job", lambda spec, name, region, project, **kw: None)
     monkeypatch.setattr(gcp, "batch_job", lambda name, project, region: {"status": {"state": next(states)}})
     monkeypatch.setattr(ar.time, "sleep", sleeps.append)
     ar.BatchRunner(ar.Profile(region="r", project="p"), lambda m: None)("j", {})
     assert sleeps == [10, 20, 30, 30, 30]
 
 
-@pytest.mark.parametrize("raise_, code, logged", [
-    (ar.NotNext("not yet"), ar.NOT_NEXT, ["x: not yet"]),
-    (RuntimeError("Batch job j: FAILED"), 1, ["x: Batch job j: FAILED"]),
-    (ar.Busy("the coordinator lease is held by j"), ar.BUSY, ["x: the coordinator lease is held by j"]),
-    (ar.LeaseLost("lost the coordinator lease: it was deleted"), 1, ["x: lost the coordinator lease: it was deleted"]),
+COMPACTING_MSG = "x: generation g1 is being compacted by iv-compact-x (since 2026-11-21T04:36:00+00:00): the append waits for its successor"
+
+
+@pytest.mark.parametrize("raise_, compacting, code, logged", [
+    (ar.NotNext("not yet"), False, ar.NOT_NEXT, ["x: not yet"]),
+    (RuntimeError("Batch job j: FAILED"), False, 1, ["x: Batch job j: FAILED"]),
+    (ar.Busy("the coordinator lease is held by j"), False, ar.BUSY, ["x: the coordinator lease is held by j"]),
+    (ar.Busy("the coordinator lease is held by j"), True, ar.BUSY, ["x: the coordinator lease is held by j"]),
+    # a compaction's hold is `BUSY` to a CLI that doesn't ask (static-names' `runs add`), `COMPACTING` to one that does
+    (ar.Compacting("g1", "iv-compact-x", "2026-11-21T04:36:00+00:00"), False, ar.BUSY, [COMPACTING_MSG]),
+    (ar.Compacting("g1", "iv-compact-x", "2026-11-21T04:36:00+00:00"), True, ar.COMPACTING, [COMPACTING_MSG]),
+    (ar.LeaseLost("lost the coordinator lease: it was deleted"), False, 1, ["x: lost the coordinator lease: it was deleted"]),
 ])
-def test_exit_on(raise_, code, logged):
+def test_exit_on(raise_, compacting, code, logged):
     logs = []
 
     def fn():
         raise raise_
 
     with pytest.raises(SystemExit) as e:
-        ar.exit_on("x", fn, logs.append)
+        ar.exit_on("x", fn, logs.append, compacting=compacting)
     assert (e.value.code, logs) == (code, logged)
     assert ar.exit_on("x", lambda: [1], logs.append) == [1]
+
+
+@pytest.mark.parametrize("have, published, scan, want", [
+    # the run's own scan only: deferred, nothing stuck
+    (["d1", "d2"], ["d1", "d2", "d3"], "d3", {"newest": "d2", "pending": ["d3"], "stuck": []}),
+    # an earlier run's deferred scan is still out: stuck; a scan published after this run's isn't counted
+    (["d1", "d2"], ["d1", "d2", "d3", "d4", "d5"], "d4", {"newest": "d2", "pending": ["d3", "d4"], "stuck": ["d3"]}),
+    # this run's scan isn't published (its append refused it before reading): earlier pending ones are still stuck
+    (["d1"], ["d1", "d2"], "d3", {"newest": "d1", "pending": ["d2"], "stuck": ["d2"]}),
+])
+def test_deferral(have, published, scan, want):
+    assert ar.deferral(have, published, scan) == want
+
+
+@pytest.mark.parametrize("stuck, marked, want", [
+    ([], None, None),
+    (["d3"], None, "start"),
+    (["d3", "d4"], "d3", None),  # the same episode, a scan later: alerted already
+    (["d5"], "d3", "start"),  # d3 went in, then d5 got stuck: a new episode
+    ([], "d3", "end"),
+])
+def test_deferral_episode(stuck, marked, want):
+    assert ar.deferral_episode(stuck, marked) == want
 
 
 class S3:
@@ -419,6 +475,54 @@ def test_a_held_lease_refuses_another_coordinator(tmp_path):
     assert str(e.value) == "the coordinator lease is held by job-a (since 2026-10-22T12:00:00+00:00)"
 
 
+def test_a_renewal_keeps_when_the_lease_was_taken(tmp_path):
+    """`at` moves with each beat; `since` stays the take's, so a refusal names when the holder took it, not its last beat."""
+    clock = Clock()
+    a, b = _lease(tmp_path / "l.json", clock, "job-a"), _lease(tmp_path / "l.json", clock, "job-b")
+    a.take()
+    clock.tick(ar.HEARTBEAT_S)
+    a.renew()
+    with pytest.raises(ar.Busy) as e:
+        b.take()
+    assert ({k: v for k, v in json.loads((tmp_path / "l.json").read_text()).items() if k != "owner"}, str(e.value), e.value.lease) == (
+        {"holder": "job-a", "at": "2026-10-22T12:05:00+00:00", "since": "2026-10-22T12:00:00+00:00", "ttl_s": ar.COORD_TTL_S},
+        "the coordinator lease is held by job-a (since 2026-10-22T12:00:00+00:00)", "coordinator")
+
+
+def test_exit_on_writes_the_holder_where_dt_busy_out_says(tmp_path, monkeypatch):
+    """A `Busy` exit writes `busy_record` (with the CLI's `facts`) to `$DT_BUSY_OUT`: a compaction's generations and job,
+    a coordinator's job and start. Unset, nothing is written; the exit codes are as ever."""
+    out, logs = tmp_path / "busy.json", []
+    held = {"owner": "o", "holder": "sn-compact-x", "at": "2026-11-26T03:00:00+00:00", "since": "2026-11-25T21:58:00+00:00",
+            "ttl_s": ar.COORD_TTL_S, "gen": "2026-10-15cw.c003"}
+
+    def compacting():
+        raise ar.Compacting("2026-10-15cw.c003", "sn-compact-x", "2026-11-25T21:58:00+00:00", held=held)
+
+    def coordinated():
+        a = _lease(tmp_path / "l.json", Clock(), "job-a")
+        a.take()
+        _lease(tmp_path / "l.json", Clock(), "job-b").take()
+
+    def code(fn, compact: bool = False) -> int:
+        with pytest.raises(SystemExit) as e:
+            ar.exit_on("runs add s", fn, logs.append, compacting=compact, facts={"region": "us-east1", "project": "proj"})
+        return e.value.code
+
+    assert (code(compacting), (tmp_path / "busy.json").exists()) == (ar.BUSY, False)
+    monkeypatch.setenv(ar.BUSY_OUT_VAR, str(out))
+    assert (code(compacting, compact=True), json.loads(out.read_text())) == (ar.COMPACTING, {
+        "lease": "compaction", "holder": "sn-compact-x", "since": "2026-11-25T21:58:00+00:00", "gen": "2026-10-15cw.c003",
+        "to": "2026-10-15cw.c004", "region": "us-east1", "project": "proj"})
+    assert (code(coordinated), json.loads(out.read_text())) == (ar.BUSY, {
+        "lease": "coordinator", "holder": "job-a", "since": "2026-10-22T12:00:00+00:00", "region": "us-east1", "project": "proj"})
+    assert logs == [
+        "runs add s: generation 2026-10-15cw.c003 is being compacted by sn-compact-x (since 2026-11-25T21:58:00+00:00): the append waits for its successor",
+        "runs add s: generation 2026-10-15cw.c003 is being compacted by sn-compact-x (since 2026-11-25T21:58:00+00:00): the append waits for its successor",
+        "runs add s: the coordinator lease is held by job-a (since 2026-10-22T12:00:00+00:00)",
+    ]
+
+
 def test_a_renewed_lease_stays_held_and_a_stale_one_is_taken_over(tmp_path):
     clock = Clock()
     a, b = _lease(tmp_path / "l.json", clock, "job-a"), _lease(tmp_path / "l.json", clock, "job-b")
@@ -431,7 +535,7 @@ def test_a_renewed_lease_stays_held_and_a_stale_one_is_taken_over(tmp_path):
     clock.tick(2)
     b.take()
     assert json.loads((tmp_path / "l.json").read_text()) == {
-        "owner": b.owner, "holder": "job-b", "at": "2026-10-22T12:30:00+00:00", "ttl_s": ar.COORD_TTL_S}
+        "owner": b.owner, "holder": "job-b", "at": "2026-10-22T12:30:00+00:00", "since": "2026-10-22T12:30:00+00:00", "ttl_s": ar.COORD_TTL_S}
     # `a`'s next beat finds it taken: lost, and `a` neither renews nor releases b's lease
     a.renew()
     with pytest.raises(ar.LeaseLost) as e:
@@ -439,6 +543,134 @@ def test_a_renewed_lease_stays_held_and_a_stale_one_is_taken_over(tmp_path):
     assert str(e.value) == "lost the coordinator lease: it is now job-b's"
     a.release()
     assert json.loads((tmp_path / "l.json").read_text())["owner"] == b.owner
+
+
+def _ended_lease(path, clock: Clock, holder: str, ended, logs: list[str]) -> ar.CoordinatorLease:
+    return ar.CoordinatorLease(ar.LocalLeaseFile(path), holder=holder, now=clock, ended=ended, log=logs.append)
+
+
+def _held(path, clock: Clock, holder: str, region: str | None = "r1") -> None:
+    ar.CoordinatorLease(ar.LocalLeaseFile(path), holder=holder, now=clock, region=region).take()
+
+
+def test_a_lease_whose_holder_ended_is_taken_at_once(tmp_path):
+    """A held lease whose holder's job has ended (cancelled, failed) is taken without waiting out its TTL, logged; the
+    job is looked up in the region its record names."""
+    clock, logs, asked = Clock(), [], []
+    _held(tmp_path / "l.json", clock, "job-a")
+
+    def ended(job, region):
+        asked.append((job, region))
+        return f"{job} CANCELLED"
+    b = _ended_lease(tmp_path / "l.json", clock, "job-b", ended, logs)
+    b.take()
+    assert (asked, logs, json.loads((tmp_path / "l.json").read_text())["owner"]) == (
+        [("job-a", "r1")], ["coordinator lease: its holder ended (job-a CANCELLED): taking it"], b.owner)
+
+
+def test_a_lease_whose_holder_runs_stays_held(tmp_path):
+    clock, logs = Clock(), []
+    _held(tmp_path / "l.json", clock, "job-a")
+    with pytest.raises(ar.Busy) as e:
+        _ended_lease(tmp_path / "l.json", clock, "job-b", lambda job, region: None, logs).take()
+    assert (str(e.value), logs) == ("the coordinator lease is held by job-a (since 2026-10-22T12:00:00+00:00)", [])
+
+
+def test_an_unreadable_holder_state_falls_back_to_the_ttl(tmp_path):
+    """A failed state read never takes a lease: the TTL decides, and the failure is logged."""
+    clock, logs = Clock(), []
+    _held(tmp_path / "l.json", clock, "job-a")
+
+    def ended(job, region):
+        raise RuntimeError("403 forbidden")
+    b = _ended_lease(tmp_path / "l.json", clock, "job-b", ended, logs)
+    with pytest.raises(ar.Busy):
+        b.take()
+    clock.tick(ar.COORD_TTL_S + 1)
+    b.take()
+    # read once: past the TTL, the holder's state isn't asked
+    assert logs == ["coordinator lease: holder job-a's state unreadable (RuntimeError: 403 forbidden); its TTL decides"]
+
+
+@pytest.mark.parametrize("holder, region", [("host:123", "r1"), ("job-a", None)])
+def test_a_holder_with_no_job_name_or_no_region_is_never_looked_up(tmp_path, holder, region):
+    """Only a job named with its region is asked about: another region's lookup would 404 for a live holder."""
+    clock, asked = Clock(), []
+    _held(tmp_path / "l.json", clock, holder, region)
+    with pytest.raises(ar.Busy):
+        _ended_lease(tmp_path / "l.json", clock, "job-b", lambda job, region: asked.append(job), []).take()
+    assert asked == []
+
+
+def test_a_lease_record_keeps_its_region_and_an_adopter_carries_it(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setenv(ar.JOB_REGION_VAR, "us-east1")
+    a = ar.CoordinatorLease(ar.LocalLeaseFile(tmp_path / "a.json"), holder="job-a", now=clock)
+    a.take()
+    monkeypatch.delenv(ar.JOB_REGION_VAR)
+    ar.CoordinatorLease(ar.LocalLeaseFile(tmp_path / "b.json"), holder="job-b", now=clock, region="r2").take()
+    c = ar.CoordinatorLease(ar.LocalLeaseFile(tmp_path / "b.json"), holder="job-b", now=clock, adopt=True)
+    c.take()
+    assert ([json.loads((tmp_path / f).read_text()).get("region") for f in ("a.json", "b.json")]) == ["us-east1", "r2"]
+
+
+class _HTTPError(Exception):
+    def __init__(self, code):
+        super().__init__(f"HTTP {code}")
+        self.response = type("R", (), {"status_code": code})()
+
+
+def _backend(states: dict[str, str], code: int = 404):
+    """A job backend per region: `states[region]` the job's state there; any other region raises HTTP `code`."""
+    from dt_cloud import job_backend as jb
+
+    class Backend:
+        def __init__(self, region):
+            self.region = region
+
+        def status(self, job):
+            if self.region not in states:
+                raise _HTTPError(code)
+            return jb.JobStatus(states[self.region], "")
+    return lambda region=None, project=None, **kw: Backend(region)
+
+
+@pytest.mark.parametrize("state, want", [("CANCELLED", "j CANCELLED"), ("SUCCEEDED", "j SUCCEEDED"), ("FAILED", "j FAILED"),
+                                         ("RUNNING", None), ("QUEUED", None)])
+def test_job_ended_names_a_terminal_state(monkeypatch, state, want):
+    from dt_cloud import job_backend as jb
+
+    monkeypatch.setattr(jb, "resolve", _backend({"r1": state}))
+    assert ar.job_ended("p")("j", "r1") == want
+
+
+def test_job_ended_reads_a_missing_job_as_gone_and_raises_other_errors(monkeypatch):
+    from dt_cloud import job_backend as jb
+
+    monkeypatch.setattr(jb, "resolve", _backend({}))
+    assert ar.job_ended("p")("j", "r1") == "j gone"
+    monkeypatch.setattr(jb, "resolve", _backend({}, code=500))
+    with pytest.raises(_HTTPError):
+        ar.job_ended("p")("j", "r1")
+
+
+@pytest.mark.parametrize("record_region, taken", [("r1", False), ("r2", True)])
+def test_a_404_takes_the_lease_only_in_the_records_own_region(tmp_path, monkeypatch, record_region, taken):
+    """The holder runs in r1, and r2's backend has no such job (404). A record naming r1 is asked in r1 (running: held);
+    only a record naming r2, where the job is gone, is taken. The taker's own region never stands in for the record's."""
+    from dt_cloud import job_backend as jb
+
+    monkeypatch.setattr(jb, "resolve", _backend({"r1": "RUNNING"}))
+    monkeypatch.setenv(ar.JOB_REGION_VAR, "r2")
+    clock = Clock()
+    _held(tmp_path / "l.json", clock, "job-a", record_region)
+    b = ar.CoordinatorLease(ar.LocalLeaseFile(tmp_path / "l.json"), holder="job-b", now=clock, ended=ar.job_ended("p"), log=lambda m: None)
+    if taken:
+        b.take()
+    else:
+        with pytest.raises(ar.Busy):
+            b.take()
+    assert json.loads((tmp_path / "l.json").read_text())["holder"] == ("job-b" if taken else "job-a")
 
 
 def test_release_removes_only_its_own_lease(tmp_path):

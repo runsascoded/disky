@@ -133,6 +133,9 @@ const del = route('DELETE')
 /** A scan-reading route checks its view before its gate: a date it accepts. */
 const AT = 'date=2026-10-01'
 const SPAN = 'from=2026-09-01&to=2026-10-01'
+/** The primary store's bucket groups (`STORES_JSON` `groups`, specs/bucket-groups.md): `clear` holds nothing a
+ *  restricted link hides; `holds` holds `bk`, above its hidden dir (`HIDDEN`). Made-up buckets. */
+const GROUPS = { STORES_JSON: JSON.stringify({ primary: { groups: { clear: { label: 'clear pool', buckets: ['aa', 'cc'] }, holds: { label: 'holds bk', buckets: ['aa', 'bk'] } } } }) }
 const STAGING = { STAGING: '1' }
 const INTERVALS = { PATH_STORE: 'intervals', INTERVAL_STORE_GEN: 'g1', INDEX_R2: { get: async () => null, head: async () => null } }
 const GOOGLE = { GOOGLE_CLIENT_ID: 'client-id', GOOGLE_CLIENT_SECRET: 'client-secret' }
@@ -186,14 +189,27 @@ const SHARED_ROUTES: Record<string, Case[]> = {
     post('/api/db/admin_edits', 'nobody'),
     post('/api/db/actions', 'nobody'),
   ],
-  'api/diff.ts': [get(`/api/diff?${SPAN}`, 'viewer')],
+  // A bucket group (`g=`) at the root is composed from its members' reads, behind the same gate.
+  'api/diff.ts': [get(`/api/diff?${SPAN}`, 'viewer'), get(`/api/diff?${SPAN}&g=clear`, 'viewer', GROUPS)],
   // Level diffs read the interval store: without one, a 409 before the gate.
   'api/diff/level.ts': [get(`/api/diff/level?${SPAN}&p=a`, 'viewer', INTERVALS), get(`/api/diff/level?${SPAN}&p=a`, 'unconfigured')],
   'api/digest-image.ts': [post('/api/digest-image', 'viewer')],
   'api/digest-op.ts': [post('/api/digest-op', 'viewer')],
   'api/digest-preview.ts': [get('/api/digest-preview', 'admin')],
   'api/digest-reapply.ts': [post('/api/digest-reapply', 'admin'), get('/api/digest-reapply', 'admin')],
+  // A dry run's rewrite plan, and checking or applying a selection of it (the gate first; `rewriteHandler`'s same-origin check is past it).
+  'api/digest-reapply/[job]/[op].ts': [
+    get('/api/digest-reapply/quota-digest-20261122-120000z/plan', 'admin'),
+    post('/api/digest-reapply/quota-digest-20261122-120000z/check', 'admin'),
+    post('/api/digest-reapply/quota-digest-20261122-120000z/apply', 'admin'),
+  ],
   'api/digest-settings.ts': [get('/api/digest-settings', 'viewer'), put('/api/digest-settings', 'admin')],
+  'api/digest-threads.ts': [get('/api/digest-threads?channel=C0C9J6CE8BD&month=2026-11', 'viewer'), put('/api/digest-threads', 'admin')],
+  // The scan job's converge (specs/slack-in-workers.md): one grant, by id; without `DIGEST_CFN` or a grant, no such route.
+  'api/digest/converge.ts': [
+    post('/api/digest/converge', 'named-grant', w => ({ DIGEST_CFN: '1', DIGEST_CFN_GRANT: w.readOnlyGrant })),
+    post('/api/digest/converge', 'unconfigured'),
+  ],
   'api/dups.ts': [get(`/api/dups?${AT}`, 'viewer', { DUPS: '1' }), get(`/api/dups?${AT}`, 'unconfigured')],
   'api/estate.ts': [get(`/api/estate?${AT}`, 'viewer')],
   // Deployment config only.
@@ -201,6 +217,7 @@ const SHARED_ROUTES: Record<string, Case[]> = {
   'api/filter-cover.ts': [get(`/api/filter-cover?${AT}&q=abc`, 'viewer')],
   'api/filter-scans.ts': [get('/api/filter-scans?q=abc', 'viewer')],
   'api/footer-cache.ts': [get('/api/footer-cache', 'admin'), post('/api/footer-cache', 'admin')],
+  'api/groups.ts': [get('/api/groups', 'viewer'), get('/api/groups', 'viewer', GROUPS)],
   'api/health.ts': [get('/api/health', 'viewer')],
   'api/largest.ts': [get(`/api/largest?${AT}`, 'viewer')],
   'api/me.ts': [get('/api/me', 'viewer')],
@@ -208,6 +225,7 @@ const SHARED_ROUTES: Record<string, Case[]> = {
   'api/name-summary-registry.ts': [get('/api/name-summary-registry', 'viewer'), post('/api/name-summary-registry', 'viewer')],
   'api/name-summary.ts': [get('/api/name-summary', 'viewer'), post('/api/name-summary', 'viewer')],
   'api/og/[[path]].ts': [post('/api/og/mint', 'stager'), del('/api/og/tokens/none', 'stager'), get('/api/og/tokens', 'admin')],
+  'api/non-live.ts': [get('/api/non-live', 'viewer')],
   'api/owner-prices.ts': [post('/api/owner-prices', 'admin')],
   'api/owners.ts': [get(`/api/owners?${AT}`, 'viewer')],
   'api/path-index.ts': [get(`/api/path-index?${AT}`, 'viewer')],
@@ -216,6 +234,12 @@ const SHARED_ROUTES: Record<string, Case[]> = {
   'api/plan-sweep/purge.ts': [post('/api/plan-sweep/purge', 'admin')],
   'api/plan-sweep/stop.ts': [post('/api/plan-sweep/stop', 'admin')],
   'api/plan-sweep/undo.ts': [post('/api/plan-sweep/undo', 'admin')],
+  'api/slack-jobs/[[path]].ts': [
+    get('/api/slack-jobs', 'admin'),
+    get('/api/slack-jobs/digest-converge-20261128t160000123z-0a1b2c3d', 'admin'),
+    post('/api/slack-jobs', 'admin', { DIGEST_CFN: 'shadow' }),
+    post('/api/slack-jobs/digest-converge-20261128t160000123z-0a1b2c3d/step', 'admin', { DIGEST_CFN: 'shadow' }),
+  ],
   'api/plans/[[path]].ts': [
     get('/api/plans', 'viewer'),
     post('/api/plans', 'admin'),
@@ -243,10 +267,18 @@ const SHARED_ROUTES: Record<string, Case[]> = {
   'api/plans/progress.ts': [get('/api/plans/progress', 'viewer')],
   'api/plans/scan-deletions.ts': [get('/api/plans/scan-deletions', 'viewer')],
   'api/prefixes.ts': [post('/api/prefixes', 'viewer')],
+  // "Cancel" on a running scan: an admin cancels its head and every job of its scan (`_lib/scanCancel.ts`).
+  'api/scan-runs/cancel.ts': [post('/api/scan-runs/cancel', 'admin')],
   'api/scan-runs/[[path]].ts': [get('/api/scan-runs', 'viewer')],
+  // The status card's signed URL, for the run thread head (`dt_cloud.nominal`): the runs and sizes `/api/scan-runs` and
+  // `/api/series` serve, as an image.
+  'api/scan-runs/card-url.ts': [get('/api/scan-runs/card-url', 'viewer')],
   // "Run a scan": an admin starts the deployment's scan submitter (`_lib/scanDispatch.ts`).
   'api/scan-runs/dispatch.ts': [post('/api/scan-runs/dispatch', 'admin')],
-  'api/series.ts': [get('/api/series', 'viewer')],
+  // The monthly admin thread's opening post (specs/admin-monthly-thread.md), for the scan job (`dt_cloud.nominal`): the
+  // runs `/api/scan-runs` serves, the meta store's series under the caller's own credential, and the card's signed URL.
+  'api/scan-runs/month-op.ts': [post('/api/scan-runs/month-op', 'viewer')],
+  'api/series.ts': [get('/api/series', 'viewer'), get('/api/series?g=clear', 'viewer', GROUPS)],
   'api/session-log/[[path]].ts': [
     // The config says only whether logging is on (and purges only for a viewer); a batch is a viewer's, while it is on
     // (off: a 503 before the gate).
@@ -258,9 +290,11 @@ const SHARED_ROUTES: Record<string, Case[]> = {
     get('/api/session-log/sessions/none', 'admin'),
     get('/api/session-log/latency', 'admin'),
   ],
+  // The workspace's custom emoji, for `/admin/slack`'s review (the gate first; no token answers `{emoji: {}}` past it).
+  'api/slack-emoji.ts': [get('/api/slack-emoji', 'admin')],
   'api/static-bench.ts': [get('/api/static-bench', 'viewer'), post('/api/static-bench', 'viewer')],
   'api/store.ts': [get('/api/store', 'viewer')],
-  'api/subtree.ts': [get(`/api/subtree?${AT}`, 'viewer')],
+  'api/subtree.ts': [get(`/api/subtree?${AT}`, 'viewer'), get(`/api/subtree?${AT}&g=clear`, 'viewer', GROUPS)],
   'api/sweep/dispatch.ts': [post('/api/sweep/dispatch', 'admin')],
   'api/sweep/jobs.ts': [get('/api/sweep/jobs', 'viewer')],
   'api/sweep/logs.ts': [get('/api/sweep/logs', 'viewer')],
@@ -296,7 +330,8 @@ const SHARED_ROUTES: Record<string, Case[]> = {
   'data/[[path]].ts': [get('/data/scans.json', 'viewer'), get('/data/2026-10-01/meta.json', 'viewer')],
   // A card: its signature picks its tier (unsigned: the anonymous card), nothing signs in.
   // `/og/run.png` is a deletion run's count-only card, for a signed-in viewer only (`_lib/og/run.ts`).
-  'og/[[path]].ts': [get('/og/map.png', 'public'), get('/og/run.png?id=plan-1/20261104T125245Z', 'viewer')],
+  // `/og/deploy.png` is the deployment's status card: its signature draws it, else the generic card.
+  'og/[[path]].ts': [get('/og/map.png', 'public'), get('/og/run.png?id=plan-1/20261104T125245Z', 'viewer'), get('/og/deploy.png', 'public')],
   'og/index.ts': [get('/og', 'public')],
   // A deletion run's unfurl: the shell is public, but its stamp is the run's (state and object counts, no prefixes,
   // sizes or names) only to a signed-in viewer; anyone else gets one fixed stamp, whether the id exists or not.
@@ -368,12 +403,16 @@ const SHARED_RESTRICTED: Record<string, Restricted> = {
   // Renders the request's own rows; reads nothing.
   'POST /api/digest-op': 'pathless',
   'GET /api/digest-settings': 'pathless',
+  // the row names the digest's channel and message ids
+  'GET /api/digest-threads': 'blocked',
   // By the route: its groups name paths in every bucket.
   'GET /api/dups': 'blocked',
   'GET /api/estate': 'blocked',
   'GET /api/filter-caps': 'pathless',
   'GET /api/filter-cover': 'blocked',
   'GET /api/filter-scans': 'pathless',
+  // A group holding a hidden dir is left out (`api/groups.ts`; the bucket-group table at the end).
+  'GET /api/groups': 'filtered',
   'GET /api/health': 'blocked',
   'GET /api/largest': 'filtered',
   'GET /api/me': 'pathless',
@@ -382,6 +421,8 @@ const SHARED_RESTRICTED: Record<string, Restricted> = {
   'POST /api/name-summary-registry': 'blocked',
   'GET /api/name-summary': 'blocked',
   'POST /api/name-summary': 'blocked',
+  // Whole-bucket sums: they count whatever a restriction hides.
+  'GET /api/non-live': 'blocked',
   'POST /api/og/mint': 'blocked',
   'DELETE /api/og/tokens/none': 'blocked',
   'GET /api/owners': 'blocked',
@@ -390,6 +431,8 @@ const SHARED_RESTRICTED: Record<string, Restricted> = {
   'GET /api/plans': 'blocked',
   'GET /api/plans/staged': 'blocked',
   'POST /api/plans/staged/card': 'blocked',
+  // names the digest's channel and message ids
+  'POST /api/digest/converge': 'blocked',
   'POST /api/plans/stage': 'blocked',
   'GET /api/plans/run': 'blocked',
   'GET /api/plans/run-analytics': 'blocked',
@@ -402,6 +445,8 @@ const SHARED_RESTRICTED: Record<string, Restricted> = {
   // By the route: it sizes whatever prefixes the request names.
   'POST /api/prefixes': 'blocked',
   'GET /api/scan-runs': 'blocked',
+  'GET /api/scan-runs/card-url': 'blocked',
+  'POST /api/scan-runs/month-op': 'blocked',
   // A hidden path is a 404; a name filter is refused (its points count hidden hits).
   'GET /api/series': 'filtered',
   // Whether logging is on; the caller's own batch.
@@ -437,6 +482,8 @@ const SHARED_RESTRICTED: Record<string, Restricted> = {
   'GET /data/2026-10-01/meta.json': 'filtered',
   // A restricted link's `key=` never earns the full card (`og/tokens.ts`).
   'GET /og/map.png': 'anonymous',
+  // Unsigned (or with a sig a restricted link can't mint: its card-url is blocked), the generic card.
+  'GET /og/deploy.png': 'anonymous',
   'GET /og': 'anonymous',
   // A deletion run's unfurl and card: its state and counts, for a link's viewer; no prefixes, sizes or names.
   'GET /runs/plan-1/20261104T125245Z': 'pathless',
@@ -839,5 +886,51 @@ describe("a store's `series_scope`: its root-level `/api/series` and nothing els
   it('an agent token can\'t mint a grant carrying it', async () => {
     const res = await mintAs(w, 'agent token', ['gcs:read', 'totals'])
     expect(res.status).toBe(403)
+  })
+})
+
+// ---- a bucket group (`g=`) under a path-restricted link -------------------------------------------------------------
+
+/** Each request on the primary's groups (`GROUPS`), and what the open link and the restricted one (hiding `HIDDEN`, under
+ *  member `bk` of `holds`) get: `pass`, or a 403's body. A group holding a hidden dir is refused as an owner or class
+ *  scope reaching one is (`restrictedGroupRefused`); one holding none answers as for the open link. */
+const GROUP_REFUSED = '{"error":"this bucket group isn’t available on this link","code":"restricted-group"}\n'
+const GROUP_EXPECT: [string, string, string, string][] = [
+  //                                                                   open   restricted
+  ['api/subtree.ts', `/api/subtree?${AT}&g=clear`,                     P,     P],
+  ['api/subtree.ts', `/api/subtree?${AT}&g=holds`,                     P,     GROUP_REFUSED],
+  // Below the root `g` is ignored: the path's own read (here a hidden path's 404, as without `g`).
+  ['api/subtree.ts', `/api/subtree?${AT}&g=holds&path=${HIDDEN}/x`,    P,     P],
+  ['api/diff.ts', `/api/diff?${SPAN}&g=clear`,                         P,     P],
+  ['api/diff.ts', `/api/diff?${SPAN}&g=holds`,                         P,     GROUP_REFUSED],
+  ['api/series.ts', '/api/series?g=clear',                             P,     P],
+  ['api/series.ts', '/api/series?g=holds',                             P,     GROUP_REFUSED],
+  ['api/series.ts', '/api/series?g=holds&split=roots',                 P,     GROUP_REFUSED],
+]
+
+describe('a bucket group (`g=`) under a path-restricted link: refused when it holds a hidden dir', () => {
+  let w: World
+  beforeAll(async () => { w = await world(MODES[0]) })
+
+  it.each(GROUP_EXPECT.map(([file, path, open, restricted]) => ({ file, path, open, restricted })))('GET $path', async ({ file, path, open, restricted }) => {
+    const mod = MODULES[file]
+    const c: Case = { method: 'GET', path, gate: 'viewer', env: GROUPS }
+    const run = behindMiddleware(mod[handlerFor(mod, 'GET')] as Handler)
+    const got = async (headers: Record<string, string>, as: string) => {
+      const { did, body } = await answer(w, run, file, c, headers, as)
+      return did === '403' ? body : did === '401' ? '401' : P
+    }
+    expect({ open: await got(w.links.open, 'the open link'), restricted: await got(w.links.restricted, 'the restricted link') }).toEqual({ open, restricted })
+  })
+
+  it('`/api/groups` lists every group to the open link, and leaves out the one holding a hidden dir for the restricted', async () => {
+    const run = MODULES['api/groups.ts'].onRequestGet as Handler
+    const list = async (headers: Record<string, string>) => {
+      const r = await run({ request: new Request(`${ORIGIN}/api/groups`, { headers }), env: { ...w.env, ...GROUPS } }) as Response
+      return [r.status, await r.json()]
+    }
+    const clear = { name: 'clear', label: 'clear pool', buckets: ['aa', 'cc'] }
+    expect(await list(w.links.open)).toEqual([200, { groups: [clear, { name: 'holds', label: 'holds bk', buckets: ['aa', 'bk'] }] }])
+    expect(await list(w.links.restricted)).toEqual([200, { groups: [clear] }])
   })
 })

@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from urllib.parse import parse_qs
 
 import pytest
@@ -144,3 +145,147 @@ def test_additional_links_are_rendered_for_discord_and_pushover():
         'content': '**t**\nm\n[scan](<https://site.test/scans/r>) · [all scans](<https://site.test/scans>)',
         'username': 'disky', 'allowed_mentions': {'parse': []}, 'flags': 4,
     }
+
+
+class SlackGroups:
+    """A `Post` seam over one Slack channel: `chat.postMessage` (ts 1.0, 2.0, …), `chat.update`, `chat.delete` and
+    `conversations.history` (newest first, with metadata), recording each call's method."""
+
+    def __init__(self, fail_history: bool = False, refuse_metadata: bool = False):
+        self.messages: list[dict] = []
+        self.posts = 0
+        self.methods: list[str] = []
+        self.fail_history = fail_history
+        self.refuse_metadata = refuse_metadata
+
+    def __call__(self, url: str, body: bytes, headers: dict[str, str]) -> tuple[int, str]:
+        method = url.rsplit('/', 1)[1]
+        self.methods.append(method)
+        if method == 'conversations.history':
+            assert parse_qs(body.decode())['include_all_metadata'] == ['true']
+            if self.fail_history:
+                return 200, '{"ok":false,"error":"missing_scope"}'
+            return 200, json.dumps({'ok': True, 'messages': list(reversed(self.messages))})
+        p = json.loads(body)
+        if self.refuse_metadata and 'metadata' in p:
+            return 200, '{"ok":false,"error":"invalid_metadata_format"}'
+        if method == 'chat.postMessage':
+            self.posts += 1
+            self.messages.append({'ts': f'{self.posts}.0', 'text': p['text'], **{k: p[k] for k in ('metadata', 'username', 'icon_emoji') if k in p}})
+        elif method == 'chat.delete':
+            self.messages = [m for m in self.messages if m['ts'] != p['ts']]
+        else:
+            m = next(m for m in self.messages if m['ts'] == p['ts'])
+            m.update(text=p['text'], metadata=p['metadata'])
+        return 200, '{"ok":true}'
+
+
+SCAN_LINKS = (('scan', 'https://site.test/scans/r1'), ('all scans', 'https://site.test/scans'))
+
+
+def step(title: str, message: str, uid: str, priority: int = 0, group: str | None = 'r1') -> Notice:
+    return Notice(title, message, f'https://logs.test/q?uid={uid}', 'task logs', priority, SCAN_LINKS, group)
+
+
+def test_a_runs_step_alerts_are_one_slack_message_and_its_failure_retitles_it():
+    """r2 2026-11-18: static-names, then probe (which failed because static-names had), posted as two top-level
+    alerts for one run. A run's alerts are one message: a line per alert, each with its task logs, the scan links once."""
+    ch = SlackGroups()
+    for n in (step('⚠️ OA R2 scan 2026-11-18T0716', 'static-names failed (exit 1)', 'u1'),
+              step('⚠️ OA R2 scan 2026-11-18T0716', 'probe failed (exit 1)', 'u2'),
+              step('❌ OA R2 scan 2026-11-18T0716', 'run failed (exit 1) in probe', 'u3', priority=1),
+              step('⚠️ OA R2 scan 2026-11-19T0716', 'probe failed (exit 1)', 'u4', group='r2')):
+        assert send(n, ['slack'], env=SLACK, post=ch) == [('slack', None)]
+    assert ch.methods == ['conversations.history', 'chat.postMessage'] + ['conversations.history', 'chat.update'] * 2 + [
+        'conversations.history', 'chat.postMessage']
+    assert [(m['ts'], m['text']) for m in ch.messages] == [
+        ('1.0', '*❌ OA R2 scan 2026-11-18T0716*\n'
+                'static-names failed (exit 1) · <https://logs.test/q?uid=u1|task logs>\n'
+                'probe failed (exit 1) · <https://logs.test/q?uid=u2|task logs>\n'
+                'run failed (exit 1) in probe · <https://logs.test/q?uid=u3|task logs>\n'
+                '<https://site.test/scans/r1|scan> · <https://site.test/scans|all scans>'),
+        ('2.0', '*⚠️ OA R2 scan 2026-11-19T0716*\n'
+                'probe failed (exit 1) · <https://logs.test/q?uid=u4|task logs>\n'
+                '<https://site.test/scans/r1|scan> · <https://site.test/scans|all scans>'),
+    ]
+
+
+def test_a_notices_own_links_stay_on_its_line():
+    """`line_links` (what a message names: a busy skip's lease holder) go on the notice's own line of the grouped
+    message, ahead of its task logs, and are kept in the group's metadata; a line without any is as before."""
+    ch = SlackGroups()
+    holder = ('compaction job', 'https://site.test/scans?job=sn-compact-x&region=us-east1')
+    for n in (replace(step('⚠️ s', 'static-names skipped (busy): compaction g.c003 → c004 (job sn-compact-x) holds it', 'u1'),
+                      line_links=(holder,)),
+              step('⚠️ s', 'probe failed (exit 1)', 'u2')):
+        assert send(n, ['slack'], env=SLACK, post=ch) == [('slack', None)]
+    assert [(m['text'], [line.get('links') for line in m['metadata']['event_payload']['lines']]) for m in ch.messages] == [
+        ('*⚠️ s*\n'
+         'static-names skipped (busy): compaction g.c003 → c004 (job sn-compact-x) holds it · '
+         '<https://site.test/scans?job=sn-compact-x&region=us-east1|compaction job> · <https://logs.test/q?uid=u1|task logs>\n'
+         'probe failed (exit 1) · <https://logs.test/q?uid=u2|task logs>\n'
+         '<https://site.test/scans/r1|scan> · <https://site.test/scans|all scans>',
+         [[list(holder)], None]),
+    ]
+
+
+def test_an_alerts_icon_is_its_kind_and_a_failure_joining_a_warning_posts_the_group_again():
+    """An icon is fixed once posted (Slack's `chat.update` can't change it): a group whose priority rises posts again
+    under the higher notice's icon, then deletes its earlier message; a lower one joining is an edit, as without icons."""
+    ch = SlackGroups()
+    for n in (replace(step('⚠️ s', 'static-names failed (exit 1)', 'u1'), icon=':warning:'),
+              replace(step('❌ s', 'run failed (exit 1)', 'u2', priority=1), icon=':x:'),
+              replace(step('⚠️ s', 'probe failed (exit 1)', 'u3'), icon=':warning:')):
+        assert send(n, ['slack'], env=SLACK, post=ch) == [('slack', None)]
+    assert ch.methods == ['conversations.history', 'chat.postMessage', 'conversations.history', 'chat.postMessage', 'chat.delete',
+                          'conversations.history', 'chat.update']
+    assert [(m['ts'], m['icon_emoji'], m['text']) for m in ch.messages] == [
+        ('2.0', ':x:', '*❌ s*\n'
+                       'static-names failed (exit 1) · <https://logs.test/q?uid=u1|task logs>\n'
+                       'run failed (exit 1) · <https://logs.test/q?uid=u2|task logs>\n'
+                       'probe failed (exit 1) · <https://logs.test/q?uid=u3|task logs>\n'
+                       '<https://site.test/scans/r1|scan> · <https://site.test/scans|all scans>'),
+    ]
+
+
+def test_an_alerts_sender_says_its_title_and_its_text_doesnt():
+    """`sender`: a Slack post's name (cut to Slack's 80 characters), its first line then the message's own, alone or in a
+    group; the group keeps it, and takes the higher notice's when it posts again. Other channels show the title."""
+    ch, long = SlackGroups(), 'x' * 90
+    for n in (Notice('⚠️ job', 'it failed', icon=':warning:', sender=long),
+              replace(step('⚠️ s', 'probe failed (exit 1)', 'u1'), icon=':warning:', sender='s'),
+              replace(step('⚠️ s', 'digest failed (exit 1)', 'u2'), icon=':warning:', sender='s'),
+              replace(step('❌ s', 'run failed (exit 1)', 'u3', priority=1), icon=':x:', sender='s, failed')):
+        assert send(n, ['slack'], env=SLACK, post=ch) == [('slack', None)]
+    assert ch.methods == ['chat.postMessage', 'conversations.history', 'chat.postMessage', 'conversations.history', 'chat.update',
+                          'conversations.history', 'chat.postMessage', 'chat.delete']
+    assert [(m['username'], m['icon_emoji'], m['text'], m.get('metadata', {}).get('event_payload', {}).get('sender')) for m in ch.messages] == [
+        ('x' * 80, ':warning:', 'it failed', None),
+        ('s, failed', ':x:', 'probe failed (exit 1) · <https://logs.test/q?uid=u1|task logs>\n'
+                             'digest failed (exit 1) · <https://logs.test/q?uid=u2|task logs>\n'
+                             'run failed (exit 1) · <https://logs.test/q?uid=u3|task logs>\n'
+                             '<https://site.test/scans/r1|scan> · <https://site.test/scans|all scans>', 's, failed'),
+    ]
+    rec = Recorder()
+    assert send(Notice('⚠️ job', 'it failed', icon=':warning:', sender='job'), ['discord'], env=ENV, post=rec) == [('discord', None)]
+    assert json.loads(rec.calls[0][1]) == {'content': '**⚠️ job**\nit failed', 'username': 'disky', 'allowed_mentions': {'parse': []}, 'flags': 4}
+
+
+def test_a_grouped_alert_whose_message_cant_be_looked_up_posts_its_own(capsys):
+    """And says so: cw's runs had two or three ungrouped alerts each (2026-12-09), with nothing in the logs about why."""
+    ch = SlackGroups(fail_history=True)
+    for uid in ('u1', 'u2'):
+        assert send(step('⚠️ t', 'm', uid), ['slack'], env=SLACK, post=ch) == [('slack', None)]
+    assert ch.methods == ['conversations.history', 'chat.postMessage'] * 2
+    assert [m['ts'] for m in ch.messages] == ['1.0', '2.0']
+    assert capsys.readouterr().err.splitlines() == [
+        'slack: no look for r1\'s earlier alert (slack: HTTP 200: {"ok":false,"error":"missing_scope"}): posting a new one'] * 2
+
+
+def test_a_grouped_alert_slack_refuses_posts_plain():
+    ch = SlackGroups(refuse_metadata=True)
+    assert send(step('⚠️ t', 'm', 'u1'), ['slack'], env=SLACK, post=ch) == [('slack', None)]
+    assert ch.methods == ['conversations.history', 'chat.postMessage', 'chat.postMessage']
+    assert [m['text'] for m in ch.messages] == [
+        '*⚠️ t*\nm\n<https://logs.test/q?uid=u1|task logs> · <https://site.test/scans/r1|scan> · <https://site.test/scans|all scans>',
+    ]

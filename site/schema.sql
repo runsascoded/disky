@@ -17,7 +17,7 @@ CREATE TABLE access_log (
   referer     TEXT,
   reason      TEXT,
   bucket      INTEGER
-, city TEXT, region TEXT, as_org TEXT);
+, city TEXT, region TEXT, as_org TEXT, sid TEXT NOT NULL DEFAULT '');
 
 CREATE TABLE access_log_daily (
   day      INTEGER NOT NULL,
@@ -145,7 +145,7 @@ CREATE TABLE digest_reapply (
   actor       TEXT NOT NULL,
   ts          INTEGER NOT NULL,
   out         TEXT NOT NULL
-);
+, variant TEXT);
 
 CREATE TABLE digest_settings (
   template    TEXT PRIMARY KEY,
@@ -153,6 +153,17 @@ CREATE TABLE digest_settings (
   quota_marks TEXT NOT NULL,
   updated_by  TEXT NOT NULL,
   updated_at  INTEGER NOT NULL
+, variant TEXT);
+
+CREATE TABLE digest_threads (
+  channel    TEXT NOT NULL,
+  month      TEXT NOT NULL,
+  variant    TEXT NOT NULL,
+  deletes    TEXT NOT NULL,
+  plan_job   TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
+  updated_at INTEGER NOT NULL, edits TEXT, reorder TEXT,
+  PRIMARY KEY (channel, month)
 );
 
 CREATE TABLE footer_cache (
@@ -185,7 +196,7 @@ CREATE TABLE grants (
   revoked_at    INTEGER,
   first_used_at INTEGER,
   last_used_at  INTEGER
-, disabled_at INTEGER, expiry_ends_sessions INTEGER NOT NULL DEFAULT 1, sessions_invalid_before INTEGER, service INTEGER NOT NULL DEFAULT 0, anon INTEGER NOT NULL DEFAULT 0);
+, disabled_at INTEGER, expiry_ends_sessions INTEGER NOT NULL DEFAULT 1, sessions_invalid_before INTEGER, service INTEGER NOT NULL DEFAULT 0, anon INTEGER NOT NULL DEFAULT 0, token_enc TEXT);
 
 CREATE TABLE hosts (
   id TEXT PRIMARY KEY,
@@ -331,6 +342,14 @@ CREATE TABLE deletion_progress (
   PRIMARY KEY (run_id, bucket, ts)
 );
 
+CREATE TABLE deletion_run_posts (
+  run_id TEXT NOT NULL REFERENCES deletion_runs(run_id),
+  target TEXT NOT NULL,
+  post_id TEXT,
+  posted_ts INTEGER NOT NULL,
+  PRIMARY KEY (run_id, target)
+);
+
 CREATE TABLE profiles (
   email       TEXT PRIMARY KEY,
   avatar      TEXT,
@@ -378,7 +397,7 @@ CREATE TABLE scan_runs (
   scan         TEXT NOT NULL,
   kind         TEXT NOT NULL,
   parent       TEXT,
-  status       TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'nop')),
+  status       TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'nop', 'cancelled')),
   failed_phase TEXT,
   error        TEXT,
   started_ts   INTEGER,
@@ -392,8 +411,11 @@ CREATE TABLE scan_runs (
   cost_usd     REAL,
   gen          TEXT,
   source       TEXT NOT NULL CHECK (source IN ('job', 'backfill')),
-  updated_ts   INTEGER NOT NULL
-, trigger TEXT CHECK (trigger IN ('schedule', 'manual')));
+  updated_ts   INTEGER NOT NULL,
+  trigger      TEXT CHECK (trigger IN ('schedule', 'manual')),
+  trigger_by   TEXT,
+  thread_url   TEXT
+);
 
 CREATE TABLE scan_run_dags (
   run_id  TEXT PRIMARY KEY REFERENCES scan_runs(run_id),
@@ -457,6 +479,25 @@ CREATE TABLE session_log_switch (
   ts          INTEGER NOT NULL
 );
 
+CREATE TABLE slack_jobs (
+  id          TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,
+  key         TEXT NOT NULL,
+  args        TEXT NOT NULL,
+  state       TEXT NOT NULL CHECK (state IN ('pending', 'running', 'done', 'failed')),
+  shadow      INTEGER NOT NULL DEFAULT 0,
+  memo        TEXT NOT NULL DEFAULT '{}',
+  report      TEXT,
+  lease_until INTEGER NOT NULL DEFAULT 0,
+  retry_at    INTEGER,
+  calls       INTEGER NOT NULL DEFAULT 0,
+  steps       INTEGER NOT NULL DEFAULT 0,
+  error       TEXT,
+  created_by  TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
 CREATE TABLE stage_replies (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   plan_id    INTEGER NOT NULL REFERENCES plans(id),
@@ -493,7 +534,17 @@ CREATE TABLE sweep_settings (
   updated_at           INTEGER NOT NULL
 );
 
-CREATE UNIQUE INDEX access_log_dedupe ON access_log (event, session_sub, path, bucket) WHERE bucket IS NOT NULL;
+CREATE TABLE thrds_rewrite_receipts (
+  plan TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  new_ts TEXT,
+  error TEXT,
+  at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX access_log_dedupe ON access_log (event, session_sub, sid, path, bucket) WHERE bucket IS NOT NULL;
 
 CREATE INDEX access_log_grant ON access_log (grant_id, ts DESC);
 
@@ -563,4 +614,10 @@ CREATE INDEX idx_session_log_batches_burst ON session_log_batches (burst_id);
 
 CREATE INDEX idx_session_log_batches_received ON session_log_batches (received_ts);
 
+CREATE UNIQUE INDEX slack_jobs_live ON slack_jobs (key) WHERE state IN ('pending', 'running');
+
+CREATE INDEX slack_jobs_updated ON slack_jobs (updated_at);
+
 CREATE UNIQUE INDEX stage_replies_open ON stage_replies (plan_id, stager) WHERE open = 1;
+
+CREATE INDEX thrds_rewrite_receipts_plan ON thrds_rewrite_receipts (plan, status);

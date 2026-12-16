@@ -1,6 +1,7 @@
 //! `vmd`, VM mode's query server (specs/vm-mode.md §4–5): every tenant's slim pack mapped, each view answered whole
 //! (`POST /v1/view`: its shards' partial answers merged) or as one shard's partial answer (`POST /v1/shard`), every
-//! call signed under the tenant's own key.
+//! call signed under the tenant's own key. `POST /v1/sync` records a tenant's request for a pack sync (`vmd -s DIR`), which
+//! the host's pack sync acts on: `vmd` never pulls a pack itself.
 //!
 //! Tenants hot-swap: a watcher re-reads the config and each tenant's pack file(s) every few seconds; a changed pack is
 //! mapped and faulted in beside the old one, then swapped in, while the old one keeps answering requests pinned to it.
@@ -8,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
@@ -17,18 +18,22 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::cell::Cell;
-use crate::merge::merge;
+use crate::merge::{merge, Tree};
 use crate::pack::Pack;
-use crate::query::{Expr, OwnerSel, Query};
-use crate::shard::{Floor, ShardAnswer};
+use crate::query::{Expr, OwnerSel, Query, Region};
+use crate::shard::{cmp_js, Floor, Hits, SRoot, ShardAnswer};
 use crate::slim::SlimIndex;
-use crate::slim_scan::{compile, shard_pass, Touched};
+use crate::slim_scan::{compile, shard_pass, SCompiled, Touched};
 use crate::util::{err, Result};
 
 type HmacSha256 = Hmac<Sha256>;
 
 /// A request's signature may be this many seconds from the server's clock.
 pub const SKEW_S: i64 = 60;
+
+/// A tenant's pack sync is recorded (`POST /v1/sync`) at most once in this many seconds: a request within it of the last
+/// recorded one records nothing.
+pub const SYNC_EVERY_S: i64 = 60;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct TenantConf {
@@ -42,9 +47,11 @@ pub struct TenantConf {
     pub shards: usize,
     /// The env var holding the tenant's key (shared with its Worker's `VM_KEY`).
     pub key_env: String,
-    /// The deployment's search applies the hex-run rule (`static-hex-runs`), which `vmd` doesn't: refuse searches.
+    /// The deployment's search applies the hex-run rule (specs/done/static-hex-runs.md), which `vmd`'s matching doesn't:
+    /// `{min, tail}` refuses exactly the queries the rule changes (`HexRule::changes`, the Worker's `hexNote`), so a
+    /// Worker that sent one anyway gets a 422, never other sums; `true` (the rule not named) refuses every search.
     #[serde(default)]
-    pub hex_runs: bool,
+    pub hex_runs: HexRuns,
     /// Fault the pack in before serving it (default true).
     #[serde(default = "yes")]
     pub prefault: bool,
@@ -118,6 +125,8 @@ pub struct Loaded {
     /// Each pack file's (path, length, mtime): what the watcher compares.
     pub stamp: Vec<(PathBuf, u64, i64)>,
     pub conf: TenantConf,
+    /// Every pack's breakdowns are trivial (`brk::plain`: no owner named, every row in class 1): a view's need no pass.
+    pub plain: bool,
 }
 
 impl Loaded {
@@ -127,7 +136,7 @@ impl Loaded {
             Some(p) => vec![p.clone()],
             None => t.packs.clone(),
         };
-        let mut parts = Vec::new();
+        let mut parts: Vec<SlimIndex> = Vec::new();
         let mut bytes = 0;
         let mut pins: Option<Pins> = None;
         for f in &files {
@@ -142,9 +151,14 @@ impl Loaded {
                 Some(x) if x != &pi => return err(format!("tenant {}: its packs hold different generations", t.name)),
                 _ => pins = Some(pi),
             }
+            if parts.first().is_some_and(|p| p.classes != ix.classes) {
+                return err(format!("tenant {}: its packs hold different classes", t.name));
+            }
             parts.push(ix);
         }
+        let plain = parts.iter().all(crate::brk::plain);
         Ok(Loaded {
+            plain,
             pins: pins.unwrap_or_default(),
             shards: if files.len() > 1 { files.len() } else { t.shards.max(1) },
             parts,
@@ -158,6 +172,11 @@ impl Loaded {
 
     fn scans(&self) -> Vec<String> {
         self.parts[0].scans.iter().map(|s| s.id.clone()).collect()
+    }
+
+    /// Each class slot's class (`classes.rs`): the classes a request may name.
+    fn classes(&self) -> &[u8] {
+        &self.parts[0].classes
     }
 }
 
@@ -190,6 +209,11 @@ pub struct Server {
     pub tenants: RwLock<HashMap<String, TenantState>>,
     pub pool: rayon::ThreadPool,
     pub threads: usize,
+    /// Where `POST /v1/sync` records a tenant's request for a pack sync (`vmd -s`): a file named for the tenant, which
+    /// the host's pack sync watches (the VM pilot's `disky-pack-sync.path`). None: the route answers `404`.
+    pub sync_dir: Option<PathBuf>,
+    /// Held over one request's check and write of its tenant's file, so two at once record one.
+    sync_lock: Mutex<()>,
 }
 
 /// A matcher of the Worker's `QueryAst` (`site/functions/_lib/queryAst.ts`).
@@ -212,6 +236,59 @@ pub struct QueryAst {
     pub neg: Vec<Matcher>,
 }
 
+/// A tenant's hex-run rule (`TenantConf::hex_runs`): absent / `false`, the full index; `true`, some rule (every search
+/// refused); `{min, tail}`, the rule.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum HexRuns {
+    Flag(bool),
+    Rule(HexRule),
+}
+
+impl Default for HexRuns {
+    fn default() -> Self {
+        HexRuns::Flag(false)
+    }
+}
+
+/// The static name index's hex-run rule (`site/functions/_lib/hexRuns.ts`, `cloud/src/dt_cloud/hex_runs.py`).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HexRule {
+    pub min: usize,
+    pub tail: usize,
+}
+
+impl HexRule {
+    /// Whether some occurrence of literal `q` can be dropped by the rule (`hexAffected`): hex throughout, or a leading
+    /// hex prefix longer than the tail. Any other literal matches exactly as in the full index.
+    pub fn affected(&self, q: &str) -> bool {
+        if q.is_empty() {
+            return false;
+        }
+        let l = q.to_lowercase();
+        let lead = l.bytes().take_while(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c)).count();
+        lead == l.len() || lead > self.tail
+    }
+
+    /// Whether the rule changes `q`'s matches (`hexNote`): a substring matcher, not start-anchored, not a path term,
+    /// whose literal is `affected`, in any group or among the negatives.
+    pub fn changes(&self, q: &QueryAst) -> bool {
+        q.alts.iter().flatten().chain(&q.neg).any(|m| m.kind == "sub" && !m.start && !m.text.contains('/') && self.affected(&m.text))
+    }
+}
+
+impl HexRuns {
+    /// Why `q` is refused under this rule, or None.
+    pub fn refuses(&self, q: &QueryAst) -> Option<&'static str> {
+        match self {
+            HexRuns::Flag(true) => Some("this deployment's search applies the hex-run rule, which vmd doesn't"),
+            HexRuns::Rule(r) if r.changes(q) => Some("a literal this deployment's hex-run rule changes (inside long hex ids), which vmd doesn't apply"),
+            _ => None,
+        }
+    }
+}
+
 /// The `/v1/view` and `/v1/shard` body (specs/vm-mode.md §4.2).
 #[derive(Clone, Debug, Deserialize)]
 pub struct ViewReq {
@@ -232,9 +309,19 @@ pub struct ViewReq {
     pub classes: Option<Vec<u8>>,
     #[serde(default)]
     pub staged: Option<Vec<String>>,
+    /// The live ledger's effective bands (specs/vm-mode.md §2.1, `query.rs`): which owner a file's bytes are under.
+    #[serde(default)]
+    pub owner_regions: Option<Vec<Region>>,
     pub cell: Cell,
     #[serde(default)]
     pub deadline_ms: Option<u64>,
+    /// A view's ages too (each node's `mtime` and `last_read`, `merge::TreeNode`); a diff has none.
+    #[serde(default)]
+    pub ages: bool,
+    /// A view's breakdowns too (each node's `owners`, `class_bytes`, and under a class scope `cl_objects`: `brk.rs`); a
+    /// diff has none. `/v1/view` only: a shard's answer carries none.
+    #[serde(default)]
+    pub breakdown: bool,
     /// Also answer in the bench's flat form (`answer`), for the parity checks.
     #[serde(default)]
     pub flat: bool,
@@ -252,8 +339,8 @@ fn matcher(m: &Matcher) -> std::result::Result<Expr, Unsupported> {
     if m.kind != "sub" {
         return Err(Unsupported(format!("a `{}` matcher (not in the indexed-only language)", m.kind)));
     }
-    let t = format!("{}{}{}", if m.start { "^" } else { "" }, m.text.to_lowercase(), if m.end { "$" } else { "" });
-    Ok(if m.text.contains('/') { Expr::P(t) } else { Expr::T(t) })
+    // Its anchors apart from its text: a `^` or `$` the Worker parsed as a character (`"a$"`, `\^x`, a bare `$`) stays one.
+    Ok(Expr::Lit { text: m.text.to_lowercase(), start: m.start, end: m.end })
 }
 
 /// The Worker's AST as the engine's expression (specs/vm-mode.md §4.4).
@@ -293,7 +380,7 @@ fn reply(status: u16, body: Value) -> Reply {
     Reply { status, body, headers: Vec::new() }
 }
 
-fn error(status: u16, code: &str, message: impl Into<String>) -> Reply {
+pub(crate) fn error(status: u16, code: &str, message: impl Into<String>) -> Reply {
     reply(status, json!({"error": code, "message": message.into()}))
 }
 
@@ -310,6 +397,45 @@ pub fn response_string(tenant: &str, ts: &str, body: &[u8]) -> String {
     format!("v1-resp\n{tenant}\n{ts}\n{}", sha256_hex(body))
 }
 
+/// Replies at least this long go out gzipped to a client that accepts it.
+const GZIP_MIN: usize = 1024;
+
+/// Whether an `Accept-Encoding` value takes gzip (a `q=0` refuses it).
+fn takes_gzip(accept: &str) -> bool {
+    accept.split(',').any(|e| {
+        let mut parts = e.split(';').map(str::trim);
+        parts.next().is_some_and(|c| c.eq_ignore_ascii_case("gzip")) && !parts.any(|p| p.replace(' ', "") == "q=0")
+    })
+}
+
+/// The reply's bytes as sent, and whether they are gzipped: a body of `GZIP_MIN` or more to a client that takes gzip
+/// (the Worker's fetch does, and decodes it before reading: `vmd`'s full views were 220–410 KB of JSON, 250–460 ms
+/// through the tunnel for 20–35 ms of compute, 2026-11-28). The signature stays over the uncompressed body.
+pub fn encode(body: &[u8], accept: Option<&str>) -> (Vec<u8>, bool) {
+    use std::io::Write;
+    if body.len() < GZIP_MIN || !accept.is_some_and(takes_gzip) {
+        return (body.to_vec(), false);
+    }
+    let mut z = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 4), flate2::Compression::fast());
+    match z.write_all(body).and_then(|_| z.finish()) {
+        Ok(gz) => (gz, true),
+        Err(_) => (body.to_vec(), false),
+    }
+}
+
+/// The reply's bytes as sent (`encode`) and the headers that say what they are: `content-type`, `content-encoding` when
+/// gzipped, and `x-disky-bytes`, their length: what the Worker's `vmd-bytes` timing reads, since a proxy that re-chunks
+/// a reply (the Cloudflare tunnel, on large ones) drops its `content-length`.
+pub fn wire(body: &[u8], accept: Option<&str>) -> (Vec<u8>, Vec<(&'static str, String)>) {
+    let (sent, gz) = encode(body, accept);
+    let mut h = vec![("content-type", "application/json".to_string())];
+    if gz {
+        h.push(("content-encoding", "gzip".to_string()));
+    }
+    h.push(("x-disky-bytes", sent.len().to_string()));
+    (sent, h)
+}
+
 pub fn sign(key: &[u8], s: &str) -> String {
     let mut m = HmacSha256::new_from_slice(key).expect("any key length");
     m.update(s.as_bytes());
@@ -323,17 +449,33 @@ fn verify(key: &[u8], s: &str, sig_hex: &str) -> bool {
     m.verify_slice(&sig).is_ok()
 }
 
+/// Whether a tenant's name is safe as a file name: ASCII letters, digits, `-`, `_` and `.`, not leading with `.`.
+fn file_name(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('.') && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+}
+
 fn key_of(t: &TenantConf) -> Option<Vec<u8>> {
     std::env::var(&t.key_env).ok().filter(|k| !k.is_empty()).map(|k| k.into_bytes())
 }
 
 impl Server {
     pub fn new(conf_path: PathBuf) -> Result<Arc<Server>> {
+        Server::with_sync(conf_path, None)
+    }
+
+    /// `new`, recording `POST /v1/sync` requests under `sync_dir` (created now when missing: a failure is logged, never
+    /// fatal, and each request tries again).
+    pub fn with_sync(conf_path: PathBuf, sync_dir: Option<PathBuf>) -> Result<Arc<Server>> {
         let conf = Conf::read(&conf_path)?;
         let threads = conf.threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build()?;
+        if let Some(d) = &sync_dir {
+            if let Err(e) = std::fs::create_dir_all(d) {
+                eprintln!("vmd: sync dir {}: {e}", d.display());
+            }
+        }
         // Tenants load once the server listens (`run`): each `loading` (503) until its pack is mapped and faulted in.
-        Ok(Arc::new(Server { conf_path, tenants: RwLock::new(HashMap::new()), pool, threads }))
+        Ok(Arc::new(Server { conf_path, tenants: RwLock::new(HashMap::new()), pool, threads, sync_dir, sync_lock: Mutex::new(()) }))
     }
 
     /// Map tenant `t`'s pack(s) and swap them in; errors are kept for `status`.
@@ -400,6 +542,9 @@ impl Server {
         let conf = Conf::read(&self.conf_path)?;
         let http = Arc::new(tiny_http::Server::http(&conf.listen).map_err(|e| e.to_string())?);
         eprintln!("vmd: listening on {} ({} threads)", conf.listen, self.threads);
+        if let Some(d) = &self.sync_dir {
+            eprintln!("vmd: recording pack sync requests under {}", d.display());
+        }
         self.watch_once();
         {
             let me = self.clone();
@@ -422,8 +567,11 @@ impl Server {
                 let path = rq.url().split('?').next().unwrap_or("").to_string();
                 let (r, key) = me.handle(&method, &path, tenant.as_deref(), ts.as_deref(), sig.as_deref(), &body);
                 let out = serde_json::to_vec(&r.body).unwrap();
-                let mut resp = tiny_http::Response::from_data(out.clone()).with_status_code(r.status);
-                resp.add_header(tiny_http::Header::from_bytes("content-type", "application/json").unwrap());
+                let (sent, own) = wire(&out, hdr("accept-encoding").as_deref());
+                let mut resp = tiny_http::Response::from_data(sent).with_status_code(r.status);
+                for (k, v) in own {
+                    resp.add_header(tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
+                }
                 for (k, v) in &r.headers {
                     resp.add_header(tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
                 }
@@ -464,9 +612,36 @@ impl Server {
             ("GET", "/v1/status") => self.status(tenant),
             ("POST", "/v1/view") | ("POST", "/v1/shard") => self.view(tenant, body, path == "/v1/shard"),
             ("POST", "/v1/merge") => merge_req(tenant, body),
+            ("POST", "/v1/series") => crate::series::serve(self, tenant, body),
+            ("POST", "/v1/sync") => self.sync(tenant, body, now()),
             _ => error(404, "not-found", path),
         };
         (r, Some(key))
+    }
+
+    /// `POST /v1/sync`: a request that the tenant's pack be pulled now (the Worker's, when a request names a scan newer than
+    /// the tenant's pack), recorded as `<sync_dir>/<tenant>` (`{"tenant", "at", "scan"}`: `scan` the body's, when it names
+    /// one) for the host's pack sync to act on. At most one is recorded in `SYNC_EVERY_S` per tenant: a later request
+    /// within it records nothing (a record from the future, the clock having gone back, doesn't hold one off). `202`
+    /// either way, saying whether this one was recorded (`triggered`) and when the one in effect was (`at`).
+    pub fn sync(&self, tenant: &str, body: &[u8], now: i64) -> Reply {
+        let Some(dir) = &self.sync_dir else { return error(404, "no-sync", "this vmd records no pack sync requests (vmd -s DIR)") };
+        if !file_name(tenant) {
+            return error(400, "bad-request", format!("tenant {tenant:?}: not a file name"));
+        }
+        let scan = serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("scan").and_then(Value::as_str).map(String::from));
+        let f = dir.join(tenant);
+        let _held = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let last = std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["at"].as_i64());
+        if let Some(at) = last.filter(|&at| (0..SYNC_EVERY_S).contains(&(now - at))) {
+            return reply(202, json!({"tenant": tenant, "triggered": false, "at": at}));
+        }
+        let rec = json!({"tenant": tenant, "at": now, "scan": scan});
+        if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&f, rec.to_string())) {
+            return error(500, "sync", format!("{}: {e}", f.display()));
+        }
+        eprintln!("vmd: {tenant}: pack sync requested{}", scan.map_or(String::new(), |s| format!(" (scan {s})")));
+        reply(202, json!({"tenant": tenant, "triggered": true, "at": now}))
     }
 
     fn status(&self, tenant: &str) -> Reply {
@@ -477,7 +652,7 @@ impl Server {
             (Some(_), false) => "hot",
             (None, false) => "error",
         };
-        let cur = s.current.as_ref().map(|l| json!({"pins": l.pins, "scans": l.scans().len(), "newest": l.scans().last(), "loaded_at": l.loaded_at, "load_s": l.load_s, "pack_bytes": l.bytes, "shards": l.shards}));
+        let cur = s.current.as_ref().map(|l| json!({"pins": l.pins, "scans": l.scans().len(), "newest": l.scans().last(), "classes": l.classes(), "loaded_at": l.loaded_at, "load_s": l.load_s, "pack_bytes": l.bytes, "shards": l.shards}));
         reply(200, json!({"tenant": tenant, "state": state, "current": cur, "error": s.error}))
     }
 
@@ -508,14 +683,14 @@ impl Server {
             r.body["have"] = json!(have);
             return r;
         };
-        if l.conf.hex_runs && rq.q.is_some() {
-            return error(422, "unsupported", "this deployment's search applies the hex-run rule, which vmd doesn't");
+        if let Some(why) = rq.q.as_ref().and_then(|q| l.conf.hex_runs.refuses(q)) {
+            return error(422, "unsupported", why);
         }
         let q = match rq.q.as_ref().map(expr_of).transpose() {
             Ok(q) => q.flatten(),
             Err(Unsupported(m)) => return error(422, "unsupported", m),
         };
-        let query = Query {
+        let mut query = Query {
             id: String::new(),
             scan: rq.scan.clone(),
             from: rq.from.clone(),
@@ -525,10 +700,13 @@ impl Server {
             owners: rq.owners.clone(),
             classes: rq.classes.clone(),
             staged: rq.staged.clone(),
+            owner_regions: rq.owner_regions.clone(),
             depth: 0,
             min_ppm: 0,
             cell: Some(rq.cell),
             dirs: false,
+            ages: rq.ages,
+            breakdown: rq.breakdown && !one_shard,
             tags: Vec::new(),
         };
         let (ga, gb) = (AtomicU64::new(0), AtomicU64::new(0));
@@ -542,7 +720,19 @@ impl Server {
             (true, _) => return error(400, "bad-request", format!("`shard`: 0..{}", l.shards)),
             (false, _) => (0..l.shards).collect(),
         };
-        let mut shared = None;
+        // A Δ map (`cell.measure: delta`, specs/vm-mode.md §2.3): a totals round first, whose bound the shards cut against.
+        let delta = if one_shard { Ok(None) } else { crate::delta::prepass(&l.parts, l.shards, &mut query, &self.pool, self.threads) };
+        let delta = match delta {
+            Ok(d) => d.map(|(floor, read)| {
+                touched.add(&read);
+                floor
+            }),
+            Err(e) => return error(400, "bad-request", e.to_string()),
+        };
+        // Each pack's compiled query (logical shards: one pack's, once) and, for a view's breakdowns, a search's counted
+        // rows in it.
+        let mut compiled: Vec<SCompiled> = Vec::new();
+        let mut hits: Vec<Option<Hits>> = Vec::new();
         for i in which {
             let (ix, range) = if l.parts.len() > 1 {
                 (&l.parts[i], (0, l.parts[i].n_o()))
@@ -550,18 +740,25 @@ impl Server {
                 let n = l.parts[0].n_o();
                 (&l.parts[0], (n * i / l.shards, n * (i + 1) / l.shards))
             };
-            // Logical shards share one pack: its query (the search's dictionary pass, the staged spans) once.
-            if l.parts.len() > 1 || shared.is_none() {
-                shared = Some(match self.pool.install(|| compile(ix, &query, self.threads)) {
-                    Ok(c) => c,
+            // Logical shards share one pack: its query (the search's dictionary pass, the staged spans) once. The flat
+            // answer (the parity checks') lists every match root, so its shards send every one.
+            if l.parts.len() > 1 || compiled.is_empty() {
+                compiled.push(match self.pool.install(|| compile(ix, &query, self.threads)) {
+                    Ok(c) => SCompiled { all_roots: rq.flat, ..c },
                     Err(e) => return error(400, "bad-request", e.to_string()),
                 });
+                hits.push(None);
             }
-            let c = shared.as_ref().unwrap();
-            let floor = if one_shard { rq.floor.unwrap_or(Floor::Local) } else { Floor::Local };
+            let c = compiled.last().unwrap();
+            let floor = if one_shard { rq.floor.unwrap_or(Floor::Local) } else { delta.unwrap_or(Floor::Local) };
             match shard_pass(ix, c, range, floor, &self.pool, &ga, &gb) {
-                Ok((a, t, _)) => {
+                Ok((mut a, t, _)) => {
                     touched.add(&t);
+                    if let Some(more) = a.hits.take() {
+                        let h = hits.last_mut().unwrap().get_or_insert_with(Hits::default);
+                        h.roots.extend(more.roots);
+                        h.excl.extend(more.excl);
+                    }
                     answers.push(a);
                 }
                 Err(e) => return error(400, "bad-request", e.to_string()),
@@ -584,8 +781,18 @@ impl Server {
             return reply(200, b);
         }
         let t_m = Instant::now();
-        let tree = merge(answers, &cut, &path, diff);
+        let mut tree = merge(answers, &cut, &path, diff);
         let merge_ms = t_m.elapsed().as_secs_f64() * 1e3;
+        // A view's breakdowns: the folder's rows once more, after the merge drew its nodes (`brk.rs`).
+        let t_b = Instant::now();
+        if compiled.first().is_some_and(|c| c.breakdown) {
+            let ps: Vec<crate::brk::Part> = compiled.iter().zip(hits).enumerate().map(|(i, (c, h))| crate::brk::Part { ix: &l.parts[i], c, hits: h }).collect();
+            match crate::brk::apply(&ps, &mut tree, &self.pool, l.plain) {
+                Ok(r) => touched.rows += r,
+                Err(e) => return error(400, "bad-request", e.to_string()),
+            }
+        }
+        let brk_ms = t_b.elapsed().as_secs_f64() * 1e3;
         let total = if diff {
             json!({"bytes": tree.total[0], "objects": tree.total[1], "bytes_to": tree.total[2], "objects_to": tree.total[3]})
         } else {
@@ -593,14 +800,129 @@ impl Server {
         };
         let mut b = json!({
             "v": 1, "tenant": tenant, "total": total, "nodes": tree.nodes,
-            "timing": {"pass_ms": pass_ms, "merge_ms": merge_ms, "total_ms": t0.elapsed().as_secs_f64() * 1e3, "rows": touched.rows, "dirs": touched.dirs, "shards": l.shards},
+            "timing": {"pass_ms": pass_ms, "merge_ms": merge_ms, "brk_ms": brk_ms, "total_ms": t0.elapsed().as_secs_f64() * 1e3, "rows": touched.rows, "dirs": touched.dirs, "shards": l.shards},
         });
         merge_obj(&mut b, &echo);
+        say_capped(&mut b, &rq.cell, &tree);
+        say_delta(&mut b, &tree);
+        let search = query.q.is_some();
+        if search {
+            say_matches(&mut b, &tree);
+            say_rebased(&mut b);
+        }
         if rq.flat {
-            b["answer"] = serde_json::to_value(tree.answer("")).unwrap();
+            b["answer"] = flat_answer(&tree);
         }
         b["tree"] = serde_json::to_value(&tree.root).unwrap();
         reply(200, b)
+    }
+}
+
+/// The most match roots an answer lists beyond the ones its tree draws: the Worker's `MATCH_LIST_CAP` (`view.ts`).
+pub const MATCH_LIST_CAP: usize = 200;
+/// The most excluded paths an answer lists (the heaviest).
+pub const EXCLUDED_CAP: usize = 1000;
+
+/// A search's lists (specs/vm-mode.md §4.2), as the index reader's filtered answers carry them (`view.ts` `matchLists`):
+/// - `match_count`: every match root's count and summed bytes and objects. A view's roots are those holding a live
+///   object at its scan (counted, or excluded by the negatives), each at its sums there; a diff's, those holding one on
+///   either side, each at its `to` sums where it holds one there, else its `from` ones (`view.ts` `buildDiff`'s list).
+/// - `matched`: every root the tree draws, then the heaviest others (bytes, then path) up to `MATCH_LIST_CAP`, heaviest
+///   first; `matches_capped` when that leaves some out. A diff's carry both sides and `on` (bit 1: listed at `from`, 2:
+///   at `to`).
+/// - `excluded` (a view's): the excluded paths holding a live object at its scan, in path order, at most
+///   `EXCLUDED_CAP` (the heaviest; `excluded_capped`).
+fn say_matches(b: &mut Value, tree: &Tree) {
+    let diff = tree.diff;
+    let on = |r: &SRoot| -> u8 { (r.a[1] + r.x[0] > 0) as u8 | (((r.b[1] + r.x[1] > 0) as u8) << 1) };
+    let mut roots: Vec<(&SRoot, bool, u8, [u64; 2])> = tree
+        .roots
+        .iter()
+        .filter_map(|(r, drawn)| {
+            let s = on(r);
+            let listed = if diff { s != 0 } else { s & 1 != 0 };
+            listed.then_some((r, *drawn, s, if diff && s & 2 != 0 { r.b } else { r.a }))
+        })
+        .collect();
+    // The roots the shards counted but didn't send (none the list could need: `slim_scan` `listable`) count too.
+    let count = roots.len() + tree.roots_rest[0] as usize;
+    let bytes: u64 = roots.iter().map(|x| x.3[0]).sum::<u64>() + tree.roots_rest[1];
+    let objects: u64 = roots.iter().map(|x| x.3[1]).sum::<u64>() + tree.roots_rest[2];
+    roots.sort_by(|x, y| y.3[0].cmp(&x.3[0]).then_with(|| cmp_js(&x.0.path, &y.0.path)));
+    let capped = count > MATCH_LIST_CAP;
+    let mut room = MATCH_LIST_CAP;
+    let list: Vec<Value> = roots
+        .iter()
+        .filter(|x| {
+            if !capped || x.1 {
+                return true;
+            }
+            let keep = room > 0;
+            room = room.saturating_sub(1);
+            keep
+        })
+        .map(|(r, _, s, _)| {
+            if diff {
+                json!({"path": r.path, "bytes": r.a[0], "objects": r.a[1], "bytes_to": r.b[0], "objects_to": r.b[1], "on": s})
+            } else {
+                json!({"path": r.path, "bytes": r.a[0], "objects": r.a[1]})
+            }
+        })
+        .collect();
+    b["matched"] = json!(list);
+    b["match_count"] = json!({"count": count, "bytes": bytes, "objects": objects});
+    if capped {
+        b["matches_capped"] = json!(true);
+    }
+    if !diff {
+        let mut ex: Vec<&SRoot> = tree.excluded.iter().filter(|r| r.a[1] > 0).collect();
+        let cut = ex.len() + tree.excluded_rest as usize > EXCLUDED_CAP;
+        if cut {
+            ex.sort_by(|x, y| y.a[0].cmp(&x.a[0]).then_with(|| cmp_js(&x.path, &y.path)));
+            ex.truncate(EXCLUDED_CAP);
+        }
+        ex.sort_by(|x, y| cmp_js(&x.path, &y.path));
+        b["excluded"] = json!(ex.iter().map(|r| r.path.as_str()).collect::<Vec<_>>());
+        if cut {
+            b["excluded_capped"] = json!(true);
+        }
+    }
+}
+
+/// The bench's flat answer (`Tree::answer`), and a search's every match root (`[path, bytes, objects, bytes_to,
+/// objects_to, excluded objects, excluded objects at to]`) and excluded path (`[path, bytes, objects, bytes_to,
+/// objects_to]`) in path order, when it has any: what the oracle checks.
+fn flat_answer(tree: &Tree) -> Value {
+    let mut a = serde_json::to_value(tree.answer("")).unwrap();
+    if !tree.roots.is_empty() {
+        a["roots"] = json!(tree.roots.iter().map(|(r, _)| json!([r.path, r.a[0], r.a[1], r.b[0], r.b[1], r.x[0], r.x[1]])).collect::<Vec<_>>());
+    }
+    if !tree.excluded.is_empty() {
+        a["excluded"] = json!(tree.excluded.iter().map(|r| json!([r.path, r.a[0], r.a[1], r.b[0], r.b[1]])).collect::<Vec<_>>());
+    }
+    a
+}
+
+/// A search's answer says its tree was drawn by the rule rebased at each match root (specs/vm-mode.md §2.2, `cell.rs`):
+/// `q_rebased: true`. A `vmd` that predates it draws inside a root from the folder's depth, and the Worker, finding no
+/// marker, falls back (`VMD_NO_REBASE`).
+fn say_rebased(b: &mut Value) {
+    b["q_rebased"] = json!(true);
+}
+
+/// A capped answer (`cell.max_nodes`, specs/vm-mode.md §2.2) says so: `capped: true`, and its `cell` the rule it was
+/// drawn under (`Cell::at`).
+fn say_capped(b: &mut Value, cell: &Cell, tree: &Tree) {
+    if let Some(c) = &tree.capped {
+        b["cell"] = serde_json::to_value(cell.at(c)).unwrap();
+        b["capped"] = json!(true);
+    }
+}
+
+/// A Δ map's answer (specs/vm-mode.md §2.3) carries its total `G`, what its shares are of: `delta_total`.
+fn say_delta(b: &mut Value, tree: &Tree) {
+    if let Some(g) = tree.delta_total {
+        b["delta_total"] = json!(g);
     }
 }
 
@@ -615,6 +937,10 @@ pub struct MergeReq {
     pub diff: bool,
     #[serde(default)]
     pub flat: bool,
+    /// The view is a search: answer its lists (`say_matches`) and draw it by the search's rule and window
+    /// (`Cell::cut_for`), as `/v1/view` does. Shards' answers holding match roots are a search's whether or not it says.
+    #[serde(default)]
+    pub search: bool,
 }
 
 /// The merge layer behind HTTP (specs/vm-mode.md §3.2): what a merging caller runs over its shards' answers. Needs no
@@ -626,14 +952,21 @@ fn merge_req(tenant: &str, body: &[u8]) -> Reply {
     };
     let path = rq.path.trim_end_matches('/').to_string();
     let dp = if path.is_empty() { 0 } else { path.split('/').count() as u8 };
-    let cut = match rq.cell.cut(dp) {
+    let search = rq.search || rq.answers.iter().any(|a| !a.roots.is_empty());
+    let cut = match rq.cell.cut_for(dp, search) {
         Ok(c) => c,
         Err(e) => return error(400, "bad-request", e.to_string()),
     };
     let tree = merge(rq.answers, &cut, &path, rq.diff);
     let mut b = json!({"v": 1, "tenant": tenant, "path": path, "nodes": tree.nodes, "total": tree.total});
+    say_capped(&mut b, &rq.cell, &tree);
+    say_delta(&mut b, &tree);
+    if search {
+        say_matches(&mut b, &tree);
+        say_rebased(&mut b);
+    }
     if rq.flat {
-        b["answer"] = serde_json::to_value(tree.answer("")).unwrap();
+        b["answer"] = flat_answer(&tree);
     }
     b["tree"] = serde_json::to_value(&tree.root).unwrap();
     reply(200, b)
@@ -651,25 +984,123 @@ fn merge_obj(b: &mut Value, from: &Value) {
 mod tests {
     use super::*;
 
+    /// The shared table (`cloud/tests/test_hex_runs.py` writes it from the Python rule; `hexRuns.test.ts` reads it too):
+    /// which literals each rule affects.
+    #[test]
+    fn hex_rule_affects_the_shared_tables_literals() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/functions/_lib/fixtures/hex-runs/cases.json");
+        let cases: HashMap<String, Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let rules = [("16,8", HexRule { min: 16, tail: 8 }), ("16,0", HexRule { min: 16, tail: 0 })];
+        let mut checked = 0;
+        for (name, rule) in rules {
+            for (q, want) in cases[name]["affected"].as_object().unwrap() {
+                assert_eq!((name, q.as_str(), rule.affected(q)), (name, q.as_str(), want.as_bool().unwrap()));
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn hex_runs_refuses_what_the_rule_changes() {
+        let sub = |t: &str, start: bool| Matcher { kind: "sub".into(), text: t.into(), start, end: false };
+        let ast = |alts: Vec<Vec<Matcher>>, neg: Vec<Matcher>| QueryAst { alts, neg };
+        let rule = HexRuns::Rule(HexRule { min: 16, tail: 8 });
+        let qs = [
+            ast(vec![vec![sub("data", false)]], vec![]),
+            ast(vec![vec![sub("cafe", false)]], vec![]),
+            ast(vec![vec![sub("cafe", true)]], vec![]),
+            ast(vec![vec![sub("ab/cafe", false)]], vec![]),
+            ast(vec![vec![sub("data", false)]], vec![sub("deadbeef0x", false)]),
+            ast(vec![vec![sub("data", false), sub("1234", false)]], vec![]),
+        ];
+        // Hex throughout (`cafe`, `1234`) or a hex lead past the tail (`deadbeef0x`, in a negative too) is refused; a
+        // start-anchored literal or a path term isn't (the rule never drops those).
+        assert_eq!(qs.iter().map(|q| rule.refuses(q).is_some()).collect::<Vec<_>>(), [false, true, false, false, true, true]);
+        assert_eq!(qs.iter().map(|q| HexRuns::Flag(true).refuses(q).is_some()).collect::<Vec<_>>(), [true; 6]);
+        assert_eq!(qs.iter().map(|q| HexRuns::Flag(false).refuses(q).is_some()).collect::<Vec<_>>(), [false; 6]);
+        // The config's forms.
+        let conf = |j: &str| serde_json::from_str::<HexRuns>(j).unwrap();
+        assert_eq!([conf("true"), conf("false"), conf(r#"{"min": 16, "tail": 8}"#)], [HexRuns::Flag(true), HexRuns::Flag(false), rule]);
+    }
+
     fn m(t: &str) -> Matcher {
         Matcher { kind: "sub".into(), text: t.into(), start: false, end: false }
     }
 
     #[test]
     fn ast_to_expr() {
+        let lit = |t: &str, start: bool, end: bool| Expr::Lit { text: t.into(), start, end };
         let a = QueryAst { alts: vec![vec![m("Ckpt"), Matcher { start: true, ..m("a/b") }], vec![m("x")]], neg: vec![m("tmp")] };
         let e = expr_of(&a).ok().unwrap().unwrap();
         assert_eq!(
             e,
             Expr::And(vec![
-                Expr::Or(vec![Expr::And(vec![Expr::T("ckpt".into()), Expr::P("^a/b".into())]), Expr::T("x".into())]),
-                Expr::Not(Box::new(Expr::T("tmp".into()))),
+                Expr::Or(vec![Expr::And(vec![lit("ckpt", false, false), lit("a/b", true, false)]), lit("x", false, false)]),
+                Expr::Not(Box::new(lit("tmp", false, false))),
             ])
         );
         let only_neg = QueryAst { alts: vec![vec![]], neg: vec![m("a"), m("b")] };
-        assert_eq!(expr_of(&only_neg).ok().unwrap().unwrap(), Expr::Not(Box::new(Expr::Or(vec![Expr::T("a".into()), Expr::T("b".into())]))));
+        assert_eq!(expr_of(&only_neg).ok().unwrap().unwrap(), Expr::Not(Box::new(Expr::Or(vec![lit("a", false, false), lit("b", false, false)]))));
+        // `$`, `"a$"`, `\^x` as the Worker parses them: characters, never anchors; `x$` its anchor apart.
+        let chars = QueryAst { alts: vec![vec![m("$")], vec![m("a$")], vec![m("^x")], vec![Matcher { end: true, ..m("x") }]], neg: vec![] };
+        assert_eq!(
+            expr_of(&chars).ok().unwrap().unwrap(),
+            Expr::Or(vec![lit("$", false, false), lit("a$", false, false), lit("^x", false, false), lit("x", false, true)])
+        );
         let re = QueryAst { alts: vec![vec![Matcher { kind: "regex".into(), ..m("x") }]], neg: vec![] };
         assert!(matches!(expr_of(&re), Err(Unsupported(_))));
+    }
+
+    #[test]
+    fn match_lists_cap() {
+        use crate::cell::Cell;
+        // 205 roots of 1..=205 B, the tree drawing the three lightest; 1003 excluded paths, two of them not live.
+        let roots: Vec<SRoot> = (1..=205u64).map(|i| SRoot { path: format!("r{i:03}"), a: [i, 1], b: [0, 0], x: [0, 0] }).collect();
+        let excluded: Vec<SRoot> = (1..=1003u64).map(|i| SRoot { path: format!("x{i:04}"), a: [i, (i > 2) as u64], b: [0, 0], x: [0, 0] }).collect();
+        let s = ShardAnswer { total: [21115, 205, 0, 0], roots, excluded, ..Default::default() };
+        let mut t = merge(vec![s], &Cell { share_log2: Some(4), ..Cell::default() }.cut(0).unwrap(), "", false);
+        for (r, d) in t.roots.iter_mut() {
+            *d = r.a[0] <= 3;
+        }
+        let mut b = json!({});
+        say_matches(&mut b, &t);
+        let paths = |k: &str| -> Vec<String> { b[k].as_array().unwrap().iter().map(|m| m.get("path").unwrap_or(m).as_str().unwrap().to_string()).collect() };
+        // Every drawn root, then the 200 heaviest others (205 B down to 6 B), heaviest first; the count over all 205.
+        let want: Vec<String> = (6..=205u64).rev().chain([3, 2, 1]).map(|i| format!("r{i:03}")).collect();
+        assert_eq!((paths("matched"), &b["match_count"], &b["matches_capped"]), (want, &json!({"count": 205, "bytes": 21115, "objects": 205}), &json!(true)));
+        // The 1000 heaviest of the 1001 live excluded paths, in path order.
+        let want: Vec<String> = (4..=1003u64).map(|i| format!("x{i:04}")).collect();
+        assert_eq!((paths("excluded"), &b["excluded_capped"]), (want, &json!(true)));
+    }
+
+    #[test]
+    fn paths_compare_as_javascript() {
+        // U+FF5E sorts after U+1F600 in UTF-8 / code points, before it in UTF-16 (a surrogate pair, 0xD83D…).
+        assert_eq!((cmp_js("a\u{1F600}", "a\u{FF5E}"), "a\u{1F600}".cmp("a\u{FF5E}")), (std::cmp::Ordering::Less, std::cmp::Ordering::Greater));
+    }
+
+    #[test]
+    fn replies_gzip_when_taken() {
+        use std::io::Read;
+        let big = format!("{{\"rows\":\"{}\"}}", "x".repeat(4096)).into_bytes();
+        let (z, gz) = encode(&big, Some("gzip, br"));
+        let mut back = Vec::new();
+        flate2::read::GzDecoder::new(&z[..]).read_to_end(&mut back).unwrap();
+        assert_eq!((gz, back == big, z.len() < big.len()), (true, true, true));
+        assert_eq!(encode(&big, Some("br")), (big.clone(), false));
+        assert_eq!(encode(&big, Some("gzip;q=0")), (big.clone(), false));
+        assert_eq!(encode(&big, None), (big.clone(), false));
+        assert_eq!(encode(b"{}", Some("gzip")), (b"{}".to_vec(), false));
+    }
+
+    #[test]
+    fn replies_say_their_bytes() {
+        let big = format!("{{\"rows\":\"{}\"}}", "x".repeat(4096)).into_bytes();
+        let (z, h) = wire(&big, Some("gzip"));
+        assert_eq!(h, vec![("content-type", "application/json".to_string()), ("content-encoding", "gzip".to_string()), ("x-disky-bytes", z.len().to_string())]);
+        assert_eq!((z.len() < big.len(), wire(&big, Some("gzip")).0 == z), (true, true));
+        assert_eq!(wire(b"{}", Some("gzip")), (b"{}".to_vec(), vec![("content-type", "application/json".to_string()), ("x-disky-bytes", "2".to_string())]));
     }
 
     #[test]

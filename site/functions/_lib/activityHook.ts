@@ -25,12 +25,28 @@ export function readBody(req: Request): Promise<string | null> {
   return req.clone().text().catch(() => null)
 }
 
+/** The header an agent's tab puts on its `/api/` requests (`site/src/agentTab.ts`). */
+export const AGENT_HEADER = 'x-disky-via'
+
+/** Whether a request is an agent's: from a tab opened with `?via=agent` (its `/api/` requests carry `AGENT_HEADER`,
+ *  its session-log posts `?via=agent`, beacons included), or under a user agent naming `disky-agent` (a headless run).
+ *  Self-declared: a label for the activity feed, never an access rule. */
+export function isAgent(req: Request): boolean {
+  return req.headers.get(AGENT_HEADER) === 'agent' || new URL(req.url).searchParams.get('via') === 'agent'
+    || /\bdisky-agent\b/i.test(req.headers.get('user-agent') ?? '')
+}
+
+/** A request's `via` for the activity feed and the session log: a signed-in session's is `'agent'` when the request is
+ *  an agent's (`isAgent`), so an agent driving someone's browser is told apart from them; a grant's or a signed-out
+ *  viewer's is unchanged. */
+export const viaOf = (req: Request, via: string): string => via === 'session' && isAgent(req) ? 'agent' : via
+
 /** Who made a request, as a burst's actor: signed-in email, else `grant:<name>` (an unnamed grant: `grant:<id>`);
- *  null for signed-out viewers. */
+ *  null for signed-out viewers. `via` is `viaOf`'s. */
 export async function actorOf(ctx: Ctx): Promise<{ actor: string; via: string } | null> {
   const id = await identify(ctx)
   if (!id || id.via === 'public') return null
-  return { actor: id.email ?? (id.name ? `grant:${id.name}` : id.grantId ? `grant:${id.grantId}` : 'grant'), via: id.via }
+  return { actor: id.email ?? (id.name ? `grant:${id.name}` : id.grantId ? `grant:${id.grantId}` : 'grant'), via: viaOf(ctx.request, id.via) }
 }
 
 /** Adds what a route couldn't cheaply (an assignment's size), before the events are stored. */

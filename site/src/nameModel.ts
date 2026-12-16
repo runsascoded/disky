@@ -2,13 +2,14 @@ import { isScanId, resolveScan } from './scanSlug'
 import { HOT_DATES, HOT_SCOPE, hotRequest, parseRootSummary, type HotBucket, type HotRequest, type HotResult, type HotView, type HotWeights } from './hotModel'
 import { REJECT_MESSAGES } from '../functions/_lib/indexedOnly'
 
-export type NamePlan = 'catalog' | 'bounded-name-postings'
+/** `vm-pass`: a `vm` session's (VM mode): `vmd`'s one pass over its pack (`vm-pack-v1`). */
+export type NamePlan = 'catalog' | 'bounded-name-postings' | 'vm-pass'
 export interface NameQualification { qualification_dates: string[]; target: string; patterns: number; selection_contract: string; threshold_paths?: number; threshold_rows?: number; name_rows?: number; max_chars?: number | null; short_chars?: number }
 export interface NameExecution {
   plan: NamePlan
   source: string
   validation: Record<string, unknown> & { description: string }
-  source_identity: { generation?: string; snapshot_db?: string; history_manifest_sha256?: string; kind?: NameScanKind; target?: string; artifact_sha256?: string; artifact_bytes?: number; source_manifest_sha256?: string; source_prefix_proofs_checked?: true; postings?: string; through?: string; geometry?: 'preorder' | 'ordinal'; catalog?: string; max_rows?: number }
+  source_identity: { generation?: string; snapshot_db?: string; history_manifest_sha256?: string; kind?: NameScanKind | 'vm-pack-v1'; gen?: string; manifest?: string; target?: string; artifact_sha256?: string; artifact_bytes?: number; source_manifest_sha256?: string; source_prefix_proofs_checked?: true; postings?: string; through?: string; geometry?: 'preorder' | 'ordinal'; catalog?: string; max_rows?: number }
   registry?: NameQualification
   /** A static scan indexed from a dir-only (v1) source: its totals are its folder-name matches only. */
   dirs_only?: true
@@ -131,6 +132,9 @@ const CONSOLIDATED_CATALOG_SOURCE = "the consolidated catalog: every scan's regi
  *  (`plan: 'catalog'`); every other literal from the suffix postings, at most V rows (`bounded-name-postings`). */
 export const STATIC_SOURCE = 'static suffix postings on R2, one ranged read by the Worker; directory rollups are atomic'
 export const STATIC_CATALOG_SOURCE = 'the static catalog on R2: per-bucket running totals precomputed for every scan of the generation, one ranged read by the Worker'
+/** `vm-pack-v1`: a `vm` session's (VM mode, specs/vm-mode.md §4.5): `vmd` sums the literal's matches by bucket over its
+ *  pack's object versions in one pass (`plan: 'vm-pass'`), its pins the identity. */
+export const VM_SOURCE = "vmd's pack in memory: every object version, one pass per request; directory rollups are its objects'"
 /** A static index generation's name, including native compaction successors (`2026-10-15b.c001`). */
 const STATIC_GENERATION = /^[0-9a-z][0-9a-z-]*(?:\.[0-9a-z][0-9a-z-]*)*$/
 function staticIdentity(value: unknown) {
@@ -140,7 +144,7 @@ function staticIdentity(value: unknown) {
 }
 /** A per-scan (scalar-source) answer's source strings, by plan. The wire `kind` is `'daily-scalar-source-v1'` (named for a
  *  daily cadence): any scan id may carry it. */
-const SCALAR_SOURCES: Record<NamePlan, string[]> = {
+const SCALAR_SOURCES: Record<Exclude<NamePlan, 'vm-pass'>, string[]> = {
   catalog: ['published dated precomputed batch artifact'],
   'bounded-name-postings': ["bounded dated name postings over the scan's own name index; directory rollups are atomic", CONSOLIDATED_SOURCE],
 }
@@ -175,6 +179,13 @@ function datedExecution(body: Record<string, unknown>): NameExecution {
     return { ...checked, source_identity: { ...checked.source_identity, kind: 'frozen-history' } }
   }
   const validation = record(body.validation)
+  if (identity.kind === 'vm-pack-v1') {
+    if (!keys(identity, ['kind', 'gen', 'manifest']) || typeof identity.gen !== 'string' || !identity.gen || typeof identity.manifest !== 'string' ||
+        !keys(body, ['schema', 'logical_store', 'target', 'date', 'pattern', 'path', 'exact', 'incremental', 'levels', 'scope', 'plan', 'source', 'source_identity', 'validation', 'capabilities', 'root', 'buckets']) ||
+        body.plan !== 'vm-pass' || body.source !== VM_SOURCE || body.target !== 'vm_pack' || !keys(validation, validationKeys) ||
+        typeof validation.description !== 'string' || !validation.description.trim() || validation.source_prefix_proofs_checked !== false || validation.independent_full_catalog_source_oracle !== false) fail()
+    return { plan: 'vm-pass', source: VM_SOURCE, validation: { description: validation.description, source_prefix_proofs_checked: false, independent_full_catalog_source_oracle: false }, source_identity: { kind: 'vm-pack-v1', gen: identity.gen, manifest: identity.manifest } }
+  }
   if (identity.kind === 'static-names-v1') {
     const checked = staticIdentity(identity)
     const plan = body.plan === 'catalog' || body.plan === 'bounded-name-postings' ? body.plan : fail()

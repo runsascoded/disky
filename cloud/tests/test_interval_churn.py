@@ -12,6 +12,7 @@ import pyarrow.parquet as pq
 import pytest
 from test_interval_store import _write
 
+from conftest import tree_mem
 from dt_cloud import interval_churn as ich
 from dt_cloud import interval_store as ist
 from dt_cloud import static_names as sn
@@ -219,7 +220,7 @@ def churnless(tmp_path_factory):
     _add(world, store, tmp / "work-add")
     fresh = tmp / "fresh"
     args = ["-g", "f", "-L", LAYOUT, "-s", str(world["root"]), "-o", str(fresh), "-w", str(tmp / "work-fresh"),
-            "-k", "3", "-r", "4", "-p", "2", "-M", "1GB", "-t", DATES[-1]]
+            "-k", "3", "-r", "4", "-p", "2", "-M", tree_mem(), "-t", DATES[-1]]
     from click.testing import CliRunner
 
     res = CliRunner().invoke(il.build_cmd, args, catch_exceptions=False)
@@ -237,7 +238,7 @@ def test_a_backfilled_generation_is_a_fresh_build(churnless):
     assert "churn" not in json.loads((src / "scans.json").read_text())
     assert ich.CHURN not in pq.read_schema(src / "served" / "path.parquet").names
     before = {p.relative_to(src).as_posix(): p.read_bytes() for p in sorted(src.rglob("*")) if p.is_file()}
-    res = CliRunner().invoke(ich.backfill_cmd, ["-g", "g", "-O", "g.churn", "-o", str(store), "-w", str(tmp / "work-bf"), "-r", "4", "-p", "2", "-M", "1GB"],
+    res = CliRunner().invoke(ich.backfill_cmd, ["-g", "g", "-O", "g.churn", "-o", str(store), "-w", str(tmp / "work-bf"), "-r", "4", "-p", "2", "-M", tree_mem()],
                              catch_exceptions=False)
     assert res.exit_code == 0, res.output
     got, want = store / ist.PREFIX / "g.churn", churnless["fresh"]

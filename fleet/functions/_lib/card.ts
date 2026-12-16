@@ -11,52 +11,34 @@
  *
  * An `anon` card (no valid `sig`) has the frame, the deployments' names and colours, and no numbers. Pure and DOM-free.
  */
-import { esc, fmtSI, interWidth, niceTicks, spread } from '@disk-tree/pages-kit/og/text'
+import { fmtSI, interWidth, niceTicks, spread } from '@disk-tree/pages-kit/og/text'
+import { DAY, fmtCount, fmtUsd, md, mix, r1, stamp, text, type Theme, THEMES } from '@disk-tree/pages-kit/og/frame'
 import type { FleetDoc, FleetRun } from './fleetTypes.js'
+
+// The cards' shared frame (`@disk-tree/pages-kit/og/frame`), which the deployment status card draws with too.
+export { DAY, fmtCount, fmtUsd, md, mix, type Palette, r1, stamp, text, type Theme, THEMES } from '@disk-tree/pages-kit/og/frame'
 
 export const CARD_W = 480
 /** The PNG's scale: 1200 px wide. */
 export const ZOOM = 2.5
-const PAD = 14
-const AXIS = 38
-const DAY = 86400
+export const PAD = 14
+export const AXIS = 38
 /** Days the panels span, today included. */
 export const WINDOW_DAYS = 7
 
-export type Theme = 'dark' | 'light'
-interface Palette { bg: string; panel: string; ink: string; ink2: string; ink3: string; grid: string; border: string }
-const THEMES: Record<Theme, Palette> = {
-  dark: { bg: '#1a1a19', panel: '#232322', ink: '#f4f4f5', ink2: '#c3c2b7', ink3: '#9a988d', grid: '#33332f', border: '#3a3a36' },
-  light: { bg: '#ffffff', panel: '#f6f6f3', ink: '#1a1a19', ink2: '#45443e', ink3: '#6b6a62', grid: '#e2e1da', border: '#d9d8d0' },
-}
-
-/** `#rrggbb` mixed toward `toward` (`#rrggbb`) by `f` ∈ [0, 1]. */
-export function mix(color: string, toward: string, f: number): string {
-  const p = (c: string, i: number) => parseInt(c.slice(1 + 2 * i, 3 + 2 * i), 16)
-  return `#${[0, 1, 2].map(i => Math.round(p(color, i) + (p(toward, i) - p(color, i)) * f).toString(16).padStart(2, '0')).join('')}`
-}
-
-const halo = (color: string, t: Theme): string => (t === 'dark' ? THEMES.dark.panel : mix(color, '#000000', 0.35))
-const labelColor = (color: string, t: Theme): string => (t === 'dark' ? mix(color, '#ffffff', 0.2) : mix(color, '#000000', 0.4))
-
-const r1 = (n: number) => Math.round(n * 10) / 10
-
-interface TextOpts { fill: string; weight?: 400 | 600; anchor?: 'start' | 'middle' | 'end' }
-function text(x: number, y: number, s: string, px: number, o: TextOpts): string {
-  return `<text x="${r1(x)}" y="${r1(y)}" font-size="${px}" font-weight="${o.weight ?? 400}" fill="${o.fill}"${o.anchor && o.anchor !== 'start' ? ` text-anchor="${o.anchor}"` : ''}>${esc(s)}</text>`
-}
+export const halo = (color: string, t: Theme): string => (t === 'dark' ? THEMES.dark.panel : mix(color, '#000000', 0.35))
+export const labelColor = (color: string, t: Theme): string => (t === 'dark' ? mix(color, '#ffffff', 0.2) : mix(color, '#000000', 0.4))
 
 /** A round byte tick: `1 GB`, `500 MB`. */
 export const fmtTick = (b: number): string => fmtSI(b).replace(/\.0+ /, ' ')
+
 /** Hours, to a tenth: `2.1h`; under an hour, minutes: `47m`. */
 export const fmtHours = (secs: number): string => (secs < 3600 ? `${Math.round(secs / 60)}m` : `${(secs / 3600).toFixed(1)}h`)
-export const fmtUsd = (usd: number): string => `$${usd < 10 ? usd.toFixed(2) : usd.toFixed(0)}`
-const md = (t: number) => { const d = new Date(t * 1000); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}` }
-const stamp = (t: number) => new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ')
 
-interface Pt { t: number; v: number; hollow?: boolean }
+/** A point; `top` (cost only) is the day's total with its manual runs, drawn as a bar above `v`. */
+interface Pt { t: number; v: number; top?: number; hollow?: boolean }
 interface Trace { name: string; color: string; pts: Pt[]; label: string }
-interface PanelSpec { title: string; note: string; h: number; log: boolean; traces: Trace[] }
+interface PanelSpec { title: string; note: string; h: number; log: boolean; count?: boolean; traces: Trace[] }
 
 export interface CardInput {
   tier: 'anon' | 'full'
@@ -67,12 +49,37 @@ export interface CardInput {
   doc?: FleetDoc
   /** The window's end (epoch s): the document's `now`, or the request's for an anonymous card. */
   now: number
+  /** Draw only this panel (an index into the card's `PANELS`), under the full header: one image of a split card. */
+  only?: number
+  /** Days the panels span, today included (default `WINDOW_DAYS`): the 30-day card is the page's whole window. */
+  days?: number
+  /** The header's title (default `disky fleet`): a one-deployment card names its deployment. */
+  title?: string
 }
 
 const runPts = (runs: FleetRun[], from: number, v: (r: FleetRun) => number | null): Pt[] =>
   runs.filter(r => r.started !== null && r.started >= from && r.status !== 'running' && v(r) !== null)
     .map(r => ({ t: r.started!, v: v(r)!, hollow: r.open_issues.length > 0 || r.status === 'failed' }))
     .sort((a, b) => a.t - b.t)
+
+/** Each complete UTC day's summed run cost (a deployment scanning 4× a day costs 4 runs' worth), at the day's middle:
+ *  `v` the scheduled runs' (and those of a deployment that doesn't record triggers), `top` the total when hand-started
+ *  runs added to it; hollow when any of its runs failed or left a step issue open. Today is partial, so it's left out. */
+const dayCost = (runs: FleetRun[], from: number, now: number): Pt[] => {
+  const today = Math.floor(now / DAY) * DAY
+  const days = new Map<number, Pt>()
+  for (const r of runs) {
+    if (r.started === null || r.started < from || r.status === 'running' || r.cost_usd === null) continue
+    const d = Math.floor(r.started / DAY) * DAY
+    if (d >= today) continue
+    const p = days.get(d) ?? { t: d + DAY / 2, v: 0, hollow: false }
+    if (r.trigger === 'manual') p.top = (p.top ?? p.v) + r.cost_usd
+    else { p.v += r.cost_usd; if (p.top !== undefined) p.top += r.cost_usd }
+    p.hollow = p.hollow || r.open_issues.length > 0 || r.status === 'failed'
+    days.set(d, p)
+  }
+  return [...days.values()].sort((a, b) => a.t - b.t)
+}
 
 const missing = (names: string[], what: string): string => (names.length ? `${names.join(', ')}: ${what}` : '')
 
@@ -82,6 +89,8 @@ function panels(doc: FleetDoc, from: number): PanelSpec[] {
   const meta: Trace[] = []
   const dur: Trace[] = []
   const cost: Trace[] = []
+  const objs: Trace[] = []
+  const noObjs: string[] = []
   const noMeta: string[] = []
   const noDur: string[] = []
   const noCost: string[] = []
@@ -89,35 +98,46 @@ function panels(doc: FleetDoc, from: number): PanelSpec[] {
     const m = (d.meta?.daily ?? []).filter(p => p.t >= from && p.bytes > 0).map(p => ({ t: p.t, v: p.bytes }))
     if (m.length) meta.push({ name: d.name, color: d.color, pts: m, label: `${d.name} ${fmtSI(m[m.length - 1].v)}` })
     else noMeta.push(d.name)
+    const o = (d.objects ?? []).filter(p => p.t >= from && p.objects > 0).map(p => ({ t: p.t, v: p.objects }))
+    if (o.length) objs.push({ name: d.name, color: d.color, pts: o, label: `${d.name} ${fmtCount(o[o.length - 1].v)}` })
+    else noObjs.push(d.name)
     const du = runPts(d.runs, from, r => (r.secs === null ? null : r.secs / 3600))
     if (du.length) dur.push({ name: d.name, color: d.color, pts: du, label: `${d.name} ${du[du.length - 1].v.toFixed(1)}h` })
     else noDur.push(d.name)
-    const c = runPts(d.runs, from, r => r.cost_usd)
-    if (c.length) cost.push({ name: d.name, color: d.color, pts: c, label: `${d.name} ${fmtUsd(c[c.length - 1].v)}` })
+    const c = dayCost(d.runs, from, doc.now)
+    if (c.length) cost.push({ name: d.name, color: d.color, pts: c, label: `${d.name} ${fmtUsd(c[c.length - 1].v)}/d` })
     else noCost.push(d.name)
   }
   return [
     { title: '/meta store size', note: missing(noMeta, 'n/a'), h: 118, log: true, traces: meta },
+    { title: 'objects (primary store)', note: missing(noObjs, 'n/a'), h: 100, log: true, count: true, traces: objs },
     { title: 'scan duration (h)', note: missing(noDur, 'no scans'), h: 118, log: false, traces: dur },
-    { title: 'cost per scan ($)', note: missing(noCost, 'not recorded'), h: 100, log: false, traces: cost },
+    { title: 'cost per day ($, complete UTC days)', note: missing(noCost, 'not recorded'), h: 100, log: false, traces: cost },
   ]
 }
 
+/** How much taller a split card's panel is than its slot in the stacked card. */
+const SPLIT_H = 1.7
+
+/** The card's panels, top to bottom: what a split card (`only`) posts one image of each. */
+export const PANELS = ['meta', 'objects', 'duration', 'cost'] as const
+
 const ANON_PANELS: Omit<PanelSpec, 'traces' | 'note'>[] = [
   { title: '/meta store size', h: 118, log: true },
+  { title: 'objects (primary store)', h: 100, log: true, count: true },
   { title: 'scan duration (h)', h: 118, log: false },
-  { title: 'cost per scan ($)', h: 100, log: false },
+  { title: 'cost per day ($, complete UTC days)', h: 100, log: false },
 ]
 
 /** A panel's y scale: its ticks (value, label) and value → y. */
-function yScale(traces: Trace[], log: boolean, y0: number, h: number): { ticks: [number, string][]; Y: (v: number) => number } {
-  const vals = traces.flatMap(t => t.pts.map(p => p.v))
+function yScale(traces: Trace[], log: boolean, y0: number, h: number, count = false): { ticks: [number, string][]; Y: (v: number) => number } {
+  const vals = traces.flatMap(t => t.pts.flatMap(p => (p.top === undefined ? [p.v] : [p.v, p.top])))
   if (log) {
     const d0 = Math.floor(Math.log10(Math.min(...vals)))
     const d1 = Math.max(d0 + 1, Math.ceil(Math.log10(Math.max(...vals))))
     const ticks: [number, string][] = []
     for (let d = d0; d <= d1; d++) {
-      for (const m of d1 - d0 === 1 ? [1, 2, 5] : [1]) if (d < d1 || m === 1) ticks.push([m * 10 ** d, fmtTick(m * 10 ** d)])
+      for (const m of d1 - d0 === 1 ? [1, 2, 5] : [1]) if (d < d1 || m === 1) ticks.push([m * 10 ** d, (count ? fmtCount : fmtTick)(m * 10 ** d)])
     }
     return { ticks, Y: v => y0 + h - ((Math.log10(v) - d0) / (d1 - d0)) * h }
   }
@@ -131,10 +151,16 @@ function yScale(traces: Trace[], log: boolean, y0: number, h: number): { ticks: 
 export function fleetSvg(c: CardInput): string {
   const P = THEMES[c.theme]
   const to = (Math.floor(c.now / DAY) + 1) * DAY
-  const from = to - WINDOW_DAYS * DAY
+  const days = c.days ?? WINDOW_DAYS
+  const from = to - days * DAY
+  // a long window labels every `step`th day, counted back from today, so today's column is always labelled
+  const step = days > 10 ? Math.ceil(days / 6) : 1
+  const labelled = (t: number) => Math.round((to - DAY - t) / DAY) % step === 0
   const full = c.tier === 'full' && c.doc
-  const specs: PanelSpec[] = full ? panels(c.doc!, from) : ANON_PANELS.map(p => ({ ...p, note: '', traces: [] }))
-  const labels = specs.flatMap(s => s.traces.map(t => interWidth(t.label, 11, 600)))
+  const all: PanelSpec[] = full ? panels(c.doc!, from) : ANON_PANELS.map(p => ({ ...p, note: '', traces: [] }))
+  const specs = c.only === undefined ? all : [all[c.only]]
+  // the gutter fits every panel's labels, so a split card's images share their x axis
+  const labels = all.flatMap(s => s.traces.map(t => interWidth(t.label, 11, 600)))
   const gutter = Math.max(40, ...labels) + 12
   const left = PAD + AXIS
   const right = CARD_W - PAD - gutter
@@ -142,7 +168,7 @@ export function fleetSvg(c: CardInput): string {
   const out: string[] = []
 
   // header: the title, the time, then the deployments as a legend
-  out.push(text(PAD, PAD + 15, 'disky fleet', 17, { fill: P.ink, weight: 600 }))
+  out.push(text(PAD, PAD + 15, c.title ?? 'disky fleet', 17, { fill: P.ink, weight: 600 }))
   out.push(text(CARD_W - PAD, PAD + 15, full ? `${stamp(c.doc!.now)} UTC` : 'sign in for the numbers', 11, { fill: P.ink3, anchor: 'end' }))
   let lx = PAD
   for (const d of c.deployments) {
@@ -164,19 +190,32 @@ export function fleetSvg(c: CardInput): string {
   for (const s of specs) {
     out.push(text(PAD, y + 12, s.title, 12.5, { fill: P.ink2, weight: 600 }))
     if (s.note) out.push(text(PAD + interWidth(s.title, 12.5, 600) + 10, y + 12, s.note, 11, { fill: P.ink3 }))
+    if (s.traces.some(t => t.pts.some(p => p.top !== undefined && p.top > p.v))) {
+      const kx = CARD_W - PAD - interWidth('manual runs', 11)
+      out.push(`<rect x="${r1(kx - 11)}" y="${r1(y + 3)}" width="6" height="10" rx="1.5" fill="${P.ink2}" fill-opacity="0.45"/>`)
+      out.push(text(kx, y + 12, 'manual runs', 11, { fill: P.ink3 }))
+    }
     const y0 = y + 20
-    const h = s.h
+    // a split card's panel is an image of its own, swiped through on a phone: taller than its slot in the stack
+    const h = c.only === undefined ? s.h : Math.round(s.h * SPLIT_H)
     out.push(`<rect x="${r1(left)}" y="${r1(y0)}" width="${r1(right - left)}" height="${h}" fill="${P.panel}"/>`)
     // the days: a rule at each midnight, the date under its column
     for (let t = from; t <= to; t += DAY) out.push(`<line x1="${r1(X(t))}" x2="${r1(X(t))}" y1="${r1(y0)}" y2="${r1(y0 + h)}" stroke="${P.grid}"/>`)
-    for (let t = from; t < to; t += DAY) out.push(text(X(t + DAY / 2), y0 + h + 13, md(t), 10, { fill: P.ink3, anchor: 'middle' }))
+    for (let t = from; t < to; t += DAY) if (labelled(t)) out.push(text(X(t + DAY / 2), y0 + h + 13, md(t), 10, { fill: P.ink3, anchor: 'middle' }))
     if (s.traces.length) {
-      const { ticks, Y } = yScale(s.traces, s.log, y0, h)
+      const { ticks, Y } = yScale(s.traces, s.log, y0, h, s.count)
       for (const [v, label] of ticks) {
         const ty = Y(v)
         if (ty < y0 - 0.5 || ty > y0 + h + 0.5) continue
         out.push(`<line x1="${r1(left)}" x2="${r1(right)}" y1="${r1(ty)}" y2="${r1(ty)}" stroke="${P.grid}"/>`)
         out.push(text(left - 5, ty + 3.5, label, 10, { fill: P.ink3, anchor: 'end' }))
+      }
+      // a day's hand-started runs: a translucent bar from its scheduled cost up to its total, under the lines
+      for (const t of s.traces) {
+        for (const p of t.pts) {
+          if (p.top === undefined || p.top <= p.v) continue
+          out.push(`<rect x="${r1(X(p.t) - 3.5)}" y="${r1(Y(p.top))}" width="7" height="${r1(Y(p.v) - Y(p.top))}" rx="2" fill="${t.color}" fill-opacity="0.35"/>`)
+        }
       }
       for (const t of s.traces) {
         const line = t.pts.map(p => `${r1(X(p.t))},${r1(Y(p.v))}`).join(' ')
@@ -190,25 +229,26 @@ export function fleetSvg(c: CardInput): string {
             : `<circle cx="${r1(X(p.t))}" cy="${r1(Y(p.v))}" r="3.4" fill="${t.color}" stroke="${halo(t.color, c.theme)}" stroke-width="1"/>`)
         }
       }
-      // each trace's label in the gutter, at its latest point's height (pushed apart, a leader when moved)
+      // each trace's label in the gutter, at its latest point's height (pushed apart; a dotted leader when it's moved or
+      // the point is short of the gutter)
       const ends = s.traces.map(t => { const p = t.pts[t.pts.length - 1]; return { t, x: X(p.t), y: Y(p.v) } })
       const ys = spread(ends.map(e => e.y + 4), 13, y0 + 9, y0 + h + 4)
       const gx = right + 8
       ends.forEach((e, k) => {
         if (Math.abs(ys[k] - 4 - e.y) > 2 || gx - e.x > 10) {
-          out.push(`<polyline points="${r1(e.x + 5)},${r1(e.y)} ${r1(gx - 6)},${r1(e.y)} ${r1(gx - 2)},${r1(ys[k] - 4)}" fill="none" stroke="${e.t.color}" stroke-opacity="0.55"/>`)
+          out.push(`<line x1="${r1(e.x + 6)}" y1="${r1(e.y)}" x2="${r1(gx - 3)}" y2="${r1(ys[k] - 4)}" stroke="${e.t.color}" stroke-opacity="0.7" stroke-dasharray="0.1 3" stroke-linecap="round" stroke-width="1.3"/>`)
         }
         out.push(text(gx, ys[k], e.t.label, 11, { fill: labelColor(e.t.color, c.theme), weight: 600 }))
       })
     } else if (!full) {
-      if (s === specs[1]) {
+      if (s === all[1] || specs.length === 1) {
         const msg = 'sign in to see the fleet'
         const w = interWidth(msg, 12) + 20
         out.push(`<rect x="${r1((left + right - w) / 2)}" y="${r1(y0 + h / 2 - 12)}" width="${r1(w)}" height="24" rx="4" fill="${P.bg}"/>`)
         out.push(text((left + right) / 2, y0 + h / 2 + 4, msg, 12, { fill: P.ink2, anchor: 'middle' }))
       }
     } else {
-      out.push(text((left + right) / 2, y0 + h / 2 + 4, 'no data this week', 12, { fill: P.ink3, anchor: 'middle' }))
+      out.push(text((left + right) / 2, y0 + h / 2 + 4, days === WINDOW_DAYS ? 'no data this week' : `no data in ${days} days`, 12, { fill: P.ink3, anchor: 'middle' }))
     }
     y = y0 + h + 24
   }

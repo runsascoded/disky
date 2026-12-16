@@ -1,4 +1,6 @@
 import { Explain } from './Help'
+import { Tooltip } from './Tooltip'
+import { fmtRate, fmtSpan, RATE_UNITS, rateUnit } from './windowSpan'
 import { useMemo } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Treemap as DtTreemap } from '@disk-tree/react'
@@ -6,9 +8,10 @@ import { stringParam, useUrlState } from 'use-prms'
 import { useRenderer, useTiling } from './prefs'
 import { useUnits } from './units'
 import { deltaColor, diffBorderWidth, diffCellStyle, diffRoot, FIRST_SCANNED, UNCHANGED_GREY } from './diffStyle'
-import { followDiffCell } from './diffRows'
+import { diffCellHref, followDiffCell } from './diffRows'
 import { DiffRemainder, showDiffFolderListing } from './DiffRemainder'
 import type { AreaMode, DiffData, DiffNode } from './diffModel'
+import type { CellHrefs } from './objects'
 import { usePerfCommit } from './perf'
 
 const { abs, min } = Math
@@ -21,6 +24,9 @@ const { abs, min } = Math
 export type DiffModel = {
   data: DiffData
   root: DiffNode
+  /** The table's rows: `root`'s children, then the top-level nodes the map
+   *  leaves undrawn (an unchanged child in Δ mode; `buildTree`'s `table`). */
+  table: DiffNode[]
   areaMode: AreaMode
   setAreaMode: (m: AreaMode) => void
   label: string
@@ -38,6 +44,8 @@ export type DiffModel = {
   fmtNDelta: (d: number) => string
   fmtC: (n: number) => string
   fmtCDelta: (d: number) => string
+  /** The window's length (ms), when both ends' times are known: each movement row then shows its Δ as a rate. */
+  spanMs?: number
 }
 
 /** A diff cell's size text, longest first (`formatCell` candidates): `+grew −shrank = ±net` when the cell both grew
@@ -48,7 +56,7 @@ export function diffCellText(n: { added: number; removed: number; delta: number 
   return n.added > 0 && n.removed > 0 && fmtDelta(n.added - n.removed) === net ? [`+${fmtBytes(n.added)} −${fmtBytes(n.removed)} = ${net}`, net] : [net]
 }
 
-export function useDiffModel(data: DiffData | null, atRoot: boolean, label: string): DiffModel | null {
+export function useDiffModel(data: DiffData | null, atRoot: boolean, label: string, spanMs?: number): DiffModel | null {
   const { fmtBytes } = useUnits()
   // Area mode is shareable state: `?dm=max` switches to max(old,new) areas; Δ
   // (area = |delta|) is the default — the movement is what a diff view is for —
@@ -71,24 +79,24 @@ export function useDiffModel(data: DiffData | null, atRoot: boolean, label: stri
     // the two scans), draw the sizes in `max` instead of a bare "no changes".
     const built = diffRoot(data, dmP === 'max' ? 'max' : 'delta', dmP === 'max', atRoot, label)
     if (!built) return null
-    const { root, mode } = built
+    const { root, mode, table } = built
     const { added, removed, n_added, n_removed } = root
     // Roots that entered the scan in this interval: shown apart from the
     // interval's writes (`⊕ first scanned`), so the day's growth stays readable.
     const firstScanned = (root.children ?? []).filter(c => c.first).reduce((s, c) => s + c.added, 0)
     const firstScannedN = (root.children ?? []).filter(c => c.first).reduce((s, c) => s + c.n_added, 0)
     return {
-      root, areaMode: mode, added, removed, n_added, n_removed,
+      root, table, areaMode: mode, added, removed, n_added, n_removed,
       firstScanned, firstScannedN, grew: added - firstScanned, grewN: n_added - firstScannedN,
       fmtBytes, fmtDelta, fmtN, fmtNDelta, fmtC, fmtCDelta,
     }
   }, [data, dmP, atRoot, label, fmtBytes])
   if (!derived || !data) return null
-  return { data, label, setAreaMode, ...derived }
+  return { data, label, setAreaMode, spanMs: spanMs && spanMs > 0 ? spanMs : undefined, ...derived }
 }
 
-/** The 2-row header band above the diff map: scan pickers + presets (passed in
- *  as `controls`) with the colour legend beneath them, the bytes/objects
+/** The header band above the diff map: scan pickers + presets (passed in
+ *  as `controls`) with the colour legend at the end of their row, the bytes/objects
  *  movement table beside them, and the area-mode toggle in the top-right corner
  *  (by the map's fullscreen button). Renders the controls alone when the model
  *  isn't ready (diff loading / errored), so the pickers never disappear. */
@@ -96,7 +104,9 @@ export function DiffHeader({ model, controls }: { model: DiffModel | null; contr
   return (
     <div className="diff-head">
       <div className="dh-left">
-        <div className="dh-controls">{controls}</div>
+        {/* The legend shares the controls' row (before the area-mode toggle), wrapping under them only when the row
+            is full: a row of its own was mostly empty (Ryan, 2026-11-28). */}
+        <div className="dh-controls">{controls}
         {model && (
           <div className="dh-legend">
             <span className="sw" style={{ background: deltaColor(1) }} /> grew
@@ -109,6 +119,7 @@ export function DiffHeader({ model, controls }: { model: DiffModel | null; contr
             </>}
           </div>
         )}
+        </div>
       </div>
       {model && <DiffModes model={model} />}
     </div>
@@ -121,13 +132,33 @@ interface MoveRow {
   label: string
   old: number; removed: number; added: number; neu: number; delta: number; first?: number
   fmt: (n: number) => string; fmtD: (n: number) => string
+  /** The rate's format (default `fmtD`): an exact count's would print a rate's fractions. */
+  fmtR?: (n: number) => string
   eq?: string; suffix?: string
+}
+
+/** A row's Δ as a rate over the window, in the unit fitted to it (`rateUnit`); with `units`, a tooltip gives it per
+ *  hour, day, month and year (the resting card, which can be hovered; a hovered cell's card can't). */
+function Rate({ r, spanMs, units }: { r: MoveRow; spanMs: number; units?: boolean }) {
+  const fmt = r.fmtR ?? r.fmtD
+  const text = fmtRate(r.delta, spanMs, rateUnit(spanMs), fmt)
+  return (
+    <td className={`rate ${r.delta >= 0 ? 'grew' : 'shrank'}`}>
+      {units
+        ? <Tooltip content={<>{RATE_UNITS.map(([u]) => <div key={u}>{fmtRate(r.delta, spanMs, u, fmt)}</div>)}
+            <div style={{ opacity: 0.6, marginTop: 2 }}>over the window's {fmtSpan(spanMs)}</div></>}>
+            <span tabIndex={0}>{text}</span>
+          </Tooltip>
+        : text}
+    </td>
+  )
 }
 
 /** The movement table (bytes + objects), used for both the whole-diff totals
  *  (resting drawer) and a hovered cell — one format + font everywhere. Columns
- *  are always shown (even a `− 0`), so a cell reads the same as the root. */
-function MoveTable({ rows, showFirst }: { rows: MoveRow[]; showFirst?: boolean }) {
+ *  are always shown (even a `− 0`), so a cell reads the same as the root. With
+ *  `spanMs`, each row ends in its Δ's rate over the window. */
+function MoveTable({ rows, showFirst, spanMs, units }: { rows: MoveRow[]; showFirst?: boolean; spanMs?: number; units?: boolean }) {
   return (
     <table className="diff-move">
       <tbody>
@@ -140,6 +171,7 @@ function MoveTable({ rows, showFirst }: { rows: MoveRow[]; showFirst?: boolean }
             {showFirst && <td className="first">{r.first ? `⊕ ${r.fmt(r.first)}` : ''}</td>}
             <td className="eq">{r.eq ?? '='} {r.fmt(r.neu)}{r.suffix ?? ''}</td>
             <td className={r.delta >= 0 ? 'grew' : 'shrank'}>({r.fmtD(r.delta)})</td>
+            {spanMs !== undefined && <Rate r={r} spanMs={spanMs} units={units} />}
           </tr>
         ))}
       </tbody>
@@ -150,11 +182,11 @@ function MoveTable({ rows, showFirst }: { rows: MoveRow[]; showFirst?: boolean }
 /** The root movement table: bytes and objects (compact sig-figs). */
 function DiffStats({ model }: { model: DiffModel }) {
   const { data, root, added, removed, n_added, n_removed, grew, grewN, firstScanned, firstScannedN,
-    fmtBytes, fmtDelta, fmtC, fmtCDelta } = model
+    fmtBytes, fmtDelta, fmtC, fmtCDelta, spanMs } = model
   const bEq = data.truncated || added - removed !== root.delta ? '≈' : '='
   const nEq = data.truncated || n_added - n_removed !== root.n_desc_delta ? '≈' : '='
   return (
-    <MoveTable showFirst={firstScanned > 0} rows={[
+    <MoveTable showFirst={firstScanned > 0} spanMs={spanMs} units rows={[
       { label: 'bytes', old: root.size_old, removed, added: grew, neu: root.size_new, delta: root.delta, first: firstScanned, fmt: fmtBytes, fmtD: fmtDelta, eq: bEq },
       { label: 'objects', old: root.n_old, removed: n_removed, added: grewN, neu: root.n_new, delta: root.n_desc_delta, first: firstScannedN, fmt: fmtC, fmtD: fmtCDelta, eq: nEq },
     ]} />
@@ -182,7 +214,7 @@ function DiffModes({ model }: { model: DiffModel }) {
   )
 }
 
-export function DiffTreemap({ model, onDrill, onOpen }: {
+export function DiffTreemap({ model, onDrill, onOpen, hrefs, brush, onBrush }: {
   model: DiffModel
   /** A directory cell was drilled: its path segments relative to the diff's
    *  scope. The page drills there (and this diff re-reads at that prefix), so
@@ -191,9 +223,16 @@ export function DiffTreemap({ model, onDrill, onOpen }: {
   /** An object cell was clicked: its segments relative to the diff's scope
    *  (the page opens it in the leaf viewer). */
   onOpen?: (segs: string[]) => void
+  /** Each cell's link, where its click goes (`followDiffCell`), segments relative to the diff's scope:
+   *  ⌘/middle-click opens it in a new tab. */
+  hrefs?: CellHrefs
+  /** Brushing with the diff table (by `DiffNode` key): the top-level cell its hovered row names is in the spotlight;
+   *  hovering a cell names its top-level ancestor. */
+  brush?: string | null
+  onBrush?: (key: string | null) => void
 }) {
   usePerfCommit('dtm')
-  const { data, root, areaMode, label, fmtBytes, fmtDelta, fmtN, fmtNDelta } = model
+  const { data, root, areaMode, label, fmtBytes, fmtDelta, fmtN, fmtNDelta, fmtCDelta } = model
   // The main map's renderer / tiling prefs apply here too.
   const [tiling] = useTiling()
   const [renderer] = useRenderer()
@@ -206,10 +245,13 @@ export function DiffTreemap({ model, onDrill, onOpen }: {
         // Drills belong to the page; remainder cells target their real parent, never the display label.
         path={[root]}
         onCellClick={(n, _p, e) => followDiffCell(n, e.altKey, { open: onOpen, drill: onDrill, listing: showDiffFolderListing })}
+        cellHref={hrefs ? n => diffCellHref(n, hrefs) : undefined}
         getSize={n => n.weight}
         getChildren={n => n.children}
         getLabel={n => (n.first ? `${n.label} (first scanned)` : n.label)}
         getId={(_n, p) => p.map(x => x.key).join('|')}
+        spotlight={brush ? n => n.key === brush : undefined}
+        onCellHover={onBrush ? (n, p) => onBrush(n && p.length > 1 ? p[1].key : null) : undefined}
         formatSize={n => fmtBytes(n)}
         // Delta mode: a cell's area is its movement (a dir's: its children's, grew + shrank), its label the
         // movement as the table writes it, `+37.2 T −20.4 T = +16.8 T`, where it fits, else the signed net alone.
@@ -251,10 +293,10 @@ export function DiffTreemap({ model, onDrill, onOpen }: {
         renderTooltip={n => (
           <>
             <div style={{ fontWeight: 500 }}>{n.key}{n.first ? ' (first scanned)' : ''}</div>
-            <MoveTable rows={[
+            <MoveTable spanMs={model.spanMs} rows={[
               { label: 'bytes', old: n.size_old, removed: n.removed, added: n.added, neu: n.size_new, delta: n.delta, fmt: fmtBytes, fmtD: fmtDelta },
               ...(n.status !== 'filler'
-                ? [{ label: 'objects', old: n.n_old, removed: n.n_removed, added: n.n_added, neu: n.n_new, delta: n.n_desc_delta, fmt: fmtN, fmtD: fmtNDelta, suffix: ' obj' }]
+                ? [{ label: 'objects', old: n.n_old, removed: n.n_removed, added: n.n_added, neu: n.n_new, delta: n.n_desc_delta, fmt: fmtN, fmtD: fmtNDelta, fmtR: fmtCDelta, suffix: ' obj' }]
                 : []),
             ]} />
             <div style={{ opacity: 0.5, fontSize: '0.75em', marginTop: 2 }}>

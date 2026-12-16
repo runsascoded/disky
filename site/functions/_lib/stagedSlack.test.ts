@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RunOutcome } from '../../src/runs.js'
-import { closedParent, countedItems, PLAN_SENDER, QUEUE_EMPTIED, queueWasEmpty, queuedOf, fmtBytes, personSender, renderParent, runEvent, runUrl, sendParent, shortPath, sizeOf, stageReply, stagedCardUrl, topFolders, type RunRow } from './stagedSlack.js'
-import { sqliteD1 } from './testD1.js'
+import { closedParent, closedSummary, countedItems, itemsEvent, PLAN_SENDER, QUEUE_EMPTIED, queueWasEmpty, queuedOf, fmtBytes, personSender, renderParent, runEvent, runUrl, sendParent, shortPath, sizeOf, stageReply, stagedCardUrl, threadDeleted, topFolders, type RunRow } from './stagedSlack.js'
+import { RUN_DIR, sqliteD1 } from './testD1.js'
+import type { PrefixStat } from './prefixes.js'
 
 const run = (o: Partial<RunRow>): RunRow => ({
   run_id: 'cw-sweep-dry-1', mode: 'dry', scan: '2026-09-28T1201', actor: 'ann@staff.example.test', started_ts: 100,
@@ -9,28 +10,22 @@ const run = (o: Partial<RunRow>): RunRow => ({
   plan_digest: 'D1', undo_deadline: null, ...o,
 })
 
-const ids = (blocks: unknown[]): string[] =>
-  ((blocks.find(b => (b as { type: string }).type === 'actions') as { elements: { action_id: string }[] }).elements).map(e => e.action_id)
+const types = (blocks: unknown[]): string[] => blocks.map(b => (b as { type: string }).type)
 
 describe('renderParent', () => {
-  const base = { planId: 7, siteUrl: 'https://cw-s3.oa.dev', items: 3, batches: 2, stagers: ['ann@staff.example.test', 'bo@viewer.example.test'], digest: 'D1', actions: true, closed: false }
+  const base = { planId: 7, siteUrl: 'https://cw-s3.oa.dev', items: 3, batches: 2, stagers: ['ann@staff.example.test', 'bo@viewer.example.test'], digest: 'D1', closed: false }
 
-  describe('Delete for real is a link to /staged, never a dispatch', () => {
-    const OPEN = { type: 'button', action_id: 'staged_open', text: { type: 'plain_text', text: 'Open in www' }, url: 'https://cw-s3.oa.dev/staged' }
-    const DRY = { type: 'button', action_id: 'staged_dry', value: '7', text: { type: 'plain_text', text: 'Dry-run' } }
-    const LINK = { type: 'button', action_id: 'staged_delete_link', text: { type: 'plain_text', text: 'Delete for real…' }, url: 'https://cw-s3.oa.dev/staged' }
-    const buttons = (runs: RunRow[]) => (renderParent({ ...base, runs }).blocks.find(b => (b as { type: string }).type === 'actions') as { elements: unknown[] }).elements
-    it.each<[string, RunRow[]]>([
-      ['with a matching dry run', [run({})]],
-      ['with no dry run: a real run needs none', []],
-      ['with a dry run of a set since changed', [run({ plan_digest: 'OLD' })]],
-    ])('%s', (_, runs) => expect(buttons(runs)).toEqual([OPEN, DRY, LINK]))
-  })
-
-  it('shows only the www link when dispatch is not wired, the plan is closed, or empty', () => {
-    expect(ids(renderParent({ ...base, runs: [run({})], actions: false }).blocks)).toEqual(['staged_open'])
-    expect(ids(renderParent({ ...base, runs: [run({})], closed: true }).blocks)).toEqual(['staged_open'])
-    expect(ids(renderParent({ ...base, runs: [], items: 0 }).blocks)).toEqual(['staged_open'])
+  it('has no buttons, whatever the plan is up to: its title links to /staged', () => {
+    const views: Partial<Parameters<typeof renderParent>[0]>[] = [
+      { runs: [run({})] }, { runs: [] }, { runs: [run({ finished_ts: null })] }, { runs: [run({})], closed: true }, { runs: [], items: 0 },
+    ]
+    expect(views.map(v => renderParent({ ...base, runs: [], ...v })).map(m => [types(m.blocks), (m.blocks[0] as { text: { text: string } }).text.text.split('\n')[0]])).toEqual([
+      [['section', 'section'], '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by ann, bo'],
+      [['section'], '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by ann, bo'],
+      [['section', 'section'], '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by ann, bo'],
+      [['section', 'section'], '*<https://cw-s3.oa.dev/staged|Staged plan #7>* (closed) · staged by ann, bo'],
+      [['section'], '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by ann, bo'],
+    ])
   })
 
   it('says only what bears on the current set: no stale dry-run, no real run past its undo window', () => {
@@ -59,25 +54,21 @@ describe('renderParent', () => {
     ])
   })
 
-  it('leaves out the status section when there is nothing to say (Slack refuses an empty one)', () => {
-    expect([false, true].map(actions => renderParent({ ...base, runs: [], actions }).blocks.map(b => (b as { type: string }).type))).toEqual([['section', 'actions'], ['section', 'actions']])
-  })
-
   it('titles by what is still queued (deleted items drop out)', () => {
     const head = (v: Partial<Parameters<typeof renderParent>[0]>): string => (renderParent({ ...base, runs: [], ...v }).blocks[0] as { text: { text: string } }).text.text
     expect([
       head({}),
       head({ queued: { items: 1, batches: 1, stagers: ['bo@viewer.example.test'] } }),
     ]).toEqual([
-      '*Staged for deletion* · plan #7: *3 prefixes*\nstaged by ann, bo',
-      '*Staged for deletion* · plan #7: *1 prefix*\nstaged by bo',
+      '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by ann, bo\n*3 prefixes*',
+      '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by bo\n*1 prefix*',
     ])
   })
 })
 
 describe('sendParent', () => {
   const IMG = 'https://site.example.org/og/staged.png?v=abc&sig=x'
-  const parent = renderParent({ planId: 7, siteUrl: 'https://site.example.org', items: 3, batches: 1, stagers: [], digest: 'D1', actions: true, closed: false, runs: [], image: IMG })
+  const parent = renderParent({ planId: 7, siteUrl: 'https://site.example.org', items: 3, batches: 1, stagers: [], digest: 'D1', closed: false, runs: [], image: IMG })
   /** Slack refusing any message with an image block until the card has been fetched; every call in order. */
   function slack({ cardOk = true } = {}): string[] {
     const calls: string[] = []
@@ -140,7 +131,7 @@ describe('run events', () => {
   })
 
   describe('the plan card\'s last real run, by what its run dir says', () => {
-    const base = { planId: 7, siteUrl: 'https://s', items: 1, batches: 1, stagers: [], digest: 'D1', actions: false, closed: false }
+    const base = { planId: 7, siteUrl: 'https://s', items: 1, batches: 1, stagers: [], digest: 'D1', closed: false }
     const real = run({ mode: 'real', run_id: 'r1', undo_deadline: 1_790_604_800 })
     const line = (lastOutcome?: RunOutcome | null, r: RunRow = real) => (renderParent({ ...base, runs: [r], lastOutcome, now: 1_790_000_000 }).blocks as { text?: { text?: string } }[])
       .flatMap(b => (b.text?.text ?? '').split('\n')).find(l => /^(Last real run|Real run)/.test(l))
@@ -186,7 +177,7 @@ describe('run events', () => {
       expect(runEvent(unmeasured, 'failed', { outcome: { attempted: true, skipped: null, notSwept: [], totals: 'lower-bound' } })).toBe(':warning: *Real deletion* `r1` ended before recording its end: attempted at least *2.0 TiB* / 1,234 objects, from its progress files, which can lag what it did; no undo promised (no soft-delete minimum).')
     })
     it('the parent has no "undoable" line for it', () => {
-      const status = (renderParent({ planId: 7, siteUrl: 'https://x', items: 3, batches: 1, stagers: [], digest: 'D1', actions: false, closed: false, runs: [noUndo], now: 1000 }).blocks as { text?: { text: string } }[]).map(b => b.text?.text ?? '')
+      const status = (renderParent({ planId: 7, siteUrl: 'https://x', items: 3, batches: 1, stagers: [], digest: 'D1', closed: false, runs: [noUndo], now: 1000 }).blocks as { text?: { text: string } }[]).map(b => b.text?.text ?? '')
       expect(status.filter(t => /undoable/.test(t))).toEqual([])
     })
   })
@@ -234,22 +225,74 @@ describe('run events', () => {
 })
 
 describe('names and sizes (plain text, never a mention)', () => {
-  const base = { planId: 7, siteUrl: 'https://cw-s3.oa.dev', items: 3, batches: 2, stagers: [] as string[], digest: 'D1', actions: true, closed: false, runs: [] as RunRow[] }
+  const base = { planId: 7, siteUrl: 'https://cw-s3.oa.dev', items: 3, batches: 2, stagers: [] as string[], digest: 'D1', closed: false, runs: [] as RunRow[] }
   const size = { scan: '2026-10-02', b: 51 * 2 ** 40, o: 179327698, empty: 5, owners: [{ label: 'Grace Hopper', b: 16 * 2 ** 40 }, { label: 'hedy-lamarr', b: 6 * 2 ** 40 }] }
   it('the first line states the total; owners only when they hold most of it; stagers by Slack name (else the local part)', () => {
     const v = { ...base, stagers: ['A.B@example.org', 'c.d@example.org'], names: { 'a.b@example.org': 'Ann Bee' } }
     const lines = (z: typeof size) => (renderParent({ ...v, size: z }).blocks[0] as { text: { text: string } }).text.text.split('\n')
     expect([lines(size), lines({ ...size, empty: 0, o: 999, b: 40 * 2 ** 40 })]).toEqual([
       [
-        '*Staged for deletion* · plan #7: *3 prefixes · 51.0 TiB · 179.3M objects* at scan 2026-10-02',
+        '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by Ann Bee, c.d',
+        '*3 prefixes · 51.0 TiB · 179.3M objects* at scan 2026-10-02',
         '+5 staged prefixes empty at scan, not counted',
-        'staged by Ann Bee, c.d',
       ],
       [
-        '*Staged for deletion* · plan #7: *3 prefixes · 40.0 TiB · 999 objects* at scan 2026-10-02',
+        '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by Ann Bee, c.d',
+        '*3 prefixes · 40.0 TiB · 999 objects* at scan 2026-10-02',
         'owners: Grace Hopper 16.0 TiB, hedy-lamarr 6.0 TiB',
-        'staged by Ann Bee, c.d',
       ],
+    ])
+  })
+  it('once a real run in the thread deleted some of it: what it deleted (its runs, by whom), then what is left; every stager of the thread', () => {
+    const v = { ...base, stagers: ['c.d@example.org'], names: { 'a.b@example.org': 'Ann Bee' }, queued: { items: 3, batches: 1, stagers: ['c.d@example.org'] } }
+    const done = { prefixes: 26, b: 61 * 2 ** 40, o: 235715, runs: 1, actors: ['a.b@example.org'] }
+    const lines = (o: Partial<Parameters<typeof renderParent>[0]>) => (renderParent({ ...v, ...o }).blocks[0] as { text: { text: string } }).text.text.split('\n')
+    expect([lines({ size, done, stagedBy: ['a.b@example.org', 'c.d@example.org'] }), lines({ done, stagedBy: ['a.b@example.org'] }), lines({ size, stagedBy: ['a.b@example.org'] })]).toEqual([
+      [
+        '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by Ann Bee, c.d',
+        ':white_check_mark: deleted *61.0 TiB* · 26 prefixes · 235,715 objects (1 real run: Ann Bee)',
+        'left: *3 prefixes · 51.0 TiB · 179.3M objects* at scan 2026-10-02',
+        '+5 staged prefixes empty at scan, not counted',
+      ],
+      [
+        '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by Ann Bee',
+        ':white_check_mark: deleted *61.0 TiB* · 26 prefixes · 235,715 objects (1 real run: Ann Bee)',
+        'left: *3 prefixes*',
+      ],
+      // Nothing deleted: the queue's total, and the queue's stagers.
+      [
+        '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by c.d',
+        '*3 prefixes · 51.0 TiB · 179.3M objects* at scan 2026-10-02',
+        '+5 staged prefixes empty at scan, not counted',
+      ],
+    ])
+  })
+  it('all of it deleted: one line saying so; faces before names; the paths it staged, deleted ones sized by what was deleted', () => {
+    const T = 2 ** 40
+    const done = { prefixes: 3, b: 30 * T, o: 191670, runs: 1, actors: ['a.b@example.org'] }
+    const paths = { prefixes: ['s3://b/grug/hero-1/ckpt/a/', 's3://b/grug/hero-1/ckpt/b/', 's3://b/grug/hero-2/ckpt/'], stats: {
+      's3://b/grug/hero-1/ckpt/a/': { bytes: 10 * T, objects: 1 }, 's3://b/grug/hero-1/ckpt/b/': { bytes: 8 * T, objects: 1 }, 's3://b/grug/hero-2/ckpt/': { bytes: 12 * T, objects: 1 },
+    } as Record<string, PrefixStat> }
+    const v = { ...base, items: 1, names: { 'a.b@example.org': 'Ann Bee' }, faces: { 'a.b@example.org': ':ann:' }, done, stagedBy: ['a.b@example.org'], queued: { items: 0, batches: 0, stagers: [] }, paths, size: { ...size, b: 0, o: 0, empty: 1, owners: [] } }
+    const m = renderParent(v)
+    expect([(m.blocks[0] as { text: { text: string } }).text.text.split('\n'), (m.blocks as { type: string }[]).map(b => b.type)]).toEqual([[
+      '*<https://cw-s3.oa.dev/staged|Staged for deletion>* · plan #7 · staged by :ann: Ann Bee',
+      ':white_check_mark: *all deleted*: *30.0 TiB* · 3 prefixes · 191,670 objects (1 real run: :ann: Ann Bee)',
+      'in `b/grug/`: `hero-2/ckpt/` 12.0 TiB, `hero-1/ckpt/a/` 10.0 TiB, `hero-1/ckpt/b/` 8.0 TiB',
+      '+1 staged prefix empty at scan, not counted',
+    ], ['section']])
+    // the card stays once everything is deleted: it maps what the thread staged
+    expect(types(renderParent({ ...v, items: 0, image: 'https://s/og/staged.png' }).blocks)).toEqual(['section', 'image'])
+  })
+  it('closedSummary: a closing thread\'s lines, as its parent showed them under the title (who staged, then the counts)', () => {
+    const done = { prefixes: 2, b: 2 * 2 ** 40, o: 10, runs: 2, actors: ['a.b@example.org', 'c.d@example.org'] }
+    expect([closedSummary(0, ['a.b@example.org'], { done, size: { ...size, b: 0, o: 0, empty: 1, owners: [] }, names: { 'a.b@example.org': 'Ann Bee' } }), closedSummary(1, [], {})]).toEqual([
+      [
+        'staged by Ann Bee',
+        ':white_check_mark: *all deleted*: *2.0 TiB* · 2 prefixes · 10 objects (2 real runs: Ann Bee, c.d)',
+        '+1 staged prefix empty at scan, not counted',
+      ],
+      ['nothing staged', '*1 prefix*'],
     ])
   })
   it('sizeOf: totals over every prefix, absent or no bytes and no objects = empty (zero-byte objects are not), owners by attributed bytes', () => {
@@ -272,40 +315,133 @@ describe('names and sizes (plain text, never a mention)', () => {
   })
 })
 
-describe('stage replies: compact, phone-width', () => {
+describe('stage replies: what was staged, by name', () => {
   const T = 2 ** 40
-  const stats = (sizes: Record<string, number>) => Object.fromEntries(Object.entries(sizes).map(([p, b]) => [p, { bytes: b, objects: b / T * 10 }]))
+  const at = (tib: number) => ({ bytes: tib * T, objects: tib * 10 })
+  const stats = (sizes: Record<string, number>) => Object.fromEntries(Object.entries(sizes).map(([p, tib]) => [p, at(tib)]))
+  const lost = (prefix: string, tib: number | null, batch = 1) => ({ prefix, band: tib == null ? null : at(tib), batch })
   // Every prefix in batch 1 unless `batchOf` says otherwise.
-  const reply = (o: Partial<Parameters<typeof stageReply>[0]>) => stageReply({ planId: 1, replyId: 3, by: 'Ann Bee', batches: 1, prefixes: [], stats: null, note: null, siteUrl: 'https://s', ...o, batchOf: { ...Object.fromEntries((o.prefixes ?? []).map(p => [p, 1])), ...o.batchOf } })
+  const reply = (o: Partial<Parameters<typeof stageReply>[0]>) => stageReply({ by: 'Ann Bee', batchIds: [1], prefixes: [], stats: null, note: null, siteUrl: 'https://s', ...o, batchOf: { ...Object.fromEntries((o.prefixes ?? []).map(p => [p, 1])), ...o.batchOf } })
   const lines = (m: { blocks: unknown[] }) => (m.blocks[0] as { text: { text: string } }).text.text.split('\n')
-  const buttons = (m: { blocks: unknown[] }) => (m.blocks[1] as { elements: { action_id: string; value?: string; text: { text: string } }[] }).elements.map(e => [e.action_id, e.value ?? null, e.text.text])
+  const said = (o: Parameters<typeof reply>[0]) => { const m = reply(o); expect(types(m.blocks)).toEqual(['section']); return [m.text, lines(m)] }
 
-  it('a few prefixes: themselves, by size; the latest note, on one line', () => {
+  it('one path: named in the sentence, linked to its batch', () => {
+    expect([
+      said({ prefixes: ['gs://b/x/'], stats: stats({ 'gs://b/x/': 1 }) }),
+      said({ prefixes: ['gs://b/x/'] }),
+      said({ prefixes: ['gs://b/x/'], stats: {} }),
+    ]).toEqual([
+      ['Ann Bee staged b/x/ · 1.0 TiB', [':wastebasket: *Ann Bee* <https://s/staged#batch-1|staged> `b/x/` · *1.0 TiB* · 10 objects']],
+      ['Ann Bee staged b/x/', [':wastebasket: *Ann Bee* <https://s/staged#batch-1|staged> `b/x/`']],
+      ['Ann Bee staged b/x/ · empty at scan', [':wastebasket: *Ann Bee* <https://s/staged#batch-1|staged> `b/x/` · empty at scan']],
+    ])
+  })
+  it('a few: a line each, by size; then the latest note, on one line', () => {
     const ps = ['gs://b/x/', 'gs://b/y/']
-    const m = reply({ prefixes: ps, stats: stats({ 'gs://b/x/': T, 'gs://b/y/': 3 * T }), note: 'old\nruns' })
-    expect([m.text, lines(m), buttons(m)]).toEqual([
-      'Ann Bee staged 2 paths · 4.0 TiB',
-      [':wastebasket: *Ann Bee* staged 2 paths · *4.0 TiB* · 40 objects', '`b/y/` 3.0 TiB, `b/x/` 1.0 TiB', '> old runs'],
-      [['staged_reject', '1:r3', 'Reject batch'], ['staged_open', null, 'View in www']],
+    expect([
+      said({ prefixes: ps, stats: stats({ 'gs://b/x/': 1, 'gs://b/y/': 3 }), note: 'old\nruns' }),
+      said({ prefixes: ps, stats: {} }),
+    ]).toEqual([
+      ['Ann Bee staged 2 paths · 4.0 TiB', [
+        ':wastebasket: *Ann Bee* staged <https://s/staged#batch-1|2 paths> · *4.0 TiB* · 40 objects',
+        '• `b/y/` 3.0 TiB',
+        '• `b/x/` 1.0 TiB',
+        '> old runs',
+      ]],
+      ['Ann Bee staged 2 paths · all empty at scan', [':wastebasket: *Ann Bee* staged <https://s/staged#batch-1|2 paths> · all empty at scan', '• `b/x/`', '• `b/y/`']],
     ])
   })
-  it('many: grouped by parent folder, the top 3 and how many more; unsized, by count', () => {
+  it('many (over 5): the 3 largest folders and how many more; unsized, by count; linked to the newest batch', () => {
     const ps = [...['a', 'b', 'c'].map(s => `gs://b/r1/${s}/`), ...['a', 'b'].map(s => `gs://b/r2/${s}/`), 'gs://b/r3/a/', 'gs://b/r4/a/']
-    const m = reply({ prefixes: ps, batches: 4, batchOf: Object.fromEntries(ps.map((p, i) => [p, 1 + (i % 4)])) })
-    expect([m.text, lines(m), buttons(m)]).toEqual([
+    expect(said({ prefixes: ps, batchIds: [1, 2, 3, 4], batchOf: Object.fromEntries(ps.map((p, i) => [p, 1 + (i % 4)])) })).toEqual([
       'Ann Bee staged 7 paths in 4 batches',
-      [':wastebasket: *Ann Bee* staged 7 paths in 4 batches', '`b/r1/` (3), `b/r2/` (2), `b/r3/a/`, +1 more'],
-      [['staged_reject', '1:r3', 'Reject 4 batches'], ['staged_open', null, 'View in www']],
+      [':wastebasket: *Ann Bee* staged <https://s/staged#batch-4|7 paths> in 4 batches', '`b/r1/` (3), `b/r2/` (2), `b/r3/a/`, +1 more'],
     ])
   })
-  it('counts the batches still holding a path: the title those holding what it shows, the reject those it unstages', () => {
-    const T1 = { bytes: T, objects: 10 }
+  it('counts the batches holding what it shows: an absorbed or all-empty one drops out', () => {
     // Batches 1–3 covered: 1 holds a sized path, 2 one empty at the scan, 3 nothing (absorbed by a later stage).
-    const m = reply({ prefixes: ['gs://b/x/', 'gs://b/y/'], batches: 3, batchOf: { 'gs://b/x/': 1, 'gs://b/y/': 2 }, stats: { 'gs://b/x/': T1 } })
-    expect([m.text, lines(m), buttons(m)]).toEqual([
-      'Ann Bee staged 1 path · 1.0 TiB (+1 empty at scan)',
-      [':wastebasket: *Ann Bee* staged 1 path · *1.0 TiB* · 10 objects (+1 empty at scan)', '`b/x/` 1.0 TiB'],
-      [['staged_reject', '1:r3', 'Reject 2 batches'], ['staged_open', null, 'View in www']],
+    expect(said({ prefixes: ['gs://b/x/', 'gs://b/y/'], batchIds: [1, 2, 3], batchOf: { 'gs://b/x/': 1, 'gs://b/y/': 2 }, stats: stats({ 'gs://b/x/': 1 }) })).toEqual([
+      'Ann Bee staged b/x/ · 1.0 TiB (+1 empty at scan)',
+      [':wastebasket: *Ann Bee* <https://s/staged#batch-1|staged> `b/x/` · *1.0 TiB* · 10 objects (+1 empty at scan)'],
+    ])
+  })
+  it('nothing left staged: its batches, the newest linked', () => {
+    expect(said({ batchIds: [1, 2] })).toEqual([
+      'Ann Bee staged 2 batches: nothing left staged',
+      [':wastebasket: *Ann Bee* staged <https://s/staged#batch-2|2 batches> · nothing left staged'],
+    ])
+  })
+  describe('once a real run deleted some of it', () => {
+    it('all of it: still named, sized by what was deleted', () => {
+      const many = ['a', 'b', 'c', 'd', 'e', 'f'].map((s, i) => lost(`gs://b/r${i % 2}/${s}/`, 1))
+      expect([
+        said({ deleted: [lost('gs://b/x/', 2)], stats: {} }),
+        said({ deleted: [lost('gs://b/x/', 2), lost('gs://b/y/', 3, 2)], batchIds: [1, 2], stats: {} }),
+        said({ deleted: many, stats: {} }),
+        said({ deleted: [lost('gs://b/x/', null)] }),
+      ]).toEqual([
+        ['Ann Bee staged b/x/ · 2.0 TiB: deleted', [':white_check_mark: *Ann Bee* <https://s/staged#batch-1|staged> `b/x/` · *2.0 TiB* · 20 objects · *deleted*']],
+        ['Ann Bee staged 2 paths in 2 batches · 5.0 TiB: all deleted', [
+          ':white_check_mark: *Ann Bee* staged <https://s/staged#batch-2|2 paths> in 2 batches · *5.0 TiB* · 50 objects · *all deleted*',
+          '• `b/y/` 3.0 TiB · deleted',
+          '• `b/x/` 2.0 TiB · deleted',
+        ]],
+        ['Ann Bee staged 6 paths · 6.0 TiB: all deleted', [
+          ':white_check_mark: *Ann Bee* staged <https://s/staged#batch-1|6 paths> · *6.0 TiB* · 60 objects · *all deleted*',
+          '`b/r0/` (3) 3.0 TiB, `b/r1/` (3) 3.0 TiB',
+        ]],
+        ['Ann Bee staged b/x/: deleted', [':white_check_mark: *Ann Bee* <https://s/staged#batch-1|staged> `b/x/` · *deleted*']],
+      ])
+    })
+    it('some of it: what went and what is left, the paths left first', () => {
+      const left = ['gs://b/l1/', 'gs://b/l2/', 'gs://b/l3/', 'gs://b/l4/']
+      expect([
+        said({ prefixes: ['gs://b/x/'], stats: stats({ 'gs://b/x/': 1 }), deleted: [lost('gs://b/y/', 3)] }),
+        said({ prefixes: left, stats: stats(Object.fromEntries(left.map((p, i) => [p, i + 1]))), deleted: [lost('gs://b/y/', 3), lost('gs://b/z/', 3)] }),
+        said({ prefixes: ['gs://b/empty/'], stats: {}, deleted: [lost('gs://b/y/', 3)] }),
+      ]).toEqual([
+        ['Ann Bee staged 2 paths: deleted 1 · 3.0 TiB · 30 objects, left 1 · 1.0 TiB · 10 objects', [
+          ':wastebasket: *Ann Bee* staged <https://s/staged#batch-1|2 paths> · *4.0 TiB* · 40 objects',
+          'deleted 1 · 3.0 TiB · 30 objects · *left 1 · 1.0 TiB · 10 objects*',
+          '• `b/x/` 1.0 TiB',
+          '• `b/y/` 3.0 TiB · deleted',
+        ]],
+        ['Ann Bee staged 6 paths: deleted 2 · 6.0 TiB · 60 objects, left 4 · 10.0 TiB · 100 objects', [
+          ':wastebasket: *Ann Bee* staged <https://s/staged#batch-1|6 paths> · *16.0 TiB* · 160 objects',
+          'deleted 2 · 6.0 TiB · 60 objects · *left 4 · 10.0 TiB · 100 objects*',
+          '`b/` (4) 10.0 TiB',
+        ]],
+        ['Ann Bee staged b/y/: deleted 1 · 3.0 TiB · 30 objects, left 0 · 0 B · 0 objects (+1 empty at scan)', [
+          ':wastebasket: *Ann Bee* <https://s/staged#batch-1|staged> `b/y/` · *3.0 TiB* · 30 objects',
+          'deleted 1 · 3.0 TiB · 30 objects · *left 0 · 0 B · 0 objects (+1 empty at scan)*',
+        ]],
+      ])
+    })
+  })
+  it('a path or note is text, never markup: no mention, link or code span of its own', () => {
+    expect(said({ prefixes: ['s3://b/a`<!channel>&c/'], note: '<!here> <https://evil.test|ok>' })).toEqual([
+      "Ann Bee staged b/a`&lt;!channel&gt;&amp;c/",
+      [":wastebasket: *Ann Bee* <https://s/staged#batch-1|staged> `b/a'&lt;!channel&gt;&amp;c/`", '> &lt;!here&gt; &lt;https://evil.test|ok&gt;'],
+    ])
+  })
+  it('a long path wraps whole; only past 160 characters is it cut', () => {
+    const p = `s3://marin-us-east-02a/${'grug-moe-mix-d2048-L21-'.repeat(5)}/checkpoints/step-12000/`
+    const cut = `s3://marin-us-east-02a/${'grug-moe-mix-d2048-L21-'.repeat(7)}/checkpoints/step-12000/`
+    expect([p, cut].map(x => lines(reply({ prefixes: [x] }))[0])).toEqual([
+      `:wastebasket: *Ann Bee* <https://s/staged#batch-1|staged> \`${p.slice(5)}\``,
+      ':wastebasket: *Ann Bee* <https://s/staged#batch-1|staged> `marin-us-east-02a/…/checkpoints/step-12000/`',
+    ])
+  })
+  it('an unstage (or an admin\'s add) names its paths the same way', () => {
+    const many = ['a', 'b', 'c', 'd', 'e', 'f'].map((s, i) => `gs://b/r${i % 2}/${s}/`)
+    expect([
+      itemsEvent('Ann Bee', 'unstaged', ['gs://b/x/'], 'https://s'),
+      itemsEvent('Ann Bee', 'added', ['gs://b/y/', 'gs://b/x/'], 'https://s'),
+      itemsEvent('Ann Bee', 'unstaged', many, 'https://s'),
+    ]).toEqual([
+      ':leftwards_arrow_with_hook: Ann Bee <https://s/staged|unstaged> `b/x/`',
+      ':leftwards_arrow_with_hook: Ann Bee added <https://s/staged|2 paths>\n• `b/x/`\n• `b/y/`',
+      ':leftwards_arrow_with_hook: Ann Bee unstaged <https://s/staged|6 paths>\n`b/r0/` (3), `b/r1/` (3)',
     ])
   })
   it('long paths keep the bucket and the last two folders', () => {
@@ -321,29 +457,37 @@ describe('stage replies: compact, phone-width', () => {
     expect(topFolders([`${r1}/step-10000/`, `${r2}/step-10000/`], st)).toBe(
       'in `marin-us-central2/checkpoints/isoflop/`: `isoflop-3e+19-d1792-L18-…er-depth-adapt/…/step-10000/` 2.0 TiB, `isoflop-9e+19-d2048-L21-…er-depth-adapt/…/step-10000/` 1.0 TiB')
   })
-  it('a pre-coalescing reply rejects its one batch; nothing left staged → no reject button', () => {
-    const legacy = reply({ replyId: null, batchId: 9, prefixes: ['gs://b/x/'] })
-    const gone = reply({ batches: 2, prefixes: [] })
-    expect([buttons(legacy), [gone.text, lines(gone), buttons(gone)]]).toEqual([
-      [['staged_reject', '1:9', 'Reject batch'], ['staged_open', null, 'View in www']],
-      ['Ann Bee staged 2 batches: nothing left staged', [':wastebasket: *Ann Bee* staged 2 batches · nothing left staged'], [['staged_open', null, 'View in www']]],
-    ])
-  })
-  it('the old parent, once the plan moved on', () => {
+  it('the old parent, once the plan moved on, keeps what its thread staged, deleted and left', () => {
     const m = closedParent(4, 'https://s', 'https://ws.slack.com/archives/C/p1')
-    expect([m.text, lines(m)]).toEqual(['Staged plan #4: continued in a new thread', ['*Staged plan #4* · this thread is done; continued in <https://ws.slack.com/archives/C/p1|a new thread>.']])
+    const kept = closedParent(4, 'https://s', null, ['deleted: 2 prefixes · 2.0 TiB · 10 objects (1 real run: ann)', 'staged by ann'])
+    expect([m.text, lines(m), lines(kept)]).toEqual([
+      'Staged plan #4: continued in a new thread',
+      ['*<https://s/staged|Staged plan #4>* · this thread is done; continued in <https://ws.slack.com/archives/C/p1|a new thread>.'],
+      ['*<https://s/staged|Staged plan #4>* · this thread is done; continued in a new thread.', 'deleted: 2 prefixes · 2.0 TiB · 10 objects (1 real run: ann)', 'staged by ann'],
+    ])
+    // with its card (that thread's window): an image block after the text
+    expect(types(closedParent(4, 'https://s', null, [], 'https://s/og/staged.png?th=1-2').blocks)).toEqual(['section', 'image'])
   })
 })
 
 describe('senders', () => {
-  it('an event posts as the person (their Slack avatar), else their local part with a generic icon', () => {
+  it('an event posts as the person (their Slack avatar), else their local part with a generic icon; each carries the face to badge with what they did', () => {
+    const ANN = { name: 'Ann Bee', image: 'https://img/a.png' }
     expect([
-      personSender('a.b@example.org', { name: 'Ann Bee', image: 'https://img/a.png' }, 'staged'),
+      personSender('a.b@example.org', ANN, 'staged'),
       personSender('c.d@example.org', undefined, 'staged'),
+      personSender('a.b@example.org', ANN, 'dispatched', 'dry'),
+      personSender('a.b@example.org', ANN, 'finished', 'real'),
+      personSender('a.b@example.org', ANN, 'rejected'),
+      personSender('a.b@example.org', ANN, 'noted'),
       PLAN_SENDER,
     ]).toEqual([
-      { username: 'Ann Bee · staged', icon_url: 'https://img/a.png' },
-      { username: 'c.d · staged', icon_emoji: ':bust_in_silhouette:' },
+      { username: 'Ann Bee · staged', icon_url: 'https://img/a.png', face: { email: 'a.b@example.org', image: 'https://img/a.png', badge: 'staged' } },
+      { username: 'c.d · staged', icon_emoji: ':bust_in_silhouette:', face: { email: 'c.d@example.org', image: null, badge: 'staged' } },
+      { username: 'Ann Bee · dry run', icon_url: 'https://img/a.png', face: { email: 'a.b@example.org', image: 'https://img/a.png', badge: 'dry' } },
+      { username: 'Ann Bee · finished', icon_url: 'https://img/a.png', face: { email: 'a.b@example.org', image: 'https://img/a.png', badge: 'finished' } },
+      { username: 'Ann Bee · rejected', icon_url: 'https://img/a.png', face: { email: 'a.b@example.org', image: 'https://img/a.png', badge: 'undone' } },
+      { username: 'Ann Bee · noted', icon_url: 'https://img/a.png' },
       { username: 'Staged deletions', icon_emoji: ':wastebasket:' },
     ])
   })
@@ -351,15 +495,14 @@ describe('senders', () => {
 
 describe('D1', () => {
   describe('the plan card', () => {
-    const base = { planId: 7, siteUrl: 'https://site.example.org', items: 3, batches: 2, stagers: [] as string[], digest: 'D1', actions: true, closed: false, runs: [] as RunRow[] }
-    const types = (blocks: unknown[]) => blocks.map(b => (b as { type: string }).type)
-    it('an image block last, only with an image and items', () => {
+    const base = { planId: 7, siteUrl: 'https://site.example.org', items: 3, batches: 2, stagers: [] as string[], digest: 'D1', closed: false, runs: [] as RunRow[] }
+    it('an image block last, only with an image and items (or something the thread deleted)', () => {
       const v = { ...base, image: 'https://site.example.org/og/staged.png?v=abc&sig=x' }
-      expect([types(renderParent(v).blocks), renderParent(v).blocks[2], types(renderParent({ ...v, items: 0 }).blocks), types(renderParent(base).blocks)]).toEqual([
-        ['section', 'actions', 'image'],
-        { type: 'image', image_url: 'https://site.example.org/og/staged.png?v=abc&sig=x', alt_text: 'Plan #7: the staged prefixes as a treemap, coloured by owner' },
-        ['section', 'actions'],
-        ['section', 'actions'],
+      expect([types(renderParent(v).blocks), renderParent(v).blocks[1], types(renderParent({ ...v, items: 0 }).blocks), types(renderParent(base).blocks)]).toEqual([
+        ['section', 'image'],
+        { type: 'image', image_url: 'https://site.example.org/og/staged.png?v=abc&sig=x', alt_text: 'Plan #7: what its thread staged, as a treemap' },
+        ['section'],
+        ['section'],
       ])
     })
     it('no card without cards on, nor for a non-https origin (Slack fetches it); with them, a full card backed by a fresh `og_tokens` row (cw `0010`)', async () => {
@@ -371,7 +514,7 @@ describe('D1', () => {
       expect([off, local, on?.replace(/t=[a-z0-9]{12}&/, 't=<token>&').replace(/sig=\w+$/, 'sig=<sig>'), rows.map(r => ({ ...r, token: r.token.length }))]).toEqual([
         null,
         null,
-        'https://site.example.org/og/staged.png?t=<token>&v=abcdef01&sig=<sig>',
+        'https://site.example.org/og/staged.png?t=<token>&v=abcdef01c3&sig=<sig>',
         [{ token: 12, kind: 'staged', view: '', page: '/staged', minted_by: 'slack:staged', minted_ts: 1790000000, exp_day: 293 }],
       ])
       expect(on).toContain(`t=${rows[0].token}&`)
@@ -402,7 +545,7 @@ describe('D1', () => {
 })
 
 describe('an undo a run recorded, where soft delete is off now', () => {
-  const base = { planId: 7, siteUrl: 'https://s', items: 1, batches: 1, stagers: [], digest: 'D1', actions: false, closed: false }
+  const base = { planId: 7, siteUrl: 'https://s', items: 1, batches: 1, stagers: [], digest: 'D1', closed: false }
   const real = run({ mode: 'real', run_id: 'r1', undo_deadline: 1_790_604_800 })
   const off = { buckets: ['b1'], asOf: '2026-11-05' }
   const ATTEMPTED: RunOutcome = { attempted: true, skipped: null, notSwept: [] }
@@ -457,7 +600,7 @@ describe('an undo a run recorded, where soft delete is off now', () => {
 })
 
 describe('a last real run that was undone', () => {
-  const base = { planId: 7, siteUrl: 'https://s', items: 1, batches: 1, stagers: [], digest: 'D1', actions: false, closed: false }
+  const base = { planId: 7, siteUrl: 'https://s', items: 1, batches: 1, stagers: [], digest: 'D1', closed: false }
   const real = run({ mode: 'real', run_id: 'r1', undo_deadline: 1_790_604_800 })
   const off = { buckets: ['b1'], asOf: '2026-11-05' }
   const line = (undo_state: string, o: { undoUnavailable?: typeof off | null; undoUnseen?: boolean; now?: number } = {}) =>
@@ -512,4 +655,22 @@ it('explains an empty completed review without claiming soft delete is off', () 
   expect(runEvent(run({ run_id: 'empty', mode: 'real', deleted_bytes: 0, deleted_objects: 0, undo_deadline: null, soft_delete_days: 0 }), 'finished', {
     outcome: { attempted: true, skipped: null, notSwept: [], preserved: { bytes: 12, objects: 3 } },
   })).toBe(':warning: Real deletion `empty` finished: attempted *0 B* / 0 objects; nothing to undo (no objects processed). Preserved since staging: *12 B* / 3 newer or changed objects.')
+})
+
+describe('threadDeleted', () => {
+  it('sums the bands of real runs started in the thread and finished, none undone or empty; prefixes once; null when none', async () => {
+    const { db, raw } = await sqliteD1()
+    raw.exec("INSERT INTO plans (id, name, state, created_by, created_ts) VALUES (1, 'Staged', 'open', 'ann', 1)")
+    const run = raw.prepare(`INSERT INTO deletion_runs (run_id, ${RUN_DIR}, scan, head, exec_head, actor, mode, started_ts, finished_ts, plan_digest, log_dir, plan_id) VALUES (?, 'p', 'S', 0, 0, ?, ?, ?, ?, 'D', 'd', 1)`)
+    const band = raw.prepare('INSERT INTO deletion_bands (run_id, prefix, bytes, objects, undone_objects) VALUES (?, ?, ?, ?, ?)')
+    run.run('before', 'cy', 'real', 50, 60); band.run('before', 'gs://b/old/', 7, 1, 0)
+    run.run('r1', 'bo', 'real', 100, 200); band.run('r1', 'gs://b/a/', 50, 5, 0); band.run('r1', 'gs://b/u/', 9, 3, 1); band.run('r1', 'gs://b/z/', 0, 0, 0)
+    run.run('r2', 'ann', 'real', 300, 400); band.run('r2', 'gs://b/a/', 20, 2, 0); band.run('r2', 'gs://b/c/', 30, 3, 0)
+    run.run('dry', 'cy', 'dry', 300, 400); band.run('dry', 'gs://b/d/', 99, 9, 0)
+    run.run('running', 'cy', 'real', 500, null); band.run('running', 'gs://b/e/', 99, 9, 0)
+    expect([await threadDeleted(db, 1, 100), await threadDeleted(db, 1, 1000)]).toEqual([
+      { prefixes: 2, b: 100, o: 10, runs: 2, actors: ['ann', 'bo'] },
+      null,
+    ])
+  })
 })

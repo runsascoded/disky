@@ -18,6 +18,7 @@ from click.testing import CliRunner
 from test_interval_append import _rows, _views_equal, build_full, combine
 from test_interval_store import V2_FROM, _scan_rows, _universe, _write
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import blobstore as bs
 from dt_cloud import interval_append as ia
@@ -49,7 +50,7 @@ def world(tmp_path_factory):
 
 
 def _build(world, store: Path | str, work: Path, gen: str = "g") -> dict:
-    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", tree_mem(),
             "-t", DATES[BASE - 1]]
     res = CliRunner().invoke(il.build_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
@@ -57,7 +58,7 @@ def _build(world, store: Path | str, work: Path, gen: str = "g") -> dict:
 
 
 def _add(world, store: Path | str, work: Path, gen: str = "g", *extra: str) -> dict:
-    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", "1GB", *extra]
+    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", tree_mem(), *extra]
     res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
     return json.loads(res.stdout)
@@ -378,6 +379,140 @@ def test_add_prunes_the_folded_runs_after_the_grace(world, tmp_path):
         assert combine([_rows(gen, t), *(_rows(gen / k, t) for k in sorted(live))], t) == combine([_rows(full, t)], t)
 
 
+def _age(root: Path, s: float) -> None:
+    """Every file under `root` written `s` seconds earlier than it was."""
+    import os
+
+    for p in root.rglob("*"):
+        if p.is_file():
+            t = p.stat().st_mtime - s
+            os.utime(p, (t, t))
+
+
+def _files(root: Path) -> dict[str, int]:
+    return {p.relative_to(root).as_posix(): p.stat().st_size for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def _prune(store: Path, *extra: str) -> tuple[int, dict]:
+    res = CliRunner().invoke(il.prune_cmd, ["-o", str(store), "-G", "600", "-j", *extra], catch_exceptions=False)
+    return res.exit_code, json.loads(res.stdout)
+
+
+def test_prune_lists_then_deletes_exactly_the_folded_runs(world, tmp_path):
+    """Four scans appended one `add -n` at a time (its prune reports, deletes nothing), every file then aged past the
+    grace: `prune -n` plans exactly the run dirs the newest manifest's runs folded (but `FOLDED_RETAIN`), deletes
+    nothing; `prune` then deletes exactly that plan, and the newest manifest's runs are untouched."""
+    store = tmp_path / "store"
+    _build(world, store, tmp_path / "work-build")
+    for s in world["scans"][BASE:]:
+        _add(world, store, tmp_path / "work", "g", "-t", s["id"], "-n")
+    gen = store / ist.PREFIX / "g"
+    _age(store, 2 * 600)
+    newest = json.loads(sorted((gen / "manifests").iterdir(), key=lambda p: ar.parse_manifest(p.name))[-1].read_text())
+    live = sorted(r["key"] for r in newest["runs"])
+    folded = sorted(f"deltas/{p.name}" for p in (gen / "deltas").iterdir() if f"deltas/{p.name}" not in live)
+    doomed = sorted(k for k in _files(gen) if k.startswith(tuple(f"{r}/" for r in folded))
+                    and not k.split("/", 2)[2].startswith(ia.FOLDED_RETAIN))
+    before = _files(store)
+    code, plan = _prune(store, "-n")
+    assert (code, plan["gen"], plan["current"], plan["problems"], plan["predecessors"], plan["deleted"]) == (0, "g", "g", [], [], 0)
+    assert ([r["key"] for r in plan["folded"]["runs"]], plan["objects"], plan["bytes"]) == (folded, len(doomed), sum(before[f"{ist.PREFIX}/g/{k}"] for k in doomed))
+    assert len(folded) >= 2
+    assert _files(store) == before
+    code, done = _prune(store)
+    assert (code, done["problems"], done["deleted"]) == (0, [], len(doomed))
+    assert _files(store) == {k: n for k, n in before.items() if k.removeprefix(f"{ist.PREFIX}/g/") not in doomed}
+    assert [k for k in live if not (gen / k).is_dir()] == []
+
+
+def test_prune_deletes_a_compacted_predecessor_and_refuses_a_broken_chain(world, tmp_path):
+    """A generation compacted (`add -K`), every file then aged past the grace: `prune -n` plans the predecessor (all but
+    its `successor.json`) and deletes nothing; with its `successor.json` naming another generation, `prune` refuses
+    (exit 1, the chain named) and deletes nothing; restored, `prune` deletes exactly the plan."""
+    store = tmp_path / "store"
+    _build(world, store, tmp_path / "work-build")
+    _add(world, store, tmp_path / "work", "g", "-K", "-G", "600")
+    _age(store, 2 * 600)
+    old = store / ist.PREFIX / "g"
+    succ = old / ar.SUCCESSOR
+    doomed = {k: n for k, n in _files(old).items() if k != ar.SUCCESSOR}
+    before = _files(store)
+    code, plan = _prune(store, "-n")
+    [p] = plan["predecessors"]
+    assert (code, plan["gen"], plan["current"], plan["problems"], plan["folded"]["runs"], plan["deleted"]) == (0, "g.c001", "g.c001", [], [], 0)
+    assert ({k: v for k, v in p.items() if k != "age_s"}, plan["objects"], plan["bytes"]) == (
+        {"gen": "g", "into": "g.c001", "objects": len(doomed), "bytes": sum(doomed.values()), "due": True, "deleted": 0},
+        len(doomed), sum(doomed.values()))
+    assert _files(store) == before
+    good = succ.read_text()
+    succ.write_text(json.dumps({"gen": "g.c009"}))
+    for extra in (("-n",), ()):
+        code, refused = _prune(store, *extra)
+        assert (code, refused["problems"], refused["deleted"]) == (1, ["g: its successor chain g → g.c009 doesn't run through g.c001 (compacted from it) to g.c001"], 0)
+    succ.write_text(good)
+    assert _files(store) == before
+    code, done = _prune(store)
+    assert (code, done["problems"], done["deleted"]) == (0, [], len(doomed))
+    assert _files(old) == {ar.SUCCESSOR: len(good)}
+    assert ar.current(bs.Store(str(store)), ist.PREFIX) == "g.c001"
+
+
+def test_prune_deletes_only_the_generations_it_planned(world, tmp_path, monkeypatch):
+    """g → g.c001 → g.c002, only g past the grace when `prune` plans; g.c001's grace then ends before the delete (the
+    store changed between plan and delete): only g goes, g.c001 is kept for the next prune ("not in the plan")."""
+    import os
+
+    store = tmp_path / "store"
+    _build(world, store, tmp_path / "work-build")
+    _add(world, store, tmp_path / "work-1", "g", "-t", DATES[5], "-K", "-G", "600")
+    _add(world, store, tmp_path / "work-2", "g", "-t", DATES[7], "-K", "-G", "600")
+    root = store / ist.PREFIX
+    assert ar.current(bs.Store(str(store)), ist.PREFIX) == "g.c002"
+    _age(store, 2 * 600)
+    last = root / "g.c002" / ar.COMPACTION
+    os.utime(last)
+    mid = _files(root / "g.c001")
+    doomed = {k: n for k, n in _files(root / "g").items() if k != ar.SUCCESSOR}
+    plan = il.ic.prune_predecessors
+
+    def then_ages(store_, gen, **kw):
+        out = plan(store_, gen, **kw)
+        if kw.get("dry_run"):
+            t = last.stat().st_mtime - 2 * 600
+            os.utime(last, (t, t))
+        return out
+
+    monkeypatch.setattr(il.ic, "prune_predecessors", then_ages)
+    code, done = _prune(store)
+    assert (code, done["problems"], done["deleted"]) == (0, [], len(doomed))
+    assert [(p["gen"], p["into"], p["due"], p["deleted"]) for p in done["predecessors"]] == [("g.c001", "g.c002", False, 0), ("g", "g.c001", True, len(doomed))]
+    assert (_files(root / "g.c001"), sorted(_files(root / "g"))) == (mid, [ar.SUCCESSOR])
+
+
+def test_prune_refuses_while_another_holds_the_compaction_lease(world, tmp_path):
+    """Another holder's live compaction lease: `prune` exits 6 (`COMPACTING`) and deletes nothing (`-n` still lists);
+    released, `prune` deletes and leaves no lease behind."""
+    from datetime import datetime, timezone
+
+    from dt_cloud import interval_compact_job as icj
+
+    store = tmp_path / "store"
+    _build(world, store, tmp_path / "work-build")
+    _add(world, store, tmp_path / "work", "g", "-K", "-G", "600")
+    _age(store, 2 * 600)
+    held = ar.CoordinatorLease(icj.lease(str(store)), holder="other-compaction", now=lambda: datetime.now(timezone.utc),
+                               extra=ar.compaction_extra("g.c001"), what="compaction lease", log=lambda m: None)
+    held.take()
+    before = _files(store)
+    res = CliRunner().invoke(il.prune_cmd, ["-o", str(store), "-G", "600", "-j"], catch_exceptions=False)
+    assert (res.exit_code, res.stdout, _files(store)) == (ar.COMPACTING, "", before)
+    code, plan = _prune(store, "-n")
+    assert (code, [p["gen"] for p in plan["predecessors"] if p["due"]], _files(store)) == (0, ["g"], before)
+    held.release()
+    code, done = _prune(store)
+    assert (code, done["problems"], sorted(_files(store / ist.PREFIX / "g")), (store / ist.PREFIX / ar.COMPACT_LEASE).exists()) == (0, [], [ar.SUCCESSOR], False)
+
+
 # ── A generation without the owner axis ────────────────────────────────────
 
 
@@ -459,7 +594,7 @@ def test_a_scan_naming_owners_is_refused_by_an_unowned_generation(tmp_path):
     _build(world, store, tmp_path / "work-build")
     gen = store / ist.PREFIX / "g"
     before = {p.relative_to(gen).as_posix(): p.read_bytes() for p in sorted(gen.rglob("*")) if p.is_file()}
-    args = ["-g", "g", "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(tmp_path / "work-add"), "-r", str(RG), "-p", "2", "-M", "1GB"]
+    args = ["-g", "g", "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(tmp_path / "work-add"), "-r", str(RG), "-p", "2", "-M", tree_mem()]
     res = CliRunner().invoke(il.add_cmd, args)
     msg = (f"{owned}: names owners (`usr`), but the generation has no owner axis (`scans.json` `\"slices\": false`); "
            "its owners need a new base generation (`interval-store build`)")
@@ -487,7 +622,7 @@ def test_the_staged_stages_agree_on_an_unowned_generation(unowned, tmp_path):
     (prefix / "scans.json").write_text(json.dumps({k: v for k, v in scans.items() if k != "slices"}, indent=1) + "\n")
     shutil.copy(gen / "ranges.json", prefix / "ranges.json")
     k = json.loads((gen / "ranges.json").read_text())["k"]
-    common = ["-b", str(store), "-g", "g", "-o", str(tmp_path / "out"), "-T", str(tmp_path / "tmp"), "-p", "2", "-M", "1GB"]
+    common = ["-b", str(store), "-g", "g", "-o", str(tmp_path / "out"), "-T", str(tmp_path / "tmp"), "-p", "2", "-M", tree_mem()]
     every = ",".join(str(i) for i in range(k))
     stages = [
         ["build-ranges", *common, "-r", every],

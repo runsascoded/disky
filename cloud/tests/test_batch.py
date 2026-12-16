@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pytest
 
 from dt_cloud.batch import fleet_buckets, listing_dir, listing_job_spec, listing_regions
@@ -115,3 +118,111 @@ def test_live_labelled():
     assert live_labelled(jobs, {"nf-session": "s1"}) == ["a", "b"]
     assert live_labelled(jobs, {"nf-session": "s1", "deployment": "cw-s3"}) == ["a"]
     assert live_labelled(jobs, {"nf-session": "s3"}) == []
+
+
+# ── a job nothing waits on alerts through its own Batch events (`unalerted`) ──
+
+TOPIC = [{"pubsubTopic": "projects/p/topics/d-scan-events", "message": {"type": "JOB_STATE_CHANGED"}}]
+NOTIFIED = "Batch notifications (JOB_STATE_CHANGED to the events topic)"
+LABELLED = "an `events` label (`alert` or `catch-up`)"
+
+
+def detached(component: str = "vm-pack", events: str | None = "alert", notifications: list | None = TOPIC) -> dict:
+    labels = {"app": "disky", "deployment": "d", "component": component, **({"events": events} if events else {})}
+    return {"labels": labels, "allocationPolicy": {"labels": labels}, **({"notifications": notifications} if notifications is not None else {})}
+
+
+#: The cases infra's twin (`infra/gcp/gcp_jobs.py` `unalerted`, which a cron's body is checked by) asserts too
+#: (`infra/tests/test_cron_alerts.py`): a change to either function fails one of the suites.
+UNALERTED_CASES = json.loads((Path(__file__).resolve().parents[2] / "infra" / "tests" / "unalerted_cases.json").read_text())
+
+
+@pytest.mark.parametrize("case", UNALERTED_CASES, ids=[c["name"] for c in UNALERTED_CASES])
+def test_unalerted_names_what_a_detached_jobs_failure_lacks(case):
+    """A scan head needs only the notifications (`batch_events.scan_ended` records its end); any other job also an
+    `events` label `batch_events` alerts on."""
+    from dt_cloud.batch import unalerted
+
+    assert unalerted(case["spec"]) == case["why"]
+
+
+class Posted:
+    """`batch.session()` taking each POST (Batch's answer: the job named as asked)."""
+
+    def __init__(self):
+        self.posts: list[str] = []
+
+    def __call__(self):
+        return self
+
+    def post(self, url, json, params):
+        self.posts.append(params["job_id"])
+        return self
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return {"name": f"projects/p/locations/us-east1/jobs/{self.posts[-1]}"}
+
+
+REFUSAL = ("Batch job {}: detached, and its failure would alert no one: it lacks {}. Pass waited (`dt-cloud batch submit -w`) when "
+           "a caller or a person waits on its end; else give it Batch notifications to the deployment's events topic and an "
+           "`events: alert` label (`batch_events.catch_all` alerts on its failure)")
+
+
+def test_a_detached_job_that_alerts_no_one_is_refused_before_the_network(monkeypatch):
+    """The guard: a job nothing waits on goes out only if its failure reaches someone (cw's search coordinator failed seven
+    times unseen, 2026-12-05); one a caller waits on, one that alerts, and a scan head with its notifications go out."""
+    from dt_cloud import batch
+
+    net = Posted()
+    monkeypatch.setattr(batch, "session", net)
+    refused = {}
+    for spec, jid in ((detached(events=None), "silent"), (detached(notifications=None), "unnotified"),
+                      (detached("scan", events=None, notifications=None), "silent-head")):
+        with pytest.raises(batch.Unalerted) as e:
+            batch.submit_job(spec, jid, "us-east1", "p", waited=False)
+        refused[jid] = str(e.value)
+    assert (refused, net.posts) == ({
+        "silent": REFUSAL.format("silent", LABELLED),
+        "unnotified": REFUSAL.format("unnotified", NOTIFIED),
+        "silent-head": REFUSAL.format("silent-head", NOTIFIED),
+    }, [])
+    names = [batch.submit_job(spec, jid, "us-east1", "p", waited=waited) for spec, jid, waited in (
+        (detached(events=None, notifications=None), "watched", True),
+        (detached(), "alerting", False),
+        (detached("scan", events=None), "head", False),
+    )]
+    assert (names, net.posts) == (["watched", "alerting", "head"],) * 2
+
+
+def test_the_shells_submit_refuses_a_silent_detached_job_unless_w(monkeypatch, tmp_path):
+    """`dt-cloud batch submit`: detached by default, so a spec without Batch events is refused (exit 1) unless `-w`."""
+    import json
+
+    from click.testing import CliRunner
+
+    from dt_cloud import batch
+    from dt_cloud.cli import main
+
+    net = Posted()
+    monkeypatch.setattr(batch, "session", net)
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"taskGroups": [{"taskSpec": {}}], "allocationPolicy": {}}))
+    runs = [CliRunner().invoke(main, ["batch", "submit", "-c", "analysis", "-L", "us-east1", "-p", "p", *flag, "j", str(spec)])
+            for flag in ([], ["-w"])]
+    assert [(r.exit_code, type(r.exception), str(r.exception)) for r in runs] == [
+        (1, batch.Unalerted, REFUSAL.format("j", f"{NOTIFIED} and {LABELLED}")),
+        (0, type(None), "None"),
+    ]
+    assert net.posts == ["j"]
+
+
+def test_every_submit_states_whether_it_is_waited_on():
+    """No default: a caller that doesn't say is a `TypeError` (and mypy's error) before anything is checked or posted."""
+    from dt_cloud import batch
+
+    with pytest.raises(TypeError) as e:
+        batch.submit_job(detached(), "j", "us-east1", "p")  # type: ignore[call-arg]
+    assert str(e.value) == "submit_job() missing 1 required keyword-only argument: 'waited'"

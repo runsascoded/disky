@@ -30,7 +30,9 @@ earlier, interrupted `add` is redone whole, and its stale keys on the store repl
 
 When the compaction policy fires (`-C`: every 2^L scans under a level L, or `every:<N>d|s` / `geometric:<r>`; `-K`
 forces one) `add` also compacts the base and every run into a new generation (`interval_compact`) and moves the
-store's pointer (`interval-store/CURRENT.json`) to it; `add` appends to that pointer's generation by default.
+store's pointer (`interval-store/CURRENT.json`) to it; `add` appends to that pointer's generation by default. With `-J`
+the compaction is a Batch job of its own instead (`interval_compact_job`: submitted, not waited on; `compact` is its
+task), and `add` defers (exit `COMPACTING`, nothing appended) while a live one holds the compaction lease.
 
 The served generation is what the site's interval reader opens (`site/functions/_lib/index.ts` `openInterval`, with
 `PATH_STORE`, and `INTERVAL_STORE_GEN` or the pointer): `scans.json`, `served/`, `manifests/`, and each listed run's
@@ -40,6 +42,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
+from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
 
@@ -49,6 +54,7 @@ from . import append_runner as ar
 from . import heartbeat as hb
 from . import interval_append as ia
 from . import interval_compact as ic
+from . import interval_compact_job as icj
 from . import interval_churn as ich
 from . import interval_level as ilv
 from . import interval_store as ist
@@ -186,20 +192,20 @@ def build_gen(scans: dict, mount: str, gen_dir: Path, work: Path, *, gen: str, k
 
 
 def open_state_sql(root: str, runs: list[str], name: str, sliced: bool = True, generation: bool = False, attributed: bool = False,
-                   churn: bool = False) -> dict[str, str]:
+                   churn: bool = False, pieces: list[str] | None = None) -> dict[str, str]:
     """Key range `name`'s open versions after the newest of `runs` (run dirs, the manifest's order), refolded: the base's
     (`interval_append.base_state_sql` over the range files under `root`) and every run's delta rows (opened versions and
     close records, `pvf` carried), one row per version (`IDENT`) with the smallest `vt`, those still open. What the staged
     path reads from `state/<prev>/`, as `STATE_SCHEMA` relations (`interval_append.tables(sliced, attributed)`; the
-    attribution table's from the base and runs holding it)."""
-    base = ia.base_state_sql(root, name, sliced, generation, attributed, churn)
+    attribution table's from the base and runs holding it). `pieces`: only a key sub-range's (`interval_append.read_pieces`)."""
+    base = ia.base_state_sql(root, name, sliced, generation, attributed, churn, pieces)
     out = {}
     for t in ia.tables(sliced, attributed):
         cols = ist.qcols(ia.state_schema(t, generation, churn).names)
         files = [f"{r}/{t}/{name}.parquet" for r in runs]
         if t in ist.ATTRIBUTION_SUBS:
             files = [f for f in files if Path(f).exists()]
-        parts = [f"SELECT {cols} FROM ({base[t]})", *(f"SELECT {cols} FROM read_parquet({q(f)})" for f in files)]
+        parts = [f"SELECT {cols} FROM ({base[t]})", *(f"SELECT {cols} FROM {ia.read_pieces(f, pieces)}" for f in files)]
         if len(parts) == 1:
             out[t] = parts[0]
             continue
@@ -209,13 +215,21 @@ def open_state_sql(root: str, runs: list[str], name: str, sliced: bool = True, g
     return out
 
 
+def open_state_files(root: str, runs: list[str], name: str, sliced: bool = True, attributed: bool = False) -> list[str]:
+    """The files `open_state_sql` reads (the base's range files, the runs' deltas): what a key range's sub-ranges are
+    planned over."""
+    deltas = [f"{r}/{t}/{name}.parquet" for t in ia.tables(sliced, attributed) for r in runs]
+    return [*ia.base_state_files(root, name, sliced, attributed), *(f for f in deltas if Path(f).exists())]
+
+
 def append_scan(con, gen_dir: Path, scan: dict, mount: str, work: Path, *, gen: str, rg_rows: int = ist.SERVED_RG,
-                attributed: bool = False, tree: tm.Budget | None = None) -> dict:
+                attributed: bool = False, tree: tm.Budget | None = None, budget: int | None = None) -> dict:
     """Scan `scan` appended to the generation in `gen_dir` (the base, its runs and manifests) as the run `deltas/<id>/`, and
     published (`manifests/<id>.json`): per key range `append_range` over the refolded open versions (`open_state_sql`),
     the run's served sorts (`cut_run`) and `meta.json`, then `publish_run`. `attributed`: the run carries the attribution
     table (`scan` covered when its entry names an `attribution.parquet`), as the staged chain's `prepare` pins it. `tree`:
-    the process tree's budget the cut is planned under (`cut_run`)."""
+    the process tree's budget the cut is planned under (`cut_run`). `budget`: each range's sub-ranges' estimated bytes
+    (`interval_append.append_range`; None: each range whole)."""
     t0 = monotonic()
     disk = DiskPeak(work)
     d = scan["id"]
@@ -245,9 +259,10 @@ def append_scan(con, gen_dir: Path, scan: dict, mount: str, work: Path, *, gen: 
     with tm.phase("append ranges"):
         for r in ranges["ranges"]:
             name = f"r{r['i']:04d}"
-            doc = ia.append_range(con, open_state_sql(str(gen_dir), roots, name, sliced, gen_col, attributed, churn), scan, r, name, run,
-                                  bucket=base["bucket"], mount=mount, sliced=sliced, generation=gen_col, check=[str(gen_dir), *roots],
-                                  attributed=attributed, churn=churn, count=count)
+            doc = ia.append_range(con, lambda pieces, name=name: open_state_sql(str(gen_dir), roots, name, sliced, gen_col, attributed, churn, pieces),
+                                  scan, r, name, run, bucket=base["bucket"], mount=mount, sliced=sliced, generation=gen_col,
+                                  check=[str(gen_dir), *roots], attributed=attributed, churn=churn, count=count,
+                                  files=open_state_files(str(gen_dir), roots, name, sliced, attributed), budget=budget)
             doc["prev"] = have[-1]
             doc["check"]["runs"] = [x["key"] for x in runs]
             (run / "ranges").mkdir(exist_ok=True)
@@ -335,11 +350,13 @@ def build_cmd(attribution, gen, jobs, k, level, layouts, mem, store_root, thread
 
 @command("add")
 @option("-A", "--attribution", is_flag=True, help="Append each scan's `attribution.parquet` to the store's attribution table, opening it in a generation without one (specs/attr-interval-table.md); a generation that carries it continues it without -A")
+@option("-B", "--sub-budget", help=ia.SUB_BUDGET_HELP)
 @option("-C", "--compact", "--compact-level", "compact", type=ar.PolicyType(), default=str(ar.COMPACT_LEVEL), envvar=["INTERVAL_STORE_COMPACT", "INTERVAL_STORE_COMPACT_LEVEL"],
         show_envvar=True, help=ar.POLICY_HELP)
 @option("-F", "--read-from", help="Read the generation from this copy of the store (a dir or URL, e.g. the R2 copy of a GCS store) instead of -o (refused when it lacks a file -o has); writes still go to -o")
 @option("-g", "--gen", help="The base generation (`<store>/interval-store/GEN/`); default the store's current (`interval-store/CURRENT.json`, else its only generation, adopted). One compacted into a newer one is followed to it")
 @option("-G", "--grace-s", default=ar.GRACE_S, type=IntRange(min=ar.MIN_GRACE_S), help=f"Keep a superseded manifest's runs, and a compacted generation, this many seconds (default {ar.GRACE_S}, at least {ar.MIN_GRACE_S})")
+@option("-J", "--compact-job", help="A due compaction becomes a Batch job of its own (`interval_compact_job`), this JSON profile's: submitted after the appends and carries, never waited on (one per generation and newest manifest; `$DT_COMPACT_OUT` gets what was submitted). Its compaction lease, beside the store, holds later appends off until it publishes: meanwhile `add` exits 6 (COMPACTING) having appended nothing. Default: compacted here")
 @option("-K", "--compact-now", is_flag=True, help="Compact into a new generation now (when the generation has runs), whatever the policy says")
 @option("-j", "--jobs", default=1, type=IntRange(min=1), help="A due compaction's key ranges, then served sorts, folded this many at a time, on cursors of one DuckDB database (-p threads and -M memory shared): each ends in a serial parquet writer. The output's bytes don't depend on it")
 @option("-L", "--layout", "layouts", multiple=True, required=True, help="Key template of the scans' `path` sorts under -s; repeat")
@@ -352,20 +369,30 @@ def build_cmd(attribution, gen, jobs, k, level, layouts, mem, store_root, thread
 @option("-s", "--scans", "scans_root", required=True, help="Where the scans are: a dir or URL, the root of -L's keys")
 @option("-t", "--through", help="Last scan id to append (inclusive; default: the newest)")
 @option("-w", "--work", help="Local work dir (default: a temporary one, removed after); a URL store's generation is mirrored into it")
-def add_cmd(attribution, compact, read_from, gen, grace_s, compact_now, jobs, layouts, mem, prune_dry_run, no_merge, store_root, threads, rg_rows, scans_root,
-            through, work) -> None:
+def add_cmd(attribution, sub_budget, compact, read_from, gen, grace_s, compact_job, compact_now, jobs, layouts, mem, prune_dry_run, no_merge, store_root,
+            threads, rg_rows, scans_root, through, work) -> None:
     """Append every scan after the generation's newest (base + runs), oldest first, each as a run published by its
     manifest; then the binary counter's due carries. The generation's published files are never rewritten; new ones go
     to the store data first, `meta.json`s next, manifests last. Then the runs a carry folded are deleted from the store
     (`append_runner.prune_folded`, `-G` grace; a folded run keeps `interval_append.FOLDED_RETAIN`). When the compaction
     policy (`-C`) fires or `-K` forces it, the base and every run fold into a new generation (`interval_compact`), published, then pointed to
-    (`successor.json`, `interval-store/CURRENT.json`); a compacted generation leaves the store `-G` s later. Prints a JSON
-    summary."""
+    (`successor.json`, `interval-store/CURRENT.json`); a compacted generation leaves the store `-G` s later. With `-J`,
+    that compaction is submitted as a job of its own instead (`interval_compact_job.submit`; the summary's `compact`
+    names it; exit 7, `NOT_SUBMITTED`, when the job couldn't be submitted, the scans appended all the same), and while a
+    live compaction holds the generation's lease `add` exits 6 (`COMPACTING`) before appending (its holder to
+    `$DT_BUSY_OUT`). Prints a JSON summary."""
     store = Store(store_root)
     if gen is not None:
         _check_gen(gen)
     gen = ic.resolve_gen(store, gen)
     prefix = f"{PREFIX}/{gen}"
+    job = icj.load(compact_job) if compact_job else None
+    if job is not None and (held := ar.compaction_holds(icj.lease(store_root), gen, datetime.now(timezone.utc), appends=True)):
+        # a scan appended under the fold would supersede it (`compact_store`): deferred to the next `add`, onto its successor
+        e = ar.Compacting(gen, held["holder"], held.get("since") or held["at"], held=held)
+        err(f"add {gen}: {e}")
+        ar.write_busy(e, {"region": job.region, "project": job.project})
+        sys.exit(ar.COMPACTING)
     with tm.watch(mem, f"add {gen}"), workdir(work) as w:
         gen_dir = w / "store" / prefix
         with tm.phase("read"):
@@ -387,7 +414,9 @@ def add_cmd(attribution, compact, read_from, gen, grace_s, compact_now, jobs, la
         before = {key: n for key, n in before.items() if not (redo and key.startswith(redo))}
         tree = tm.Budget.measure(sn.mem_bytes(mem))
         inputs = [str(f) for t in ia.tables(ist.sliced(base), False) for f in sorted((gen_dir / t).glob("r*.parquet"))]
-        con = sn.connect(threads, ia.append_mem(tree, inputs, f"add {gen}"), w / "duckdb")
+        duck = ia.append_mem(tree, inputs, f"add {gen}")
+        con = sn.connect(threads, duck, w / "duckdb")
+        budget = ia.sub_budget(sub_budget, duck)
         if not ist.sliced(base):
             # No owner axis in the generation: a pending scan naming owners is refused before anything is appended.
             for s in pending:
@@ -399,7 +428,8 @@ def add_cmd(attribution, compact, read_from, gen, grace_s, compact_now, jobs, la
                 err(f"{', '.join(late)}: the sorts carry `{ist.GENERATION}`, generation {gen} doesn't; appended without it "
                     "(`interval-store backfill-generation` folds it into a new generation that does)")
         with tm.phase("append"):
-            added = [append_scan(con, gen_dir, s, scans["mount"], w, gen=gen, rg_rows=rg_rows, attributed=attributed, tree=tree) for s in pending]
+            added = [append_scan(con, gen_dir, s, scans["mount"], w, gen=gen, rg_rows=rg_rows, attributed=attributed, tree=tree, budget=budget)
+                     for s in pending]
         # The append's database idle from here (the carries and the compaction open their own, each budget measured
         # with what this process then holds): its pages back first.
         con.close()
@@ -417,13 +447,76 @@ def add_cmd(attribution, compact, read_from, gen, grace_s, compact_now, jobs, la
         # Compaction runs whatever was pending: an interrupted one is redone by the next `add`.
         compacted = None
         why = None if no_merge else ar.forced(gen_dir) if compact_now else ar.due_in(gen_dir, compact)
-        if why is not None:
+        if why is not None and job is not None:
+            manifest, _ = ar.newest_runs(gen_dir)
+            compacted = icj.submit(job, store_root, gen, manifest or "base", why, policy=compact, force=compact_now, grace_s=grace_s, rg_rows=rg_rows)
+            icj.write_out(compacted)
+        elif why is not None:
             with tm.phase("compact"):
                 compacted = ar.compact_store(store, ic.compactor(rg_rows), gen, gen_dir, w, policy=compact, why=why, threads=threads, mem=mem, jobs=jobs,
                                              reads=got)
         preds = ic.prune_predecessors(store, gen, now=sl.now(), grace_s=grace_s, dry_run=prune_dry_run)
     print(json.dumps({"gen": gen, "after": have[-1], "added": added, "merge": merged, "files": len(uploaded),
                       "prune": {k_: v for k_, v in prune.items() if k_ != "keys"}, "compact": compacted, "predecessors": preds}, indent=1))
+    if job is not None and compacted is not None and compacted.get("error"):
+        # appended and published: only the compaction's job is missing
+        sys.exit(icj.NOT_SUBMITTED)
+
+
+@command("compact")
+@option("-C", "--compact", "--compact-level", "compact", type=ar.PolicyType(), default=str(ar.COMPACT_LEVEL), envvar=["INTERVAL_STORE_COMPACT", "INTERVAL_STORE_COMPACT_LEVEL"],
+        show_envvar=True, help=ar.POLICY_HELP)
+@option("-g", "--gen", help="The generation (`<store>/interval-store/GEN/`), followed to its newest successor; default the store's current")
+@option("-G", "--grace-s", default=ar.GRACE_S, type=IntRange(min=ar.MIN_GRACE_S), help=f"Keep a compacted generation this many seconds (default {ar.GRACE_S}, at least {ar.MIN_GRACE_S})")
+@option("-j", "--jobs", default=1, type=IntRange(min=1), help="Key ranges, then served sorts, folded this many at a time, on cursors of one DuckDB database (-p threads and -M memory shared): each ends in a serial parquet writer. The output's bytes don't depend on it")
+@option("-K", "--compact-now", is_flag=True, help="Compact now (when the generation has runs), whatever the policy says")
+@option("-M", "--mem", default="4GB", help="Memory budget of the whole process tree (`tree_mem`): the fold's DuckDB gets what this process, the cut's workers and the Arrow buffers leave")
+@option("-o", "--out", "store_root", required=True, help="The store: a dir or URL, the readers' INDEX_R2 root")
+@option("-p", "--threads", default=4, type=IntRange(min=1), help="DuckDB threads")
+@option("-r", "--rg-rows", default=ist.SERVED_RG, type=IntRange(min=1), help="Rows per served row group (the compacted generation's)")
+@option("-w", "--work", help="Local work dir (default: a temporary one, removed after); the generation is mirrored into it")
+def compact_cmd(compact, gen, grace_s, jobs, compact_now, mem, store_root, threads, rg_rows, work) -> None:
+    """The store's compaction alone, what `add -J` submits as a job of its own (`interval_compact_job`): the staged
+    path's `append_runner.run_compaction` over this store. Holds the compaction lease beside the store
+    (`<store>/interval-store/compacting.lease.json`, adopting the record `add -J` wrote for this job, `$DT_JOB_NAME`)
+    from before the generation is read until the job ends; mirrors what the fold reads into -w; when the policy fires
+    (or `-K`), folds the base and the newest manifest's runs into the next generation and publishes it as `add` does
+    (`compact_store`: data, `compaction.json`, `successor.json`, `CURRENT.json`; refused, `superseded`, when a scan
+    landed meanwhile), then the predecessors past the grace leave the store. Its run is recorded on `/scans` (kind
+    `compact`) when the job has the D1 env. Exit 4 (`BUSY`) while another compaction holds the lease. Prints a JSON summary."""
+    from .maint_runs import from_env
+
+    store = Store(store_root)
+    if gen is not None:
+        _check_gen(gen)
+    try:
+        with tm.watch(mem, f"compact {gen or 'current'}"), workdir(work) as w:
+            doc = ar.run_compaction(store, ic.compactor(rg_rows), ic.resolve_gen(store, gen), w / "mount", w, lease=icj.lease(store_root), policy=compact,
+                                    force=compact_now, grace_s=grace_s, threads=threads, mem=mem, jobs=jobs, read_from="store",
+                                    rec=from_env("compact"))
+    except ar.Busy as e:
+        err(f"compact: {e}")
+        ar.write_busy(e)
+        sys.exit(ar.BUSY)
+    print(json.dumps(doc, indent=1))
+
+
+@command("mirror")
+@option("-g", "--gen", help="The generation (`<store>/interval-store/GEN/`), followed to its newest successor; default the store's current")
+@option("-o", "--out", "store_root", required=True, help="The store: a dir or URL, the readers' INDEX_R2 root")
+@option("-w", "--work", help="Local work dir (default: a temporary one, removed after); the generation lands under `<work>/store/interval-store/GEN/`, a file already there at its size kept")
+def mirror_cmd(gen, store_root, work) -> None:
+    """Mirror what `add` (and its compaction) read of a generation (`reads`) into -w, `add`'s first step on its own: the
+    store's read speed (a race of the copy path) or a warmed work dir. Its progress and, off a URL store, its slowest
+    ranged slice go to stderr. Prints `{gen, source, files, bytes, fetched, s}`."""
+    store = Store(store_root)
+    if gen is not None:
+        _check_gen(gen)
+    gen = ic.resolve_gen(store, gen)
+    prefix = f"{PREFIX}/{gen}"
+    with workdir(work) as w:
+        got, _ = sl.read_gen(store, None, prefix, w / "store" / prefix, reads, label=f"mirror {gen}: read")
+    print(json.dumps({"gen": gen, **got}, indent=1))
 
 
 @command("current")
@@ -446,3 +539,106 @@ def current_cmd(store_root, to) -> None:
         raise SystemExit(f"{store.root}/{PREFIX}: several generations and no {ic.CURRENT}: name one with `-s`")
     else:
         err(f"{store.root}/{PREFIX}: no generation")
+
+
+def prune_store(store: Store, gen: str, *, now: float, grace_s: float = ar.GRACE_S, dry_run: bool = True,
+                log: Callable[[str], None] = err) -> dict:
+    """`gen`'s two prunes on their own, by `store`'s own write times (what `add` runs after each publish): the runs its
+    carries folded (`prune_folded`) and the generations compacted into it (`prune_predecessors`). The plan is checked
+    first, and nothing is deleted when a check fails (`problems`):
+
+    - `CURRENT.json` names `gen` (when there is one);
+    - each generation due to go is one `gen`'s successor chain (`successor.json`s) leads from to `gen`, through the
+      generation compacted from it;
+    - no folded run is listed by a manifest the grace keeps, and each lies inside a run the newest manifest lists.
+
+    Then (unless `dry_run`) exactly what was checked goes: the planned folded runs' files, and of the generations, only
+    the planned due ones (`only`: one that became due since, a compaction or a grace ending between plan and delete, is
+    kept for the next prune), their markers carried first as `add` does. Returns the plan: `{store, gen, current,
+    grace_s, dry_run, folded, predecessors, problems, objects, bytes, deleted}` (`objects` / `bytes`: everything due;
+    `deleted`: objects deleted; after a delete, `predecessors` is what that pass found and did)."""
+    prefix = f"{PREFIX}/{gen}"
+    gs = GenStore(store, prefix)
+    cur = ic.current(store)
+    folded = ar.prune_folded(gs, now=now, grace_s=grace_s, retain=ia.FOLDED_RETAIN, dry_run=True, log=log)
+    kept = [*folded["grace"], *([folded["manifest"]] if folded["manifest"] else [])]
+    runs_of = {m: [r["key"] for r in gs.read_json(m)["runs"]] for m in kept}
+    newest = [ar.run_span(r) for r in runs_of.get(folded["manifest"], [])]
+    problems = []
+    if cur is not None and cur != gen:
+        problems.append(f"{ic.CURRENT} names {cur}, not {gen}")
+    for run in folded["runs"]:
+        if holders := [m for m in kept if run["key"] in runs_of[m]]:
+            problems.append(f"folded run {run['key']} is listed by kept manifest {', '.join(holders)}")
+        span = ar.run_span(run["key"])
+        if span is None or not any(s is not None and s[0] <= span[0] and span[1] <= s[1] for s in newest):
+            problems.append(f"folded run {run['key']} lies inside no run of the newest manifest {folded['manifest']}")
+    preds = ic.prune_predecessors(store, gen, now=now, grace_s=grace_s, dry_run=True, log=log)
+    for p in preds:
+        if not p["due"]:
+            continue
+        path = ic.chain(store, p["gen"])
+        if path[1:2] != [p["into"]] or path[-1] != gen:
+            problems.append(f"{p['gen']}: its successor chain {' → '.join(path)} doesn't run through {p['into']} (compacted from it) to {gen}")
+    due = [p for p in preds if p["due"]]
+    doc = {"store": store.root, "gen": gen, "current": cur, "grace_s": grace_s, "dry_run": dry_run,
+           "folded": {k: v for k, v in folded.items() if k != "keys"}, "predecessors": preds, "problems": problems,
+           "objects": folded["objects"] + sum(p["objects"] for p in due), "bytes": folded["bytes"] + sum(p["bytes"] for p in due),
+           "deleted": 0}
+    if problems or dry_run:
+        return doc
+    if folded["keys"]:
+        gs.delete(folded["keys"])
+    done = ic.prune_predecessors(store, gen, now=now, grace_s=grace_s, only={p["gen"] for p in due}, log=log)
+    doc["deleted"] = len(folded["keys"]) + sum(p["deleted"] for p in done)
+    doc["predecessors"] = done
+    return doc
+
+
+@command("prune")
+@option("-g", "--gen", help="The generation (`<store>/interval-store/GEN/`), followed to its newest successor; default the store's current")
+@option("-G", "--grace-s", default=ar.GRACE_S, type=IntRange(min=ar.MIN_GRACE_S), help=f"Keep a superseded manifest's runs, and a compacted generation, this many seconds (default {ar.GRACE_S}, at least {ar.MIN_GRACE_S})")
+@option("-j", "--json", "as_json", is_flag=True, help="Print the whole plan as JSON (each run, generation, check and total)")
+@option("-n", "--dry-run", is_flag=True, help="List what would be deleted, checked; delete nothing")
+@option("-o", "--out", "store_root", required=True, help="The store: a dir or URL, the readers' INDEX_R2 root")
+def prune_cmd(gen, grace_s, as_json, dry_run, store_root) -> None:
+    """The store's prunes alone, by its own write times, as `add` runs them after a publish: the runs the current
+    generation's carries folded, and the generations compacted into it, each past the grace (`prune_store`). The plan is
+    checked against what readers can reach first (the pointer, every due generation's successor chain, every manifest
+    the grace keeps); a failed check deletes nothing, exit 1. `-n` lists it and deletes nothing: a cleanup reviewed,
+    then run on purpose, not as a side effect of a scan. Each run and generation goes to stderr as it's planned.
+
+    A real prune holds the store's compaction lease (`<store>/interval-store/compacting.lease.json`) from plan to delete,
+    so no compaction (`compact`, `add -J`'s job) changes the chain under it and `add -J` defers its appends meanwhile;
+    while another holds it, exit 6 (`COMPACTING`), nothing deleted. A one-machine `add` (no `-J`) takes no lease on the
+    store, so the prune can't see one: it is safe beside it (an append never relists a folded run or touches a
+    predecessor, and only the planned keys go), but is best run outside the deployment's scan window."""
+    store = Store(store_root)
+    if gen is not None:
+        _check_gen(gen)
+    gen = ic.resolve_gen(store, gen)
+    if dry_run:
+        doc = prune_store(store, gen, now=sl.now(), grace_s=grace_s)
+    else:
+        try:
+            with ar.compaction_lease(icj.lease(store_root), gen, log=err):
+                doc = prune_store(store, gen, now=sl.now(), grace_s=grace_s, dry_run=False)
+        except ar.Busy as e:
+            err(f"prune: {e}")
+            sys.exit(ar.COMPACTING)
+    if as_json:
+        print(json.dumps(doc, indent=1))
+    else:
+        verb = "would delete" if dry_run or doc["problems"] else "deleted"
+        gens = [p for p in doc["predecessors"] if p["due"]]
+        print(f"{doc['store']}/{PREFIX}: {doc['gen']} (current: {doc['current']}); {verb} {len(gens)} generations, "
+              f"{len(doc['folded']['runs'])} folded runs: {doc['objects']:,} objects, {doc['bytes']:,} B")
+        for p in doc["predecessors"]:
+            print(f"  generation {p['gen']} → {p['into']} ({p['age_s']:,} s ago): {p['objects']:,} objects, {p['bytes']:,} B, "
+                  + ("due" if p["due"] else "kept"))
+        for r in doc["folded"]["runs"]:
+            print(f"  folded {r['key']}: {r['objects']:,} objects, {r['bytes']:,} B")
+        print(f"  manifests kept: {', '.join([*doc['folded']['grace'], *([doc['folded']['manifest']] if doc['folded']['manifest'] else [])]) or 'none'}")
+        print("  checks: " + ("; ".join(doc["problems"]) if doc["problems"] else "pass"))
+    if doc["problems"]:
+        sys.exit(1)

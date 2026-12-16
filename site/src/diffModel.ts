@@ -53,6 +53,14 @@ export interface DiffData {
  *  paint (`firstPaint`: this pair's `depth=1` diff, which carries the totals), then the rows that are still to come. */
 export const diffLoadingLabel = (firstPaint: boolean, pair: string): string => firstPaint ? 'Aligning the rows…' : `Aligning ${pair}…`
 
+/** Which miss a diff's 404 is: an end the server doesn't serve (`scanArg`'s `no scan matches from|to=<id>`: a scan
+ *  not indexed yet, or not at all), else the path missing from both scans. */
+export type DiffMiss = { scan: string; end: 'from' | 'to' } | { path: true }
+export function diffMiss(message: string): DiffMiss {
+  const m = /no scan matches (from|to)=([0-9T-]+)/.exec(message)
+  return m ? { scan: m[2], end: m[1] as 'from' | 'to' } : { path: true }
+}
+
 export type AreaMode = 'max' | 'delta'
 
 export interface DiffNode {
@@ -97,8 +105,13 @@ export interface DiffNode {
  * churn (delete X + add Y) makes children sum past either side's bytes.
  * Under-filled parents get a grey `(unchanged)` filler cell so areas stay
  * truthful without shipping every unchanged row.
+ *
+ * `cells` are the top-level nodes the map draws (weight > 0: in Δ mode an
+ * unchanged child has no area); `table` is every top-level node, `cells` in
+ * their order and then the zero-weight ones, for the diff table, which lists
+ * every child the server returned (an unchanged one as `unchanged`, Δ 0).
  */
-export function buildTree(data: DiffData, areaMode: AreaMode, atRoot: boolean): { cells: DiffNode[] } {
+export function buildTree(data: DiffData, areaMode: AreaMode, atRoot: boolean): { cells: DiffNode[]; table: DiffNode[] } {
   const byPath = new Map<string, DiffNode>()
   const roots: DiffNode[] = []
   const attach = (node: DiffNode, path: string) => {
@@ -183,5 +196,5 @@ export function buildTree(data: DiffData, areaMode: AreaMode, atRoot: boolean): 
   cells.sort(areaMode === 'max'
     ? (a, b) => (b.delta - a.delta) || (b.weight - a.weight)
     : (a, b) => b.weight - a.weight)
-  return { cells }
+  return { cells, table: [...cells, ...roots.filter(r => r.weight === 0)] }
 }

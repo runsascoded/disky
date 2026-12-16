@@ -1,7 +1,7 @@
 /** The digest image: its chart and map texts, and the PNG it rasterizes to
  * (written to `tmp/digest-sample.png` for a look). */
 import { beforeAll, describe, expect, it } from 'vitest'
-import { digestSvg, fmtIn, niceTicks, poolsSvg, spread, TIER_COLORS, tiersSvg, yRange, type DigestCardInput, type PoolsCardInput, type TiersCardInput } from './digestCard'
+import { digestSvg, fmtCount, fmtIn, fmtT, mapSvg, niceTicks, poolsSvg, spread, TIER_COLORS, tiersSvg, yRange, type DigestCardInput, type PoolsCardInput, type TiersCardInput } from './digestCard'
 import { ensureWasm, svgToPng } from './render'
 import { diffRoot } from '../../../src/diffStyle'
 import type { DiffData } from '../../../src/diffModel'
@@ -89,11 +89,44 @@ describe('digestSvg', () => {
       '253 TB public quota', '15.4 TB · 6%',
     ])
   })
+  it('draws the object count under the chart when every point has one (the dates move under it)', () => {
+    const objects = [1_200_000, 1_230_000, 1_250_000]
+    const counted = { ...input(false), points: input(false).points.map((p, i) => ({ ...p, objects: objects[i] })) }
+    expect(texts(digestSvg(counted))).toEqual([
+      'Usage — October 2026', 'example.org · bucket · TiB',
+      '800', '850', '900', '950', '1,000',
+      '1 PiB quota', '830 TiB · 83%',
+      '1.2M', '1.22M', '1.24M',
+      '10/5', '10/12', '10/19', '10/26',
+      'objects', '1.25M objects',
+    ])
+    // one point without a count: the bytes chart alone, as before
+    expect(digestSvg({ ...counted, points: [{ t: day(1), bytes: 800 * T }, ...counted.points.slice(1)] })).toEqual(digestSvg(input(false)))
+  })
   it('adds the diff map: its title, the movement, and the cells labelled with signed changes', () => {
     expect(texts(digestSvg(input(true))).slice(13)).toEqual([
       'What changed in bucket — 9/30 → 10/14', 'grew +60.0 TiB · shrank −30.0 TiB · area = |Δ|',
       'checkpoints/run-a', '+60.0 TiB',
       'scratch', '−30.0 TiB',
+    ])
+  })
+  it("hatches a folder's `(other)` only beside a real sibling: one that is all its folder holds draws plain", () => {
+    // `a`'s only child is its `(other)` (collapsed into one `a/(other)` cell); `b` shows `c` beside its `(other)`.
+    const row = (path: string, depth: number, before: number, after: number, ob: number, oa: number) =>
+      ({ path, depth, kind: 'dir' as const, status: 'changed' as const, bytes_before: before * T, bytes_after: after * T, objects_before: ob, objects_after: oa })
+    const rest: DiffData = {
+      ...data, bytes_before: 300 * T, bytes_after: 290 * T, objects_before: 30, objects_after: 30,
+      rows: [
+        row('a', 1, 100, 140, 10, 12), row('a/(other)', 2, 100, 140, 10, 12),
+        row('b', 1, 200, 150, 20, 18), row('b/c', 2, 150, 120, 12, 11), row('b/(other)', 2, 50, 30, 8, 7),
+      ],
+    }
+    const title = 'What changed in bucket — 9/30 → 10/14'
+    const svg = mapSvg({ title: 'Usage — October 2026', note: 'example.org · bucket · TiB', diff: { root: diffRoot(rest, 'delta', true, false, 'bucket')!.root, title } })
+    expect(texts(svg).slice(2)).toEqual([title, 'grew +40.0 TiB · shrank −50.0 TiB · area = |Δ|', 'b', '−50.0 TiB', 'a/(other)', '+40.0 TiB', 'c', '−30.0 TiB', '(other)', '−20.0 TiB'])
+    // The map's only paths are dust hatches: one, over `b`'s `(other)` (its left column, under `b`'s title).
+    expect([...svg.matchAll(/<path [^>]*\/>/g)].map(m => m[0])).toEqual([
+      '<path d="M185 21V437.5M180 21V437.5M173 21V437.5M164 21V437.5M152 21V437.5M136 21V437.5M115 21V437.5M88 21V437.5M51 48V437.5M2.5 429.5H188.63M2.5 417.5H188.63M2.5 402.5H188.63M2.5 381.5H188.63M2.5 354.5H188.63M2.5 319.5H188.63M2.5 272.5H188.63M2.5 210.5H188.63M2.5 129.5H188.63M52.5 21.5H188.63" fill="none" stroke="rgb(255,255,255)" stroke-opacity="0.6" stroke-width="1"/>',
     ])
   })
 })
@@ -118,9 +151,46 @@ describe('poolsSvg', () => {
       '0%', '25%', '50%', '75%', '100%',
       'quota (each pool’s own)',
       '10/5', '10/12', '10/19', '10/26',
-      '02a 75%', '06a 89%', 'rno2a zone 68%',
+      '02a 75%', '(678 / 910)', '06a 89%', '(88.5 / 100)', 'rno2a zone 68%', '(68 / 100)',
       'also: 04a 0%',
     ])
+  })
+  it('a quota schedule: each point\'s share of the quota then in force, a labelled rule at each change in the span', () => {
+    // private: 4 of 5 Ti (80%), 6 of 5 (120%), then 80 of the 100 Ti granted on 10/10; the change's rule and label
+    // sit under the Monday ticks' labels, and the pool's label gives the latest quota
+    const d: PoolsCardInput = {
+      ...poolsInput(),
+      pools: [{ name: 'private', quota: 100 * T, points: [{ t: day(1), bytes: 4 * T, quota: 5 * T }, { t: day(7), bytes: 6 * T, quota: 5 * T }, { t: day(13), bytes: 80 * T }] }],
+      changes: [{ t: day(10), label: '5Ti → 100Ti · a grant' }, { t: day(31, 20), label: 'past the span' }],
+    }
+    const svg = poolsSvg(d)
+    expect(texts(svg)).toEqual([
+      'Usage — October 2026', 'example.org · TiB',
+      '0%', '25%', '50%', '75%', '100%',
+      'quota (each pool’s own)',
+      '10/5', '10/12', '10/19', '10/26',
+      '5Ti → 100Ti · a grant',
+      'private 80%', '(80 / 100)',
+    ])
+    // one rule, the in-span change's, across the panel (its x normalized)
+    expect([...svg.matchAll(/<line [^>]*stroke-dasharray="5 4"\/>/g)].map(m => m[0].replace(/x[12]="[\d.]+"/g, 'x="<x>"'))).toEqual([
+      '<line x="<x>" x="<x>" y1="60" y2="310" stroke="#c3c2b7" stroke-width="1.5" stroke-dasharray="5 4"/>',
+    ])
+  })
+  it('a TB card gives its sizes in TB (the header names the unit; the labels don\'t repeat it)', () => {
+    expect(texts(poolsSvg({ ...poolsInput(), units: 'TB' })).filter(s => s.startsWith('('))).toEqual(['(745 / 1,001)', '(97.3 / 110)', '(74.8 / 110)'])
+  })
+})
+
+describe('fmtCount', () => {
+  it('whole below 10,000, else three significant figures and a suffix (the next one up past 999.5)', () => {
+    expect([0, 9_120, 12_345, 812_000, 999_999, 1_240_000, 3_100_000_000].map(fmtCount)).toEqual(['0', '9,120', '12.3K', '812K', '1M', '1.24M', '3.1B'])
+  })
+})
+
+describe('fmtT', () => {
+  it('whole with commas from 100, else three significant figures', () => {
+    expect([1367.4, 1480, 100, 99.94, 88.5, 68, 0.2, 0].map(fmtT)).toEqual(['1,367', '1,480', '100', '99.9', '88.5', '68', '0.2', '0'])
   })
 })
 
@@ -154,6 +224,20 @@ describe('digest PNG', () => {
     await writeFile('tmp/digest-tiers-sample.png', png)
     await writeFile('tmp/digest-tiers-sample-1.png', svgToPng(tiersSvg(tiersInput(1)), fonts, 1.5))  // a month's first scan
     await writeFile('tmp/digest-pools-sample.png', svgToPng(poolsSvg({ ...poolsInput(), diff: { root: diffRoot(data, 'delta', true, false, 'bucket')!.root, title: 'What changed in bucket — 9/30 → 10/14' } }), fonts, 1.5))
+    // a quota raised mid-span (a grant), its rule labelled: for a look at the annotation
+    await writeFile('tmp/digest-pools-change-sample.png', svgToPng(poolsSvg({
+      ...poolsInput(),
+      pools: [
+        { name: 'public', quota: 252 * T, points: [97, 97.2, 97.3].map((v, i) => ({ t: day(1 + 6 * i), bytes: v * T })) },
+        {
+          name: 'private', quota: 100 * T, points: [
+            { t: day(1), bytes: 0.8 * T, quota: 5.1 * T }, { t: day(2), bytes: 5.05 * T, quota: 5.1 * T }, { t: day(3), bytes: 0.77 * T, quota: 5.1 * T },
+            { t: day(4), bytes: 0.77 * T, quota: 5.1 * T }, { t: day(5), bytes: 80.8 * T }, { t: day(6), bytes: 80.8 * T },
+          ],
+        },
+      ],
+      changes: [{ t: day(4, 13), label: '5.1T private → 100T private · HF’s 100 TB grant' }],
+    }), fonts, 1.5))
     await writeFile('tmp/digest-tiers-diff-sample.png', svgToPng(tiersSvg({ ...tiersInput(), diff: { root: diffRoot(data, 'delta', true, false, 'all')!.root, title: 'What changed — 10/1 → 10/17' } }), fonts, 1.5))
   })
 })

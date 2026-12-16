@@ -44,7 +44,7 @@ from datetime import datetime
 from functools import partial
 from math import ceil
 
-from click import argument, command, option
+from click import IntRange, argument, command, option
 
 from . import append_runner as ar
 from .append_runner import (  # noqa: F401 — the shared names, as this module has always offered them
@@ -61,8 +61,10 @@ from .static_merge import FOLDED_RETAIN, LONG_ROWS
 from .static_names import PREFIX, err
 from .static_profile import Profile, level_arg, profile
 
+#: The drill's short kind as a job of its own, on this stage's machine (`Runner.drill`), when the profile's `machines` names one.
+DRILL_SHORT = "drill-short"
 #: A stage's cost-attribution `component` (`cost_labels`); the rest of the chain is `static-names`.
-STAGE_COMPONENTS = {"drill": "drill", "anchors": "anchors", "drill-merge": "drill", "anchors-merge": "anchors"}
+STAGE_COMPONENTS = {"drill": "drill", DRILL_SHORT: "drill", "anchors": "anchors", "drill-merge": "drill", "anchors-merge": "anchors"}
 
 
 def ready(p: Profile, gen: str | None = None) -> Profile:
@@ -163,7 +165,45 @@ class Runner(ar.Runner):
         if not r2:
             out.append(self.job("compact-r2", scan, 1, "static_merge", ["compact-r2", "-g", self.cfg.gen, *(["-N"] if self.candidate else [])], r2=True,
                                 mount=False))
+        if self.cfg.events_topic:
+            # each job's end reaches `batch-events serve`, which alerts on a failure or cancel (nothing follows a success: the
+            # next run appends to the new generation by its successor record, or `adopt` catches a candidate up)
+            from .interval_append import with_events
+
+            out = [(n, with_events(s, self.cfg.events_topic, ar.ALERT, None)) for n, s in out]
         return out
+
+    def promote_jobs(self, scan: str, old: str, new: str) -> list[tuple[str, dict]]:
+        """`static_merge promote -r` as one job when the stages' account holds the R2 credentials (`merge_r2`); else
+        `promote` (GCS) as the stages' account, then `compact-r2 -g OLD` as the R2 account (the chain's pointers, last; its
+        failure alerts through the profile's `events_topic`)."""
+        if self.merge_r2():
+            return [self.job("promote", scan, 1, "static_merge", ["promote", "-r", new], r2=True, mount=False)]
+        pointers = self.job("compact-r2", scan, 1, "static_merge", ["compact-r2", "-g", old], r2=True, mount=False)
+        if self.cfg.events_topic:
+            # GCS has promoted by the time it runs, and no later run submits it again: its failure is for a human (it alerts
+            # once). `promote` itself has none: its refusal (`adopt`'s `heal_r2`) would alert every run
+            from .interval_append import with_events
+
+            pointers = (pointers[0], with_events(pointers[1], self.cfg.events_topic, ar.ALERT, None))
+        return [self.job("promote", scan, 1, "static_merge", ["promote", new], mount=False), pointers]
+
+    def alerting(self, spec: dict) -> dict:
+        if not self.cfg.events_topic:
+            return spec
+        from .interval_append import with_events
+
+        return with_events(spec, self.cfg.events_topic, ar.ALERT, None)
+
+    def candidate_r2_job(self, scan: str, old: str, new: str) -> tuple[str, dict]:
+        """`static_merge compact-r2 -g OLD -N` as the R2 account, named `sn-compact-r2-<new>`; its failure alerts through
+        the profile's `events_topic`, as the compaction's jobs do."""
+        _, spec = self.job("compact-r2", scan, 1, "static_merge", ["compact-r2", "-g", old, "-N"], r2=True, mount=False)
+        if self.cfg.events_topic:
+            from .interval_append import with_events
+
+            spec = with_events(spec, self.cfg.events_topic, ar.ALERT, None)
+        return ar.candidate_job_id(self.job_prefix, "compact-r2", new), spec
 
     def with_gen(self, gen: str) -> Profile:
         return replace(self.cfg, gen=gen)
@@ -364,21 +404,37 @@ class Runner(ar.Runner):
         self.concurrently(d, [j for j in (self.cfg.drill and self.drill(d), self.cfg.anchors and self.anchors(d)) if j])
 
     def drill(self, d: str) -> tuple[str, Callable[[], None]] | None:
-        """The run's `drill/` job (None when it's done): one job of two tasks (long ∥ short), each on a whole machine;
-        done once `meta.json` is there."""
+        """The run's `drill/` job(s) (None when done): its long and short kinds at once, each on a whole machine. One job
+        of two tasks; or, with a `drill-short` machine in the profile (`machines`), two jobs, the short kind on that
+        machine (it needs about a third of the long kind's memory, so a smaller one costs less for the same wall time:
+        the long kind is the run's critical path either way). Done once `meta.json` is there (the second kind to finish
+        joins the two kinds' parts). Drop the `drill-short` machine to go back to one job."""
         run = f"{self.root}/deltas/{d}"
         if self.exists(f"{run}/drill/meta.json"):
             self.log(f"{d} drill: done")
             return None
         ck = ("-S", self.cfg.drill_checkpoint) if self.cfg.drill_checkpoint else ()
-        args = ["build", "-g", self.cfg.gen, "-d", d, "-k", "task", *drill_duckdb_args(self.cfg.machine_for("drill")), *ck]
-        name, spec = self.job("drill", d, 2, "static_drill", args)
+
+        def args(kind: str, stage: str) -> list[str]:
+            return ["build", "-g", self.cfg.gen, "-d", d, "-k", kind, *drill_duckdb_args(self.cfg.machine_for(stage)), *ck]
+
+        if DRILL_SHORT not in self.cfg.machines:
+            jobs = [self.job("drill", d, 2, "static_drill", args("task", "drill"))]
+        else:
+            jobs = [self.job("drill", d, 1, "static_drill", args("long", "drill")),
+                    self.job(DRILL_SHORT, d, 1, "static_drill", args("short", DRILL_SHORT))]
 
         def build():
-            self.run_job(name, spec)
+            with ThreadPoolExecutor(len(jobs)) as ex:
+                futures = [ex.submit(self.run_job, name, spec) for name, spec in jobs]
+            errs = [e for f in futures if (e := f.exception()) is not None]
+            if len(errs) == 1:
+                raise errs[0]
+            if errs:
+                raise RuntimeError("; ".join(f"{name}: {e}" for (name, _), f in zip(jobs, futures) if (e := f.exception())))
             if not self.exists(f"{run}/drill/meta.json"):
-                raise RuntimeError(f"{run}/drill/meta.json: not written (both tasks succeeded)")
-        return "drill (long ∥ short)", build
+                raise RuntimeError(f"{run}/drill/meta.json: not written (both kinds succeeded)")
+        return f"drill (long ∥ short{', apart' if len(jobs) > 1 else ''})", build
 
     def anchors(self, d: str) -> tuple[str, Callable[[], None]] | None:
         """The run's `names/` and `anchors/` job (`static_anchors run`; None when it's done): one task; done once
@@ -428,8 +484,14 @@ class Runner(ar.Runner):
 
 def gcs_runner(cfg: Profile, *, dry_run: bool = False, verify_terms: str | None = None, merge: bool = True,
                merge_wait: float | None = 0) -> Runner:
-    """`Runner` over the real data bucket, Batch, and the `runs` CLI's `prepare` / `publish` / `prune`."""
+    """`Runner` over the real data bucket, Batch, and the `runs` CLI's `prepare` / `publish` / `prune`. Its image is
+    resolved to a digest first (`image_pin`): every job this run submits, and their own, runs one code version."""
     from google.cloud import storage
+
+    from .image_pin import pin_profile
+
+    if not dry_run:
+        cfg = pin_profile(cfg, log=err)
 
     from . import static_append as sa
     from .blobstore import Store
@@ -475,9 +537,11 @@ def gcs_runner(cfg: Profile, *, dry_run: bool = False, verify_terms: str | None 
         merge=merge,
         merge_wait=merge_wait,
         list_keys=lambda prefix: [x.name for x in client.list_blobs(cfg.bucket, prefix=prefix)],
+        list_sizes=lambda prefix: {x.name: x.size for x in client.list_blobs(cfg.bucket, prefix=prefix)},
         coordination=None if dry_run else lambda: ar.gcs_coordinator_lease(cfg.scratch, ar.coordinator_prefix(Store(f"gs://{cfg.bucket}"), PREFIX, runner.cfg.gen),
                                                                            client),
         compacting=None if dry_run or not cfg.scratch else lambda: ar.gcs_compaction_lease_file(cfg.scratch, PREFIX, client),
+        candidate=cfg.compact_candidate,
     )
     return runner
 
@@ -489,7 +553,7 @@ def gcs_runner(cfg: Profile, *, dry_run: bool = False, verify_terms: str | None 
 @option("-K", "--compact-now", is_flag=True, help="After the merge stage, compact into a new generation whatever the policy says (when the generation has runs)")
 @option("-M", "--no-merge", is_flag=True, help="Skip the merge stage (the due carries wait for a later run, or `runs merge`)")
 @option("-n", "--dry-run", is_flag=True, help="Report each stage's state and what would run; submit and write nothing")
-@option("-N", "--candidate", is_flag=True, help="The compaction (due, or -K) writes a candidate: published, nothing pointed at it, appends not held off (`static_merge promote` points prod at it)")
+@option("-N", "--candidate", is_flag=True, help="The compaction (due, or -K) writes a candidate: published, nothing pointed at it, appends not held off (`runs adopt` catches it up and promotes it; the profile's `compact_candidate` sets this)")
 @option("-t", "--verify-terms", help="Also run `runs verify` with this terms file (a gs:// URL)")
 @option("-w", "--merge-wait", default=0, type=float, help="Seconds to wait on the merge job (default 0: submit it and go; it publishes on GCS when done)")
 @argument("scan_id")
@@ -504,8 +568,9 @@ def add_cmd(catch_up: bool, defer_compaction: bool, gen: str | None, compact_now
     runner = gcs_runner(cfg, dry_run=dry_run, verify_terms=verify_terms, merge=not no_merge, merge_wait=merge_wait)
     runner.compact_now = compact_now
     runner.defer_compaction = defer_compaction
-    runner.candidate = candidate
-    done = exit_on(f"static-names runs add {scan_id}", lambda: runner.run(scan_id, catch_up=catch_up), lambda m: err(m))
+    runner.candidate = candidate or cfg.compact_candidate
+    done = exit_on(f"static-names runs add {scan_id}", lambda: runner.run(scan_id, catch_up=catch_up), lambda m: err(m),
+                   facts={"region": cfg.region, "project": cfg.project})
     print(json.dumps({"gen": runner.cfg.gen, "scan": scan_id, "appended": done, "dry_run": dry_run, "compaction": runner.compaction,
                       "deferred": runner.deferred}))
 
@@ -640,14 +705,37 @@ def r2_cmd(gen: str | None, manifest: str | None, dry_run: bool) -> None:
 def merge_cmd(gen: str | None, dry_run: bool, wait: float | None) -> None:
     """The newest manifest's due carries, on their own: first every listed run's missing drill / anchors (the profile's;
     `Runner.backfill`, then the R2 job for the newest manifest), then the merge job (`static_merge carry`), then R2 for the
-    revision it publishes (`runs add`'s merge stage, alone: for a schedule of its own, or to catch up). Exit 1 when either
+    revision it publishes (`runs add`'s merge stage, alone: for a schedule of its own, or to catch up), then a due
+    compaction. Under the profile's `compact_candidate` that compaction is a candidate, and once it is whole (this run's,
+    waited on, or an earlier one's) it is caught up and promoted (`Runner.adopt`; `adopt` in the JSON). Exit 1 when any
     fails (the store stays as it was: servable)."""
     cfg = ready(profile(), gen)
     runner = gcs_runner(cfg, dry_run=dry_run, merge_wait=wait)
+    runner.compact_wait = wait
+    adopted: list[dict | None] = [None]
 
     def merge() -> None:
         if runner.backfill():
             runner.r2_newest()
         runner.carries(fatal=True)
+        if runner.candidate:
+            adopted[0] = runner.adopt()
     exit_on("static-names runs merge", merge, lambda m: err(m))
-    print(json.dumps({"gen": cfg.gen, "manifest": (runner.manifests() or [None])[-1], "dry_run": dry_run}))
+    print(json.dumps({"gen": cfg.gen, "manifest": (runner.manifests() or [None])[-1], "dry_run": dry_run, "adopt": adopted[0]}))
+
+
+@command("adopt")
+@option("-g", "--gen", help="Base generation (default: the profile's, $STATIC_NAMES_GEN; followed to its newest successor)")
+@option("-n", "--dry-run", is_flag=True, help="Report the scans the candidate lacks and what would run; submit and write nothing")
+@option("-r", "--rounds", default=ar.ADOPT_ROUNDS, type=IntRange(min=1), help="Catch-up rounds before giving up for this run")
+def adopt_cmd(gen: str | None, dry_run: bool, rounds: int) -> None:
+    """The generation's whole candidate (`static_merge compact -N`, the profile's `compact_candidate`) caught up and
+    promoted (`append_runner.Runner.adopt`, specs/candidate-compaction.md): every scan the generation gained since the
+    fold appended to the candidate under the candidate's own coordinator lease, then `static_merge promote` under the
+    generation's (no scan's append runs meanwhile; one that landed is caught up first). Prints `{from, gen, rounds,
+    appended, promoted}` (`promoted` false: rounds or the wait ran out, or another coordinator is adopting it), or null
+    when there's no whole candidate."""
+    cfg = ready(profile(), gen)
+    runner = gcs_runner(cfg, dry_run=dry_run)
+    doc = exit_on("static-names runs adopt", lambda: runner.adopt(rounds=rounds), lambda m: err(m))
+    print(json.dumps(doc))

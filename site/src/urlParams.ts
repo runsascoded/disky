@@ -63,6 +63,11 @@ export const URL_PARAMS: Record<string, UrlParamDoc> = {
     examples: ['none', 'objects', 'bytes', 'byteRate'],
     pages: ['/staged', '/runs'],
   },
+  be: {
+    label: 'Backend',
+    description: 'Pins this session to a backend where VM mode is on: `vm` answers the map from `vmd` (an in-memory server over every scan), `idx` from the indexes. It re-pins the session (a cookie), stays in the URL while pinned `vm` so the links the page builds keep it, and rides on the page\'s `/api/` requests. The top bar\'s badge says which backend answered. Ignored where VM mode is off. When absent, the session keeps its pin (new sessions: `idx`, unless the deployment moves a share to `vm`).',
+    examples: ['vm', 'idx'],
+  },
   before: {
     hidden: true,
     label: 'Fixture compare from',
@@ -184,6 +189,11 @@ export const URL_PARAMS: Record<string, UrlParamDoc> = {
     label: 'Diff start (legacy)',
     description: 'Legacy spelling of a pinned diff start (a scan id, as once used on `/names`). It is folded into `d` and rewritten on load.',
   },
+  g: {
+    label: 'Bucket group',
+    description: 'Shows one of the store\'s named bucket groups (its `groups` config) as the map\'s root: the group\'s buckets alone, its size, objects, diff and size over time their sums. Drilling into a bucket keeps it in the crumbs (root › group › bucket); it acts at the root only. When absent, the root shows every bucket.',
+    examples: ['pool-a'],
+  },
   iec: {
     label: 'Binary units',
     description: 'When present (as a bare `?iec`), shows sizes in binary units (KiB, MiB, GiB). Picking units also saves the choice in this browser. When absent, the saved choice applies, else decimal units.',
@@ -286,6 +296,11 @@ export const URL_PARAMS: Record<string, UrlParamDoc> = {
     description: 'Narrows the map to one owner pool or person: bare `o` is unowned bytes, `o=*` owned bytes, `o=me` your own, `o=<key>` one person\'s, and `o=!<key>,<key>` bytes owned by anyone other than those people. The older spellings `unowned`, `owned`, `unclaimed` and `claimed` are rewritten. It applies only on deployments with ownership, and when absent, everything is shown.',
     examples: ['', '*', 'me', '!rw'],
   },
+  obj: {
+    label: 'Objects over time',
+    description: 'When present, the size-over-time chart plots object counts instead of stored bytes. The values (`ym`) and range (`xr`) apply to it the same way. When absent, it plots bytes.',
+    examples: [''],
+  },
   og: {
     label: 'Preview token',
     description: 'A per-view token that lets link unfurlers show a detailed preview card. It grants no access, and is removed from the address bar on load so a re-share doesn\'t carry it.',
@@ -333,6 +348,12 @@ export const URL_PARAMS: Record<string, UrlParamDoc> = {
     label: 'Perf panel',
     description: '`1` at load shows the time-to-render panel. The timing marks themselves are always recorded.',
     examples: ['1'],
+  },
+  ph: {
+    label: 'Phase filter',
+    description: 'On /scans, draws and lists only the phases whose name, or family (`list`, `import`: the per-bucket phases), contains this text, case-insensitively: the duration chart\'s bars, the table\'s phase bars and the legend. Every run stays listed. When absent, every phase.',
+    examples: ['list', 'static', 'interval-store'],
+    pages: ['/scans'],
   },
   ps: {
     label: 'Path store',
@@ -495,6 +516,11 @@ export const URL_PARAMS: Record<string, UrlParamDoc> = {
     label: 'Section in view',
     description: 'The section the page is scrolled to, written as the reader scrolls (unless the scroll-spy is turned off) and scrolled to on load. On the map: `map`, `table`, `time` (size over time), `diff`, `mtime` (bytes by modification date). On `/staged`: a batch (`batch-12`) or `runs`; an older `#batch-12` link is rewritten to it, and also opens that batch. The one-letter codes briefly written on 2026-11-11 (`v=o`, `v=b12`) are read too. When absent, the page opens at its top.',
     examples: ['d', 'o', 'b12', 'r'],
+  },
+  via: {
+    label: 'Agent tab',
+    description: '`agent` marks this tab as an agent\'s (an agent checking the site in someone\'s browser): the tab keeps the mark until it closes, and its visits are logged and posted to the admin channel as the agent\'s, apart from the person\'s own. Any other value clears the mark. It is removed from the address bar on load.',
+    examples: ['agent'],
   },
   w: {
     label: 'Run window',

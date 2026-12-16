@@ -4,7 +4,7 @@
 // writes, and the stores' maintenance jobs (compactions, merges: `dt_cloud.maint_runs`)
 // in the same table. DIY SVG: a duration strip over all runs, a phase bar per row,
 // and a phase timeline per run.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { stringParam, useUrlState } from 'use-prms'
@@ -16,6 +16,7 @@ import { SiteKbd } from './SiteKbd'
 import { Tooltip } from './Tooltip'
 import { Explain } from './Help'
 import { RunScanButton } from './RunScan'
+import { CancelScanButton } from './CancelScan'
 import { axisTicks, includeRunKind, inSpan, runFilterKinds, runKindLabel, runKindMatches, type RunSpan, runKindParam, runSpanParam, runStatusParam } from './runChart'
 import { fmtBytesPrecise, fmtN, type Meta } from './types'
 import { readThrough } from './readLens'
@@ -24,26 +25,33 @@ import { useIsAdmin, useStores } from './auth'
 import { HistoryAdmin, useHistoryConfigured } from './HistoryAdmin'
 import { retentionLabel, retentionRunSelectable, retentionScans, retentionSpanScans, toggleRetentionScan, type RetentionPlan, type RetentionScan, type RetentionSource } from './scanRetention'
 import { DEFAULT_STORE, type Store } from './stores'
+import { upkeepAnchor } from './healthModel'
+import { ScansUpkeepStrip } from './UpkeepStrip'
 import { useStore } from './store'
 import { useMinSlug } from './scan'
 import {
   batchHref, isLost, isMaintenance, isScanProducer, liveness, logsHref, maintStore, mapHref, metaHref, type OutputDelta, phaseOrder, processingSecs, type PhaseSpan, type RunSummary, type ScanRun,
-  type ScanRunPhase, type PhaseIssue, type PhaseRecovery, BEHIND, issueLeaves, issueState, issueWhat, overlappingFailures, phaseFill, phaseOutcome, runOutcome, runOutcomeLine, runTasks,
-  type RunTask, STATUS_FILTERS, statusMatches, taskLogsHref,
+  type ScanRunPhase, type PhaseIssue, type PhaseRecovery, BEHIND, DEFERRED, issueLeaves, issueState, issueWhat, jobTarget, overlappingFailures, phaseFill, phaseOutcome, runOutcome, runOutcomeLine, runTasks,
+  type RunTask, STATUS_FILTERS, statusMatches, taskLogsHref, compactSpans, coveredSecs, phaseFamilies, phaseMatches, phaseOf,
 } from './scanRunsModel'
-import { colorer, fmtDur, fmtRunTime, getJson, IssueStanding, type Links, PhaseBar, QUIET_TIP, runDay, RunWhen, scanRunsApi, scansHref, scansStore, Status, useScanRuns } from './scanRunsUi'
+import { agoLong, colorer, fmtDur, fmtRunTime, getJson, IssueStanding, type JobLinks, type Links, PhaseBar, QUIET_TIP, ReasonText, runDay, RunWhen, scanRunsApi, scansHref, scansStore, Status, useScanRuns } from './scanRunsUi'
 import { brushRole, dagNodes, processOf, type DagNode, type Hl, type RunDagRow } from './runDag'
 import { DEFAULT_SIZES, pageParam, Pager, usePaged } from './Pager'
 import { durationAxis, durationSegments } from './durationAxis'
+import { useWidth } from './useWidth'
 import { XRangeControls } from './XRangeControls'
-import { brushDomain, fitToWindow, fmtXr, inXDomain, parseXr, resolveXDomain, spanDomain, type XDomain } from './xDomain'
+import { autoScans, brushDomain, fitToWindow, fmtXr, inXDomain, parseXr, resolveXDomain, spanDomain, type XDomain } from './xDomain'
 import { scanTime } from './scanSlug'
+import { StickyTable } from './stickyHead'
+import { costStages, type CostStage, type RunCostReport } from './runCost'
 import './scans.scss'
 
 type DetailResponse = Links & {
   run: ScanRun; secs: number | null; failed_at: string | null; phases: ScanRunPhase[]; spans: PhaseSpan[]
   outputs: OutputDelta[]; downstream: ScanRun[]; siblings: ScanRun[]; prev_scan: string | null; next_scan: string | null
   phase_issues: PhaseIssue[]; recoveries: PhaseRecovery[]; dag?: RunDagRow | null
+  /** The run's compute report by job (the `run-cost` step's), or null where none was written. */
+  cost?: RunCostReport | null
 }
 
 const useScanRun = (id: string, store: Store) => useQuery<DetailResponse, Error>({
@@ -72,9 +80,32 @@ function useScansStore(): { store: Store; scanHref: (id?: string) => string } {
 export function ScansRoute({ run }: { run?: boolean }) {
   const { search } = useLocation()
   const id = useParams()['*']
-  const legacy = new URLSearchParams(search).has('store') ? scansStore(search) : null
+  const params = new URLSearchParams(search)
+  const legacy = params.has('store') ? scansStore(search) : null
   if (legacy && legacy !== DEFAULT_STORE) return <Navigate to={scansHref(legacy, run ? id : undefined)} replace />
+  const job = run ? null : params.get('job')
+  if (job) return <JobRun job={job} region={params.get('region')} />
   return run ? <ScanRunPage /> : <ScansPage />
+}
+
+/** `/scans?job=<name>[&region=<region>]` (`dt_cloud.scan_runs.job_scans_url`: a Slack alert's link to the job holding a
+ *  store's lease): once the list loads, the run that job recorded (`jobTarget`), else its Batch console page. */
+function JobRun({ job, region }: { job: string; region: string | null }) {
+  const { store, scanHref } = useScansStore()
+  const q = useScanRuns(store)
+  useDocTitle(job, 'Scans')
+  const to = q.data ? jobTarget(job, region, q.data.runs.map(s => s.run), q.data.project) : null
+  const away = to && 'href' in to ? to.href : null
+  useEffect(() => { if (away) window.location.replace(away) }, [away])
+  if (to && 'run' in to) return <Navigate to={scanHref(to.run)} replace />
+  return <main className="staged-page scans-page">
+    <SiteNav />
+    <p className="sr-crumbs"><Link to={scanHref()}>Scan runs</Link></p>
+    {q.isLoading ? <p>Finding the run of job <code>{job}</code>…</p>
+      : q.error ? <p className="err">{q.error.message}</p>
+        : away ? <p>No run of job <code>{job}</code> is on record here: opening <a href={away}>its Batch job</a>…</p>
+          : <p>No run of job <code>{job}</code> is on record here{region ? ', and this deployment names no GCP project to find its Batch job in' : ', and the link names no region to find its Batch job in'}.</p>}
+  </main>
 }
 
 function useBytes(alwaysSuffix = false) {
@@ -100,23 +131,6 @@ function useSvgTip() {
   return { on, el }
 }
 
-/** The wrapper's width in CSS px, so a chart draws at 1:1 (text stays legible
- * on a phone instead of scaling down with a fixed viewBox). Measured before
- * observing: a hidden tab never gets the first ResizeObserver callback. */
-function useWidth<T extends HTMLElement>(fallback = 720): [RefObject<T | null>, number] {
-  const ref = useRef<T>(null)
-  const [w, setW] = useState(fallback)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    setW(el.clientWidth || fallback)
-    const ro = new ResizeObserver(() => setW(el.clientWidth || fallback))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [fallback])
-  return [ref, w]
-}
-
 const usd = (x: number | null | undefined) => (x == null ? '—' : `$${x < 10 ? x.toFixed(2) : Math.round(x).toLocaleString('en-US')}`)
 
 const deltaClass = (d: number | null | undefined) => (d == null || d === 0 ? 'dim' : d > 0 ? 'grew' : 'shrank')
@@ -140,6 +154,26 @@ function useHoverRun() {
 }
 type HoverRun = ReturnType<typeof useHoverRun>
 
+/** A table row's brushing handlers: a mouse or pen brushes it on entering and lets go on leaving; a touch brushes it
+ *  only on a tap (`pointerup`; a drag to scroll ends in `pointercancel` instead, so scrolling past rows brushes none,
+ *  where entering would light each row a finger lands on) and keeps it until another row's tap. */
+function rowBrush(on: () => void, off: () => void) {
+  return {
+    onPointerEnter: (e: ReactPointerEvent) => { if (e.pointerType !== 'touch') on() },
+    onPointerLeave: (e: ReactPointerEvent) => { if (e.pointerType !== 'touch') off() },
+    onPointerUp: (e: ReactPointerEvent) => { if (e.pointerType === 'touch') on() },
+  }
+}
+
+/** The legend item isolating its phases on the chart and the table's bars: the hovered one, else the pinned one
+ *  (clicked; a second click unpins). `key`: a phase, or a family (`phaseFamily`) for all its members. */
+interface Isolation { key: string | null; pinned: string | null; hover: (key: string | null) => void; pin: (key: string) => void }
+function useIsolation(): Isolation {
+  const [hovered, setHovered] = useState<string | null>(null)
+  const [pinned, setPinned] = useState<string | null>(null)
+  return { key: hovered ?? pinned, pinned, hover: setHovered, pin: key => setPinned(p => (p === key ? null : key)) }
+}
+
 /** Below this many px a press is a click (opens the run), not a drag. */
 const DRAG_PX = 4
 
@@ -159,13 +193,15 @@ interface DurationProps {
   runs: RunSummary[]; color: (p: string) => string; onPick: (id: string) => void
   win: RunSpan | null; onWin: (w: RunSpan | null) => void; hover: HoverRun
   retention?: RetentionBrush
+  /** A legend item hovered or pinned: its phases' spans (every lane's) stay lit, the rest dim. */
+  isolate?: ((phase: string) => boolean) | null
 }
 
 // Match the minute precision of the shared range URL, including retries of the same capture.
 const runX = (ts: number) => Math.floor(ts / 60) * 60
 const rangeId = (x: number) => new Date(x).toISOString().slice(0, 16).replace(':', '')
 
-function DurationStrip({ runs, color, onPick, win, onWin, hover, retention, range, autoBreak }: DurationProps & {
+function DurationStrip({ runs, color, onPick, win, onWin, hover, retention, range, autoBreak, isolate }: DurationProps & {
   range: readonly [number, number] | null; autoBreak: boolean
 }) {
   const [ref, W] = useWidth<HTMLDivElement>()
@@ -242,7 +278,8 @@ function DurationStrip({ runs, color, onPick, win, onWin, hover, retention, rang
         {pts.map(p => {
           const { cx, w: bw, lo, hi } = cols.get(p.run.run_id)!
           const failed = p.run.status === 'failed', lost = isLost(p.run, now)
-          const main = p.spans.filter(s => s.lane === 0)
+          const main = compactSpans(p.spans)
+          const lit = isolate ? p.spans.filter(s => isolate(s.phase)) : []
           const id = p.run.run_id
           const out = !drag && !inSpan(win, p.run.started_ts)
           const decision = retention && p.run.kind === 'scan' && !p.run.parent ? retention.scans.get(p.run.scan) : undefined
@@ -269,8 +306,11 @@ function DurationStrip({ runs, color, onPick, win, onWin, hover, retention, rang
               onPointerLeave={() => { hover.leave(); retention?.hover(null) }}>
               <rect className="sr-col-hit" x={lo} y={T} width={Math.max(0, hi - lo)} height={H - T - B} />
               {durationSegments(0, p.secs! / 3600, cut).map(([a, b], i) => <rect key={`total-${i}`} className="sr-col-total" x={cx} y={y(b)} width={bw} height={Math.max(1, y(a) - y(b))} />)}
-              {!failed && main.flatMap(s => durationSegments(s.start / 3600, s.end / 3600, cut).map(([a, b], i) => (
-                <rect key={`${s.phase}-${i}`} x={cx} y={y(b)} width={bw} height={Math.max(0.5, y(a) - y(b))} style={{ fill: phaseFill(s, color) }} />
+              {!failed && main.flatMap((s, j) => durationSegments(s.start / 3600, s.end / 3600, cut).map(([a, b], i) => (
+                <rect key={`${s.phase}-${j}-${i}`} className={isolate ? 'sr-iso-dim' : undefined} x={cx} y={y(b)} width={bw} height={Math.max(0.5, y(a) - y(b))} style={{ fill: phaseFill(s, color) }} />
+              )))}
+              {lit.flatMap((s, j) => durationSegments(s.start / 3600, s.end / 3600, cut).map(([a, b], i) => (
+                <rect key={`lit-${s.phase}-${j}-${i}`} x={cx} y={y(b)} width={bw} height={Math.max(0.5, y(a) - y(b))} style={{ fill: phaseFill(s, color) }} />
               )))}
               {!failed && overlappingFailures(p.spans).flatMap(s => durationSegments(s.start / 3600, s.end / 3600, cut).map(([a, b], i) => <rect key={`failed-${s.phase}-${i}`} x={cx + bw * 0.6} y={y(b)} width={Math.max(1, bw * 0.4)} height={Math.max(0.5, y(a) - y(b))} style={{ fill: 'var(--danger)' }} />))}
               {cut && p.secs! / 3600 >= cut[1] && <path className="sr-break-mark" d={`M${cx - 1},${gapY + 5} l${bw + 2},-4 M${cx - 1},${gapY - 1} l${bw + 2},-4`} />}
@@ -296,13 +336,15 @@ export function ScanDurationChart(props: DurationProps) {
   const setDomain = (d: XDomain) => setXr(fmtXr(d))
   const points = props.runs.filter(r => r.run.started_ts != null && r.secs != null).map(r => ({ x: runX(r.run.started_ts!) * 1000, y: r.secs! }))
   const xs = [...new Set(points.map(p => p.x))]
-  const range = resolveXDomain(domain, xs, scanTime)
   const window = props.win ? [props.win[0] * 1000, props.win[1] * 1000] as const : undefined
+  // the default range: the newest runs the plot's width holds, keeping the selected runs in view
+  const [headRef, headW] = useWidth<HTMLDivElement>()
+  const range = resolveXDomain(domain, xs, scanTime, { n: autoScans(headW - TS_PAD.left - TS_PAD.right), win: window })
   const fit = window ? { onClick: () => setDomain(spanDomain(fitToWindow(window, xs), rangeId)), label: 'zoom to selected runs', description: 'Zoom to the selected runs, with one run of context on each side' } : undefined
   return <>
-    <div className="sr-chart-head">
+    <div className="sr-chart-head" ref={headRef}>
       <h3>End-to-end duration by run</h3>
-      <XRangeControls domain={domain} set={setDomain} fit={fit} />
+      <XRangeControls domain={domain} set={setDomain} fit={fit} shown={{ n: range ? xs.filter(x => x >= range[0] && x <= range[1]).length : xs.length, of: xs.length, unit: 'runs' }} />
       <span className="gran" role="group" aria-label="Y-axis scale">
         <span className="lbl">y-axis</span>
         <Tooltip content="Collapse a large empty interval automatically, with a visible axis break. Run ends and phase transitions stay visible."><button type="button" aria-pressed={yb !== '0'} className={yb !== '0' ? 'on' : ''} onClick={() => setYb(undefined)}>auto break</button></Tooltip>
@@ -321,35 +363,49 @@ export function ScanDurationChart(props: DurationProps) {
 /** The phase legend, and the hovered run's readout (a bar's or a table row's): each phase's time in it, beside its
  * swatch (the phases it didn't run fade), with the run's summary on the line above. The grid's cells are fixed, so a
  * hover never reflows the page. */
-function Legend({ order, color, run }: { order: string[]; color: (p: string) => string; run?: RunSummary }) {
+function Legend({ order, color, run, iso, filter }: { order: string[]; color: (p: string) => string; run?: RunSummary; iso: Isolation; filter: string }) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   if (!order.length) return null
-  const by = new Map<string, { secs: number; beside: boolean; failed: boolean }>()
-  for (const s of run?.spans ?? []) {
-    const e = by.get(s.phase) ?? { secs: 0, beside: false, failed: false }
-    e.secs += s.end - s.start
-    if (s.lane) e.beside = true
-    if (s.status === 'failed') e.failed = true
-    by.set(s.phase, e)
+  const spans = (run?.spans ?? []).filter(s => phaseMatches(filter, s.phase))
+  // a legend key's time in the run: its phases' wall time (a family's parallel members counted once)
+  const time = (key: string): { secs: number; beside: boolean; failed: boolean } | undefined => {
+    const of = spans.filter(s => phaseOf(key, s.phase))
+    return of.length ? { secs: coveredSecs(of), beside: of.some(s => s.lane !== 0), failed: of.some(s => s.status === 'failed') } : undefined
   }
-  // the run's time no main-lane phase accounts for
-  const other = run?.secs == null ? null : run.secs - run.spans.filter(s => !s.lane).reduce((t, s) => t + s.end - s.start, 0)
+  // the run's time no phase a compact bar draws accounts for
+  const other = run?.secs == null ? null : run.secs - compactSpans(spans).reduce((t, s) => t + s.end - s.start, 0)
   const where = run?.failed_at ? ` · failed ${run.failed_at.startsWith('after') ? run.failed_at : `in ${run.failed_at}`}` : ''
   // a cell's fill: its phase's share of the run's duration
   const fill = (fill: string, secs: number | null | undefined) =>
     run?.secs && secs ? { '--fill': fill, '--pct': `${Math.min(100, (100 * secs) / run.secs).toFixed(1)}%` } as CSSProperties : undefined
-  const cell = (key: string, sw: ReactNode, label: string, dur: ReactNode, cls = '', style?: CSSProperties) =>
+  const cell = (key: string, sw: ReactNode, label: ReactNode, dur: ReactNode, cls = '', style?: CSSProperties) =>
     <span key={key} className={cls || undefined} style={style}>{sw}<span className="lbl">{label}</span><span className="dur">{dur}</span></span>
+  // A phase or family item: hovering isolates it on the chart and the table's bars, a click pins it (again: unpins).
+  const item = (key: string, label: ReactNode, sw: ReactNode, extra = '') => {
+    const e = time(key)
+    const on = iso.key === key
+    return <span key={key} role="button" tabIndex={0} aria-pressed={iso.pinned === key}
+      className={[run ? (e ? (e.failed ? 'failed' : '') : 'absent') : '', 'sr-iso-item', on && 'isolated', iso.pinned === key && 'pinned', extra].filter(Boolean).join(' ') || undefined}
+      style={fill(color(key), e?.secs)}
+      onPointerEnter={() => iso.hover(key)} onPointerLeave={() => iso.hover(null)} onFocus={() => iso.hover(key)} onBlur={() => iso.hover(null)}
+      onClick={() => iso.pin(key)} onKeyDown={ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); iso.pin(key) } }}>
+      {sw}<span className="lbl">{label}</span><span className="dur">{e && <>{e.beside && '∥ '}{fmtDur(e.secs)}</>}</span>
+    </span>
+  }
+  const toggle = (f: string) => setOpen(o => { const n = new Set(o); if (n.has(f)) n.delete(f); else n.add(f); return n })
   return <div className={`sr-phases${run ? ' readout' : ''}`}>
     <div className="sr-phases-head">{run
-      ? <><b>{fmtRunTime(run.run.started_ts!)}</b> · {run.run.kind} · {runOutcomeLine(run.run, run.phase_issues)}{run.secs != null && <> · {fmtDur(run.secs)}</>}{where}{[...by.values()].some(e => e.beside) && <span className="dim"> · ∥ beside the main sequence</span>}</>
-      : <span className="dim">Hover a bar or a row for its phases.</span>}</div>
+      ? <><b>{fmtRunTime(run.run.started_ts!)}</b> · {run.run.kind} · {runOutcomeLine(run.run, run.phase_issues)}{run.secs != null && <> · {fmtDur(run.secs)}</>}{where}{spans.some(s => s.lane !== 0) && <span className="dim"> · ∥ beside the main sequence</span>}</>
+      : <span className="dim">Hover a bar or a row for its phases; hover a phase to isolate it, click to pin.</span>}</div>
     <div className="sr-phases-grid">
-      {order.map(p => {
-        const e = by.get(p)
-        return cell(p, <i className="sw" style={{ background: color(p) }} />, p,
-          e && <>{e.beside && '∥ '}{fmtDur(e.secs)}</>,
-          run ? (e ? (e.failed ? 'failed' : '') : 'absent') : '', fill(color(p), e?.secs))
-      })}
+      {phaseFamilies(order).flatMap(({ family, members }) => members.length === 1 && members[0] === family
+        ? [item(family, family, <i className="sw" style={{ background: color(family) }} />)]
+        : [
+          item(family, <>{family} <button type="button" className="sr-fam-toggle" aria-expanded={open.has(family)} aria-label={`${open.has(family) ? 'Collapse' : 'Expand'} ${family}'s ${members.length} phases`}
+            onClick={ev => { ev.stopPropagation(); toggle(family) }}>{open.has(family) ? '▾' : '▸'} {members.length}</button></>,
+            <i className="sw sw-fam" style={{ background: `linear-gradient(to right, ${members.map(m => color(m)).join(', ')})` }} />),
+          ...(open.has(family) ? members.map(m => item(m, m, <i className="sw" style={{ background: color(m) }} />, 'sr-fam-member')) : []),
+        ])}
       {cell('other', <i className="sw" style={{ background: 'var(--other)' }} />, 'unrecorded work (not necessarily idle)', other != null && other >= 1 && fmtDur(other), run && !(other != null && other >= 1) ? 'absent' : '', fill('var(--other)', other))}
       {cell('failed', <i className="sw failed" />, 'failed', null, run && run.run.status !== 'failed' ? 'absent' : '')}
     </div>
@@ -394,6 +450,10 @@ export function ScansPage() {
   const [status, setStatusP] = useUrlState('st', runStatusParam, true)
   const [span, setSpanP] = useUrlState('w', runSpanParam, true)
   const [page, setPage] = useUrlState('pg', pageParam)
+  // `?ph=`: only the phases matching it drawn and listed (`phaseMatches`); typing replaces the entry.
+  const [phaseFilter, setPhaseFilter] = useUrlState('ph', stringParam())
+  const iso = useIsolation()
+  const isolate = useMemo(() => (iso.key ? (p: string) => phaseOf(iso.key!, p) : null), [iso.key])
   const first = useCallback(<T,>(set: (v: T) => void) => (v: T) => { set(v); if (page) setPage(0) }, [page, setPage])
   const setKind = first(setKindP), setStatus = first(setStatusP)
   const setSpan = useMemo(() => first(setSpanP), [first, setSpanP])
@@ -430,10 +490,13 @@ export function ScansPage() {
   const now = Math.floor(Date.now() / 1000)
   const order = useMemo(() => phaseOrder(runs.flatMap(r => r.spans.map((s, i) => ({ phase: s.phase, seq: i })))), [runs])
   const color = colorer(order)
+  // where a busy skip's holder links (`ReasonText`): its recorded run among these, else its Batch job
+  const jobs = useMemo((): JobLinks => ({ runs: runs.map(s => s.run), project: q.data?.project ?? null }), [runs, q.data?.project])
   // the runs' kinds, and the URL's own when no run has it (a stale link shows what it filters by)
   const kinds = [...new Set([...runs.map(r => r.run.kind), ...runFilterKinds(kind)])].sort()
   useActions({
     'runs:all-types': { label: 'Show all job types', group: 'Job types', keywords: ['scans', 'AL', 'access logs', 'filter'], handler: () => setKind('') },
+    'runs:upkeep': { label: 'Show only upkeep (folds and carries)', group: 'Job types', keywords: ['filter', 'compact', 'merge', 'race', 'maintenance', 'upkeep'], handler: () => setKind('upkeep') },
     ...Object.fromEntries(kinds.flatMap(k => [
       [`runs:only:${k}`, { label: `Show only ${runKindLabel(k)}`, group: 'Job types', keywords: ['filter', k], handler: () => setKind(k) }],
       [`runs:include:${k}`, { label: `Include ${runKindLabel(k)}`, group: 'Job types', keywords: ['show', 'filter', k], handler: () => setKind(includeRunKind(kind, k, true)) }],
@@ -441,6 +504,7 @@ export function ScansPage() {
     ])),
   })
   const filtered = runs.filter(r => runKindMatches(kind, r.run.kind) && statusMatches(status, runOutcome(r.run, r.phase_issues)))
+    .map(r => (phaseFilter ? { ...r, spans: r.spans.filter(s => phaseMatches(phaseFilter, s.phase)) } : r))
   const visiblePhases = new Set(filtered.flatMap(r => r.spans.map(s => s.phase)))
   const shown = filtered.filter(r => inSpan(span, r.run.started_ts))
   const spanScans = retentionReady ? retentionSpanScans(filtered, span, retention) : []
@@ -455,6 +519,7 @@ export function ScansPage() {
         <RunScanButton block={q.data?.dispatch} runs={runs} queryKey={['scan-runs', store.key]} />
       </div>
       <p className="sub">Scans, access-log ingests and maintenance jobs: timing, status and compute estimates. Output size measures the generated scan files (listings, indexes, snapshots); its change compares those files with earlier scans. The stores they append to are on <Link to="/health">Health</Link>.</p>
+      {store.key === DEFAULT_STORE.key && <ScansUpkeepStrip />}
       {canRetention && <div className="sr-retention-toggle"><button type="button" aria-expanded={retentionOpen} aria-controls="history" onClick={() => retentionOpen ? closeRetention() : setRetentionOpen(true)}>{retentionOpen ? 'Close retention controls' : 'Manage retained scans'}</button><span className="dim">{retentionOpen ? 'Review a proposal or choose scans on the existing chart and table.' : 'Preview policies and build new history versions.'}</span></div>}
       {retentionOn && <HistoryAdmin onPlanChange={onPlanChange} manualScans={manualScans} onManualScansChange={setManualScans}
         spanScans={spanScans} onHoverScan={setHoverScan} onSelectionModeChange={setSelectionMode} onSourceChange={onSourceChange} jobsTarget={jobsTarget} />}
@@ -464,21 +529,23 @@ export function ScansPage() {
         <div className="run-filters">
           <fieldset className="sr-type-filters"><legend>Job types</legend>
             <button type="button" className="sr-all-types" disabled={!kind} onClick={() => setKind('')}>All</button>
+            <Tooltip content="The stores' upkeep jobs: compactions (folds), their races, and merges (carries)."><button type="button" className="sr-all-types" disabled={kind === 'upkeep'} onClick={() => setKind('upkeep')}>Upkeep</button></Tooltip>
             {kinds.map(k => <span key={k} className={`sr-type-filter ${kindClass(k)}${runKindMatches(kind, k) ? '' : ' excluded'}`}>
               <label><input type="checkbox" checked={runKindMatches(kind, k)} onChange={e => setKind(includeRunKind(kind, k, e.target.checked))} />{runKindLabel(k)} <span className="dim">{runs.filter(r => r.run.kind === k).length}</span></label>
               <Tooltip content={`Show only ${runKindLabel(k)}`}><button type="button" aria-label={`Show only ${runKindLabel(k)}`} onClick={() => setKind(k)}>only</button></Tooltip>
             </span>)}
           </fieldset>
           <select aria-label="Filter by status" value={status} onChange={e => setStatus(e.target.value)}><option value="">all statuses</option>{STATUS_FILTERS.map(f => <option key={f.key} value={f.key}>{f.label}</option>)}</select>
+          <Tooltip content="Draw and list only the phases whose name (or family: list, import) contains this text."><input type="search" className="sr-phase-filter" aria-label="Filter phases" placeholder="phases…" value={phaseFilter ?? ''} onChange={e => setPhaseFilter(e.target.value || undefined)} /></Tooltip>
           <span className="dim">{shown.length} / {runs.length} runs</span>
           {span
             ? <Tooltip content="The runs that started in the window dragged on the chart. Esc clears it."><button type="button" className="sr-span" onClick={() => setSpan(null)}>{fmtRunTime(span[0])} → {fmtRunTime(span[1])} ✕</button></Tooltip>
             : <span className="dim hide-md">Drag across the chart to pick a window.</span>}
         </div>
         <section className="sr-chart" id="sr-retention-chart">
-          <ScanDurationChart runs={filtered} color={color} onPick={id => nav(scanHref(id))} win={span} onWin={setSpan} hover={hover}
+          <ScanDurationChart runs={filtered} color={color} onPick={id => nav(scanHref(id))} win={span} onWin={setSpan} hover={hover} isolate={isolate}
             retention={retentionOn ? { scans: retention, selected: selectedScans, hoverScan: activeScan, manual: selectionMode, ready: retentionReady, toggle: toggleScan, hover: setHoverScan } : undefined} />
-          <Legend order={order.filter(p => visiblePhases.has(p))} color={color} run={hover.id ? runs.find(r => r.run.run_id === hover.id) : undefined} />
+          <Legend order={order.filter(p => visiblePhases.has(p))} color={color} run={hover.id ? runs.find(r => r.run.run_id === hover.id) : undefined} iso={iso} filter={phaseFilter ?? ''} />
           {retentionOn && <div className="sr-retention-legend" aria-live="polite">
             <span><i className="sr-retention-key remove">×</i> proposed removal</span><span><i className="sr-retention-key retain" /> retained</span><span><i className="sr-retention-key selected" /> manual selection ({manualScans.length})</span>
             <span>{availableCount} {reviewedPlan ? 'reviewed' : sourceRoster ? 'current source' : 'published in loaded history'} scans · {protectedCount} protected</span>
@@ -489,10 +556,10 @@ export function ScansPage() {
           </div>}
         </section>
         <div className="runs-wrap">
-          <table className="runs sr-runs">
+          <StickyTable className="runs sr-runs">
             <thead><tr>
               {retentionOn && <><th className="sr-retention-cell">History</th><th className="sr-retention-loss"><Tooltip content="Maximum object-state changes in either neighboring interval: a heuristic for information loss. Read and owner metadata changes are excluded.">Change score</Tooltip></th></>}
-              <th><Tooltip content="When the run started, in your time zone; hover for its id.">run</Tooltip></th><th>job type</th><th>status</th>
+              <th><Tooltip content="When the run started, in your time zone; hover for its id.">run</Tooltip></th><th><Tooltip content={<>{['scan', 'compact', 'race', 'merge', 'access-ingest'].map(k => <div key={k}><b>{runKindLabel(k)}</b>: {kindTip(k)}</div>)}</>}>job type</Tooltip></th><th>status</th>
               <th className="num"><Tooltip content="Processing time after the queue, with total elapsed time below. Without queue timing, the total is shown.">duration</Tooltip></th><th className="hide-md">phases</th>
               <th className="num"><Tooltip content="Total recorded size of generated scan files: listings, indexes, snapshots, etc. Open the run for the breakdown. This is not the size of the storage being scanned, bytes transferred, or all retained indexes.">output files</Tooltip></th>
               <th className="num"><Tooltip content="Change in those generated files' recorded sizes, each compared with the newest earlier scan recording the same structure. This is not a change in the storage being scanned or additional storage retained.">output Δ</Tooltip></th>
@@ -512,22 +579,22 @@ export function ScansPage() {
                 const processing = processingSecs(s.secs, s.spans)
                 return (
                   <tr key={r.run_id} data-scan={r.scan} className={[kindClass(r.kind), r.status === 'failed' && 'failed', brushed && 'brushed', retentionOn && selected && 'retention-selected', retentionOn && decision?.proposal === 'remove' && 'retention-remove', retentionOn && decision?.proposal === 'retain' && 'retention-retain'].filter(Boolean).join(' ') || undefined}
-                    onPointerEnter={() => { hover.enter(r.run_id); if (retentionOn && decision) setHoverScan(r.scan) }} onPointerLeave={() => { hover.leave(); if (retentionOn) setHoverScan(null) }}>
+                    {...rowBrush(() => { hover.enter(r.run_id); if (retentionOn && decision) setHoverScan(r.scan) }, () => { hover.leave(); if (retentionOn) setHoverScan(null) })}>
                     {retentionOn && <td className="sr-retention-cell"><Tooltip content={<>{historyLabel}{decision?.score != null && <><br />Removal score: {decision.score.toLocaleString()} changed objects (before {decision.left?.toLocaleString() ?? '—'}, after {decision.right?.toLocaleString() ?? '—'}).</>}{!selectionMode && <><br />Choose Manual selection above to edit.</>}</>}>
                       <label><input type="checkbox" aria-label={`Select scan ${r.scan} for removal`} checked={selected} disabled={!selectionMode || !retentionReady || !retentionRunSelectable(r, retention)} onChange={() => toggleScan(r.scan)} onFocus={() => setHoverScan(r.scan)} onBlur={() => setHoverScan(null)} />
                         <span className={`sr-retention-label${decision?.proposal === 'remove' ? ' remove' : ''}`}>{maint ? 'Maintenance' : !decision?.available ? 'Not in source history' : historyLabel}</span>
                       </label></Tooltip></td>}
                     {retentionOn && <td className="sr-retention-loss">{decision?.score != null ? <><strong>{decision.score.toLocaleString()} changes</strong><small>{decision.left?.toLocaleString() ?? '—'} before / {decision.right?.toLocaleString() ?? '—'} after</small></> : <span className="dim">{decision?.protected ? 'Protected' : decision?.available ? 'Awaiting preview' : '—'}</span>}{decision?.protected && <small>{decision.reasons.join(' · ')}</small>}</td>}
                     <td className="nb"><RunWhen ts={r.started_ts} scan={r.scan} href={scanHref(r.run_id)} />
-                      {r.trigger === 'manual' && <> <Tooltip content="Started by hand (a submit or a resume), not by the schedule."><span className="dim">manual</span></Tooltip></>}
+                      {r.trigger === 'manual' && <> <Tooltip content={r.trigger_by ? `Started by hand by ${r.trigger_by}, not by the schedule.` : 'Started by hand (a submit or a resume), not by the schedule.'}><span className="dim">manual</span></Tooltip></>}
                     </td>
-                    <td className="nb"><span className={`sr-job-type ${kindClass(r.kind)}`}><KindLabel run={r} /></span>{s.downstream > 0 && <Tooltip content={`${s.downstream} downstream jobs (listing fan-out, etc.)`}><span className="dim"> +{s.downstream}</span></Tooltip>}</td>
-                    <td><Status cell run={r} failedAt={s.failed_at} issues={s.phase_issues} lost={live?.lost} runHref={scanHref} />{live && <Live live={live} />}</td>
+                    <td className="nb"><Tooltip content={kindTip(r.kind)}><span className={`sr-job-type ${kindClass(r.kind)}`}><KindLabel run={r} /></span></Tooltip>{s.downstream > 0 && <Tooltip content={`${s.downstream} downstream jobs (listing fan-out, etc.)`}><span className="dim"> +{s.downstream}</span></Tooltip>}</td>
+                    <td><Status cell run={r} failedAt={s.failed_at} issues={s.phase_issues} lost={live?.lost} runHref={scanHref} jobs={jobs} />{live && <Live live={live} />}</td>
                     <td className="num nb">{s.secs == null ? <span className="dim">—</span> : processing == null ? fmtDur(s.secs) : <>
                       <span>{fmtDur(processing)} processing</span>
                       <div className="sr-kind dim">{fmtDur(s.secs)} incl. wait</div>
                     </>}</td>
-                    <td className="hide-md"><PhaseBar cell spans={s.spans} secs={s.secs} color={color} width={130} /></td>
+                    <td className="hide-md"><PhaseBar cell spans={s.spans} secs={s.secs} color={color} width={130} isolate={isolate} /></td>
                     <td className="num nb">{s.out_bytes == null ? '—' : <Link className="sr-output-link" to={scanHref(r.run_id)}>{bytes(s.out_bytes)}</Link>}</td>
                     <td className={`num nb ${deltaClass(s.delta_bytes)}`}>{delta(s.delta_bytes)}</td>
                     <td className="num nb">{s.cost_usd == null ? <span className="dim">—</span> : usd(s.cost_usd)}</td>
@@ -536,7 +603,7 @@ export function ScansPage() {
                 )
               })}
             </tbody>
-          </table>
+          </StickyTable>
         </div>
         <Pager paged={paged} label="Scan runs" />
       </>)}
@@ -615,7 +682,7 @@ function PhaseTimeline({ spans, secs, color, brush }: { spans: PhaseSpan[]; secs
             <rect className="sr-row-hit" x={0} y={i * rowH} width={W} height={rowH} />
             <text className={`lbl${s.status === 'failed' ? ' failed-label' : ''}`} x={L - 8} y={i * rowH + 16} textAnchor="end">{s.phase.length > cut ? `${s.phase.slice(0, cut - 1)}…` : s.phase}</text>
             <rect x={x(s.start)} y={i * rowH + 5} width={Math.max(2, x(s.end) - x(s.start))} height={rowH - 10} rx={2} style={{ fill: s.tail ? 'var(--other)' : phaseFill(s, color), stroke: s.status === 'running' ? color(s.phase) : undefined }} className={s.status === 'failed' ? 'failed' : undefined} />
-            <text className="dur" x={x(s.end) + 5} y={i * rowH + 16}>{s.status === 'failed' ? `${phaseOutcome(s)} · ` : s.status === 'running' ? 'running · ' : ''}{fmtDur(s.end - s.start)}</text>
+            <text className="dur" x={x(s.end) + 5} y={i * rowH + 16}>{s.status === 'failed' || s.status === 'cancelled' ? `${phaseOutcome(s)} · ` : s.status === 'running' ? 'running · ' : ''}{fmtDur(s.end - s.start)}</text>
           </g>
         ))}
       </svg>
@@ -629,7 +696,7 @@ function nodeSub(n: DagNode, now: number): string {
   if (n.status === 'cached') return n.cachedTasks.length > 1 ? `${n.cachedTasks.length} tasks · reused` : 'reused from cache'
   if (n.status === 'pending' || n.status === 'unrecorded') return n.status === 'pending' ? 'waiting' : 'no phases recorded'
   const k = n.tasks.length > 1 ? `${n.tasks.length} tasks · ` : ''
-  return `${k}${n.start != null ? fmtDur((n.end ?? now) - n.start) : ''}${n.status === 'running' ? ' · running' : n.status === 'failed' ? ' · failed' : ''}`
+  return `${k}${n.start != null ? fmtDur((n.end ?? now) - n.start) : ''}${n.status === 'running' ? ' · running' : n.status === 'failed' || n.status === 'cancelled' ? ` · ${n.status}` : ''}`
 }
 
 /** The run's pipeline DAG: its processes in dependency columns, each coloured by its tasks' phases. Hovering a step
@@ -694,7 +761,7 @@ function StepDrawer({ node, run, project, onClose }: { node: DagNode; run: ScanR
         <button type="button" className="sr-drawer-close" onClick={onClose} aria-label="Close the step's tasks">close</button>
       </div>
       <div className="runs-wrap">
-        <table className="runs sr-tasks">
+        <StickyTable className="runs sr-tasks">
           <thead><tr>
             {node.tasks.some(t => t.tag) && <th>task</th>}<th>phases</th><th>machine</th><th className="num">start</th><th className="num">duration</th><th>logs</th>
           </tr></thead>
@@ -703,7 +770,7 @@ function StepDrawer({ node, run, project, onClose }: { node: DagNode; run: ScanR
             return (
               <tr key={t.task}>
                 {node.tasks.some(t => t.tag) && <td className="nb"><code>{t.tag}</code></td>}
-                <td className={t.status === 'failed' ? 'failed-label' : undefined}>{t.phases.join(', ')}{t.status === 'running' && <span className="dim"> · running</span>}</td>
+                <td className={t.status === 'failed' ? 'failed-label' : undefined}>{t.phases.join(', ')}{(t.status === 'running' || t.status === 'cancelled') && <span className="dim"> · {t.status}</span>}</td>
                 <td className="nb">{t.machine ?? <span className="dim">—</span>}</td>
                 <td className="num nb">{t.start != null && t0 != null ? `+${fmtDur(t.start - t0)}` : '—'}</td>
                 <td className="num nb">{t.start != null && end != null ? fmtDur(end - t.start) : '—'}</td>
@@ -711,7 +778,7 @@ function StepDrawer({ node, run, project, onClose }: { node: DagNode; run: ScanR
               </tr>
             )
           })}</tbody>
-        </table>
+        </StickyTable>
       </div>
       <Pager paged={paged} label="Step tasks" />
     </div>
@@ -724,7 +791,7 @@ function TasksTable({ tasks, run, project }: { tasks: RunTask[]; run: ScanRun; p
   const t0 = run.started_ts
   return (<>
     <div className="runs-wrap">
-      <table className="runs sr-tasks">
+      <StickyTable className="runs sr-tasks">
         <thead><tr>
           <th>phases</th><th>machine</th><th className="num">start</th><th className="num">duration</th>
           <th><Tooltip content="Nextflow deletes a task's Batch job when it finishes (its logs stay), so the job links only while it runs.">Batch job</Tooltip></th><th>logs</th>
@@ -734,7 +801,7 @@ function TasksTable({ tasks, run, project }: { tasks: RunTask[]; run: ScanRun; p
           const end = t.end ?? (t.status === 'running' ? Math.floor(Date.now() / 1000) : null)
           return (
             <tr key={t.job_name}>
-              <td className={t.status === 'failed' ? 'failed-label' : undefined}>{t.phases.join(', ')}{t.status === 'running' && <span className="dim"> · running</span>}</td>
+              <td className={t.status === 'failed' ? 'failed-label' : undefined}>{t.phases.join(', ')}{(t.status === 'running' || t.status === 'cancelled') && <span className="dim"> · {t.status}</span>}</td>
               <td className="nb">{t.machine ?? <span className="dim">—</span>}</td>
               <td className="num nb">{t.start != null && t0 != null ? `+${fmtDur(t.start - t0)}` : '—'}</td>
               <td className="num nb">{t.start != null && end != null ? fmtDur(end - t.start) : '—'}</td>
@@ -743,9 +810,58 @@ function TasksTable({ tasks, run, project }: { tasks: RunTask[]; run: ScanRun; p
             </tr>
           )
         })}</tbody>
-      </table>
+      </StickyTable>
     </div>
     <Pager paged={paged} label="Tasks" />
+  </>)
+}
+
+const vmH = (h: number) => (h < 10 ? h.toFixed(2) : Math.round(h).toLocaleString('en-US'))
+
+/** A run's compute by stage → job (specs/scan-cost-by-stage.md), its store upkeep apart: an estimate at the profile's rates. */
+function RunCost({ report, project }: { report: RunCostReport; project: string | null }) {
+  const { stages, total, billed, upkeep } = costStages(report)
+  const anyBilled = report.billed_jobs != null
+  const rows = (s: CostStage, apart = false) => s.jobs.length === 1 && s.jobs[0].label === s.stage ? [job(s.jobs[0].job, <b>{s.stage}</b>, 'sr-cost-stage')] : [
+    <tr key={s.stage} className="sr-cost-stage">
+      <td colSpan={2}><b>{s.stage}</b>{apart && <span className="dim"> (not in the run’s total)</span>}</td>
+      <td className="num nb">{vmH(s.vmHours)}</td><td className="num nb">{usd(s.usd)}</td>{anyBilled && <td className="num nb">{usd(s.billed)}</td>}<td />
+    </tr>,
+    ...s.jobs.map(({ label, job: j }) => job(j, label)),
+  ]
+  function job(job: RunCostReport['jobs'][number], label: ReactNode, className?: string) {
+      const href = project ? batchHref(project, job.region, job.job) : null
+      return (
+        <tr key={job.uid} className={className}>
+          <td className={className ? undefined : 'sr-cost-job'}>{label}{job.state !== 'SUCCEEDED' && <span className="dim"> · {job.state.toLowerCase()}</span>}</td>
+          <td className="nb">{job.machine ?? <span className="dim">—</span>}{job.provisioning_model === 'SPOT' && <span className="dim"> spot</span>}</td>
+          <td className="num nb">{vmH(job.observed_vm_seconds / 3600)}</td>
+          <td className="num nb">{job.estimated_compute_usd == null
+            ? <Tooltip content={job.warnings.join('; ') || 'not priced'}><span className="dim">?</span></Tooltip>
+            : usd(job.estimated_compute_usd)}</td>
+          {anyBilled && <td className="num nb">{job.billed_usd == null ? <span className="dim">—</span> : usd(job.billed_usd)}</td>}
+          <td className="nb">{href ? <a href={href} target="_blank" rel="noreferrer"><code>{job.job}</code></a> : <code>{job.job}</code>}</td>
+        </tr>
+      )
+  }
+  return (<>
+    <p className="dim">
+      ~{usd(total)} of compute
+      {upkeep && <>, plus {usd(upkeep.usd)} of store upkeep (carries and folds serve every scan they merge, so they’re listed apart)</>}.
+      {' '}<Tooltip content={<>{report.exclusions.map(x => <div key={x}>Excluded: {x}</div>)}</>}><span className="sr-cost-basis">An estimate at list prices</span></Tooltip>
+      {' '}(spot at its multiplier), as of {fmtRunTime(Math.floor(Date.parse(report.as_of) / 1000))}.
+      {report.ongoing_jobs.length > 0 && <> Still running then: {report.ongoing_jobs.join(', ')}; the next run’s report rereads it.</>}
+      {report.legacy_inference && <> Jobs before run labels were matched by scan and time.</>}
+      {anyBilled && (billed != null
+        ? <> Billed so far (the billing export, about a day late): {usd(billed)}{upkeep?.billed != null && <> + {usd(upkeep.billed)} upkeep</>}.</>
+        : <> Billed: no lines in the billing export yet (they arrive about a day after a job runs).</>)}
+    </p>
+    <div className="runs-wrap">
+      <StickyTable className="runs sr-cost">
+        <thead><tr><th>stage · job</th><th>machine</th><th className="num">VM-h</th><th className="num">estimate</th>{anyBilled && <th className="num">billed</th>}<th>Batch job</th></tr></thead>
+        <tbody>{[...stages.flatMap(s => rows(s)), ...(upkeep ? rows(upkeep, true) : [])]}</tbody>
+      </StickyTable>
+    </div>
   </>)
 }
 
@@ -778,7 +894,7 @@ function OutputsTable({ outputs, meta }: { outputs: OutputDelta[]; meta: string 
   }
   return (
     <div className="runs-wrap">
-      <table className="runs sr-outputs">
+      <StickyTable className="runs sr-outputs">
         <thead><tr>
           <th>structure</th><th className="num">bytes</th>
           <th className="num"><Tooltip content={`Against the previous scan${tops[0]?.prev_scan ? ` (${tops[0].prev_scan})` : ''}: the same structure's bytes.`}>Δ prev</Tooltip></th>
@@ -786,7 +902,7 @@ function OutputsTable({ outputs, meta }: { outputs: OutputDelta[]; meta: string 
           <th><Tooltip content="The output's directory in the /meta tree (the deployments' own data bucket, scanned periodically: a just-written output appears after its next meta scan).">tree</Tooltip></th>
         </tr></thead>
         <tbody>{tops.flatMap(o => [row(o, false), ...(open.has(o.key) ? kids(o.key).map(k => row(k, true)) : [])])}</tbody>
-      </table>
+      </StickyTable>
     </div>
   )
 }
@@ -796,7 +912,7 @@ function RunList({ runs, links, title, scanHref }: { runs: ScanRun[]; links: Lin
   return <>
     <h3>{title}</h3>
     <div className="runs-wrap">
-      <table className="runs">
+      <StickyTable className="runs">
         <thead><tr><th>run</th><th>kind</th><th>Batch status</th><th>started</th><th className="num">duration</th><th>machine</th><th className="num">cost</th><th>links</th></tr></thead>
         <tbody>{runs.map(r => (
           <tr key={r.run_id} className={r.status === 'failed' ? 'failed' : undefined}>
@@ -808,12 +924,22 @@ function RunList({ runs, links, title, scanHref }: { runs: ScanRun[]; links: Lin
             <td className="nb"><Links run={r} links={links} /></td>
           </tr>
         ))}</tbody>
-      </table>
+      </StickyTable>
     </div>
   </>
 }
 
 /** A run's kind, a maintenance run's with its store (`compact · interval-store`). */
+/** What each job type is, for its chip's tooltip and the column header's. */
+const KIND_TIPS: Record<string, string> = {
+  scan: 'A scan: every bucket listed, its index cut and published, then the search index and the run’s other steps.',
+  'access-ingest': 'An hourly access-log ingest: it updates the read-recency aggregates later scans use, and publishes no snapshot.',
+  compact: 'A compaction (fold): the search index’s base and the runs appended since, folded into a new base generation. It holds the index’s lock, so scans skip their search update meanwhile.',
+  race: 'A race of a compaction: the same fold built beside it, on another image or code (from its saved steps), to compare or to finish first. It publishes nothing; a compaction adopts its output only if chosen.',
+  merge: 'A merge of deferred carries: runs of the search index combined at a level the scans deferred.',
+}
+const kindTip = (kind: string): string => KIND_TIPS[kind] ?? `A ${kind} run.`
+
 function KindLabel({ run }: { run: ScanRun }) {
   const st = maintStore(run)
   return <>{runKindLabel(run.kind)}{st && <span className="dim"> · {st}</span>}</>
@@ -833,14 +959,14 @@ function Live({ live, inline }: { live: NonNullable<ReturnType<typeof liveness>>
 /** Each phase's note (rows, bytes, seconds, peaks), in timeline order. */
 function PhaseNotes({ spans, color }: { spans: PhaseSpan[]; color: (p: string) => string }) {
   return <div className="runs-wrap">
-    <table className="runs sr-notes">
+    <StickyTable className="runs sr-notes">
       <thead><tr><th>phase</th><th className="num">duration</th><th>note</th></tr></thead>
       <tbody>{spans.map(p => <tr key={p.phase} className={p.status === 'failed' ? 'failed' : undefined}>
-        <td className="nb"><i className="sw" style={{ background: phaseFill(p, color) }} />{p.phase}{p.status === 'running' && <span className="dim"> · running</span>}</td>
+        <td className="nb"><i className="sw" style={{ background: phaseFill(p, color) }} />{p.phase}{(p.status === 'running' || p.status === 'cancelled') && <span className="dim"> · {p.status}</span>}</td>
         <td className="num nb">{fmtDur(p.end - p.start)}</td>
         <td>{p.note ?? <span className="dim">—</span>}</td>
       </tr>)}</tbody>
-    </table>
+    </StickyTable>
   </div>
 }
 
@@ -849,6 +975,9 @@ export function ScanRunPage() {
   const { store, scanHref } = useScansStore()
   const q = useScanRun(id, store)
   const list = useScanRuns(store)
+  // where a busy skip's holder links (`ReasonText`): its recorded run in this store's list, else its Batch job
+  const jobs = useMemo((): JobLinks => ({ runs: (list.data?.runs ?? []).map(s => s.run), project: q.data?.project ?? list.data?.project ?? null }),
+    [list.data, q.data?.project])
   const slug = useMinSlug(store)
   useDocTitle(q.data ? q.data.run.scan : 'Scan', 'Scans')
   const order = useMemo(() => phaseOrder((list.data?.runs ?? []).flatMap(r => r.spans.map((s, i) => ({ phase: s.phase, seq: i })))), [list.data])
@@ -860,13 +989,15 @@ export function ScanRunPage() {
     return peers.find(s => s.run.status === 'succeeded') ?? peers[0]
   }
   const prev = scanRun(d?.prev_scan ?? null), next = scanRun(d?.next_scan ?? null)
+  // The newest run of its kind: nothing after it, once the run list has loaded (unknown till then: no badge)
+  const latest = !!d && !!list.data && !d.next_scan && !next
   const r = d?.run
   const kinds = new Set(list.data?.runs.map(s => s.run.kind))
   const map = r && r.status === 'succeeded' && isScanProducer(r.kind) ? mapHref(r.scan, store.path, slug) : null
   const liveDetail = d && r ? liveness(r, d.spans, Math.floor(Date.now() / 1000)) : null
-  const tasks = useMemo(() => runTasks(d?.phases ?? []), [d])
+  const tasks = useMemo(() => runTasks(d?.phases ?? [], d?.run), [d])
   const brush = useBrush()
-  const nodes = useMemo(() => (d?.dag ? dagNodes(d.dag.dag, d.phases, d.run.status === 'running') : []), [d])
+  const nodes = useMemo(() => (d?.dag ? dagNodes(d.dag.dag, d.phases, d.run) : []), [d])
   const pinnedNode = nodes.find(n => n.id === brush.pinned)
   return (
     <main className="staged-page scans-page">
@@ -875,9 +1006,13 @@ export function ScanRunPage() {
       {q.isLoading ? <p>Loading run…</p> : q.error ? <p className="err">{q.error.message}</p> : d && r && <>
         <h1><code>{r.scan}</code>{(kinds.size > 1 || !isScanProducer(r.kind)) && <> <span className="dim"><KindLabel run={r} /></span></>}</h1>
         {r.kind === 'access-ingest' && <p className="sub">An independent hourly access-log ingest. It updates the aggregates used by future scans; it does not publish a snapshot or change an existing scan’s recorded read data.</p>}
-        {isMaintenance(r.kind) && <p className="sub">{r.kind === 'compact' ? 'A compaction' : r.kind === 'race' ? 'A race of a compaction (built beside it; published only if a compaction adopts it)' : 'A merge of deferred carries'} of <code>{r.gen ?? '?'}</code>, its own Batch job; <code>{r.scan}</code> is the newest scan it {r.kind === 'merge' ? 'carries' : 'folds'}{d.siblings.length > 0 && <> (<Link to={scanHref(d.siblings[d.siblings.length - 1].run_id)}>its scan run</Link>)</>}.</p>}
+        {isMaintenance(r.kind) && <p className="sub">{r.kind === 'compact' ? 'A compaction' : r.kind === 'race' ? 'A race of a compaction (built beside it; published only if a compaction adopts it)' : 'A merge of deferred carries'} of <code>{r.gen ?? '?'}</code>, its own Batch job; <code>{r.scan}</code> is the newest scan it {r.kind === 'merge' ? 'carries' : 'folds'}{d.siblings.length > 0 && <> (<Link to={scanHref(d.siblings[d.siblings.length - 1].run_id)}>its scan run</Link>)</>}.{store.key === DEFAULT_STORE.key && upkeepAnchor(r.gen) && <> Its store's upkeep is on <Link to={`/health#${upkeepAnchor(r.gen)}`}>Health</Link>.</>}</p>}
         <p className="sub">
-          <Status run={r} failedAt={d.failed_at} issues={d.phase_issues} lost={liveDetail?.lost} runHref={scanHref} />{liveDetail && <Live live={liveDetail} inline />} · {fmtRunTime(r.started_ts)} → {r.finished_ts ? fmtRunTime(r.finished_ts) : '…'}
+          <Status run={r} failedAt={d.failed_at} issues={d.phase_issues} lost={liveDetail?.lost} runHref={scanHref} jobs={jobs} />{liveDetail && <Live live={liveDetail} inline />}
+          {latest && <> <Tooltip content={`The newest ${isScanProducer(r.kind) ? 'scan' : r.kind} run recorded here.`}><span className="sr-latest">latest</span></Tooltip></>}
+          {' · '}<Tooltip content={<><div>started {fmtRunTime(r.started_ts)}</div><div>{r.finished_ts ? <>finished {fmtRunTime(r.finished_ts)}</> : 'still running'}</div></>}>
+            <span className="sr-when">{r.finished_ts ? `${agoLong(r.finished_ts)} ago` : r.started_ts != null ? `started ${agoLong(r.started_ts)} ago` : 'start unknown'}</span>
+          </Tooltip>
           {d.secs != null && <> · {fmtDur(d.secs)}</>}
           {tasks.length
             ? <> · <Tooltip content="A Nextflow run: a head job on this machine runs the pipeline, and each step runs as its own Batch job on a machine sized for it (Tasks below)."><span>Nextflow · {tasks.length} tasks{r.machine && <span className="dim"> + {r.machine} head</span>}</span></Tooltip></>
@@ -885,13 +1020,17 @@ export function ScanRunPage() {
           {r.cost_usd != null && <> · ~{usd(r.cost_usd)}</>}
           {map && <> · <Link to={map}>map at this scan</Link></>}
           {' · '}<Links run={r} links={d} />
+          {isScanProducer(r.kind) && <>{' '}<CancelScanButton run={r} invalidate={[['scan-run', store.key, id], ['scan-runs', store.key]]} /></>}
         </p>
         {r.status === 'succeeded' && isScanProducer(r.kind) && kinds.has('access-ingest') && <ScanAccessInput scan={r.scan} store={store} />}
+        {r.status === 'cancelled' && <div className="sr-failure cancelled"><b>Cancelled</b> (stopped on purpose, not a failure){r.error && <div><code>{r.error}</code></div>}</div>}
         {r.status === 'failed' && <div className="sr-failure"><b>Failed {d.failed_at ? (d.failed_at.startsWith('after') ? d.failed_at : `in ${d.failed_at}`) : ''}</b>{r.error && <div><code>{r.error}</code></div>}</div>}
         {d.phase_issues?.map(i => <div className={`sr-failure ${issueState(i)}`} key={i.phase}>
           {i.outcome === BEHIND
             ? <><b>{i.phase}: search doesn't cover this scan yet.</b> {sentence(i.reason ?? '')} The data is published.</>
-            : <><b>{i.phase}</b> {stop(issueWhat(i))}{i.detail && <> {sentence(i.detail)}</>}{r.kind !== 'access-ingest' && issueLeaves(i) && <> {sentence(issueLeaves(i)!)}</>}</>}
+            : i.outcome === DEFERRED
+              ? <><b>{i.phase}: deferred.</b> {sentence(i.reason ?? '')} The data is published.</>
+              : <><b>{i.phase}</b> <ReasonText text={stop(issueWhat(i))} jobs={jobs} runHref={scanHref} />{i.detail && <> {sentence(i.detail)}</>}{r.kind !== 'access-ingest' && issueLeaves(i) && <> {sentence(issueLeaves(i)!)}</>}</>}
           {' '}<IssueStanding issue={i} runHref={scanHref} />
         </div>)}
         {r.kind === 'phase-recovery' && r.parent && <p className="sub">Phase recovery for <Link to={scanHref(r.parent)}>the original scan run</Link>. This attempt has its own clock; it does not replace the original timings.</p>}
@@ -900,7 +1039,8 @@ export function ScanRunPage() {
           {r.job_name && <div><dt>{tasks.length ? 'head Batch job' : 'Batch job'}</dt><dd>{d.project && r.region ? <a href={batchHref(d.project, r.region, r.job_name)} target="_blank" rel="noreferrer"><code>{r.job_name}</code></a> : <code>{r.job_name}</code>}{r.region && <span className="dim"> · {r.region}</span>}</dd></div>}
           {r.gen && <div><dt>{isMaintenance(r.kind) ? 'store generation' : 'index generation'}</dt><dd><code>{r.gen}</code></dd></div>}
           {r.image && <div><dt>image</dt><dd><code>{r.image}</code></dd></div>}
-          {r.trigger && <div><dt>started by</dt><dd>{r.trigger === 'schedule' ? 'the schedule (cron)' : 'hand (a submit or a resume)'}</dd></div>}
+          {r.trigger && <div><dt>started by</dt><dd>{r.trigger === 'schedule' ? 'the schedule (cron)' : r.trigger_by ?? 'hand (a submit or a resume)'}</dd></div>}
+          {r.thread_url && <div><dt>reported in</dt><dd><a href={r.thread_url} target="_blank" rel="noreferrer">its run thread (Slack)</a></dd></div>}
           <div><dt>recorded by</dt><dd>{r.source === 'job' ? 'the job' : 'backfill (Batch, logs, the bucket)'}</dd></div>
         </dl>
         {d.dag && <>
@@ -916,6 +1056,10 @@ export function ScanRunPage() {
         {!!tasks.length && <>
           <h3>Tasks</h3>
           <TasksTable tasks={tasks} run={r} project={d.project} />
+        </>}
+        {d.cost && <>
+          <h3>Cost</h3>
+          <RunCost report={d.cost} project={d.project} />
         </>}
         {!!d.recoveries?.length && <>
           <h3>Phase recovery attempts</h3>

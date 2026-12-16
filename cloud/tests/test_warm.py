@@ -248,3 +248,39 @@ def test_warm_refetches_after_a_server_error(monkeypatch, capsys):
     assert queue == {"/once": [], "/always": [], "/refused": []}
     again = [re.sub(r" +[\d.]+s", " <t>", line) for line in capsys.readouterr().err.splitlines() if " again " in line]
     assert again == ["warm: 503 <t> again /once: busy ", "warm: 503 <t> again /always: busy ", "warm: 503 <t> again /always: busy "]
+
+
+def test_for_backends_warms_vm_answers_under_their_own_param():
+    paths = ["/api/series?path=b", "/api/subtree?date=d&path=b&w=1280&h=768"]
+    assert W.for_backends(paths, ("idx",)) == paths
+    assert W.for_backends(paths, ("idx", "vm")) == [
+        "/api/series?path=b",
+        "/api/subtree?date=d&path=b&w=1280&h=768",
+        "/api/series?path=b&be=vm",
+        "/api/subtree?date=d&path=b&w=1280&h=768&be=vm",
+    ]
+
+
+def test_backend_of_reads_the_be_entry():
+    assert [W.backend_of(h) for h in ('mw;dur=3, be;desc="vm", total;dur=9', 'be;desc="idx"', "mw;dur=3", "")] == ["vm", "idx", "", ""]
+
+
+def test_wait_vm_until_vmd_answers_off_at_once_or_the_time_is_up():
+    """Polls until `vmd` answers; a site without VM mode is a reason at once; a pack that never arrives is the last
+    note once the time is up. Each wait is `every_s`, on a fake clock."""
+    def run(answers, timeout_s=100):
+        t = [0.0]
+        waits: list[float] = []
+
+        def sleep(s):
+            waits.append(s)
+            t[0] += s
+
+        it = iter(answers)
+        return W.wait_vm(lambda: next(it), timeout_s, every_s=30, sleep=sleep, clock=lambda: t[0]), waits
+
+    later = ("idx", "scan 2026-11-29T1457 is newer than vmd's pack (newest 2026-11-29T1251)")
+    assert run([later, later, ("vm", "")]) == (None, [30, 30])
+    assert run([("idx", "VM mode is off on this deployment (no VMD_URL, VM_TENANT or VM_KEY): be=vm ignored")]) == (
+        "VM mode is off on this deployment (no VMD_URL, VM_TENANT or VM_KEY): be=vm ignored", [])
+    assert run([later] * 4) == (f"vmd didn't answer within 100 s ({later[1]})", [30, 30, 30])

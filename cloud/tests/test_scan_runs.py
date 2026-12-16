@@ -266,6 +266,19 @@ def test_record_start_phases_exit():
 
 
 
+def test_a_runs_first_write_starts_it_even_a_phase():
+    """A step's phase record that comes before any start (its head never recorded) creates the run started: at the
+    phase's stated begin, else now; a later start doesn't move it."""
+    s = sink()
+    t0 = ts("2026-11-28T15:56:32")
+    record(s, PROFILE, "2026-11-28", "box-1", t0 + 40, store=STORE, phase="listing", began=t0 + 5)
+    record(s, PROFILE, "2026-11-28", "box-1", t0 + 60, store=STORE, start=True)
+    record(s, PROFILE, "2026-11-28", "box-2", t0 + 40, store=STORE, phase="listing")
+    assert rows(s, "SELECT run_id, status, started_ts - %d FROM scan_runs ORDER BY run_id" % t0) == [
+        ("box-1", "running", 5),
+        ("box-2", "running", 40),
+    ]
+
 def test_record_trigger():
     """What started the run: set at start, kept by the later writes (which don't state it)."""
     s = sink()
@@ -282,9 +295,11 @@ def test_record_trigger():
     assert sql.split(" VALUES ")[0] == ("INSERT INTO scan_runs (run_id, scan, kind, status, source, store, parent, failed_phase, "
                                         "error, started_ts, finished_ts, job_name, region, machine, spot, tasks, image, cost_usd, "
                                         "gen, updated_ts)")
-    assert sql.endswith(", gen = COALESCE(excluded.gen, scan_runs.gen)")
+    assert sql.endswith(", gen = COALESCE(excluded.gen, scan_runs.gen), error = CASE WHEN scan_runs.status = 'cancelled' "
+                        "THEN scan_runs.error ELSE COALESCE(excluded.error, scan_runs.error) END")
     assert scan_runs.run_sql(scan_runs.Run("uid-3", "2026-10-08", "scan", "running", trigger="manual"), 500).endswith(
-        ", gen = COALESCE(excluded.gen, scan_runs.gen), trigger = COALESCE(excluded.trigger, scan_runs.trigger)")
+        ", gen = COALESCE(excluded.gen, scan_runs.gen), trigger = COALESCE(excluded.trigger, scan_runs.trigger), error = CASE "
+        "WHEN scan_runs.status = 'cancelled' THEN scan_runs.error ELSE COALESCE(excluded.error, scan_runs.error) END")
 
 
 def test_trigger_of():
@@ -292,6 +307,31 @@ def test_trigger_of():
         None, None, "schedule", "manual"]
     with pytest.raises(ValueError, match=r"^\$DT_TRIGGER='cron': not one of \('schedule', 'manual'\)$"):
         scan_runs.trigger_of({"DT_TRIGGER": "cron"})
+
+
+def test_record_trigger_by():
+    """Who started a manual run: set at start, kept by the later writes; a write without one never names the column."""
+    s = sink()
+    record(s, PROFILE, "2026-10-08", "uid-1", 100, start=True, trigger="manual", trigger_by="ada@example.org")
+    record(s, PROFILE, "2026-10-08", "uid-1", 300, exit_code=0)
+    record(s, PROFILE, "2026-10-08", "uid-2", 400, start=True, trigger="manual")
+    assert rows(s, "SELECT run_id, status, trigger, trigger_by FROM scan_runs ORDER BY run_id") == [
+        ("uid-1", "succeeded", "manual", "ada@example.org"),
+        ("uid-2", "running", "manual", None),
+    ]
+    sql = scan_runs.run_sql(scan_runs.Run("uid-3", "2026-10-08", "scan", "running", trigger="manual"), 500)
+    assert sql.split(" VALUES ")[0].endswith(", gen, trigger, updated_ts)")
+
+
+def test_trigger_by_of():
+    by = {"DT_TRIGGER_BY": " ada@example.org "}
+    assert [scan_runs.trigger_by_of(e, t) for e, t in ((by, "manual"), (by, "schedule"), (by, None), ({}, "manual"),
+                                                      ({"DT_TRIGGER_BY": " "}, "manual"))] == [
+        "ada@example.org", None, None, None, None]
+    assert scan_runs.trigger_by_of({"DT_TRIGGER_BY": "claude (disky-r2)"}, "manual") == "claude (disky-r2)"
+    for bad in ("x" * 201, "ada\nbob", "<!channel>", "<@U123>", "<https://x.test|ada>", "a&b"):
+        with pytest.raises(ValueError, match=r"^\$DT_TRIGGER_BY: want an address or handle"):
+            scan_runs.trigger_by_of({"DT_TRIGGER_BY": bad}, "manual")
 
 
 def test_record_failure_keeps_phases_and_names_the_error():
@@ -332,9 +372,10 @@ def test_record_start_with_a_job_not_yet_running_keeps_the_start():
 
 
 def test_record_nop_and_first_call_without_start():
+    """A first call that isn't a start still starts the run (`nominal` orders runs by their start)."""
     s = sink()
     record(s, PROFILE, "2026-10-08", "uid-3", 500, nop=True)
-    assert rows(s, "SELECT status, started_ts, finished_ts FROM scan_runs") == [("nop", None, 500)]
+    assert rows(s, "SELECT status, started_ts, finished_ts FROM scan_runs") == [("nop", 500, 500)]
 
 
 def test_record_dry_run_prints_the_sql(capsys):
@@ -344,15 +385,17 @@ def test_record_dry_run_prints_the_sql(capsys):
         "INSERT INTO scan_runs (run_id, scan, kind, status, source, store, parent, failed_phase, error, started_ts, "
         "finished_ts, job_name, region, machine, spot, tasks, image, cost_usd, gen, updated_ts) VALUES ('uid-4', "
         "'2026-10-08', 'scan', 'running', 'job', 'primary', NULL, NULL, NULL, 7, NULL, NULL, NULL, NULL, NULL, NULL, "
-        "NULL, NULL, NULL, 7) ON CONFLICT(run_id) DO UPDATE SET scan = excluded.scan, kind = excluded.kind, status = "
-        "excluded.status, store = excluded.store, updated_ts = excluded.updated_ts, parent = COALESCE(excluded.parent, "
-        "scan_runs.parent), failed_phase = COALESCE(excluded.failed_phase, scan_runs.failed_phase), error = "
-        "COALESCE(excluded.error, scan_runs.error), started_ts = COALESCE(excluded.started_ts, scan_runs.started_ts), "
-        "finished_ts = COALESCE(excluded.finished_ts, scan_runs.finished_ts), job_name = COALESCE(excluded.job_name, "
-        "scan_runs.job_name), region = COALESCE(excluded.region, scan_runs.region), machine = "
-        "COALESCE(excluded.machine, scan_runs.machine), spot = COALESCE(excluded.spot, scan_runs.spot), tasks = "
-        "COALESCE(excluded.tasks, scan_runs.tasks), image = COALESCE(excluded.image, scan_runs.image), cost_usd = "
-        "COALESCE(excluded.cost_usd, scan_runs.cost_usd), gen = COALESCE(excluded.gen, scan_runs.gen);",
+        "NULL, NULL, NULL, 7) ON CONFLICT(run_id) DO UPDATE SET scan = excluded.scan, kind = excluded.kind, store = "
+        "excluded.store, updated_ts = excluded.updated_ts, status = CASE WHEN scan_runs.status = 'cancelled' THEN "
+        "'cancelled' ELSE excluded.status END, parent = COALESCE(excluded.parent, scan_runs.parent), failed_phase = "
+        "COALESCE(excluded.failed_phase, scan_runs.failed_phase), started_ts = COALESCE(excluded.started_ts, "
+        "scan_runs.started_ts), finished_ts = COALESCE(excluded.finished_ts, scan_runs.finished_ts), job_name = "
+        "COALESCE(excluded.job_name, scan_runs.job_name), region = COALESCE(excluded.region, scan_runs.region), "
+        "machine = COALESCE(excluded.machine, scan_runs.machine), spot = COALESCE(excluded.spot, scan_runs.spot), "
+        "tasks = COALESCE(excluded.tasks, scan_runs.tasks), image = COALESCE(excluded.image, scan_runs.image), "
+        "cost_usd = COALESCE(excluded.cost_usd, scan_runs.cost_usd), gen = COALESCE(excluded.gen, scan_runs.gen), "
+        "error = CASE WHEN scan_runs.status = 'cancelled' THEN scan_runs.error ELSE COALESCE(excluded.error, "
+        "scan_runs.error) END;",
     ]
 
 
@@ -629,6 +672,16 @@ def test_batch_failure_reasons():
     )] == ["Batch: task failed (exit 137)", "Batch: over the maximum runtime (exit 50005)", "Batch: cancelled"]
 
 
+def test_exit_trap_after_a_cancel_keeps_it():
+    # a cancel is final: the head's exit trap after it (the SIGTERM a cancel sends) records no failure, nor its reason
+    s = sink()
+    record(s, PROFILE, "2026-10-08", "uid-7", 10, start=True)
+    s.execute(["UPDATE scan_runs SET status = 'cancelled', error = 'cancelled from /scans', finished_ts = 20 WHERE run_id = 'uid-7'"])
+    run = record(s, PROFILE, "2026-10-08", "uid-7", 21, exit_code=143, error="head terminated (signal; session s1)").run
+    assert (run.status, rows(s, "SELECT status, error, finished_ts FROM scan_runs")) == (
+        "cancelled", [("cancelled", "cancelled from /scans", 21)])
+
+
 def test_exit_trap_after_a_nop_keeps_it():
     s = sink()
     record(s, PROFILE, "2026-10-08", "uid-6", 10, start=True)
@@ -903,6 +956,32 @@ def test_reconcile_marks_runs_whose_batch_job_ended_failed():
     assert calls == [("j-live", "r1"), ("j-broken", "r1")]
 
 
+def test_reconcile_looks_an_iris_heads_job_up_on_its_cluster():
+    """A run whose head was an Iris job (`region` `iris:<cluster>`) goes to the Iris lookup, never Batch's; without one
+    it's left running."""
+    s = sink()
+    t0 = ts("2026-10-18T07:01:00")
+    now, old = t0 + 86400, t0 + 86400 - 7200
+    for rid, job, region in (("killed", "/disky/k", "iris:cw-x"), ("live", "/disky/l", "iris:cw-x"), ("batch", "j-live", "r1")):
+        s.execute([scan_runs.run_sql(Run(rid, "2026-10-18T0701", "scan", "running", started_ts=t0, job_name=job, region=region), old)])
+    batch: list[tuple[str, str]] = []
+    iris: list[tuple[str, str]] = []
+
+    def iris_lookup(cluster: str, job: str):
+        iris.append((cluster, job))
+        return {"/disky/k": ("cancelled", t0 + 600), "/disky/l": None}[job]
+
+    said: list[str] = []
+    lost = scan_runs.reconcile(s, PROFILE, now, fake_batch(batch), log=said.append, iris=iris_lookup)
+    assert (batch, iris) == ([("j-live", "r1")], [("cw-x", "/disky/k"), ("cw-x", "/disky/l")])
+    assert lost == [scan_runs.Lost("killed", "2026-10-18T0701", "cancelled", t0 + 600, None, "cancelled")]
+    assert rows(s, "SELECT run_id, status, error, finished_ts FROM scan_runs ORDER BY run_id") == [
+        ("batch", "running", None, None), ("killed", "cancelled", "cancelled", t0 + 600), ("live", "running", None, None)]
+    said.clear()
+    assert scan_runs.reconcile(s, PROFILE, now, fake_batch(batch), log=said.append) == []
+    assert said == ["scan-run reconcile: live (2026-10-18T0701): an Iris job (cw-x) and no Iris lookup; left running"]
+
+
 def test_reconcile_threshold_skip_and_dry_run(capsys):
     s, now = reconcile_fixture()
     before = rows(s, "SELECT * FROM scan_runs ORDER BY run_id")
@@ -927,6 +1006,79 @@ def test_reconcile_threshold_skip_and_dry_run(capsys):
     ]
 
 
+CANCEL_EV = ("2026-10-18T08:00:00Z", "Job state is set from RUNNING to CANCELLED.")
+
+
+def test_reconcile_marks_a_cancelled_jobs_run_cancelled_not_failed():
+    # runs whose head never recorded its end, their Batch jobs CANCELLED at 08:00: stopped on purpose, never a failure
+    # (`stopped`; `at-cancel`, whose listing step wrote its own failure as the cancel stopped it), unless a step had
+    # already failed on its own before the cancel (`failed-first`): that failure is real, and the run stays failed
+    s, now = reconcile_fixture()
+    t0, end = ts("2026-10-18T07:01:00"), ts("2026-10-18T08:00:00")
+    for rid, listing in [("stopped", None), ("failed-first", Phase("listing", 0, t0, t0 + 600, "failed", "failed (exit 1)")),
+                         ("at-cancel", Phase("listing", 0, t0, end, "failed", "failed (exit 143)"))]:
+        s.execute([scan_runs.run_sql(Run(rid, "2026-10-18T0701", "scan", "running", started_ts=t0, job_name=f"j-{rid}", region="r1"), now - 7200),
+                   scan_runs.phase_sql(rid, Phase("index", 1, t0 + 600, None, "running"))]
+                  + ([scan_runs.phase_sql(rid, listing)] if listing else []))
+    jobs = {f"j-{rid}": batch_job_doc("CANCELLED", RUN_EV, CANCEL_EV) for rid in ("stopped", "failed-first", "at-cancel")}
+    said: list[str] = []
+    lost = scan_runs.reconcile(s, PROFILE, now, lambda name, region: jobs.get(name, batch_job_doc("RUNNING", RUN_EV)), log=said.append)
+    assert lost == [
+        scan_runs.Lost("stopped", "2026-10-18T0701", "cancelled", end, "index", "cancelled"),
+        scan_runs.Lost("failed-first", "2026-10-18T0701", "cancelled", end, "index", "failed"),
+        scan_runs.Lost("at-cancel", "2026-10-18T0701", "cancelled", end, "index", "cancelled"),
+    ]
+    assert said == [
+        "scan-run reconcile: nojob (2026-10-18T0701): no Batch job recorded; left running",
+        "scan-run reconcile: stopped (2026-10-18T0701) → cancelled: cancelled",
+        "scan-run reconcile: failed-first (2026-10-18T0701) → failed: cancelled (a step had failed before it)",
+        "scan-run reconcile: at-cancel (2026-10-18T0701) → cancelled: cancelled",
+    ]
+    assert rows(s, "SELECT run_id, status, error, failed_phase, finished_ts FROM scan_runs "
+                   "WHERE run_id IN ('stopped', 'failed-first', 'at-cancel') ORDER BY run_id") == [
+        ("at-cancel", "cancelled", "cancelled", "index", end),
+        ("failed-first", "failed", "cancelled", "index", end),
+        ("stopped", "cancelled", "cancelled", "index", end),
+    ]
+    assert rows(s, "SELECT run_id, phase, status, note, finished_ts FROM scan_run_phases "
+                   "WHERE run_id IN ('stopped', 'failed-first', 'at-cancel') ORDER BY run_id, seq") == [
+        ("at-cancel", "listing", "failed", "failed (exit 143)", end),
+        ("at-cancel", "index", "failed", "cancelled", end),
+        ("failed-first", "listing", "failed", "failed (exit 1)", t0 + 600),
+        ("failed-first", "index", "failed", "cancelled", end),
+        ("stopped", "index", "failed", "cancelled", end),
+    ]
+
+
+def test_batch_cancelled_relabels_only_a_signal_failure_of_that_job():
+    # Batch says the job was cancelled: the head's exit trap had recorded the cancel's SIGTERM as a failure, closing its
+    # running step at its own write; `failed-first`'s listing step had failed on its own before, so its failure stands
+    s = sink()
+    t0 = ts("2026-10-18T07:01:00")
+    for rid, job, region, error in [("trapped", "j1", "r1", "head terminated (signal; session s1)"), ("crashed", "j1", "r1", "exit 1"),
+                                    ("elsewhere", "j1", "r2", "head terminated (signal; session s2)"),
+                                    ("other", "j2", "r1", "head terminated (signal; session s3)"),
+                                    ("failed-first", "j1", "r1", "head terminated (signal; session s4)")]:
+        s.execute([scan_runs.run_sql(Run(rid, "2026-10-18T0701", "scan", "failed", started_ts=t0, finished_ts=t0 + 60, job_name=job,
+                                         region=region, error=error), t0 + 60),
+                   scan_runs.phase_sql(rid, Phase("index", 1, t0 + 30, t0 + 60, "failed", "failed (exit 143)"))])
+    s.execute([scan_runs.phase_sql("failed-first", Phase("listing", 0, t0, t0 + 30, "failed", "failed (exit 1)"))])
+    said: list[str] = []
+    assert scan_runs.batch_cancelled(s, PROFILE, "j1", "r1", t0 + 120, log=said.append) == ["trapped"]
+    assert rows(s, "SELECT run_id, status, error, updated_ts FROM scan_runs ORDER BY run_id") == [
+        ("crashed", "failed", "exit 1", t0 + 60),
+        ("elsewhere", "failed", "head terminated (signal; session s2)", t0 + 60),
+        ("failed-first", "failed", "head terminated (signal; session s4)", t0 + 60),
+        ("other", "failed", "head terminated (signal; session s3)", t0 + 60),
+        ("trapped", "cancelled", "cancelled", t0 + 120),
+    ]
+    assert sorted(said) == [
+        "scan-run: failed-first (2026-10-18T0701) stays failed: its Batch job j1 was cancelled after a step had failed",
+        "scan-run: trapped (2026-10-18T0701) → cancelled: its Batch job j1 was cancelled",
+    ]
+    assert scan_runs.batch_cancelled(s, PROFILE, "j1", "r1", t0 + 180, log=lambda m: None) == []
+
+
 @pytest.mark.parametrize("state", ["QUEUED", "SCHEDULED", "RUNNING", "CANCELLATION_IN_PROGRESS"])
 def test_lost_reason_leaves_a_live_job(state):
     assert scan_runs.lost_reason(batch_job_doc(state, RUN_EV)) is None
@@ -934,7 +1086,7 @@ def test_lost_reason_leaves_a_live_job(state):
 
 def test_lost_reason_cancelled_and_deleting():
     assert scan_runs.lost_reason(batch_job_doc("CANCELLED", RUN_EV, ("2026-10-18T08:00:00Z", "Job state is set from RUNNING to CANCELLED."))) == (
-        "lost: Batch job CANCELLED; last event: Job state is set from RUNNING to CANCELLED.", ts("2026-10-18T08:00:00"))
+        "cancelled", ts("2026-10-18T08:00:00"))
     assert scan_runs.lost_reason(batch_job_doc("DELETION_IN_PROGRESS", RUN_EV)) == (
         f"lost: Batch job DELETION_IN_PROGRESS; last event: {RUN_EV[1]}", None)
 
@@ -958,9 +1110,15 @@ def test_reconcile_cli_store_and_threshold(tmp_path, monkeypatch):
         ("m1", "failed", 1000, 2800),
         ("p1", "running", None, 1000),
     ]
+    # no project: a Batch run can't be looked up (logged, left running); an Iris run's head still could be
     profile.write_text(json.dumps({"store": "primary"}))
-    r = CliRunner().invoke(cli, base)
-    assert (r.exit_code, str(r.exception)) == (1, "scan-run reconcile: the profile names no project (its runs' Batch jobs can't be looked up)")
+    said: list[str] = []
+    monkeypatch.setattr(scan_runs, "err", said.append)
+    r = CliRunner().invoke(cli, [*base, "-a", "20m"])
+    assert (r.exit_code, r.exception, said) == (0, None, [
+        "scan-run reconcile: p1 (2026-10-18T0701): Batch lookup failed: LookupError: the profile names no project (its runs' Batch jobs can't be looked up)",
+        "scan-run reconcile: 0 lost runs",
+    ])
 def test_one_verified_repair_can_link_multiple_scans_without_rewriting_failures():
     s, job = recovery_fixture()
     record(s, PROFILE, '2026-10-09', 'second', 100, start=True)

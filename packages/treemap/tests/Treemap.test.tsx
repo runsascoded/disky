@@ -647,6 +647,146 @@ describe('<Treemap>', () => {
     })
   })
 
+  describe('cellHref link clicks', () => {
+    const href = (n: Node) => `/n/${n.n}`
+    const middle = (el: Element, at: { clientX?: number; clientY?: number } = {}) =>
+      fireEvent(el, new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1, ...at }))
+    /** Links the map opened as a link would (`openLikeLink`'s detached anchor, a child of `<body>`), with the
+     *  modifiers its synthetic click carried; cancelled, so jsdom never navigates. */
+    function clicks() {
+      const opened: { href: string; meta: boolean; ctrl: boolean; shift: boolean }[] = []
+      const synthetic = (e: MouseEvent) => {
+        const a = e.target
+        if (!(a instanceof HTMLAnchorElement) || a.parentElement !== document.body) return
+        opened.push({ href: a.getAttribute('href')!, meta: e.metaKey, ctrl: e.ctrlKey, shift: e.shiftKey })
+        e.preventDefault()
+      }
+      document.addEventListener('click', synthetic, true)
+      return { opened, stop: () => document.removeEventListener('click', synthetic, true) }
+    }
+    const tab = { href: '/n/foo', meta: true, ctrl: true, shift: false }
+
+    it('a branch\'s title strip is its anchor, beside (never around) its nested anchors', () => {
+      const restore = withLayout()
+      try {
+        const { container } = render(<Treemap root={tree} {...accessors} minCellArea={null} cellHref={href} />)
+        expect([...container.querySelectorAll('.dt-treemap-map a')].map(a => [a.classList[0], a.getAttribute('href'), a.getAttribute('tabindex')])).toEqual([
+          ['dt-treemap-lbl', '/n/foo', '-1'],
+          ['dt-treemap-cell', '/n/a.txt', '0'],
+          ['dt-treemap-cell', '/n/b.txt', '0'],
+          ['dt-treemap-cell', '/n/bar', '0'],
+        ])
+        expect(container.querySelectorAll('a a').length).toBe(0)
+        // No link, no anchor: the title strip stays a div.
+        const { container: plain } = render(<Treemap root={tree} {...accessors} minCellArea={null} />)
+        expect(plain.querySelector('.dt-treemap-map > .dt-treemap-cell.branch > .dt-treemap-lbl')!.tagName).toBe('DIV')
+      } finally {
+        restore()
+      }
+    })
+
+    it('DOM: ⌘/Ctrl, ⇧ and middle clicks on a branch\'s body open its link; a plain click drills', () => {
+      const restore = withLayout()
+      const c = clicks()
+      try {
+        const onPathChange = vi.fn((_p: Node[]) => {})
+        const { container } = render(<Treemap root={tree} {...accessors} minCellArea={null} cellHref={href} onPathChange={onPathChange} />)
+        const foo = container.querySelector('.dt-treemap-map > .dt-treemap-cell.branch')!
+        expect(fireEvent.click(foo, { metaKey: true })).toBe(false)
+        expect(fireEvent.click(foo, { ctrlKey: true })).toBe(false)
+        expect(fireEvent.click(foo, { shiftKey: true })).toBe(false)
+        expect(fireEvent.mouseDown(foo, { button: 1 })).toBe(false)   // no autoscroll
+        expect(middle(foo)).toBe(false)
+        expect(c.opened).toEqual([tab, tab, { href: '/n/foo', meta: false, ctrl: false, shift: true }, tab])
+        expect(onPathChange.mock.calls.map(([p]) => p.map(n => n.n))).toEqual([['root']])
+        fireEvent.click(foo)
+        expect(c.opened.length).toBe(4)
+        expect(onPathChange.mock.calls.map(([p]) => p.map(n => n.n))).toEqual([['root'], ['root', 'foo']])
+      } finally {
+        c.stop()
+        restore()
+      }
+    })
+
+    it('DOM: on a real anchor (title strip, leaf), modified and middle clicks stay native; plain and ⌥ clicks are the map\'s', () => {
+      const restore = withLayout()
+      const c = clicks()
+      try {
+        const onPathChange = vi.fn((_p: Node[]) => {})
+        const { container } = render(<Treemap root={tree} {...accessors} minCellArea={null} cellHref={href} onPathChange={onPathChange} />)
+        const title = container.querySelector('.dt-treemap-map > .dt-treemap-cell.branch > a.dt-treemap-lbl')!
+        const bar = container.querySelector('.dt-treemap-map > a.dt-treemap-cell')!
+        // `true`: not prevented, the browser's own (new tab, context menu, …).
+        expect(fireEvent.click(title, { metaKey: true })).toBe(true)
+        expect(fireEvent.click(bar, { shiftKey: true })).toBe(true)
+        expect(middle(title)).toBe(true)
+        expect(middle(bar)).toBe(true)
+        expect(fireEvent.mouseDown(bar, { button: 1 })).toBe(true)
+        expect(c.opened).toEqual([])
+        expect(onPathChange.mock.calls.map(([p]) => p.map(n => n.n))).toEqual([['root']])
+        expect(fireEvent.click(bar, { altKey: true })).toBe(false) // pins, never a download
+        expect(bar.classList.contains('pinned')).toBe(true)
+        expect(fireEvent.click(title)).toBe(false)                // drills
+        expect(c.opened).toEqual([])
+        expect(onPathChange.mock.calls.map(([p]) => p.map(n => n.n))).toEqual([['root'], ['root', 'foo']])
+      } finally {
+        c.stop()
+        restore()
+      }
+    })
+
+    it('canvas: ⌘/Ctrl, ⇧ and middle clicks open the hit cell\'s link; a plain click is the map\'s', () => {
+      const restore = withLayout()
+      const c = clicks()
+      try {
+        const onCellClick = vi.fn((_n: Node) => true)
+        const { container } = render(
+          <Treemap root={tree} {...accessors} minCellArea={null} renderer="canvas" a11yLinks={false} cellHref={href} onCellClick={onCellClick} />,
+        )
+        const canvas = container.querySelector('.dt-treemap-map canvas')!
+        // 400×300, foo:bar = 2:1 → bar spans x 266.67–400.
+        const atBar = { clientX: 350, clientY: 150 }
+        expect(fireEvent.click(canvas, { ...atBar, metaKey: true })).toBe(false)
+        expect(fireEvent.click(canvas, { ...atBar, shiftKey: true })).toBe(false)
+        expect(fireEvent.mouseDown(canvas, { ...atBar, button: 1 })).toBe(false)
+        expect(middle(canvas, atBar)).toBe(false)
+        expect(c.opened).toEqual([
+          { href: '/n/bar', meta: true, ctrl: true, shift: false },
+          { href: '/n/bar', meta: false, ctrl: false, shift: true },
+          { href: '/n/bar', meta: true, ctrl: true, shift: false },
+        ])
+        expect(onCellClick).toHaveBeenCalledTimes(0)
+        fireEvent.click(canvas, atBar)
+        fireEvent.click(canvas, { ...atBar, altKey: true })
+        expect(c.opened.length).toBe(3)
+        expect(onCellClick.mock.calls.map(([n]) => n.n)).toEqual(['bar', 'bar'])
+      } finally {
+        c.stop()
+        restore()
+      }
+    })
+
+    it('canvas: without a link, modified clicks are the map\'s', () => {
+      const restore = withLayout()
+      const c = clicks()
+      try {
+        const onCellClick = vi.fn((_n: Node) => true)
+        const { container } = render(
+          <Treemap root={tree} {...accessors} minCellArea={null} renderer="canvas" a11yLinks={false} cellHref={n => (n.n === 'bar' ? undefined : href(n))} onCellClick={onCellClick} />,
+        )
+        const canvas = container.querySelector('.dt-treemap-map canvas')!
+        const atBar = { clientX: 350, clientY: 150 }
+        expect(fireEvent.click(canvas, { ...atBar, metaKey: true })).toBe(true)
+        expect(middle(canvas, atBar)).toBe(true)
+        expect(c.opened).toEqual([])
+        expect(onCellClick.mock.calls.map(([n]) => n.n)).toEqual(['bar'])
+      } finally {
+        c.stop()
+        restore()
+      }
+    })
+  })
+
   it('clicking a leaf marks that DOM cell .pinned (accent ring); re-click clears it', () => {
     // The `.pinned` class carries the same accent ring the canvas renderer and
     // the pinned tooltip use — committed on click (mouseup), not on the focus
@@ -747,6 +887,38 @@ describe('<Treemap>', () => {
  * measures synchronously in `useLayoutEffect`, so post-mount stubbing (what
  * `mountWithSize` does) is already too late.
  */
+describe('<Treemap> spotlight', () => {
+  /** The spotlight's lit box: its position and size, or null when none is drawn. */
+  const lit = (c: HTMLElement) => {
+    const el = c.querySelector<HTMLElement>('.dt-treemap-spotlight > div')
+    return el && { left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height }
+  }
+  /** A top-level cell's box, by label. */
+  const box = (c: HTMLElement, label: string) => {
+    const el = [...c.querySelectorAll<HTMLElement>('.dt-treemap-map > .dt-treemap-cell')].find(e => e.querySelector('.dt-treemap-lbl')?.childNodes[0]?.textContent === label)!
+    return { left: el.style.left, top: el.style.top }
+  }
+
+  it('lights the first top-level cell it accepts, above every cell, at that cell\'s place', () => {
+    const restore = withLayout()
+    try {
+      const props = { ...accessors, minCellArea: null, tiling: 'shared' as const }
+      const { container, rerender } = render(<Treemap root={tree} {...props} spotlight={n => n.n === 'foo'} />)
+      const foo = lit(container)!
+      expect({ left: foo.left, top: foo.top }).toEqual(box(container, 'foo'))
+      expect(container.querySelector<HTMLElement>('.dt-treemap-spotlight')!.style.zIndex).toEqual('3')
+      rerender(<Treemap root={tree} {...props} spotlight={n => n.n === 'bar' || n.n === 'foo'} />)
+      expect([container.querySelectorAll('.dt-treemap-spotlight').length, lit(container)]).toEqual([1, foo])
+      rerender(<Treemap root={tree} {...props} spotlight={n => n.n === 'a.txt'} />)
+      expect(lit(container)).toEqual(null)
+      rerender(<Treemap root={tree} {...props} />)
+      expect(lit(container)).toEqual(null)
+    } finally {
+      restore()
+    }
+  })
+})
+
 function withLayout(w = 400, h = 300) {
   const saved = (['clientWidth', 'clientHeight'] as const).map(
     k => [k, Object.getOwnPropertyDescriptor(HTMLElement.prototype, k)] as const,
@@ -1046,6 +1218,27 @@ describe('<Treemap renderer>', () => {
       expect(container.querySelectorAll('.dt-treemap-cell canvas').length).toBe(0)
     } finally { restore() }
   })
+  it("hatches a remainder only beside a real sibling: one that is all its folder shows draws plain", () => {
+    const restore = withLayout()
+    try {
+      // `solo` holds just its remainder; `mixed` holds `c.txt` beside its own.
+      const aggTree: Node = {
+        n: 'root',
+        size: 400,
+        children: [
+          { n: 'solo', size: 200, children: [{ n: 'solo-rest', size: 200 }] },
+          { n: 'mixed', size: 200, children: [{ n: 'c.txt', size: 120 }, { n: 'mixed-rest', size: 80 }] },
+        ],
+      }
+      const props = { root: aggTree, ...accessors, minCellArea: null, colorForCell: (n: Node) => n.n.endsWith('-rest') ? { dustCount: 125 } : {} }
+      const hatched = (c: HTMLElement) => [...c.querySelectorAll('canvas')].map(el => el.closest('.dt-treemap-cell')?.querySelector('.dt-treemap-lbl')?.childNodes[0]?.textContent)
+      const { container, rerender } = render(<Treemap {...props} />)
+      expect(hatched(container)).toEqual(['mixed-rest'])
+      // Collapsed into `solo/solo-rest`, the remainder is still all `solo` shows.
+      rerender(<Treemap {...props} collapseChains />)
+      expect(hatched(container)).toEqual(['mixed-rest'])
+    } finally { restore() }
+  })
 
   it("default 'dom' renders DOM cells and no canvas", () => {
     const restore = withLayout()
@@ -1228,6 +1421,42 @@ describe('<Treemap> canvas pin ring', () => {
       const closeBtn = tip.querySelector('button') as HTMLElement
       expect(closeBtn.title).toBe('Unpin (Esc)')
       expect(closeBtn.style.pointerEvents).toBe('auto')
+    } finally {
+      restore()
+    }
+  })
+})
+
+describe('<Treemap> canvas hover rings', () => {
+  /** A placed box, as an absolutely positioned overlay element's inline style holds it. */
+  const boxOf = (el: Element) => {
+    const s = (el as HTMLElement).style
+    return { left: s.left, top: s.top, width: s.width, height: s.height }
+  }
+  /** The hover rings drawn: each one's role and box, outermost first. */
+  const rings = (c: HTMLElement) =>
+    [...c.querySelectorAll('.dt-treemap-hover, .dt-treemap-hover-trail')].map(el => ({ ring: el.className, ...boxOf(el) }))
+  /** A cell's box, from its a11y overlay element (the same placed geometry). */
+  const cell = (c: HTMLElement, label: string) =>
+    boxOf([...c.querySelectorAll('.dt-treemap-a11y-cell')].find(b => b.getAttribute('aria-label')?.startsWith(`${label},`))!)
+
+  it('rings the innermost cell under the pointer and each ancestor faintly, until the pointer leaves', () => {
+    const restore = withLayout()
+    try {
+      const { container } = render(<Treemap root={tree} {...accessors} minCellArea={null} renderer="canvas" />)
+      const canvas = container.querySelector('.dt-treemap-map canvas')!
+      expect(rings(container)).toEqual([])
+      // 400×300, foo:bar = 2:1 → bar spans x 266.67–400
+      fireEvent.mouseMove(canvas, { clientX: 350, clientY: 150 })
+      expect(rings(container)).toEqual([{ ring: 'dt-treemap-hover', ...cell(container, 'bar') }])
+      // foo's lower half: b.txt, inside foo
+      fireEvent.mouseMove(canvas, { clientX: 60, clientY: 250 })
+      expect(rings(container)).toEqual([
+        { ring: 'dt-treemap-hover-trail', ...cell(container, 'foo') },
+        { ring: 'dt-treemap-hover', ...cell(container, 'b.txt') },
+      ])
+      fireEvent.mouseLeave(canvas)
+      expect(rings(container)).toEqual([])
     } finally {
       restore()
     }

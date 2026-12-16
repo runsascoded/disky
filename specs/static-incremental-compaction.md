@@ -57,3 +57,32 @@ From gcs's design exploration (`wt/gcs/tmp/static-incremental-measure.md`, 2026-
    - **Tests.** `test_compacted_generation_is_the_rebuild` and the compact-probe, resume and fan-out tests are unchanged and now run the incremental path (every fixture run is fresh). `test_compactions_measure_and_roll_up_incrementally` pins that they did. `test_a_run_counting_closes_measures_every_root_to_the_same_bytes` strips the marker from C's runs and gets the same bytes through the fallback.
    - **What it saves.** It saves `_measure_one`'s `measure_rollups` (`dir_stats` plus `rollup_sql`), which the c001 probe puts at most of a heavy range's time and which spilled 20–37 GiB of temp per heavy range. Loading each range and writing it sorted remain. The base's rollups are read once more, as a parquet scan joined to the class map. Not yet measured live: the next gcs compaction after its runs are all fresh (runs built after 462fb643) is the first.
 5. **Decide design 2** from the numbers after 4 and the staging levers.
+
+## Rewriting only the touched files: measured, not worth building (2026-12-09)
+
+**The idea:** a compaction copies a base file as it is (on GCS, and to R2 not at all) when no run row falls in its key range, and rewrites only the rest. It pays only if the runs' rows land in few places.
+
+**Method:** gcs's `2026-10-08c.c004` base against its merged 16-scan run (2026-11-27 to 2026-12-09), read only, on one spot n2-highmem-16 in 19 min.
+- A base row group is touched when any key of the run lies between its first and last key: `(q, path)` from `drill/<kind>-roots-index.parquet` for the roots, `(s, depth, path)` from the footers' statistics for `sx`.
+- The base's row groups, in key order, are then cut into files of each size. A file with one touched row group is rewritten whole.
+
+**Share of the bytes that would be rewritten:**
+
+| Part | GB | Touched row groups only | 1 MB files | 8 MB | 64 MB | 512 MB |
+|---|---|---|---|---|---|---|
+| `drill/short/roots` | 121 | 22% | 29% | 47% | 78% | 99.5% |
+| `drill/long/roots` | 289 | 17% | 31% | 53% | 73% | 97% |
+| `sx` | 193 | 60% | 70% | 82% | 91% | 99% |
+| All three | 602 | 32% | 43% | 61% | 80% | 98% |
+
+**Why not:**
+- At today's file sizes (hundreds of MB) it saves nothing. At 8 MB it keeps 39% of the bytes in place, for about 75,000 files instead of about 1,000.
+- That 39% is about $17 of R2 copy per compaction (at about $0.08/GiB; compute not estimated).
+- The shares are for 16 scans. A compaction at `compact_level: 6` folds 64, so more of the base is touched and less is saved.
+- Compacting half as often halves the cost per scan with one config line (`compact_level`). If cost matters again, try the next level first, after checking search latency with more runs.
+
+**Limits:**
+- `sx` is an upper bound: 40% of its row groups have bounds that overlap the previous group's, since a footer's column statistics bound each column, not the key. Were it as local as the drill, the 8 MB total would be 52%, not 61% (about $22 saved). The answer is the same.
+- One run of one deployment. The smaller parts (`names/`, `anchors/`, the catalog) weren't measured.
+
+**What would change the answer:** compacting much more often (fewer scans per fold, so fewer touched files), or a much larger base with the same churn.

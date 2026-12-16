@@ -11,7 +11,6 @@ schema (`site/schema.sql`), foreign keys ON (as D1 enforces them).
 
 The engine's root (`$DISKY_ROOT`) is a throwaway dir, set before anything imports `disk_tree` (its `config` binds
 paths at import), so no test records a Scan or writes a blob in the user's `~/.config/disk-tree`."""
-import datetime as dt
 import sqlite3
 from os import environ
 from pathlib import Path
@@ -81,6 +80,17 @@ def pytest_collection_modifyitems(config, items):
         item.add_marker(pytest.mark.xdist_group(f"{name}#{i // (XDIST_CHUNK_SLOW if slow else XDIST_CHUNK)}"))
 
 
+def tree_mem(extra_mib: int = 1024) -> str:
+    """`-M` for an entry run in this process that takes `-M` over its whole process tree (`tree_mem.Budget`): this
+    process's resident bytes now, plus `extra_mib`. The budget counts this process's own pages on purpose (`base`: `-M`
+    sizes the box), and under xdist this process is a worker that has run other tests already, so a fixed `-M` left
+    DuckDB a share that depended on the worker's history (`interval-store add -M 1GB` refused, `TooSmall`, in a worker
+    at 593 MiB: 2026-12-07). Read when the entry is invoked, never at import."""
+    from dt_cloud.tree_mem import own_bytes
+
+    return f"{(own_bytes() >> 20) + extra_mib}MiB"
+
+
 @pytest.fixture
 def d1_db() -> sqlite3.Connection:
     return replay([schema_file().read_text()])
@@ -93,27 +103,34 @@ def _deployment_env(monkeypatch):
     monkeypatch.setenv("DISKY_LABELS", "app=disky,deployment=test")
     monkeypatch.setenv("BATCH_REGION", "my-region")
     # Deployment config the generic code requires (no defaults): unset unless a test sets it.
-    for v in ("LAYER2_PREFIX", "STATIC_NAMES_PROFILE", "STATIC_NAMES_GEN", "SCAN_RUN_ID", "SCAN_ID", "BATCH_CROSS_REGION", "LISTING_REGIONS"):
+    for v in ("LAYER2_PREFIX", "STATIC_NAMES_PROFILE", "STATIC_NAMES_GEN", "SCAN_RUN_ID", "SCAN_ID", "BATCH_CROSS_REGION", "LISTING_REGIONS",
+              "DISKY_JOB_BACKEND"):
         monkeypatch.delenv(v, raising=False)
     # the cw digest's scan triggers come from the site (`/api/scan-runs`): none recorded, unless a test says otherwise
-    from dt_cloud import digest_cw
+    from dt_cloud import digest_quota
 
-    monkeypatch.setattr(digest_cw, "site_triggers", lambda cfg: {})
+    monkeypatch.setattr(digest_quota, "site_triggers", lambda cfg: {})
     # …and its live settings (`/api/digest-settings`): none, so the config file's stand
     from dt_cloud import digest
 
     monkeypatch.setattr(digest, "live_settings", lambda cfg: None)
+    # …and its thread rows (`/api/digest-threads`, an admin's switch): none, so each thread keeps its live variant
+    from dt_cloud import digest_switch
+
+    monkeypatch.setattr(digest_switch, "thread_row", lambda cfg, channel, month: None)
 
 
-def fake_site_render(cfg, rows: dict, month, plot_url=None, prev_url=None) -> dict:
+def fake_site_render(cfg, rows: dict, month, plot_url=None, prev_url=None, next_url=None) -> dict:
     """A stand-in for the site's OP render (`POST /api/digest-op`; the site's renderer has its own goldens,
-    `site/src/digest/parity.test.ts`): a line naming what it was asked to render, the previous thread and plot lines
-    as the OP carries them, and a plot request naming the same."""
+    `site/src/digest/parity.test.ts`): a line naming what it was asked to render, the previous / next thread and plot
+    lines as the OP carries them, and a plot request naming the same."""
+    from dt_cloud.digest import month_links
+
     last = rows["rows"][-1]
     upto = last.get("scan") or last["date"]
     lines = [f"<site OP: {cfg.template} {month:%Y-%m}, {len(rows['rows'])} scans to {upto}, params {cfg.params or '-'}>"]
-    if prev_url:
-        lines += ["", f"[← {month.replace(day=1) - dt.timedelta(days=1):%B}]({prev_url})"]
+    if links := month_links(month, prev_url, next_url):
+        lines += ["", links]
     if plot_url is not None:
         lines += ["", f"![{cfg.title} — {month:%B %Y}]({plot_url})"]
     return {"text": "\n".join(lines), "image": {"site_image": cfg.template, "month": f"{month:%Y-%m}", "to": upto}}
@@ -124,9 +141,9 @@ def _site_render(request, monkeypatch):
     """The OP is the site's to render: tests get `fake_site_render`, unless marked `real_site_render`."""
     if request.node.get_closest_marker("real_site_render"):
         return
-    from dt_cloud import digest, digest_cw, digest_gcs
+    from dt_cloud import digest, digest_quota, digest_cost
 
-    for m in (digest, digest_cw, digest_gcs):
+    for m in (digest, digest_quota, digest_cost):
         monkeypatch.setattr(m, "site_render", fake_site_render)
 
 

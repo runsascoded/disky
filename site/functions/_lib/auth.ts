@@ -114,6 +114,8 @@ export interface Env {
    *  (`POST /api/plans/stage`, `stage_batches` in this D1); mirrors the
    *  client's `Store.staging`. Unset = admins curate plans directly. */
   STAGING?: string
+  /** Paths never staged here (`_lib/stageRefuse.ts`): a JSON array of `{re, why}` over bucket-relative keys. Unset: none. */
+  STAGE_REFUSE?: string
   /** `1`: the scan's duplicate-candidate report (`/api/dups`, the `/dups` page; specs/dups.md), read from the
    *  `dups.{json,parquet}` the `dups` scan step writes beside each scan's index. Unset = 404. */
   DUPS?: string
@@ -239,6 +241,13 @@ export interface Env {
   LAPTOP_FILES_PER_MIN?: string
   /** The Analytics Engine dataset the usage points go to (`_lib/usage.ts`, specs/usage-metrics.md); unset = none. */
   USAGE?: AnalyticsEngineDataset
+  /** VM mode beside the indexes (`_lib/vmServe.ts`, specs/vm-pilot.md step 4): `vmd`'s base URL (its tunnel's host),
+   *  this deployment's tenant there, and (a secret) the tenant's HMAC key. Any unset: VM mode is off. */
+  VMD_URL?: string
+  VM_TENANT?: string
+  VM_KEY?: string
+  /** The share (0–1) of new browser sessions pinned `vm`; unset = none (every new session `idx`). */
+  VM_SHARE?: string
 }
 
 export interface Ctx {
@@ -573,8 +582,8 @@ const withAdmin = (id: Omit<Identity, 'admin'>): Identity => ({ ...id, admin: id
 
 /**
  * Whether `email` is an admin of this deployment: the one answer every email identity's admin comes from (`scopesFor`
- * puts the `admin` scope on a session by it, so `requireAdmin`, `Identity.admin`, whoami and the client follow; a
- * Slack click asks it directly, `slack/actions.ts`). Where admins come from is this function's alone to change.
+ * puts the `admin` scope on a session by it, so `requireAdmin`, `Identity.admin`, whoami and the client follow). Where
+ * admins come from is this function's alone to change.
  *
  * - `ADMIN_LIST`: the explicit list (an `admin_emails` row) or the break-glass `ADMIN_BOOTSTRAP`. Never the staff
  *   domain, and never a fallback to it: an empty or missing list means no admins (`adminRoster().none`).

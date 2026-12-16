@@ -9,16 +9,17 @@ import type { D1Database } from '@cloudflare/workers-types'
 import { BATCH_GAP_S } from './batchGroups.js'
 import { slackApi, type SlackEnv, slackScopes, slackPeople } from './slack.js'
 import { dataUriImage, identiconPng, identiconSeed, publishAvatar, serviceIconPng } from './publicAvatar.js'
+import { badgedAvatarUrl } from './badgedAvatar.js'
 import type { SlogBatch, SlogEvent } from './sessionLogShape.js'
 import {
-  activityEventLine, addPages, addTrail, type Burst, DISCORD, emptyTrail, type Fmt, fmtGap, highlights, joins, KIND_DEFS, type KindConf,
-  type KindRow, type KindsConf, actorName, mergeKinds, type Notice, pathOf, plainName, renderDetails, renderDiscord, renderHeadline, renderLines,
-  renderSummary, reported, senderName, serviceName, serviceReasons, type ServerEvent, sessionUrl,
+  activityEventLine, addPages, addTrail, type Burst, DISCORD, emptyTrail, type Fmt, fmtGap, highlights, hostTag, type HostTagEnv, joins, KIND_DEFS, type KindConf,
+  type KindRow, type KindsConf, actorName, mergeKinds, type Notice, pathOf, plainName, posts, renderDetails, renderDiscord, renderHeadline, renderLines,
+  renderSummary, senderName, serviceName, serviceReasons, type ServerEvent, sessionUrl,
   SLACK, tallyClient, uaFamily,
 } from './activityShape.js'
 import type { AccessEvent, AuditSink } from '@open-athena/auth'
 
-export interface ActivityEnv extends SlackEnv {
+export interface ActivityEnv extends SlackEnv, HostTagEnv {
   DB?: D1Database
   /** A Discord channel webhook URL (a secret). Unset = no Discord. */
   DISCORD_ADMIN_WEBHOOK?: string
@@ -91,14 +92,17 @@ export async function loadBurst(db: D1Database, id: number): Promise<StoredBurst
 /** How far back a tab's session resumes its own earlier burst (`burstFor`'s `sid`). */
 export const RESUME_S = 7 * 86400
 
-/** The actor's burst for an event at `ts`: their latest, if within `BATCH_GAP_S`; else, given the event's session `sid`,
- *  the newest burst (within `RESUME_S`) that session was already in, so one tab keeps one thread (`resumed` is the gap,
- *  in seconds); else a new one. */
+/** The actor's burst for an event at `ts` on `origin` (a burst is one server's, so its post says which): their latest
+ *  there, if within `BATCH_GAP_S`; else, given the event's session `sid`, the newest burst (within `RESUME_S`) that session
+ *  was already in, so one tab keeps one thread (`resumed` is the gap, in seconds); else a new one. An agent's tabs
+ *  (`via = 'agent'`) and the person's own are apart: neither joins the other's burst. */
 export async function burstFor(
   db: D1Database, actor: string, via: string, origin: string, ts: number, gapS: number = BATCH_GAP_S, sid?: string,
 ): Promise<{ id: number; resumed?: number }> {
-  const latest = await db.prepare('SELECT id, last_ts FROM activity_bursts WHERE actor = ? ORDER BY last_ts DESC LIMIT 1')
-    .bind(actor).first<{ id: number; last_ts: number }>()
+  const agent = via === 'agent' ? 1 : 0
+  const latest = await db.prepare(
+    "SELECT id, last_ts FROM activity_bursts WHERE actor = ? AND origin = ? AND (via = 'agent') = ? ORDER BY last_ts DESC LIMIT 1",
+  ).bind(actor, origin, agent).first<{ id: number; last_ts: number }>()
   const extend = (id: number) => db.prepare('UPDATE activity_bursts SET first_ts = MIN(first_ts, ?1), last_ts = MAX(last_ts, ?1), via = ?2 WHERE id = ?3')
     .bind(ts, via, id).run()
   if (latest && joins(latest, ts, gapS)) {
@@ -107,9 +111,9 @@ export async function burstFor(
   }
   if (sid) {
     const prior = await db.prepare(
-      `SELECT id, last_ts FROM activity_bursts WHERE actor = ? AND last_ts >= ? AND last_ts <= ?
+      `SELECT id, last_ts FROM activity_bursts WHERE actor = ? AND origin = ? AND (via = 'agent') = ? AND last_ts >= ? AND last_ts <= ?
        AND EXISTS (SELECT 1 FROM json_each(sids) WHERE value = ?) ORDER BY last_ts DESC LIMIT 1`,
-    ).bind(actor, ts - RESUME_S, ts, sid).first<{ id: number; last_ts: number }>()
+    ).bind(actor, origin, agent, ts - RESUME_S, ts, sid).first<{ id: number; last_ts: number }>()
     if (prior) {
       await extend(prior.id)
       const gap = ts - prior.last_ts
@@ -248,7 +252,7 @@ export async function report(env: ActivityEnv, id: number, urgent: boolean, wait
   const b = await loadBurst(db, id)
   if (!b) return
   const conf = await readKinds(db, now)
-  if (!reported(b.counts, conf)) return
+  if (!posts(b, conf, env)) return
   const since = b.rendered_ms === null ? Infinity : now - b.rendered_ms
   if (!urgent && since < THROTTLE_MS) {
     await db.prepare('UPDATE activity_bursts SET dirty = 1 WHERE id = ?').bind(id).run()
@@ -292,7 +296,7 @@ export async function rerender(env: ActivityEnv, ids: readonly number[], now: nu
   const done: number[] = []
   for (const id of ids) {
     const b = await loadBurst(env.DB!, id)
-    if (!b || !reported(b.counts, conf)) continue
+    if (!b || !posts(b, conf, env)) continue
     await render(env, b, conf, now)
     done.push(id)
   }
@@ -310,6 +314,9 @@ export async function actorGrant(db: D1Database, b: Pick<Burst, 'actor' | 'via'>
     'SELECT id, name, subject_json, service FROM grants WHERE id = ?1 OR name = ?1 ORDER BY (id = ?1) DESC, (revoked_at IS NULL) DESC, created_at DESC LIMIT 1',
   ).bind(b.actor.slice('grant:'.length)).first<ActorGrant>()
 }
+
+/** Whether a burst's actor signed in as a person: their own session, or an agent's tab in it (`via = 'agent'`). */
+const signedIn = (via: string): boolean => via === 'session' || via === 'agent'
 
 /** Who a burst's posts are sent as: a signed-in actor's profile name and face, a grant's holder name (else its label,
  *  else `grant <id prefix>`) and face; without a face, a generated identicon (seeded by `SESSION_SECRET`), never the
@@ -330,7 +337,7 @@ export async function senderOf(env: ActivityEnv, b: Pick<Burst, 'actor' | 'via' 
       face = subject.avatar ?? null
       service = !!g.service
     }
-  } else if (b.via === 'session') {
+  } else if (signedIn(b.via)) {
     const p = await db.prepare('SELECT name, avatar FROM profiles WHERE email = ?').bind(b.actor).first<{ name: string | null; avatar: string | null }>()
     name = senderName(b.actor, p?.name)
     face = p?.avatar ?? null
@@ -353,7 +360,7 @@ export async function senderOf(env: ActivityEnv, b: Pick<Burst, 'actor' | 'via' 
 /** Slack's own workspace photo takes precedence for an authenticated person's Slack posts. Grants retain their
  *  explicit subject face: a grant label is not evidence that its holder owns a Slack account. */
 export async function slackSenderOf(env: ActivityEnv, b: Pick<Burst, 'actor' | 'via'>, fallback: Sender): Promise<Sender> {
-  if (b.via !== 'session') return fallback
+  if (!signedIn(b.via)) return fallback
   const person = (await slackPeople(env, [b.actor]))[b.actor.toLowerCase()]
   const image = person?.image
   if (!image) return fallback
@@ -389,28 +396,39 @@ async function render(env: ActivityEnv, b: StoredBurst, conf: KindsConf, now: nu
   const s = sinks(env)
   const who = s.slack || s.discord ? await senderOf(env, b, now) : { name: '', icon: null }
   const name = reasons ? plainName(who.name) : who.name
+  // A post made as a person carries the `activity` badge over the face it would show (`agent` for an agent's tab; the
+  // plain face when the badge can't be made); a service link's keeps its fixed service face. Made only when a post is
+  // created (an edit can't change the sender).
+  const badge = b.via === 'agent' ? 'agent' : 'activity'
+  const faceOf = async (icon: string | null): Promise<string | null> =>
+    grant?.service || !icon ? icon : (await badgedAvatarUrl(env, db, b.origin, { email: b.actor, image: icon }, badge)) ?? icon
   if (s.slack && notices?.slack !== null) {
     const notice = notices?.slack ?? undefined
     const channel = env.SLACK_ADMIN_CHANNEL!
     const asUser = (await slackScopes(env)).has('chat:write.customize')
     const slackWho = asUser ? await slackSenderOf(env, b, who) : who
-    const sender = asUser ? { username: slackWho.name, ...(slackWho.icon ? { icon_url: slackWho.icon } : {}) } : {}
-    const text = renderHeadline(shown, { fmt: SLACK, conf, name, notice }, asUser)
+    let made: Promise<{ username?: string; icon_url?: string }> | null = null
+    const sender = () => made ??= (async () => {
+      if (!asUser) return {}
+      const icon = await faceOf(slackWho.icon)
+      return { username: slackWho.name, ...(icon ? { icon_url: icon } : {}) }
+    })()
+    const text = renderHeadline(shown, { fmt: SLACK, conf, name, notice, tag: hostTag(b.origin, env, SLACK, env.SLACK_PR_EMOJI) }, asUser)
     const parent = await ensurePost(db, b.id, 'slack', 'parent', now,
-      async () => (await slackApi(env, 'chat.postMessage', { channel, text, ...sender, unfurl_links: false, unfurl_media: false })).ts ?? null,
+      async () => (await slackApi(env, 'chat.postMessage', { channel, text, ...(await sender()), unfurl_links: false, unfurl_media: false })).ts ?? null,
       ts => slackApi(env, 'chat.update', { channel, ts, text }))
     if (parent && notice) await keepNotice(db, b.id, 'slack', notice, now)
     if (parent) {
       const details = renderDetails(b, { fmt: SLACK, conf, highlights: h })
       if (details) {
         await ensurePost(db, b.id, 'slack', 'details', now,
-          async () => (await slackApi(env, 'chat.postMessage', { channel, thread_ts: parent, text: details, ...sender, unfurl_links: false, unfurl_media: false })).ts ?? null,
+          async () => (await slackApi(env, 'chat.postMessage', { channel, thread_ts: parent, text: details, ...(await sender()), unfurl_links: false, unfurl_media: false })).ts ?? null,
           ts => slackApi(env, 'chat.update', { channel, ts, text: details }))
       }
       for (const [kind, es] of lineKinds) {
         const reply = renderLines(kind, lineEvents(es, SLACK), SLACK)
         await ensurePost(db, b.id, 'slack', kind, now,
-          async () => (await slackApi(env, 'chat.postMessage', { channel, thread_ts: parent, text: reply, ...sender, unfurl_links: false, unfurl_media: false })).ts ?? null,
+          async () => (await slackApi(env, 'chat.postMessage', { channel, thread_ts: parent, text: reply, ...(await sender()), unfurl_links: false, unfurl_media: false })).ts ?? null,
           ts => slackApi(env, 'chat.update', { channel, ts, text: reply }))
       }
     }
@@ -419,15 +437,16 @@ async function render(env: ActivityEnv, b: StoredBurst, conf: KindsConf, now: nu
     const notice = notices?.discord ?? undefined
     const url = env.DISCORD_ADMIN_WEBHOOK!
     const content = renderDiscord(
-      renderSummary(shown, { fmt: DISCORD, conf, highlights: h, name, notice }),
+      renderSummary(shown, { fmt: DISCORD, conf, highlights: h, name, notice, tag: hostTag(b.origin, env, DISCORD) }),
       lineKinds.map(([kind, es]) => renderLines(kind, lineEvents(es, DISCORD), DISCORD)),
       `${b.origin}/admin/activity?burst=${b.id}`,
     )
     const body = JSON.stringify({ content, allowed_mentions: { parse: [] } })
-    const created = JSON.stringify({ content, allowed_mentions: { parse: [] }, username: who.name.slice(0, 80), ...(who.icon ? { avatar_url: who.icon } : {}) })
     const headers = { 'content-type': 'application/json' }
     const posted = await ensurePost(db, b.id, 'discord', 'parent', now,
       async () => {
+        const icon = await faceOf(who.icon)
+        const created = JSON.stringify({ content, allowed_mentions: { parse: [] }, username: who.name.slice(0, 80), ...(icon ? { avatar_url: icon } : {}) })
         const r = await fetch(`${url}?wait=true`, { method: 'POST', headers, body: created })
         if (!r.ok) { console.log(`activity: discord post ${r.status}`); return null }
         return ((await r.json()) as { id?: string }).id ?? null

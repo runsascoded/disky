@@ -6,7 +6,7 @@
 // shown_min_soft_delete_days?: number }. The last is the soft-delete minimum whoever confirmed was shown: a real run refuses a lower
 // current minimum (409), and a request naming none counts as having been shown 7.
 // Admin scope only. The work is the `sweep` executor (`_lib/sweepDispatch.ts`)
-// behind `_lib/executor.ts` (shared with `/slack/actions`): the run acts on
+// behind `_lib/executor.ts`: the run acts on
 // `items` (the rows checked on /staged; the whole plan when absent), never more
 // (specs/done/delete-what-you-see.md). A dispatch is announced in the plan's Slack thread (specs/done/staged-slack.md).
 import { ADMIN_SCOPE, type Env as AuthEnv, json, requireScope } from '../../_lib/auth.js'

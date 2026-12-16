@@ -36,7 +36,14 @@ export interface DigestPoint {
   /** Epoch ms of the scan. */
   t: number
   bytes: number
+  /** The scan's object count: drawn under the bytes when every point has it (specs/done/change-metrics.md §10.1). */
+  objects?: number
+  /** The quota in force at the scan, when not the card's (a quota schedule's earlier value, `digest.Quota.changes`). */
+  quota?: number
 }
+
+/** A quota change on the x axis (`digest.Quota.changes`): epoch ms, and its label (`5.1T private → 100T private · grant`). */
+export interface QuotaMark { t: number; label: string }
 
 export interface DigestCardInput {
   /** e.g. `CoreWeave usage — October 2026`. */
@@ -51,6 +58,9 @@ export interface DigestCardInput {
    *  at its start. */
   month?: number
   quota?: { bytes: number; name: string } | null
+  /** The quota's changes inside the span, each a labelled rule (`changeLines`); the quota line steps where a point's
+   *  `quota` does. */
+  changes?: QuotaMark[]
   diff?: { root: DiffNode; title: string } | null
   /** The y axis' unit and every size label's (default `TiB`). */
   units?: DigestUnits
@@ -111,6 +121,32 @@ function frame(d: { from: number; to: number }, x0: number, w: number): Frame {
   return { left, pw, X: (t: number) => left + ((t - d.from) / (d.to - d.from)) * pw }
 }
 
+/** Each quota change inside the span (`QuotaMark`): a dashed rule across the panel at its time, its label beside it at
+ *  the panel's foot (left of it near the right edge), clear of the quota line and its label at the top; each earlier
+ *  one a line higher. */
+function changeLines(cs: QuotaMark[] | undefined, d: { from: number; to: number }, f: Frame, y0: number, h: number): string[] {
+  const out: string[] = []
+  const shown = (cs ?? []).filter(c => c.t >= d.from && c.t <= d.to)
+  shown.forEach((c, i) => {
+    const x = f.X(c.t)
+    out.push(`<line x1="${r1(x)}" x2="${r1(x)}" y1="${r1(y0)}" y2="${r1(y0 + h)}" stroke="${INK2}" stroke-width="1.5" stroke-dasharray="5 4"/>`)
+    const right = x + 6 + interWidth(c.label, 11, 600) <= f.left + f.pw
+    out.push(text(right ? x + 6 : x - 6, y0 + h - 7 - 14 * (shown.length - 1 - i), c.label, 11, { fill: INK2, weight: 600, anchor: right ? 'start' : 'end' }))
+  })
+  return out
+}
+
+/** A quota over `pts` as a step line's points from `x0` to `x1`: `qv[i]` the quota at point `i`, stepping at the
+ *  first point with a new value. */
+function stepPoints(pts: DigestPoint[], qv: number[], X: (t: number) => number, Y: (v: number) => number, x0: number, x1: number): string[] {
+  const out = [`${r1(x0)},${r1(Y(qv[0]))}`]
+  for (let i = 1; i < pts.length; i++) {
+    if (qv[i] !== qv[i - 1]) out.push(`${r1(X(pts[i].t))},${r1(Y(qv[i - 1]))}`, `${r1(X(pts[i].t))},${r1(Y(qv[i]))}`)
+  }
+  out.push(`${r1(x1)},${r1(Y(qv[qv.length - 1]))}`)
+  return out
+}
+
 /** Weekly ticks below `yb`: every Monday in the span, labelled `M/D` unless `labels` is false. */
 function mondays(d: { from: number; to: number }, X: (t: number) => number, yb: number, labels = true): string[] {
   const out: string[] = []
@@ -132,7 +168,10 @@ function chartSvg(d: DigestCardInput, x0: number, y0: number, w: number, h: numb
   const tib = (b: number) => b / u.bytes
   const vals = pts.map(p => tib(p.bytes))
   const q = d.quota ? tib(d.quota.bytes) : null
-  let [lo, hi] = yRange(vals, q)
+  // each point's quota when a schedule changed it inside the span (`DigestPoint.quota`): the quota line steps
+  const qv = d.quota ? pts.map(p => tib(p.quota ?? d.quota!.bytes)) : []
+  const stepped = qv.some(v => v !== qv[0])
+  let [lo, hi] = yRange(vals, q == null ? null : Math.max(q, ...qv))
   const ticks = niceTicks(lo, hi)
   lo = Math.min(lo, ticks[0])
   const f = frame(d, x0, w)
@@ -146,19 +185,22 @@ function chartSvg(d: DigestCardInput, x0: number, y0: number, w: number, h: numb
     out.push(text(left - 6, Y(v) + 4, v.toLocaleString('en-US'), 11, { fill: INK3, anchor: 'end' }))
   }
   out.push(...mondays(d, X, y0 + h, o.xLabels ?? true))
+  out.push(...changeLines(d.changes, d, f, y0, h))
   if (!pts.length) return out.join('')
   const line = pts.map(p => `${r1(X(p.t))},${r1(Y(tib(p.bytes)))}`).join(' ')
   const first = pts[0]
   const last = pts[pts.length - 1]
-  // Headroom: hatched between the usage line and the quota.
+  // Headroom: hatched between the usage line and the quota (a stepped quota: along its steps).
   if (q != null) {
     out.push(`<defs><pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="7" stroke="${GREW}" stroke-opacity="0.22" stroke-width="2"/></pattern></defs>`)
-    out.push(`<polygon points="${r1(X(first.t))},${r1(Y(q))} ${line} ${r1(X(last.t))},${r1(Y(q))}" fill="url(#hatch)"/>`)
+    const edge = stepped ? `${line} ${stepPoints(pts, qv, X, Y, X(first.t), X(last.t)).reverse().join(' ')}` : `${r1(X(first.t))},${r1(Y(q))} ${line} ${r1(X(last.t))},${r1(Y(q))}`
+    out.push(`<polygon points="${edge}" fill="url(#hatch)"/>`)
   }
   out.push(`<polygon points="${r1(X(first.t))},${r1(y0 + h)} ${line} ${r1(X(last.t))},${r1(y0 + h)}" fill="${S1}" fill-opacity="0.18"/>`)
   out.push(`<line x1="${r1(left)}" x2="${r1(left + pw)}" y1="${r1(Y(tib(first.bytes)))}" y2="${r1(Y(tib(first.bytes)))}" stroke="${INK3}" stroke-opacity="0.6" stroke-dasharray="4 4"/>`)
   if (q != null) {
-    out.push(`<line x1="${r1(left)}" x2="${r1(left + pw)}" y1="${r1(Y(q))}" y2="${r1(Y(q))}" stroke="${DANGER}" stroke-width="2"/>`)
+    if (stepped) out.push(`<polyline points="${stepPoints(pts, qv, X, Y, left, left + pw).join(' ')}" fill="none" stroke="${DANGER}" stroke-width="2"/>`)
+    else out.push(`<line x1="${r1(left)}" x2="${r1(left + pw)}" y1="${r1(Y(q))}" y2="${r1(Y(q))}" stroke="${DANGER}" stroke-width="2"/>`)
     out.push(text(left + pw - 4, Y(q) - 6, `${d.quota!.name} quota`, 12, { fill: DANGER, weight: 600, anchor: 'end' }))
   }
   out.push(`<polyline points="${line}" fill="none" stroke="${S1}" stroke-width="2.2" stroke-linejoin="round"/>`)
@@ -178,14 +220,77 @@ function leaves(n: DiffNode, out: DiffNode[] = []): DiffNode[] {
   return out
 }
 
-/** The digest image's SVG, `DIGEST_W` wide (its height in the `height` attribute). */
+/** The objects panel's height, under the bytes chart. */
+const COUNT_H = 110
+const COUNT = '#e3b341'
+
+/** A count in a few characters: whole below 10,000 (`9,120`), else three significant figures and a suffix (`812K`,
+ *  `1.24M`, `3.1B`). */
+export function fmtCount(n: number): string {
+  const a = Math.abs(n)
+  if (a < 10_000) return Math.round(n).toLocaleString('en-US')
+  const units = [[1e3, 'K'], [1e6, 'M'], [1e9, 'B'], [1e12, 'T']] as const
+  for (let i = units.length - 1; i >= 0; i--) {
+    const [div, s] = units[i]
+    if (a < div) continue
+    const v = Number((n / div).toPrecision(3))
+    // 999,999 rounds to 1,000K: the next unit up says it
+    return Math.abs(v) >= 1000 && i + 1 < units.length ? `${Number((n / units[i + 1][0]).toPrecision(3))}${units[i + 1][1]}` : `${v}${s}`
+  }
+  return String(n)
+}
+
+/** The object count over `d.points` (each has `objects`), on its own autofit axis under the bytes chart: whole-number
+ *  ticks, Monday ticks, the month shading (unlabelled: the chart above names the months) and the latest call-out. */
+function countSvg(d: DigestCardInput, x0: number, y0: number, w: number, h: number): string {
+  const out: string[] = []
+  const pts = d.points
+  const vals = pts.map(p => p.objects!)
+  let [lo, hi] = yRange(vals, null)
+  const ticks = niceTicks(lo, hi, 4).filter(v => Number.isInteger(v))
+  if (ticks.length) lo = Math.min(lo, ticks[0])
+  const f = frame(d, x0, w)
+  const { left, pw, X } = f
+  const Y = (v: number) => y0 + h - ((v - lo) / (hi - lo)) * h
+  out.push(`<rect x="${r1(left)}" y="${r1(y0)}" width="${r1(pw)}" height="${r1(h)}" fill="${PANEL}"/>`)
+  out.push(...monthShade(d, f, y0, h, false))
+  for (const v of ticks) {
+    if (v < lo || v > hi) continue
+    out.push(`<line x1="${r1(left)}" x2="${r1(left + pw)}" y1="${r1(Y(v))}" y2="${r1(Y(v))}" stroke="${LINE}" stroke-width="1"/>`)
+    out.push(text(left - 6, Y(v) + 4, fmtCount(v), 11, { fill: INK3, anchor: 'end' }))
+  }
+  out.push(...mondays(d, X, y0 + h))
+  out.push(text(left + 6, y0 + 14, 'objects', 11, { fill: INK3 }))
+  if (!pts.length) return out.join('')
+  const line = pts.map(p => `${r1(X(p.t))},${r1(Y(p.objects!))}`).join(' ')
+  const first = pts[0]
+  const last = pts[pts.length - 1]
+  out.push(`<polygon points="${r1(X(first.t))},${r1(y0 + h)} ${line} ${r1(X(last.t))},${r1(y0 + h)}" fill="${COUNT}" fill-opacity="0.12"/>`)
+  out.push(`<line x1="${r1(left)}" x2="${r1(left + pw)}" y1="${r1(Y(first.objects!))}" y2="${r1(Y(first.objects!))}" stroke="${INK3}" stroke-opacity="0.6" stroke-dasharray="4 4"/>`)
+  out.push(`<polyline points="${line}" fill="none" stroke="${COUNT}" stroke-width="2" stroke-linejoin="round"/>`)
+  const lx = X(last.t)
+  const ly = Y(last.objects!)
+  out.push(`<circle cx="${r1(lx)}" cy="${r1(ly)}" r="3.5" fill="${COUNT}"/>`)
+  const call = `${fmtCount(last.objects!)} objects`
+  const right = lx + 10 + interWidth(call, 13, 600) <= left + pw
+  out.push(text(right ? lx + 10 : lx - 10, ly + 5, call, 13, { weight: 600, anchor: right ? 'start' : 'end' }))
+  return out.join('')
+}
+
+/** The digest image's SVG, `DIGEST_W` wide (its height in the `height` attribute): the usage chart, the object count
+ *  under it when every point has one (the chart's dates then under the count), and the diff map. */
 export function digestSvg(d: DigestCardInput): string {
   const w = DIGEST_W - 2 * PAD
   const { fmt } = UNITS[d.units ?? 'TiB']
   const out = [header(d.title, d.note)]
   let y = PAD + 36
-  out.push(chartSvg(d, PAD, y, w, CHART_H))
-  y += CHART_H + 30
+  const counts = d.points.length > 0 && d.points.every(p => p.objects !== undefined)
+  out.push(chartSvg(d, PAD, y, w, CHART_H, { xLabels: !counts }))
+  y += CHART_H + (counts ? 12 : 30)
+  if (counts) {
+    out.push(countSvg(d, PAD, y, w, COUNT_H))
+    y += COUNT_H + 30
+  }
   if (d.diff) y = diffSection(d.diff, fmt, y, out)
   return page(y, out)
 }
@@ -217,6 +322,13 @@ function diffSection({ root, title }: { root: DiffNode; title: string }, fmt: (b
   }))
   out.push('</g>')
   return y + MAP_H
+}
+
+/** The headline interval's diff map alone, under the card's header: the map part of a card a post attaches as two
+ *  images (`part: 'map'`). */
+export function mapSvg(d: { title: string; note: string; units?: DigestUnits; diff: { root: DiffNode; title: string } }): string {
+  const out = [header(d.title, d.note)]
+  return page(diffSection(d.diff, UNITS[d.units ?? 'TiB'].fmt, PAD + 20, out), out)
 }
 
 /** The card's `<svg>`: `DIGEST_W` wide, its content ending at `y` (+ the bottom pad), on the theme's background. */
@@ -342,7 +454,16 @@ export function tiersSvg(d: TiersCardInput): string {
 
 // ---- the quota-pools card ---------------------------------------------------------------------------------------
 
-/** One quota pool's series: its name, quota (bytes) and used bytes per scan. */
+/** The gap between a pool label's % and its sizes (px). */
+const SIZE_GAP = 4
+
+/** An amount in the card's unit, short: whole above 100 with thousands commas (`1,367`), else three significant figures
+ *  (`88.5`, `68`, `0.2`). */
+export const fmtT = (v: number): string =>
+  v >= 100 ? String(Math.round(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ',') : String(Number(v.toPrecision(3)))
+
+/** One quota pool's series: its name, quota (bytes; the latest scan's) and used bytes per scan (each point's own
+ *  `quota` where a schedule changed it). */
 export interface PoolSeries { name: string; quota: number; points: DigestPoint[] }
 
 /** The pools' line colours, in request order. */
@@ -362,6 +483,8 @@ export interface PoolsCardInput {
   month?: number
   /** Where the amber band ends and the marks turn red (%); the band starts 10 points below. */
   alertPct: number
+  /** The pools' quota changes inside the span, each a labelled rule (`changeLines`). */
+  changes?: QuotaMark[]
   diff?: { root: DiffNode; title: string } | null
   units?: DigestUnits
 }
@@ -376,7 +499,7 @@ export function poolsSvg(d: PoolsCardInput): string {
   const y0 = PAD + 36
   const h = CHART_H
   const series = d.pools.map((p, i) => {
-    const pcts = p.points.map(q => (100 * q.bytes) / p.quota)
+    const pcts = p.points.map(q => (100 * q.bytes) / (q.quota ?? p.quota))
     return { ...p, color: POOL_COLORS[i % POOL_COLORS.length], pcts, faint: Math.max(...pcts) < FAINT_PCT }
   })
   const peak = Math.max(100, ...series.flatMap(s => s.pcts))
@@ -385,7 +508,15 @@ export function poolsSvg(d: PoolsCardInput): string {
   // plot's right edge)
   const loud = series.filter(s => !s.faint && s.points.length)
   const labelOf = (s: (typeof series)[number]) => `${s.name} ${Math.round(s.pcts[s.pcts.length - 1])}%`
-  const gutter = loud.length ? Math.max(...loud.map(s => interWidth(labelOf(s), 12, 600))) + 14 : 0
+  // each label's latest size and quota in the card's unit, lighter, after its %: `(1,367 / 1,480)`; the unit is the
+  // header's (`· TiB`), not repeated per label
+  const unit = UNITS[d.units ?? 'TiB']
+  const sizeOf = (s: (typeof series)[number]) => {
+    const p = s.points[s.points.length - 1]
+    return `(${fmtT(p.bytes / unit.bytes)} / ${fmtT((p.quota ?? s.quota) / unit.bytes)})`
+  }
+  const labelW = (s: (typeof series)[number]) => interWidth(labelOf(s), 12, 600) + SIZE_GAP + interWidth(sizeOf(s), 11)
+  const gutter = loud.length ? Math.max(...loud.map(labelW)) + 14 : 0
   const f = frame(d, PAD, w - gutter)
   const { left, pw, X } = f
   const Y = (v: number) => y0 + h - (v / hi) * h
@@ -402,6 +533,7 @@ export function poolsSvg(d: PoolsCardInput): string {
   out.push(`<line x1="${r1(left)}" x2="${r1(left + pw)}" y1="${r1(Y(100))}" y2="${r1(Y(100))}" stroke="${DANGER}" stroke-width="2"/>`)
   out.push(text(left + 6, Y(100) - 6, 'quota (each pool’s own)', 12, { fill: DANGER, weight: 600 }))
   out.push(...mondays(d, X, y0 + h))
+  out.push(...changeLines(d.changes, d, f, y0, h))
   // faint pools first, so the pressing ones draw over them
   const order = [...series].sort((a, b) => Number(b.faint) - Number(a.faint))
   for (const s of order) {
@@ -413,7 +545,7 @@ export function poolsSvg(d: PoolsCardInput): string {
   // each loud pool's latest point, its label in the gutter (pushed apart vertically, a leader when moved off its line)
   const labels = loud.map(s => {
     const i = s.points.length - 1
-    return { s, x: X(s.points[i].t), y: Y(s.pcts[i]), label: labelOf(s) }
+    return { s, x: X(s.points[i].t), y: Y(s.pcts[i]), label: labelOf(s), size: sizeOf(s) }
   })
   const ys = spread(labels.map(l => l.y + 4), 15, y0 + 12, y0 + h - 2)
   const gx = left + pw + 8
@@ -423,6 +555,7 @@ export function poolsSvg(d: PoolsCardInput): string {
       out.push(`<polyline points="${r1(l.x + 4)},${r1(l.y)} ${r1(gx - 6)},${r1(l.y)} ${r1(gx - 2)},${r1(ys[k] - 4)}" fill="none" stroke="${l.s.color}" stroke-opacity="0.6"/>`)
     }
     out.push(text(gx, ys[k], l.label, 12, { fill: l.s.color, weight: 600 }))
+    out.push(text(gx + interWidth(l.label, 12, 600) + SIZE_GAP, ys[k], l.size, 11, { fill: INK3 }))
   })
   let y = y0 + h + 30
   const quiet = series.filter(s => s.faint && s.points.length)

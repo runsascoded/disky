@@ -4,12 +4,15 @@ and a compaction under a small one stays within it, measured over the tree."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tracemalloc
 import warnings
+from multiprocessing import get_context
 from pathlib import Path
 from threading import Event, Thread
+from time import monotonic
 
 import numpy as np
 import pyarrow as pa
@@ -39,18 +42,18 @@ def test_fold_split():
 
 def test_cut_plan_most_workers():
     """8 cores, 4 GiB, rows of 128 B: half of what this process leaves (1,948 MiB) holds 8 workers (80 MiB each, + a
-    writer's 4 spool groups' and 3 served groups' worth of rows: 35 MiB) and 8 runs' or pieces' sort batches (2 × 8 ×
-    64Ki rows: 128 MiB). DuckDB gets 4,096 − 200 − 8 × 80 − 408."""
+    writer's 5 spool groups' and 3 served groups' worth of rows: 43 MiB) and 8 runs' or pieces' sort batches (2 × 8 ×
+    64Ki rows: 128 MiB). DuckDB gets 4,096 − 200 − 8 × 80 − 472."""
     b = tm.Budget(total=4096 * MIB, base=200 * MIB, proc_base=80 * MIB)
-    assert tm.part_bytes(65536, 8192, 128) == 35 * MIB
-    assert b.cut(1, 8, 8192, 128, 65536) == tm.CutPlan(at_once=1, procs=8, spool_rows=65536, arrow=408 * MIB, duck=2848 * MIB)
+    assert tm.part_bytes(65536, 8192, 128) == 43 * MIB
+    assert b.cut(1, 8, 8192, 128, 65536) == tm.CutPlan(at_once=1, procs=8, spool_rows=65536, arrow=472 * MIB, duck=2784 * MIB)
     # Two sorts at once split the cores: 4 workers each.
-    assert b.cut(2, 8, 8192, 128, 65536) == tm.CutPlan(at_once=2, procs=4, spool_rows=65536, arrow=2 * (4 * 35 + 64) * MIB,
-                                                     duck=(4096 - 200 - 8 * 80 - 408) * MIB)
-    # A small budget (412 MiB for the workers): fewer of them (131 MiB each with its sort batches); none fitting, one.
+    assert b.cut(2, 8, 8192, 128, 65536) == tm.CutPlan(at_once=2, procs=4, spool_rows=65536, arrow=2 * (4 * 43 + 64) * MIB,
+                                                     duck=(4096 - 200 - 8 * 80 - 472) * MIB)
+    # A small budget (412 MiB for the workers): fewer of them (139 MiB each with its sort batches); none fitting, one.
     small = tm.Budget(total=1024 * MIB, base=200 * MIB, proc_base=80 * MIB)
-    assert small.cut(1, 8, 8192, 128, 65536) == tm.CutPlan(at_once=1, procs=3, spool_rows=65536, arrow=(3 * 35 + 48) * MIB,
-                                                         duck=(1024 - 200 - 3 * 80 - 153) * MIB)
+    assert small.cut(1, 8, 8192, 128, 65536) == tm.CutPlan(at_once=1, procs=2, spool_rows=65536, arrow=(2 * 43 + 32) * MIB,
+                                                         duck=(1024 - 200 - 2 * 80 - 118) * MIB)
     tiny = tm.Budget(total=600 * MIB, base=200 * MIB, proc_base=80 * MIB)
     assert tiny.cut(1, 8, 8192, 128, 65536).procs == 1
     # Sorts of 10,000 rows: each count charged at most that (2 × 10,000 rows sorting; a worker's largest task the join's
@@ -70,20 +73,21 @@ def test_cut_plan_charges_the_writers_metadata():
     b = tm.Budget(total=8192 * MIB, base=200 * MIB, proc_base=80 * MIB)
     rows = 1000 * 8192
     plan = b.cut(1, 8, 8192, 128, 65536, rows, meta=MIB)
-    assert plan == tm.CutPlan(at_once=1, procs=8, spool_rows=65536, arrow=(408 + 1000) * MIB, duck=(8192 - 200 - 8 * 80 - 408 - 1000) * MIB)
+    assert plan == tm.CutPlan(at_once=1, procs=8, spool_rows=65536, arrow=(472 + 1000) * MIB, duck=(8192 - 200 - 8 * 80 - 472 - 1000) * MIB)
     # Two sorts at once of up to that many rows each: both their metadata.
     two = b.cut(2, 8, 8192, 128, 65536, 2 * rows, meta=MIB, sort_rows=rows)
-    assert two == tm.CutPlan(at_once=2, procs=4, spool_rows=65536, arrow=(2 * (4 * 35 + 64) + 2 * 1000) * MIB,
-                             duck=(8192 - 200 - 8 * 80 - 408 - 2000) * MIB)
+    assert two == tm.CutPlan(at_once=2, procs=4, spool_rows=65536, arrow=(2 * (4 * 43 + 64) + 2 * 1000) * MIB,
+                             duck=(8192 - 200 - 8 * 80 - 472 - 2000) * MIB)
     # More metadata than half the budget: one worker, and DuckDB what's left.
     big = b.cut(1, 8, 8192, 128, 65536, 5 * rows, meta=MIB)
-    assert (big.procs, big.arrow) == (1, (35 + 16 + 5000) * MIB)
+    assert (big.procs, big.arrow) == (1, (43 + 16 + 5000) * MIB)
 
 
 def test_append_split():
-    """A scan's append: its one writer's 6 range-file groups of the ranges' rows, DuckDB the rest past this process."""
+    """A scan's append: its writers' range-file groups of the ranges' rows (the fed one's 6, the 8 idle ones' 1 apiece:
+    14), DuckDB the rest past this process."""
     b = tm.Budget(total=1 << 30, base=200 * MIB, proc_base=50 * MIB)
-    assert b.append(65536, 100) == (39_321_600, (1 << 30) - 200 * MIB - 39_321_600)
+    assert (tm.APPEND_GROUPS, b.append(65536, 100)) == (14, (91_750_400, (1 << 30) - 200 * MIB - 91_750_400))
 
 
 def test_too_small_names_the_least_budget():
@@ -181,8 +185,10 @@ def test_footers_stream_a_row_group_at_a_time(tmp_path):
 # ── A cut worker, measured against its estimate ────────────────────────────
 
 #: How far a cut worker's estimate (`tree_mem.worker_bytes`) may sit above what it is measured to hold: past it, the
-#: estimate starves DuckDB of memory the workers never use.
-WORKER_SLACK = 2
+#: estimate starves DuckDB of memory the workers never use. The measured peak is sampled PSS, which can only read low
+#: (a short spike between samples), so the ratio runs high at random: 2.04× on hf's CI over code `cloud` passed at
+#: under 2 (2026-11-17, `[256-None]`). 2.5 leaves that noise room and still fails an estimate that has drifted.
+WORKER_SLACK = 2.5
 
 
 def _spool(path: Path, n: int) -> None:
@@ -212,36 +218,54 @@ def _spool(path: Path, n: int) -> None:
             w.write_table(pa.table(cols, schema=w.schema), row_group_size=ist.CUT_SPOOL_RG)
 
 
-def _held() -> int:
-    """This process's bytes for `_measured_part`: its proportional resident bytes (`tree_pss`, Linux), else its resident
-    bytes (an upper bound there)."""
-    return tm.tree_pss() if tm.has_procfs() else tm.own_bytes()
+#: Seconds a cut worker's task may take (a few, here): past them the worker prints every thread's stack to stderr and
+#: exits, and the test fails, where a run would hang.
+WORKER_TIMEOUT = 300
+
+
+def _worker_init() -> None:
+    """`tree_mem.worker_init`, and a watchdog: every thread's stack on stderr, then an exit, `WORKER_TIMEOUT` s on."""
+    import faulthandler
+
+    tm.worker_init()
+    faulthandler.dump_traceback_later(WORKER_TIMEOUT, exit=True)
+
+
+def _imported() -> tuple[int, int]:
+    """In the worker, once the cut's modules (and this one) are imported: its pid and own resident bytes."""
+    return os.getpid(), tm.own_bytes()
+
+
+def _cut(spool: str, n: int, rg: int, page: int | None, out: str) -> int:
+    """In the worker: a part of `n` rows of `spool` (`cut_part`) in `rg`-row groups of `page`-row pages; its peak
+    resident bytes (`ru_maxrss`)."""
+    schema = ist.served_schema("path", False, True)
+    ist.cut_part([(spool, 0, n)], [(0, o, min(rg, n - o)) for o in range(0, n, rg)], out, schema, "size", {"k": "v"}, page, rg)
+    return tm.peak_bytes()
 
 
 def _measured_part(spool: str, n: int, rg: int, page: int | None, out: str) -> tuple[int, int]:
-    """In a spawned cut worker: what it holds once imported, and its peak while writing a part of `n` rows of `spool`
-    (`cut_part`) in `rg`-row groups of `page`-row pages, sampled every 2 ms (and its `ru_maxrss` without procfs)."""
-    import resource
-
-    schema = ist.served_schema("path", False, True)
-    base = _held()
-    peak = [base]
-    stop = Event()
-
-    def sample():
-        while not stop.wait(0.002):
-            peak[0] = max(peak[0], _held())
-
-    th = Thread(target=sample, daemon=True)
-    th.start()
-    try:
-        ist.cut_part([(spool, 0, n)], [(0, o, min(rg, n - o)) for o in range(0, n, rg)], out, schema, "size", {"k": "v"}, page, rg)
-    finally:
-        stop.set()
-        th.join()
-    if not tm.has_procfs():
-        peak[0] = max(peak[0], tm.peak_bytes())
-    return base, max(peak[0], _held())
+    """A spawned cut worker (`worker_init`'d, as `write_served`'s pool) writing a part (`_cut`): what it holds once
+    imported, and its peak while writing. With procfs, its proportional resident bytes (`tree_pss`), sampled from here
+    every 2 ms, so the worker runs the cut and nothing else; without, its resident bytes (an upper bound). Bounded: past
+    `WORKER_TIMEOUT` the test fails and the pool's exit kills the worker."""
+    procfs = tm.has_procfs()
+    with get_context("spawn").Pool(1, initializer=_worker_init) as pool:
+        pid, own = pool.apply_async(_imported).get(WORKER_TIMEOUT)
+        base = tm.tree_pss(pid) if procfs else own
+        peak = base
+        res = pool.apply_async(_cut, (spool, n, rg, page, out))
+        deadline = monotonic() + WORKER_TIMEOUT + 30
+        while not res.ready():
+            if monotonic() > deadline:
+                pytest.fail(f"cut worker {pid} still writing after {WORKER_TIMEOUT} s; its threads' stacks are on stderr")
+            if procfs:
+                peak = max(peak, tm.tree_pss(pid))
+            res.wait(0.002)
+        rss = res.get()
+        if procfs:
+            return base, max(peak, tm.tree_pss(pid))
+        return base, max(peak, rss)
 
 
 @pytest.mark.parametrize("rg, page", [(256, 8), (1024, 1024), (256, None), (1024, None)])
@@ -251,14 +275,10 @@ def test_a_cut_worker_holds_its_estimate(tmp_path, rg, page):
     plan's inputs — `rb` and the writer's metadata a group (`interval_store.writer_meta`) from the spool's footer — and
     that estimate is within `WORKER_SLACK` × it. Many small groups (32 pages each) make the writer's metadata the most
     of it; one-page groups, the spool's batches; a sort without pages keeps nothing a page (`writer_meta` with None)."""
-    from concurrent.futures import ProcessPoolExecutor
-    from multiprocessing import get_context
-
     n = 400_000
     spool = tmp_path / "spool.parquet"
     _spool(spool, n)
-    with ProcessPoolExecutor(1, mp_context=get_context("spawn"), initializer=tm.worker_init) as ex:
-        base, peak = ex.submit(_measured_part, str(spool), n, rg, page, str(tmp_path / "part.parquet")).result()
+    base, peak = _measured_part(str(spool), n, rg, page, str(tmp_path / "part.parquet"))
     measured = peak - base
     rb = ic.row_bytes([str(spool)]) + ist.SPOOL_EXTRA
     est = tm.worker_bytes(ist.CUT_SPOOL_RG, rg, rb, -(-n // rg), ist.writer_meta([str(spool)], rg, page))

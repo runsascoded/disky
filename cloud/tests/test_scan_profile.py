@@ -53,7 +53,7 @@ def test_unknown_keys_refused():
         "colour: unknown key",
         "executor.zone: unknown key",
         "sources[0].size: unknown key",
-        "options.list.turbo: unknown key (known: import, bulk_args, import_args, threads, weights, secrets)",
+        "options.list.turbo: unknown key (known: import, bulk_args, import_args, last, threads, weights, secrets)",
         "options.nope: unknown step",
     ]
 
@@ -225,6 +225,28 @@ def test_store():
     assert (own.store, own.opts("interval-store")) == ("meta", {"store": "r2://idx/history/meta"})
 
 
+def test_iris_executor():
+    """`iris`: a cluster and an image; work and data in an object store; every binding a name in the Iris bundle."""
+    p = parse(minimal(executor={"kind": "iris", "cluster": "cw-x", "image": "img@sha256:1", "user": "disky"},
+                      work="s3://w/work", data="s3://w/data", secrets={"SLACK_BOT_TOKEN": "slack.bot-token_2"}))
+    assert (p.executor.kind, p.executor.cluster, p.executor.controller, p.executor.user, p.executor.image) == (
+        "iris", "cw-x", None, "disky", "img@sha256:1")
+    d = minimal(executor={"kind": "iris", "controller": "http://localhost:10000", "region": "r"}, work="/w", data="s3://d",
+                secrets={"A": "projects/p/secrets/a", "B": "b@2"}, sources=[{"uri": "s3://a", "secrets": {"C": "c/d"}}],
+                options={"list": {"import": True}, "static-names": {"profile": "s.json", "secrets": {"D": "ok"}},
+                         "digest": {"template": "t", "config": "c"}})
+    bundle = "a name in the Iris secret bundle (letters, digits, `_.-`; no version or project)"
+    assert problems(d) == [
+        "executor.region: unknown key",
+        "executor.cluster: required for iris",
+        "executor.image: required for iris",
+        "work: an object-store URL for iris (each task is a pod of its own; no shared disk)",
+        f"secrets.A: 'projects/p/secrets/a': {bundle}",
+        f"secrets.B: 'b@2': {bundle}",
+        f"sources[0].secrets.C: 'c/d': {bundle}",
+    ]
+
+
 def test_secrets_overlay():
     """Each call's bindings: the profile's, then `options.<step>.secrets`, then (a list call) its source's; the most
     specific binding of an ENV wins."""
@@ -257,6 +279,25 @@ def test_secrets_refused():
     ]
 
 
+@pytest.mark.parametrize("index, want", [
+    ({"mode": "path-index", "age_floor": "8MiB"},
+     ["options.index.age_floor: nothing to floor without age_pyramids (path-index mode writes no age pyramids otherwise)"]),
+    ({"mode": "path-index", "age_floor": "8MiB", "age_pyramids": True}, []),
+    ({"age_floor": "8MiB"}, []),  # layer2 mode: index-write always writes them
+], ids=["path-index-without-pyramids", "path-index-with-pyramids", "layer2"])
+def test_age_floor_needs_age_pyramids(index, want):
+    """An `age_floor` that no writer would read is refused, not ignored."""
+    d = minimal(options={"list": {} if "mode" in index else {"import": True}, "static-names": {"profile": "s.json"},
+                         "digest": {"template": "t", "config": "c"}, "index": index},
+                layout={"layer2": "l2/{scan}/", "snapshots": "", "listing": "listing/{scan}/"})
+    try:
+        parse(d)
+        found = []
+    except ProfileError as e:
+        found = e.problems
+    assert found == want
+
+
 def test_index_extras_options():
     """The path-index extras (`age_pyramids`, `verify`) only under that mode; `index-sync.variants` are index variants;
     `index-gc.dry` a flag."""
@@ -264,11 +305,12 @@ def test_index_extras_options():
     assert ({k: p.opts("index")[k] for k in ("age_pyramids", "verify", "mem")}, p.opts("index-gc")) == (
         {"age_pyramids": True, "verify": True, "mem": "12GB"}, {"dry": True})
     d = minimal(options={"list": {"import": True}, "static-names": {"profile": "s.json"}, "digest": {"template": "t", "config": "c"},
-                         "index": {"age_pyramids": True, "verify": "yes"}, "index-sync": {"variants": ["path", "nope"]},
+                         "index": {"age_pyramids": True, "age_floor": "64 mb ish", "verify": "yes"}, "index-sync": {"variants": ["path", "nope"]},
                          "index-gc": {"dry": "no"}})
     assert problems(d) == [
         "options.index.verify: true or false",
         "options.index-gc.dry: true or false",
+        "options.index.age_floor: a size, as 64MiB (got '64 mb ish')",
         "options.index.age_pyramids: only with mode path-index (index-write writes the age pyramids itself)",
         "options.index.verify: only with mode path-index",
         "options.index-sync.variants: 'nope' is not an index variant (one of path, bysize, user, bysize-user, age-pyramid-1h, "

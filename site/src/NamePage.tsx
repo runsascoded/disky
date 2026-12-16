@@ -19,7 +19,7 @@ export function NamePlanStatus({ result }: { result: NameResult }) {
   const sides = result.before ? [{ view: result.before, execution: result.execution.before! }, { view: result.after, execution: result.execution.after }]
     : [{ view: result.after, execution: result.execution.after }]
   return <div aria-label="Name-summary execution plan">{sides.map(({ view, execution }) => <p className="hot-note" key={view.date}>
-    {view.date}: {execution.plan === 'catalog' ? 'Catalog (precomputed)' : 'Bounded name postings (on demand)'}. {execution.source} — {execution.validation.description}
+    {view.date}: {execution.plan === 'catalog' ? 'Catalog (precomputed)' : execution.plan === 'vm-pass' ? 'VM pack (one pass in memory)' : 'Bounded name postings (on demand)'}. {execution.source} — {execution.validation.description}
     {execution.dirs_only && <>{' '}<span className="fflag" role="note">{NAME_DIRS_ONLY}</span></>}
   </p>)}</div>
 }

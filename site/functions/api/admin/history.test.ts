@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onRequestGet, onRequestPost } from './history'
 import { gcpToken } from '../../_lib/gcp'
-import { submitBatch } from '../../_lib/cwBatch'
+import { submitBatch } from '../../_lib/batchJobs'
 import { historySourceScans } from '../../_lib/historySource.js'
 import { type HistoryEnv, historyJobId, historyKey, type HistoryPlan } from '../../_lib/historyAdmin'
 
 vi.mock('../../_lib/gcp', () => ({ gcpToken: vi.fn(), batchJobsUrl: () => 'https://batch.example.test' }))
-vi.mock('../../_lib/cwBatch', () => ({ submitBatch: vi.fn() }))
+vi.mock('../../_lib/batchJobs', () => ({ submitBatch: vi.fn() }))
 vi.mock('../../_lib/historySource.js', () => ({ historySourceScans: vi.fn() }))
 
 const A = '2026-10-01T0000', B = '2026-10-02T0000', C = '2026-10-03T0000'

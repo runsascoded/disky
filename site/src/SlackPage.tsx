@@ -1,12 +1,16 @@
+import { postRewrite, type RewriteOutcome, type RewritePlan } from '@open-athena/thrds'
+import { PlanView } from '@open-athena/thrds/plan-view'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { stringParam, useUrlState } from 'use-prms'
+import { ArmedButton } from './ArmedButton'
 import { SiteNav } from './SiteNav'
 import { useDocTitle } from './title'
-import { DEFAULT_PARAMS, type DigestParams, imageRequest, opText, type CwRows, type PreviewBundle, type PreviewReply, type RenderedReply, type ReplyCell, replies as renderReplies } from './digest'
+import { DEFAULT_PARAMS, type DigestParams, imageRequest, opText, type QuotaRows, type PreviewBundle, type PreviewReply, type RenderedReply, type ReplyCell, replies as renderReplies } from './digest'
 import { decodeParams, encodeParams, jobParams, previewMarks } from './digest/codec'
 import { RUNWAY_HUE, type Tok, tokenize } from './digest/mrkdwn'
+import { canonicalTemplate, VARIANTS } from './digest/templates'
 import './slack.scss'
 
 // /admin/slack (specs/slack-preview-page.md), admin only: the monthly digest's OP as the job posted it (its preview
@@ -14,7 +18,11 @@ import './slack.scss'
 // renderer ported byte for byte) with their plots drawn by `/api/digest-image`. Candidates live in the URL
 // (`?dc=<params>;<params>…`, `digest/codec`), so a comparison is a link. Two panels act (specs/digest-runway-marks.md
 // §4): the live settings the job renders under (`/api/digest-settings`, D1), and re-applying the digest to chosen
-// messages of the thread (`/api/digest-reapply`: a Batch job running the CLI's selectors, a dry run first).
+// messages of the thread (`/api/digest-reapply`: a Batch job running the CLI's selectors, a dry run first). A dry run
+// of the OP or of days writes a thrds rewrite plan, reviewed here in thrds' `PlanView` and applied message by message
+// (`/api/digest-reapply/<job>/{plan,check,apply}`, specs/done/digest-rewrite-review.md). The thread's reply style is
+// switched here too (specs/digest-thread-variant.md): a whole-thread preview under the new style lists what it posts and
+// deletes; switching records it (`/api/digest-threads`, with that preview's deletes) and runs the converge that does it.
 
 interface Listing { bundles: { key: string; month: string; channel: string; variant: string }[] }
 
@@ -205,9 +213,18 @@ function Controls({ p, set }: { p: DigestParams; set: (p: DigestParams) => void 
   )
 }
 
-interface Settings { template: string; params: string; quota_marks: string; updated_by: string; updated_at: number }
-interface Run { job_id: string; month: string; channel: string; target: string; dry_run: boolean; params: string | null; quota_marks: string | null; actor: string; ts: number }
-interface RunDetail { run: Run; status: string | null; output: string | null }
+interface Settings { template: string; params: string; quota_marks: string; variant: string | null; updated_by: string; updated_at: number }
+interface Run { job_id: string; month: string; channel: string; target: string; dry_run: boolean; params: string | null; quota_marks: string | null; variant: string | null; actor: string; ts: number }
+interface SwitchPlan {
+  from: string; to: string; notes?: string[]; thread_read?: boolean; links_checked?: boolean
+  edit?: { key: string; ts: string; to: string; was: string; headline: string }[]
+  post: { key: string; scan: string; headline: string }[]
+  delete: { key: string; ts: string; reactions?: { name: string; count: number }[]; replies?: number; files?: number; links?: { channel: string; author: string; permalink: string }[] | null }[]
+  reorder?: { ts: string; user: string }[]
+}
+interface RunDetail { run: Run; status: string | null; output: string | null; switch: SwitchPlan | null }
+interface Thread { variant: string; deletes: string[]; plan_job: string; updated_by: string; updated_at: number }
+type Form = { params: string; quota_marks: string; variant: string | null }
 
 const MARKS = ['warning', 'circles', 'runway', 'runway-hue']
 const DONE = ['SUCCEEDED', 'FAILED', 'DELETION_IN_PROGRESS']
@@ -220,16 +237,8 @@ async function send<T>(url: string, method: string, body: unknown): Promise<T> {
   return j
 }
 
-/** A button that asks once more before it acts (no browser dialogs). */
-function Confirm({ label, confirm, onClick, disabled }: { label: string; confirm: string; onClick: () => void; disabled?: boolean }) {
-  const [armed, setArmed] = useState(false)
-  // Armed long enough to read the prompt (e.g. "edit thread in D0CE8QE83EH?") before confirming.
-  useEffect(() => { if (armed) { const t = setTimeout(() => setArmed(false), 15000); return () => clearTimeout(t) } }, [armed])
-  return <button disabled={disabled} className={armed ? 'armed' : ''} onClick={() => (armed ? (setArmed(false), onClick()) : setArmed(true))}>{armed ? confirm : label}</button>
-}
-
 /** The live settings: what the job renders the OP (`params`) and replies (`quota_marks`) under, over its file's. */
-function LiveSettings({ b, cands, form, setForm }: { b: PreviewBundle; cands: string[]; form: { params: string; quota_marks: string }; setForm: (f: { params: string; quota_marks: string }) => void }) {
+function LiveSettings({ b, cands, form, setForm }: { b: PreviewBundle; cands: string[]; form: Form; setForm: (f: Form) => void }) {
   const qc = useQueryClient()
   const template = b.cfg.template
   const s = useQuery({ queryKey: ['digest-settings', template], queryFn: () => getJson<{ settings: Settings | null }>(`/api/digest-settings?template=${template}`) })
@@ -241,14 +250,14 @@ function LiveSettings({ b, cands, form, setForm }: { b: PreviewBundle; cands: st
   // the form starts from the live row (none: the bundle's params; reply marks unknown to the page until set)
   const [seeded, setSeeded] = useState(false)
   useEffect(() => {
-    if (!seeded && cur) { setForm({ params: cur.params, quota_marks: cur.quota_marks }); setSeeded(true) }
+    if (!seeded && cur) { setForm({ params: cur.params, quota_marks: cur.quota_marks, variant: cur.variant }); setSeeded(true) }
   }, [cur, seeded, setForm])
   return (
     <section className="slack-act">
       <h2>Live settings</h2>
       <p className="dim">
         {s.isLoading ? 'Loading…' : cur
-          ? <>The job renders under params <code>{cur.params || '(defaults)'}</code> and quota marks <code>{cur.quota_marks}</code> (set by {cur.updated_by}, {when(cur.updated_at)}).</>
+          ? <>The job renders under params <code>{cur.params || '(defaults)'}</code> and quota marks <code>{cur.quota_marks}</code>; a new month's thread starts as <code>{cur.variant ?? "the config file's style"}</code> (set by {cur.updated_by}, {when(cur.updated_at)}).</>
           : <>No live settings: the job uses its config file's (this bundle was rendered under params <code>{b.params || '(defaults)'}</code>).</>}
         {' '}A change applies from the next converge (the next scan, or a re-apply below).
       </p>
@@ -263,15 +272,175 @@ function LiveSettings({ b, cands, form, setForm }: { b: PreviewBundle; cands: st
         })}
         <label>reply marks <select value={form.quota_marks} onChange={e => setForm({ ...form, quota_marks: e.target.value })}>
           {MARKS.map(m => <option key={m} value={m}>{m}</option>)}</select></label>
-        <Confirm label="save" confirm={`save as live (${template})?`} disabled={save.isPending || (cur?.params === form.params && cur?.quota_marks === form.quota_marks)} onClick={() => save.mutate()} />
+        <label>new months' style <select value={form.variant ?? ''} onChange={e => setForm({ ...form, variant: e.target.value || null })}>
+          <option value="">the config file's</option>
+          {(VARIANTS[canonicalTemplate(template) ?? 'quota'] ?? []).map(v => <option key={v} value={v}>{v}</option>)}</select></label>
+        <ArmedButton label="save" confirm={`save as live (${template})?`} disabled={save.isPending || (cur?.params === form.params && cur?.quota_marks === form.quota_marks && (cur?.variant ?? null) === form.variant)} onClick={() => save.mutate()} />
       </div>
       {save.error && <p className="err">{save.error.message}</p>}
     </section>
   )
 }
 
-/** Re-apply the digest to chosen messages of the thread: a dry run lists what would change; apply edits exactly those. */
-function Reapply({ b, form }: { b: PreviewBundle; form: { params: string; quota_marks: string } }) {
+/** A run's status, polled until it's done (`/api/digest-reapply?job=`). */
+function useRun(job: string | null) {
+  return useQuery({
+    queryKey: ['digest-reapply', job], enabled: !!job,
+    queryFn: () => getJson<RunDetail>(`/api/digest-reapply?job=${job}`),
+    refetchInterval: q => (q.state.data && DONE.includes(q.state.data.status ?? '') ? false : 5000),
+  })
+}
+
+/** What deleting a reply loses: its reactions, its own replies and files, and the links to it found elsewhere. */
+function lost(d: SwitchPlan['delete'][number]): string {
+  return [
+    ...(d.reactions?.length ? [d.reactions.map(r => `:${r.name}: ${r.count}`).join(' ')] : []),
+    ...(d.replies ? [`${d.replies} replies of its own`] : []),
+    ...(d.files ? [`${d.files} file(s)`] : []),
+    ...(d.links?.length ? [`linked from ${d.links.map(l => `#${l.channel} by ${l.author}`).join(', ')}`] : []),
+  ].join('; ')
+}
+
+/** The thread's reply style (specs/digest-thread-variant.md): what it was posted as, an admin's switch if one is set,
+ *  and switching it: a whole-thread preview under the new style lists the replies it posts and the ones it deletes;
+ *  "switch" records the switch with exactly those deletes (`PUT /api/digest-threads`), then runs the converge that does
+ *  it. A failed or interrupted switch is finished by the next scheduled converge, deleting only the listed replies. */
+function ThreadStyle({ b }: { b: PreviewBundle }) {
+  const qc = useQueryClient()
+  const styles = VARIANTS[canonicalTemplate(b.cfg.template) ?? 'quota'] ?? []
+  const [to, setTo] = useState(styles.find(v => v !== b.variant) ?? b.variant)
+  const [preview, setPreview] = useState<string | null>(null)
+  const [real, setReal] = useState<string | null>(null)
+  const [reorder, setReorder] = useState(false)
+  const key = ['digest-threads', b.channel, b.month]
+  const row = useQuery({ queryKey: key, queryFn: () => getJson<{ thread: Thread | null }>(`/api/digest-threads?channel=${b.channel}&month=${b.month}`) })
+  const pre = useRun(preview)
+  const done = useRun(real)
+  // A preview the site does itself (`DIGEST_CFN = "1"`) comes back with its Slack job, which the page steps until done.
+  const dry = useMutation({
+    mutationFn: async () => {
+      const res = await send<{ run: Run; job?: SlackJob }>('/api/digest-reapply', 'POST', { month: b.month, channel: b.channel, target: 'thread', dry_run: true, variant: to })
+      setPreview(res.run.job_id)
+      setReal(null)
+      if (res.job) await driveJob(async () => res.job!, () => qc.invalidateQueries({ queryKey: ['digest-reapply', res.run.job_id] }))
+      return res
+    },
+    onSuccess: ({ run }) => { qc.invalidateQueries({ queryKey: ['digest-reapply', run.job_id] }) },
+  })
+  const plan = pre.data?.status === 'SUCCEEDED' ? pre.data.switch : null
+  const edits = plan?.edit ?? []
+  const moved = plan?.reorder ?? []
+  const lossy = (plan?.delete ?? []).filter(d => lost(d))
+  // Where the site converges the thread itself (`DIGEST_CFN = "1"`), the switch runs there and now, a step a request;
+  // else a Batch job runs it (`/api/digest-reapply`).
+  const site = useQuery({ queryKey: ['slack-jobs'], queryFn: () => getJson<{ mode: string | null; jobs: SlackJob[] }>('/api/slack-jobs'), retry: false })
+  const [siteJob, setSiteJob] = useState<SlackJob | null>(null)
+  const go = useMutation({
+    mutationFn: async () => {
+      await send('/api/digest-threads', 'PUT', { channel: b.channel, month: b.month, variant: to, plan_job: preview, allow_reorder: reorder })
+      if (site.data?.mode === 'live') {
+        const j = await driveJob(async () => (await send<{ job: SlackJob }>('/api/slack-jobs', 'POST', { kind: 'digest-converge', month: b.month })).job,
+          () => qc.invalidateQueries({ queryKey: ['slack-jobs'] }))
+        setSiteJob(j)
+        return null
+      }
+      return send<{ run: Run }>('/api/digest-reapply', 'POST', { month: b.month, channel: b.channel, target: 'thread', dry_run: false })
+    },
+    onSuccess: res => { if (res) setReal(res.run.job_id); qc.invalidateQueries({ queryKey: key }); qc.invalidateQueries({ queryKey: ['digest-reapply'] }) },
+  })
+  const t = row.data?.thread
+  return (
+    <section className="slack-act">
+      <h2>Reply style</h2>
+      <p className="dim">
+        {b.month}'s thread was last converged as <code>{b.variant}</code>.
+        {t && <> An admin set it to <code>{t.variant}</code> ({t.updated_by}, {when(t.updated_at)}){t.variant !== b.variant && ': the switch is pending (the switch job, or the next scheduled converge, finishes it)'}.</>}
+        {' '}Switching posts the new style's replies into the same thread, then deletes the old style's: only the ones its preview listed.
+      </p>
+      {row.error && <p className="err">{row.error.message}</p>}
+      <div className="slack-controls">
+        <label>style <select value={to} onChange={e => { setTo(e.target.value); setPreview(null) }}>
+          {styles.map(v => <option key={v} value={v}>{v}{v === b.variant ? ' (current)' : ''}</option>)}</select></label>
+        <button disabled={dry.isPending || to === b.variant} onClick={() => dry.mutate()}>preview the switch</button>
+      </div>
+      {dry.error && <p className="err">{dry.error.message}</p>}
+      {preview && pre.data && !plan && <div className="slack-run">
+        <p className="dim"><code>{preview}</code>: {pre.data.status ?? 'status unknown'}{!DONE.includes(pre.data.status ?? '') && ' …'}</p>
+        <pre>{pre.data.output ?? '(no output yet)'}</pre>
+      </div>}
+      {plan && <div className="slack-switch">
+        <p>Switching {b.month} from <code>{plan.from}</code> to <code>{plan.to}</code> edits <b>{edits.length}</b> replies in place, posts <b>{plan.post.length}</b> and deletes <b>{plan.delete.length}</b>.</p>
+        {(plan.notes ?? []).map(n => <p key={n} className="dim">{n}</p>)}
+        {edits.length > 0 && <details open={edits.length <= 8}><summary>To edit in place ({edits.length}, sender unchanged, kept where they are)</summary>
+          <ul>{edits.map(e => <li key={e.ts}><code>{e.key}</code> <span className="dim">{e.was}</span> → <Toks toks={tokenize(e.headline)} plot={null} /></li>)}</ul></details>}
+        <details open={plan.post.length <= 8}><summary>To post ({plan.post.length})</summary>
+          <ul>{plan.post.map(p => <li key={p.key}><code>{p.key}</code> <Toks toks={tokenize(p.headline)} plot={null} /></li>)}</ul></details>
+        <details open><summary>To delete ({plan.delete.length})</summary>
+          <ul className={lossy.length ? '' : 'cols'}>{plan.delete.map(d => <li key={d.ts}><code>{d.key}</code> <span className="dim">{d.ts}</span>{lost(d) && <> · <span className="err">{lost(d)}</span></>}</li>)}</ul></details>
+        {plan.thread_read === false && <p className="err">The thread wasn't read (no Slack token): people's replies it would move, and what deleted replies lose, weren't checked.</p>}
+        {plan.delete.length > 0 && !plan.links_checked && <p className="err">Links to the deleted replies weren't checked (no <code>SLACK_SEARCH_TOKEN</code>): a link elsewhere would break.</p>}
+        {moved.length > 0 && <div className="err">
+          <p>{moved.length} of people's replies would end up above the new replies (Slack only appends to a thread):</p>
+          <ul>{moved.map(m => <li key={m.ts}><code>{m.ts}</code> by <code>{m.user}</code></li>)}</ul>
+          <label><input type="checkbox" checked={reorder} onChange={e => setReorder(e.target.checked)} /> allow reorder</label>
+        </div>}
+        <ArmedButton label={`switch to ${plan.to}`} disabled={go.isPending || !!real || (moved.length > 0 && !reorder)}
+          confirm={[edits.length ? `edit ${edits.length} replies in place, ` : '', `post ${plan.post.length} ${plan.to} replies, then delete ${plan.delete.length} ${plan.from} replies`,
+            moved.length ? `, moving ${moved.length} of people's replies above the new ones` : '', `? Deletes can't be undone.`].join('')}
+          onClick={() => go.mutate()} />
+        {go.error && <p className="err">{go.error.message}</p>}
+      </div>}
+      {go.isPending && site.data?.mode === 'live' && <p className="dim">Switching in the site, a step at a time (see "Site converges" below) …</p>}
+      {siteJob && <p className={siteJob.state === 'failed' ? 'err' : 'dim'}>The site's converge <code>{siteJob.id}</code>: {siteJob.state}{siteJob.error ? ` (${siteJob.error})` : ''}.</p>}
+      {real && done.data && <div className="slack-run">
+        <p className="dim"><code>{real}</code>: {done.data.status ?? 'status unknown'}{!DONE.includes(done.data.status ?? '') && ' …'}</p>
+        <pre>{done.data.output ?? '(no output yet)'}</pre>
+      </div>}
+    </section>
+  )
+}
+
+/** A dry run's rewrite plan (`/api/digest-reapply/<job>/plan`) in thrds' review: each message before and after, and the
+ *  selected edits checked (re-read, nothing written) or applied in place, 10 to a request. */
+export function Review({ job, permalink }: { job: string; permalink: string | null }) {
+  const plan = useQuery({
+    queryKey: ['digest-reapply', job, 'plan'], staleTime: Infinity, retry: false,
+    queryFn: () => getJson<{ path: string; plan: RewritePlan }>(`/api/digest-reapply/${job}/plan`),
+  })
+  // the workspace's custom emoji (`/api/slack-emoji`: name → image URL), so `:runway-3:` shows as Slack draws it; until
+  // it answers (or when it can't read them), each shows as its name
+  const emoji = useQuery({
+    queryKey: ['slack-emoji'], staleTime: 5 * 60_000, retry: false,
+    queryFn: () => getJson<{ emoji: Record<string, string> }>('/api/slack-emoji'),
+  })
+  const [outcomes, setOutcomes] = useState<Record<string, RewriteOutcome>>({})
+  const [error, setError] = useState<string | null>(null)
+  const record = (os: RewriteOutcome[]) => setOutcomes(cur => ({ ...cur, ...Object.fromEntries(os.map(o => [o.ts, o])) }))
+  const run = (op: 'check' | 'apply') => async (sel: { ts: string }[]) => {
+    setError(null)
+    try {
+      await postRewrite(`/api/digest-reapply/${job}/${op}`, sel.map(a => a.ts), { onOutcomes: record })
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  // the workspace's permalinks: `https://<workspace>.slack.com/archives/<channel>/p<ts without the dot>`
+  const workspace = permalink?.replace(/\/archives\/.*$/, '')
+  if (plan.error) return <p className="err">{plan.error.message}</p>
+  if (!plan.data) return <p className="loading">Loading the plan…</p>
+  return (
+    <div className="slack-review">
+      <p className="dim">Review: {plan.data.path}. Check re-reads the selected messages and writes nothing; apply edits them in place, refusing any that changed since this preview.</p>
+      {error && <p className="err">{error}</p>}
+      <PlanView plan={plan.data.plan} outcomes={outcomes} onCheck={run('check')} onApply={run('apply')} emoji={emoji.data?.emoji}
+        messageHref={a => workspace ? `${workspace}/archives/${a.channel}/p${a.ts.replace('.', '')}${a.thread_ts ? `?thread_ts=${a.thread_ts}&cid=${a.channel}` : ''}` : undefined} />
+    </div>
+  )
+}
+
+/** Re-apply the digest to chosen messages of the thread: a dry run lists what would change; the OP's or days' is reviewed
+ *  and applied here message by message, a whole-thread run converges as the cron does. */
+function Reapply({ b, form }: { b: PreviewBundle; form: Form }) {
   const qc = useQueryClient()
   const [channel, setChannel] = useState(b.channel)
   const [kind, setKind] = useState<'op' | 'days' | 'thread'>('op')
@@ -287,16 +456,23 @@ function Reapply({ b, form }: { b: PreviewBundle; form: { params: string; quota_
     refetchInterval: q => (q.state.data && DONE.includes(q.state.data.status ?? '') ? false : 5000),
   })
   const go = useMutation({
-    mutationFn: (dry: boolean) => send<{ run: Run }>('/api/digest-reapply', 'POST', {
-      month: b.month, channel, target, dry_run: dry, ...(underForm ? { params: form.params, quota_marks: form.quota_marks } : {}),
-    }),
-    onSuccess: ({ run }) => { setJob(run.job_id); qc.invalidateQueries({ queryKey: ['digest-reapply'] }) },
+    // A dry run the site does itself (`DIGEST_CFN = "1"`) comes back with its Slack job, which the page steps until done.
+    mutationFn: async (dry: boolean) => {
+      const res = await send<{ run: Run; job?: SlackJob }>('/api/digest-reapply', 'POST', {
+        month: b.month, channel, target, dry_run: dry, ...(underForm ? { params: form.params, quota_marks: form.quota_marks } : {}),
+      })
+      setJob(res.run.job_id)
+      qc.invalidateQueries({ queryKey: ['digest-reapply'] })
+      if (res.job) await driveJob(async () => res.job!, () => qc.invalidateQueries({ queryKey: ['digest-reapply', res.run.job_id] }))
+      return res
+    },
+    onSuccess: ({ run }) => { qc.invalidateQueries({ queryKey: ['digest-reapply', run.job_id] }) },
   })
   const days = { min: `${b.month}-01`, max: `${b.month}-31` }
   return (
     <section className="slack-act">
       <h2>Re-apply</h2>
-      <p className="dim">Re-renders exactly the chosen messages of {b.month}'s thread and edits them in place (no new replies, no alert); a whole-thread run converges as the cron does. Runs as a Batch job (~2 min). Preview first.</p>
+      <p className="dim">Re-renders exactly the chosen messages of {b.month}'s thread (no new replies, no alert) (a dry run in the site where it converges the digest, else a Batch job, ~2 min), then lists them for review below: pick the edits to apply, each re-checked against the message first. A whole-thread run converges as the cron does.</p>
       <div className="slack-controls">
         <label>channel <input className="wide" value={channel} onChange={e => setChannel(e.target.value.trim())} /></label>
         <label>what <select value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
@@ -307,7 +483,7 @@ function Reapply({ b, form }: { b: PreviewBundle; form: { params: string; quota_
         </>}
         <label><input type="checkbox" checked={underForm} onChange={e => setUnderForm(e.target.checked)} /> under the form's settings above (else the live ones)</label>
         <button disabled={go.isPending} onClick={() => go.mutate(true)}>preview (dry run)</button>
-        <Confirm label="apply" confirm={`edit ${target} in ${channel}?`} disabled={go.isPending} onClick={() => go.mutate(false)} />
+        {kind === 'thread' && <ArmedButton label="converge" confirm={`converge the whole thread in ${channel}?`} disabled={go.isPending} onClick={() => go.mutate(false)} />}
       </div>
       {go.error && <p className="err">{go.error.message}</p>}
       {runs.data && runs.data.runs.length > 0 && (
@@ -315,13 +491,17 @@ function Reapply({ b, form }: { b: PreviewBundle; form: { params: string; quota_
           {runs.data.runs.map(r => (
             <li key={r.job_id}><button className={job === r.job_id ? 'on' : ''} onClick={() => setJob(r.job_id)}>{when(r.ts)}</button>
               {' '}{r.dry_run ? 'preview' : <b>apply</b>} {r.target} in <code>{r.channel}</code>
-              {(r.params !== null || r.quota_marks !== null) && <> under <code>{r.params || '(defaults)'}</code> / <code>{r.quota_marks}</code></>} · {r.actor}</li>
+              {(r.params !== null || r.quota_marks !== null) && <> under <code>{r.params || '(defaults)'}</code> / <code>{r.quota_marks}</code></>}
+              {r.variant !== null && <> as <code>{r.variant}</code></>} · {r.actor}</li>
           ))}
         </ul>
       )}
       {job && detail.data && <div className="slack-run">
         <p className="dim"><code>{job}</code>: {detail.data.status ?? 'status unknown'}{!DONE.includes(detail.data.status ?? '') && ' …'}</p>
-        <pre>{detail.data.output ?? '(no output yet)'}</pre>
+        {detail.data.status === 'SUCCEEDED' && detail.data.run.dry_run && detail.data.run.target !== 'thread' ? <>
+          <Review job={job} permalink={b.permalink} />
+          <details><summary>The job's output</summary><pre>{detail.data.output ?? '(none)'}</pre></details>
+        </> : <pre>{detail.data.output ?? '(no output yet)'}</pre>}
       </div>}
       {detail.error && <p className="err">{detail.error.message}</p>}
     </section>
@@ -329,15 +509,15 @@ function Reapply({ b, form }: { b: PreviewBundle; form: { params: string; quota_
 }
 
 function Bundle({ b, cands, setCands }: { b: PreviewBundle; cands: string[]; setCands: (c: string[]) => void }) {
-  const links = { plotUrl: PLOT, prevUrl: b.prev_url }
+  const links = { plotUrl: PLOT, prevUrl: b.prev_url, nextUrl: b.next_url ?? null }
   // the bundle's params (absent or '' = the defaults) are what the OP was rendered under
   const posted = b.params ?? ''
-  const rerender = opText(b.rows, b.month, b.cfg, { plotUrl: b.plot_url === null ? null : PLOT, prevUrl: b.prev_url }, decodeParams(posted))
+  const rerender = opText(b.rows, b.month, b.cfg, { ...links, plotUrl: b.plot_url === null ? null : PLOT }, decodeParams(posted))
   const matches = rerender.split('\n').map(norm).join('\n') === b.op.split('\n').map(norm).join('\n')
   const live = b.op.split('\n').map(norm)
-  const [form, setForm] = useState({ params: posted, quota_marks: 'runway' })
-  const replyCfg = b.rows.template === 'cw' ? b.reply : null
-  const candReplies = (p: DigestParams) => replyCfg ? renderReplies(b.rows as CwRows, b.cfg, replyCfg, b.variant, { marks: p.replyMarks, total: p.replyTotal, lines: p.replyLines, collage: p.replyCollage }) : null
+  const [form, setForm] = useState<Form>({ params: posted, quota_marks: 'runway', variant: null })
+  const replyCfg = b.rows.template === 'quota' ? b.reply : null
+  const candReplies = (p: DigestParams) => replyCfg ? renderReplies(b.rows as QuotaRows, b.cfg, replyCfg, b.variant, { marks: p.replyMarks, total: p.replyTotal, lines: p.replyLines, collage: p.replyCollage }) : null
   const rendered = candReplies(DEFAULT_PARAMS)
   const repliesMatch = !!rendered && JSON.stringify(rendered) === JSON.stringify(b.replies)
   return <>
@@ -363,7 +543,7 @@ function Bundle({ b, cands, setCands }: { b: PreviewBundle; cands: string[]; set
             <Controls p={p} set={set} />
             <Op text={opText(b.rows, b.month, b.cfg, links, p)} plotReq={imageRequest(b.rows, b.month, b.cfg, p)} live={live} />
             {replyCfg ? <Replies replies={candReplies(p)!} live={b.replies} />
-              : b.rows.template === 'cw' && <p className="dim">This bundle predates re-rendered replies; the next scan's will have them.</p>}
+              : b.rows.template === 'quota' && <p className="dim">This bundle predates re-rendered replies; the next scan's will have them.</p>}
           </section>
         )
       })}
@@ -371,6 +551,7 @@ function Bundle({ b, cands, setCands }: { b: PreviewBundle; cands: string[]; set
     </div>
     {/* a never-posted bundle's params are a try-out's: not seeded into the panels that change the live thread */}
     {b.op_ts && <>
+      <ThreadStyle b={b} />
       <LiveSettings b={b} cands={cands} form={form} setForm={setForm} />
       <Reapply b={b} form={form} />
     </>}
@@ -379,6 +560,73 @@ function Bundle({ b, cands, setCands }: { b: PreviewBundle; cands: string[]; set
       <pre>{JSON.stringify(b.rows, null, 1)}</pre>
     </details>
   </>
+}
+
+interface AuditLine { what: string; ts: string; same: 'same' | 'slugs' | 'differs'; live?: string; want?: string }
+interface SlackJob {
+  id: string; kind: string; key: string; args: { month: string; current: boolean }; state: string; shadow: boolean; done: boolean
+  report: { month: string; variant: string; op_ts?: string | null; audit?: AuditLine[]; writes?: { method: string; ts: string | null; text?: string }[]; create_only_refused?: boolean | null } | null
+  retry_at: number | null; calls: number; steps: number; error: string | null; created_by: string; updated_at: number
+}
+
+/** A Slack job stepped from the page until it's done (each step a request; a step Slack asked to wait is retried when
+ *  it says, at most a minute later), `onStep` after each. */
+async function driveJob(start: () => Promise<SlackJob>, onStep: () => void): Promise<SlackJob> {
+  let j = await start()
+  for (let i = 0; i < 200 && !j.done; i++) {
+    onStep()
+    const wait = j.retry_at ? Math.min(60_000, Math.max(0, j.retry_at - Date.now())) : 0
+    if (wait) await new Promise(r => setTimeout(r, wait))
+    j = (await send<{ job: SlackJob }>(`/api/slack-jobs/${j.id}/step`, 'POST', {})).job
+  }
+  onStep()
+  return j
+}
+
+/** The site's own converges (specs/slack-in-workers.md, `/api/slack-jobs`): each job's state and, for a shadow (a dev
+ *  stack's), its audit: every message of the thread as Slack holds it against what the site renders for it. A stack
+ *  without the feature (or the recipe) answers an error, and the section stays away. */
+function SlackJobs() {
+  const qc = useQueryClient()
+  const jobs = useQuery({ queryKey: ['slack-jobs'], queryFn: () => getJson<{ mode: string | null; jobs: SlackJob[] }>('/api/slack-jobs'), retry: false })
+  const step = useMutation({
+    mutationFn: async (id: string) => {
+      const r = await fetch(`/api/slack-jobs/${id}/step`, { method: 'POST', credentials: 'same-origin' })
+      if (!r.ok) throw new Error(`HTTP ${r.status}: ${await r.text()}`)
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['slack-jobs'] }),
+  })
+  if (jobs.error || !jobs.data?.jobs.length) return null
+  return (
+    <section className="slack-act">
+      <h2>Site converges</h2>
+      <p className="dim">The digest converged by the site itself, a step at a time. A <b>shadow</b> (the dev stack) writes nothing: it renders the thread and compares each message with Slack's copy, the gate for moving a deployment's converge into the site.</p>
+      {jobs.data.jobs.map(j => {
+        const audit = j.report?.audit ?? []
+        const bad = audit.filter(a => a.same === 'differs')
+        const slugs = audit.filter(a => a.same === 'slugs').length
+        return (
+          <details key={j.id} open={!j.done || bad.length > 0}>
+            <summary>
+              {j.args.month} · {j.shadow ? 'shadow' : 'live'} · <b className={j.state === 'failed' ? 'err' : undefined}>{j.state}</b> · {j.steps} step{j.steps === 1 ? '' : 's'}, {j.calls} Slack calls · {new Date(j.updated_at).toISOString().slice(0, 16).replace('T', ' ')}Z
+              {j.shadow && j.state === 'done' && <> · {audit.length - bad.length}/{audit.length} as rendered{slugs ? ` (${slugs} up to their links' slug forms)` : ''}</>}
+              {!j.done && <> <button disabled={step.isPending} onClick={e => { e.preventDefault(); step.mutate(j.id) }}>resume</button></>}
+            </summary>
+            {j.error && <p className={j.state === 'failed' ? 'err' : 'dim'}>{j.error}</p>}
+            {bad.map(a => (
+              <div key={a.ts}>
+                <p><code>{a.what}</code> <code>{a.ts}</code> differs</p>
+                <pre>live: {a.live}{'\n'}want: {a.want}</pre>
+              </div>
+            ))}
+            {j.report?.create_only_refused === false && <p className="err">The store accepted a create-only write over an existing record: its compare-and-swap can't be trusted for a live converge.</p>}
+            {j.report?.writes?.length ? <p className="dim">{j.report.writes.length} write{j.report.writes.length === 1 ? '' : 's'} it would make: {j.report.writes.map(w => w.method).join(', ')}</p> : null}
+          </details>
+        )
+      })}
+      {step.error && <p className="err">{step.error.message}</p>}
+    </section>
+  )
 }
 
 export function SlackPage() {
@@ -411,6 +659,7 @@ export function SlackPage() {
       {b.error && <p className="err">{b.error.message}</p>}
       {b.isLoading && key && <p className="loading">Loading…</p>}
       {b.data && <Bundle b={b.data} cands={cands} setCands={x => setC(x.map(y => y || '.').join(';'))} />}
+      <SlackJobs />
     </div>
   )
 }

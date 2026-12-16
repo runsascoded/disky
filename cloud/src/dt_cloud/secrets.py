@@ -10,6 +10,8 @@ values are stripped the same way (pasted with a newline as often as not).
 from __future__ import annotations
 
 import os
+import re
+from pathlib import Path
 
 
 def env_secret(name: str, default: str | None = None) -> str | None:
@@ -52,4 +54,47 @@ def resolve(bindings: list[str], project: str, session, environ: dict[str, str])
         name, resource = parse_binding(spec, project)
         if not environ.get(name):
             out[name] = access(resource, session)
+    return out
+
+
+#: An Iris secret bundle's names (rigging's `validate_secret_name`): what an `iris` scan profile's binding names.
+BUNDLE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+#: Where an Iris job's secrets are mounted, one file per name (rigging's `SECRETS_DIR`, `$RIGGING_SECRETS_DIR` over it).
+BUNDLE_DIR = "/run/rigging/secrets"
+BUNDLE_DIR_ENV = "RIGGING_SECRETS_DIR"
+
+
+def bundle_secret(name: str, environ: dict[str, str]) -> str | None:
+    """Secret `name` from this job's Iris bundle (`EnvironmentConfig.secrets`: a file per name, read as rigging's
+    `get_secret` reads it, but never from the environment), whitespace-stripped; None when the bundle has no such
+    file. `name` is a binding's bare secret name (`parse_binding`'s `SECRET`, no version)."""
+    if not BUNDLE_NAME.fullmatch(name):
+        raise ValueError(f"secret {name!r}: not an Iris bundle name (letters, digits, `_.-`; no version or project)")
+    path = Path(environ.get(BUNDLE_DIR_ENV) or BUNDLE_DIR) / name
+    return path.read_text().strip() if path.is_file() else None
+
+
+def binding_name(spec: str) -> tuple[str, str]:
+    """``ENV=SECRET`` → (``ENV``, ``SECRET``): an Iris binding, whose secret is a bundle name (no `@VERSION`)."""
+    name, sep, ref = spec.partition("=")
+    if not sep or not name or not ref:
+        raise ValueError(f"secret binding must be ENV=SECRET: {spec!r}")
+    return name, ref
+
+
+def resolve_bundle(bindings: list[str], environ: dict[str, str]) -> dict[str, str]:
+    """The env additions for ``bindings`` from this job's Iris bundle: every ``ENV`` set from its secret's file, over an
+    inherited value (an Iris child job inherits its parent's env; the binding is the task's own). A secret the bundle
+    lacks is an error naming every missing one."""
+    out, missing = {}, []
+    for spec in bindings:
+        name, ref = binding_name(spec)
+        value = bundle_secret(ref, environ)
+        if value is None:
+            missing.append(ref)
+        else:
+            out[name] = value
+    if missing:
+        where = environ.get(BUNDLE_DIR_ENV) or BUNDLE_DIR
+        raise LookupError(f"not in the job's secret bundle ({where}): {', '.join(dict.fromkeys(missing))}")
     return out

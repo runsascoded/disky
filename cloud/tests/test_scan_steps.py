@@ -62,6 +62,11 @@ class Runner:
         return subprocess.CompletedProcess(argv, self.codes.get(key, 1 if key in self.fail else 0), self.stdout.get(key, ""), None)
 
 
+#: A step with R2 credentials runs as a Batch task, the only place `r2_profile` writes the job's registry. Only those
+#: tests set it: in `os.environ` it also turns on `log_job_stamp` (once per process), which a stderr assertion would see.
+BATCH = {"BATCH_TASK_INDEX": "0"}
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.delenv("SCAN_RUNS_PROFILE", raising=False)
@@ -88,6 +93,20 @@ def test_list_imports_and_skips_when_done(tmp_path, env, monkeypatch):
     again = ctx(tmp_path, env)
     S.list_source(again, "s3://a")
     assert again.sh_impl.calls == []
+
+
+def test_index_passes_the_age_floor_to_the_pyramids_writer(tmp_path, env, monkeypatch):
+    """`options.index.age_floor` reaches `index-write` (which writes the age pyramids) as `-F`."""
+    monkeypatch.setattr(S.Ctx, "nproc", property(lambda self: 16))
+    l2 = tmp_path / "data/l2/2026-10-16T1200"
+    l2.mkdir(parents=True)
+    for b in ("a", "b"):
+        (l2 / f"{b}.parquet").write_text(f"l2 of {b}")
+    c = ctx(tmp_path, env)
+    c.profile.options["index"] = {**c.profile.opts("index"), "age_floor": "64MiB"}
+    S.index(c, None)
+    w = "<tmp>/t/dt-scan/2026-10-16T1200"
+    assert c.sh_impl.calls[-1] == f"dt-cloud index-write -m 16GB -F 64MiB -t 2 -o {w}/index a={w}/l2-in/a.parquet b={w}/l2-in/b.parquet"
 
 
 def test_index_layer2_webdata_tiers_then_skip(tmp_path, env, monkeypatch):
@@ -149,7 +168,7 @@ def test_serving_steps_gate_on_credentials(tmp_path, env):
 
 
 def test_serving_steps_commands(tmp_path, env):
-    env.update(CLOUDFLARE_API_TOKEN=" tok\n", CLOUDFLARE_ACCOUNT_ID="acct", R2_ENDPOINT="https://r2.example.org",
+    env.update(**BATCH, CLOUDFLARE_API_TOKEN=" tok\n", CLOUDFLARE_ACCOUNT_ID="acct", R2_ENDPOINT="https://r2.example.org",
                R2_BUCKET="r2b", R2_ACCESS_KEY_ID="k", R2_SECRET_ACCESS_KEY="s", SITE_TOKEN="st", SITE_URL="https://site.example.org",
                SLACK_BOT_TOKEN="x", SLACK_CHANNEL="C1")
     c = ctx(tmp_path, env, secrets={"CLOUDFLARE_API_TOKEN": "cf-token"})
@@ -175,6 +194,29 @@ def test_serving_steps_commands(tmp_path, env):
         "buckets:\n  - uri: r2://r2b\n    endpoint_url: https://r2.example.org\n    profile: r2\n")
     assert (Path(env["AWS_SHARED_CREDENTIALS_FILE"]).read_text(), env["LAYER2_PREFIX"], env["SCAN_ID"]) == (
         "[r2]\naws_access_key_id = k\naws_secret_access_key = s\n", "l2/{scan}/", "2026-10-16T1200")
+
+
+R2_ENV = {"R2_ENDPOINT": "https://r2.example.org", "R2_BUCKET": "r2b", "R2_ACCESS_KEY_ID": "k", "R2_SECRET_ACCESS_KEY": "s"}
+
+
+def test_r2_profile_writes_only_a_job_registry(tmp_path):
+    """Off Batch, with no root but `~/.config/disk-tree` (a laptop sourcing `job/r2-env.sh`), it writes nothing; a
+    root of its own gets the registry and the key beside it."""
+    home = tmp_path / "home"
+    env = {**R2_ENV, "HOME": str(home), "TMPDIR": str(tmp_path / "t")}
+    refused = (f"r2_profile: not a Batch task ($BATCH_TASK_INDEX unset) and no disk-tree root but {home}/.config/disk-tree: "
+               "writing buckets.yml there would replace this machine's own registry; set DISKY_ROOT to a scratch dir")
+    for e in (dict(env), {**env, "DISKY_ROOT": str(home / ".config/disk-tree")}):
+        with pytest.raises(RuntimeError) as err:
+            S.r2_profile(e)
+        assert str(err.value) == refused
+    assert sorted(tmp_path.rglob("*")) == []
+    root = tmp_path / "root"
+    e = {**env, "DISKY_ROOT": str(root)}
+    S.r2_profile(e)
+    assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == [Path("root"), Path("root/buckets.yml"), Path("root/r2-credentials")]
+    assert (e["AWS_SHARED_CREDENTIALS_FILE"], e["R2_ARCHIVE"], (root / "buckets.yml").read_text()) == (
+        str(root / "r2-credentials"), "r2://r2b", "buckets:\n  - uri: r2://r2b\n    endpoint_url: https://r2.example.org\n    profile: r2\n")
 
 
 def test_reproc_skips_side_effects(tmp_path, env):
@@ -233,6 +275,73 @@ def test_static_names_busy_is_not_a_failure(tmp_path, env, monkeypatch):
     assert c.sh_impl.calls == ["dt-cloud static-names runs add -c 2026-10-16T1200", "dt-cloud static-names runs lag 2026-10-16T1200"]
 
 
+class BusyRunner(Runner):
+    """`Runner`, whose `prefix` command exits `BUSY` after writing `rec` where `$DT_BUSY_OUT` says (`append_runner.exit_on`)."""
+
+    def __init__(self, tmp: Path, prefix: str, rec: dict):
+        super().__init__(tmp, codes={prefix: 4})
+        self.prefix, self.rec = prefix, rec
+
+    def __call__(self, argv, env, stdout=None, text=True):
+        if " ".join(argv[:3]) == self.prefix:
+            Path(env["DT_BUSY_OUT"]).write_text(json.dumps(self.rec) + "\n")
+        return super().__call__(argv, env, stdout, text)
+
+
+COMPACTION_HOLDER = {"lease": "compaction", "holder": "sn-compact-2026-11-25-1800-215800", "since": "2026-11-25T21:58:00+00:00",
+                     "gen": "2026-10-15cw.c003", "to": "2026-10-15cw.c004", "region": "us-east1", "project": "proj"}
+COMPACTION_REASON = ("compaction 2026-10-15cw.c003 → c004 (job sn-compact-2026-11-25-1800-215800 in us-east1, since 11-25 21:58Z) "
+                     "holds the static-names store; search for this scan comes with the first append after it publishes")
+
+
+@pytest.mark.parametrize("site, link", [
+    ("https://site.example.org", "https://site.example.org/scans?job=sn-compact-2026-11-25-1800-215800&region=us-east1"),
+    (None, "https://console.cloud.google.com/batch/jobsDetail/regions/us-east1/jobs/sn-compact-2026-11-25-1800-215800/details?project=proj"),
+])
+def test_static_names_busy_names_and_links_its_holder(tmp_path, env, monkeypatch, site, link):
+    """Exit 4 with the holder written (`$DT_BUSY_OUT`): the skip names the compaction, its generations, its job, region and
+    start; the alert links the job: its run on /scans by name (the site resolves it), else, without a site, its Batch
+    console page. The record's file is the step's own, fresh each run."""
+    if site:
+        env["SITE_URL"] = site
+    c = ctx(tmp_path, env, runner=BusyRunner(tmp_path, "dt-cloud static-names runs", COMPACTION_HOLDER))
+    phases = []
+    c.run.begin = lambda name: phases.append(("begin", name))
+    c.run.end = lambda name, rc=0, **kw: phases.append(("end", name, rc, kw))
+    c.run.alert = lambda level, msg, links=(): phases.append(("alert", level, msg, links))
+    monkeypatch.setattr(S, "load_profile_env", lambda *a: c.profile)
+    monkeypatch.setattr(S, "make_ctx", lambda *a: c)
+    assert S.run_step("static-names", None, env) == 0
+    assert phases == [
+        ("begin", "static-names"),
+        ("end", "static-names", 0, {"note": f"overlapped, skipped (busy): {COMPACTION_REASON}"}),
+        ("alert", "warn", f"static-names skipped (busy): {COMPACTION_REASON}", (("compaction job", link),)),
+    ]
+    assert c.sh_impl.envs[0]["DT_BUSY_OUT"] == str(c.work / "static-names.busy.json")
+
+
+def test_busy_reason_names_what_the_record_says():
+    """`busy_reason`: a start on the scan's own UTC day is a time alone; a coordinator outside Batch (`host:pid`) is named
+    bare, without a link; a record without a start or region leaves them out."""
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 11, 26, 3, 0, tzinfo=timezone.utc)
+    same_day = {**COMPACTION_HOLDER, "since": "2026-11-26T01:05:00+00:00"}
+    host = {"lease": "coordinator", "holder": "cw-usage-snapshot-group0-0:4211", "since": "2026-11-26T02:10:00+00:00"}
+    bare = {"lease": "coordinator", "holder": "cw-sn-catchup-20261126-020000"}
+    assert [S.busy_reason(r, "static-names", **S.STATIC_NAMES_AFTER, now=now) for r in (same_day, host, bare)] == [
+        "compaction 2026-10-15cw.c003 → c004 (job sn-compact-2026-11-25-1800-215800 in us-east1, since 01:05Z) holds the static-names "
+        "store; search for this scan comes with the first append after it publishes",
+        "another coordinator (cw-usage-snapshot-group0-0:4211, since 02:10Z) holds the static-names store's lease; search for this "
+        "scan comes with its append or the next run",
+        "another coordinator (job cw-sn-catchup-20261126-020000) holds the static-names store's lease; search for this scan comes "
+        "with its append or the next run",
+    ]
+    assert [S.busy_links({"SITE_URL": "https://s.test"}, r) for r in (host, bare, None)] == [
+        (), (("coordinator job", "https://s.test/scans?job=cw-sn-catchup-20261126-020000"),), ()]
+    assert S.busy_links({}, bare) == ()
+
+
 @pytest.mark.parametrize("episode, alerts", [
     ("start", [("warn", "static name index lags: its newest scan is 2026-10-15T1200, 2 published scans behind "
                         "(2026-10-15T1800 … 2026-10-16T1200, 18.0 h); search refuses them until the catch-up appends them")]),
@@ -269,7 +378,28 @@ def test_the_probe_checks_the_lag_when_the_deployment_skips_static_names(tmp_pat
                                "catch-up appends them")]
 
 
-UNMERGED_ALERT = ("warn", f"static name index: 37 unmerged runs above its base (levels 4 4{' 0' * 35}), more than the binary counter "
+def test_the_lag_alert_names_a_recorded_skip_by_its_kind(tmp_path, env):
+    """A lag after this run's static-names step was skipped names the skip once, by its kind: the skip's own alert carries
+    its reason (cw 2026-11-27: `(static-names skipped: static-names skipped (busy): …)` repeated the whole of it)."""
+    import json
+
+    lag = {"gen": "g", "scan": "2026-10-16T1200", "newest": "2026-10-15T1200", "behind": ["2026-10-15T1800", "2026-10-16T1200"],
+           "s": 18 * 3600, "lagging": True, "episode": "start"}
+    c = ctx(tmp_path, env, runner=Runner(tmp_path, stdout={"dt-cloud static-names runs": json.dumps(lag)}))
+    c.env["STATIC_NAMES_PROFILE"] = "sn.json"
+    c.run.phases = lambda: [{"phase": "static-names", "status": "done", "seq": 3,
+                             "note": "skipped (busy): another coordinator holds the static-names store's lease; search comes later"}]
+    posted = []
+    c.run.alert = lambda level, msg: posted.append((level, msg))
+    S.static_lag(c)
+    assert posted == [("warn", "static name index lags: its newest scan is 2026-10-15T1200, 2 published scans behind (2026-10-15T1800 … "
+                               "2026-10-16T1200, 18.0 h) (static-names skipped: busy); search refuses them until the catch-up "
+                               "appends them")]
+    assert [S.skip_kind(s) for s in ("static-names skipped (busy): a: b", "static-names skipped: no profile")] == [
+        "static-names skipped: busy", "static-names skipped"]
+
+
+UNMERGED_ALERT = ("warn",f"static name index: 37 unmerged runs above its base (levels 4 4{' 0' * 35}), more than the binary counter "
                           "leaves: its carries aren't running, and search declines most literals over that many tiers; run "
                           "`dt-cloud static-names runs merge`")
 
@@ -482,7 +612,7 @@ def gcs_ctx(tmp_path, env, monkeypatch, **opts):
                            "index": {"mode": "path-index", "attribution": ["attr/a.parquet"], "access": "access/agg/*/*.parquet",
                                      "args": ["-u", "bysize"], "lifecycle": True, "rules": True},
                            "static-names": {"profile": "sn.json"},
-                           "digest": {"template": "gcs", "config": "d.yml", "platforms": ["slack", "discord"]}, **opts}})
+                           "digest": {"template": "cost", "config": "d.yml", "platforms": ["slack", "discord"]}, **opts}})
     c = S.make_ctx(p, {**env, "DT_DATA_MOUNT": str(tmp_path / "mnt")})
     c.sh_impl = Runner(tmp_path)
     return c
@@ -577,7 +707,7 @@ def test_gcs_extra_steps(tmp_path, env, monkeypatch):
         f"dt-cloud index-sync -p -d <tmp>/mnt/dvx/{k} -g G1 -k {k} -M <tmp>/mnt/dvx/snapshots 2026-10-16T1200",
         "dt-cloud index-gc -r 30 2026-10-16T1200",
         "dt-cloud healthcheck -d 2026-10-16T1200",
-        "dt-cloud digest -T gcs -C d.yml -P slack -r gs://dvx/snapshots",
+        "dt-cloud digest -T cost -C d.yml -P slack -r gs://dvx/snapshots",
     ]
 
 
@@ -671,7 +801,7 @@ def test_failure_table_rows():
     """The kinds /scans tells apart: a side step nothing redoes, a side step a later run converges, a serving step (the
     scan is short until a later run appends it), and a check (nothing redoes it; a later run's passes or doesn't)."""
     table = S.failure_table()
-    assert list(table) == [n for n, s in S.STEPS.items() if s.soft]
+    assert list(table) == [*(n for n, s in S.STEPS.items() if s.soft), "lifecycle", "rules"]
     assert {k: table[k] for k in ("warm-cache", "digest", "interval-store", "probe")} == {
         "warm-cache": {"leaves": "cache not pre-warmed: this scan's first views load cold", "side": True, "converges": False, "checks": False},
         "digest": {"leaves": "usage digest not posted", "side": True, "converges": True, "checks": False},
@@ -708,7 +838,14 @@ def test_soft_steps_classification():
         "cf-usage": "side converges",
         "gcp-cost": "side",
         "soft-delete": "side",
+        "quota-check": "side checks",
+        "access-requesters": "side",
+        "access-jobs": "side converges",
+        "egress": "side converges",
         "vm-pack": "side converges",
+        "run-cost": "side",
+        "lifecycle": "side",
+        "rules": "side",
     }
 
 
@@ -772,6 +909,85 @@ def test_interval_store_busy_is_a_skip(tmp_path, env, monkeypatch):
     assert scan_runs.phase_skip(note) == note
 
 
+def test_interval_store_busy_names_its_holder(tmp_path, env, monkeypatch):
+    """Exit 4 with the holder written (`$DT_BUSY_OUT`): the skip clause names the coordinator's job, region and start."""
+    from dt_cloud import scan_runs
+
+    rec = {"lease": "coordinator", "holder": "iv-catchup-x", "since": "2026-11-25T21:58:00+00:00", "region": "us-east1"}
+
+    def busy(cmd, timeout, grace, **kw):
+        Path(kw["env"]["DT_BUSY_OUT"]).write_text(json.dumps(rec) + "\n")
+        return scan_runs.Ran(4, False, None)
+
+    monkeypatch.setattr(scan_runs, "run_grouped", busy)
+    c = gcs_ctx(tmp_path, env, monkeypatch, **{"interval-store": {"profile": "/app/job/interval-store.json"}})
+    phases = []
+    c.run.begin = lambda name: phases.append(("begin", name))
+    c.run.end = lambda name, rc=0, **kw: phases.append(("end", name, rc, kw))
+    S.interval_store(c, None)
+    note = ("skipped (busy): another coordinator (job iv-catchup-x in us-east1, since 11-25 21:58Z) holds the interval store's "
+            "lease; this scan comes with its append or the next run")
+    assert phases == [("begin", "interval-store"), ("end", "interval-store", 0, {"note": note})]
+    assert scan_runs.phase_skip(note) == note
+
+
+DEFERRED_NOTE = ("deferred: generation g3.c001 is being compacted by iv-compact-x (since 2026-11-21T04:36:00+00:00); the next "
+                 "run's append, after it publishes, catches this scan up")
+
+
+@pytest.mark.parametrize(("episode", "stuck", "compacting", "note", "alerts"), [
+    # the run's own scan only: deferred, no alert
+    (None, [], True, DEFERRED_NOTE, []),
+    # an earlier run's scan is still out: one alert, at the episode's start
+    ("start", ["2026-10-15T1200"], True, DEFERRED_NOTE, [("warn",
+     "interval store: 1 earlier scan (2026-10-15T1200) still not appended: generation g3.c001's compaction (iv-compact-x, "
+     "since 2026-11-21T04:36:00+00:00) has held appends across a scan; the first append after it publishes catches them up. "
+     "A compaction job that ended without publishing leaves its lease to lapse (~15 min), after which the next append "
+     "catches up on the old generation")]),
+    # the same episode a scan later: alerted already
+    (None, ["2026-10-14T1200", "2026-10-15T1200"], True, DEFERRED_NOTE, []),
+    # the compaction let go between the append's refusal and the read: no compaction to name, no alert
+    ("start", ["2026-10-15T1200"], False,
+     "deferred: a compaction holds the interval store's generation; the next run's append, after it publishes, catches this scan up", []),
+])
+def test_interval_store_compacting_is_deferred(tmp_path, env, monkeypatch, episode, stuck, compacting, note, alerts):
+    """Exit 6 (`COMPACTING`): a live compaction holds the generation. Not a skip nor a failure: the phase is done with a
+    `deferred:` clause naming the compaction (`interval-store deferral`), and an earlier run's scan still out behind it
+    is one warn alert per episode, the scans themselves the trigger."""
+    from dt_cloud import scan_runs
+
+    monkeypatch.setattr(scan_runs, "run_grouped", lambda cmd, timeout, grace, **kw: scan_runs.Ran(6, False, None))
+    c = gcs_ctx(tmp_path, env, monkeypatch, **{"interval-store": {"profile": "/app/job/interval-store.json"}})
+    d = {"gen": "g3.c001", "scan": "2026-10-16T1200",
+         "compacting": {"holder": "iv-compact-x", "since": "2026-11-21T04:36:00+00:00"} if compacting else None,
+         "newest": "2026-10-13T1200", "pending": [*stuck, "2026-10-16T1200"], "stuck": stuck, "episode": episode}
+    c.sh_impl = Runner(tmp_path, stdout={"dt-cloud interval-store deferral": json.dumps(d)})
+    phases, posted = [], []
+    c.run.begin = lambda name: phases.append(("begin", name))
+    c.run.end = lambda name, rc=0, **kw: phases.append(("end", name, rc, kw))
+    c.run.alert = lambda level, msg: posted.append((level, msg))
+    S.interval_store(c, None)
+    assert (c.sh_impl.calls, phases, posted) == (
+        ["dt-cloud interval-store deferral 2026-10-16T1200"],
+        [("begin", "interval-store"), ("end", "interval-store", 0, {"note": note})], alerts)
+    assert (scan_runs.phase_skip(note), scan_runs.phase_status(note)) == (None, "done")
+
+
+def test_interval_store_deferral_unread_is_still_deferred(tmp_path, env, monkeypatch):
+    """`deferral` failing leaves only the note's detail out: the phase is still done and deferred, never failed."""
+    from dt_cloud import scan_runs
+
+    monkeypatch.setattr(scan_runs, "run_grouped", lambda cmd, timeout, grace, **kw: scan_runs.Ran(6, False, None))
+    c = gcs_ctx(tmp_path, env, monkeypatch, **{"interval-store": {"profile": "/app/job/interval-store.json"}})
+    c.sh_impl = Runner(tmp_path, codes={"dt-cloud interval-store deferral": 1})
+    phases = []
+    c.run.begin = lambda name: phases.append(("begin", name))
+    c.run.end = lambda name, rc=0, **kw: phases.append(("end", name, rc, kw))
+    S.interval_store(c, None)
+    assert (phases, c.failure) == ([("begin", "interval-store"), ("end", "interval-store", 0, {
+        "note": "deferred: a compaction holds the interval store's generation; the next run's append, after it publishes, catches this scan up"})], None)
+
+
 def test_interval_store_not_next_is_passed_over(tmp_path, env, monkeypatch):
     """Exit 3: the staged append refused the scan, as static-names' does: failed, with the `passed over:` clause."""
     from dt_cloud import scan_runs
@@ -784,6 +1000,87 @@ def test_interval_store_not_next_is_passed_over(tmp_path, env, monkeypatch):
     S.interval_store(c, None)
     assert phases == [("begin", "interval-store"), ("end", "interval-store", 3, {
         "warn": True, "msg": "the scan reads per-scan: the store's append passed it over", "note": PASSED_OVER, "timed_out": None, "terminated": None})]
+
+
+def _compact_job_ctx(tmp_path, env, monkeypatch, run_grouped):
+    """The one-machine append (`interval-store add`) with `compact_job`, over an R2 store whose generation is `g`."""
+    from dt_cloud import scan_runs
+
+    monkeypatch.setattr(scan_runs, "run_grouped", run_grouped)
+    c = gcs_ctx(tmp_path, env, monkeypatch, **{"interval-store": {"store": "r2://x", "timeout": "150m",
+                                                                  "compact_job": {"profile": "/app/job/interval-compact.json"}}})
+    c.sh_impl = Runner(tmp_path, stdout={"dt-cloud interval-store current": "g\n"})
+    c.env["JOB_IMAGE"] = "img@sha256:abc"
+    phases = []
+    c.run.begin = lambda name: phases.append(("begin", name))
+    c.run.end = lambda name, rc=0, **kw: phases.append(("end", name, rc, kw))
+    return c, phases
+
+
+def test_interval_store_hands_a_due_compaction_to_a_job(tmp_path, env, monkeypatch):
+    """`compact_job`: the append is `add -J` with the job's profile, this task's image over the profile's; when `add`
+    submitted the generation's compaction (`$DT_COMPACT_OUT`), the phase's note names the job, whose run and outcome are
+    its own (`/scans`, `batch-events`), and the step is done without waiting on it."""
+    from dt_cloud import scan_runs
+
+    doc = {"job": "iv-compact-fix-g-2026-10-16t1200-m001", "region": "us-east1", "gen": "g", "manifest": "manifests/2026-10-16T1200.m001.json",
+           "why": "level 5: two runs at level 4 (deltas/a, deltas/b)", "submitted": True}
+    ran = []
+
+    def run_grouped(cmd, timeout, grace, **kw):
+        ran.append((cmd, timeout, kw["env"]["INTERVAL_STORE_IMAGE"]))
+        Path(kw["env"]["DT_COMPACT_OUT"]).write_text(json.dumps(doc) + "\n")
+        return scan_runs.Ran(0, False, None)
+
+    c, phases = _compact_job_ctx(tmp_path, env, monkeypatch, run_grouped)
+    S.interval_store(c, None)
+    assert ran == [(["dt-cloud", "interval-store", "add", "-L", "listing/{id}/index/{gen}/path-index.parquet", "-s", "r2://x", "-o", "r2://x",
+                     "-w", str(c.work / "interval-store"), "-p", "32", "-J", "/app/job/interval-compact.json"], 9000.0, "img@sha256:abc")]
+    assert phases == [("begin", "interval-store"), ("end", "interval-store", 0, {
+        "warn": True, "msg": "the scan reads per-scan until a later run appends it", "timed_out": None, "terminated": None,
+        "note": "compaction g → c001 submitted: job iv-compact-fix-g-2026-10-16t1200-m001 in us-east1 (level 5: two runs at level 4 "
+                "(deltas/a, deltas/b)); its run and outcome are its own"})]
+
+
+def test_interval_store_compaction_job_not_submitted_is_a_warning(tmp_path, env, monkeypatch):
+    """Exit 7 from `add -J`: the scan is appended and published, but its compaction's job couldn't be submitted. The
+    phase is done (no `publish_on_failure` copy, no failed scan), with a note and a warning naming the error."""
+    from dt_cloud import scan_runs
+
+    doc = {"job": "iv-compact-fix-g-2026-10-16t1200-m001", "region": "us-east1", "gen": "g", "manifest": "manifests/2026-10-16T1200.m001.json",
+           "why": "level 5: two runs at level 4 (deltas/a, deltas/b)", "submitted": False, "error": "SubmitFailed: 503 past 300 s"}
+
+    def not_submitted(cmd, timeout, grace, **kw):
+        Path(kw["env"]["DT_COMPACT_OUT"]).write_text(json.dumps(doc) + "\n")
+        return scan_runs.Ran(7, False, None)
+
+    c, phases = _compact_job_ctx(tmp_path, env, monkeypatch, not_submitted)
+    alerts = []
+    c.run.alert = lambda level, message, links=(): alerts.append((level, message))
+    S.interval_store(c, None)
+    note = ("compaction g → c001 due, job iv-compact-fix-g-2026-10-16t1200-m001 not submitted (SubmitFailed: 503 past 300 s); the scan is "
+            "appended, the next due append submits it")
+    assert (phases, alerts, c.sh_impl.calls) == ([("begin", "interval-store"), ("end", "interval-store", 0, {"note": note})],
+                                                 [("warn", f"interval store: {note}")], ["dt-cloud interval-store current -o r2://x"])
+
+
+def test_interval_store_compaction_job_defers_the_append(tmp_path, env, monkeypatch):
+    """Exit 6 from `add -J`: a live compaction job holds the generation (its holder in `$DT_BUSY_OUT`), nothing was
+    appended. Deferred, not failed: the next run's append catches the scan up on the successor."""
+    from dt_cloud import scan_runs
+
+    rec = {"lease": "compaction", "holder": "iv-compact-fix-g-x", "since": "2026-12-03T20:31:06+00:00", "gen": "g", "to": "g.c001",
+           "region": "us-east1", "project": "p"}
+
+    def compacting(cmd, timeout, grace, **kw):
+        Path(kw["env"]["DT_BUSY_OUT"]).write_text(json.dumps(rec) + "\n")
+        return scan_runs.Ran(6, False, None)
+
+    c, phases = _compact_job_ctx(tmp_path, env, monkeypatch, compacting)
+    S.interval_store(c, None)
+    assert phases == [("begin", "interval-store"), ("end", "interval-store", 0, {
+        "note": "deferred: generation g is being compacted by iv-compact-fix-g-x (since 2026-12-03T20:31:06+00:00); the next run's append, "
+                "after it publishes, catches this scan up"})]
 
 
 @pytest.mark.parametrize(("rc", "opts", "published"), [
@@ -800,6 +1097,23 @@ def test_interval_store_failure_publishes_the_scans_sorts_when_asked(tmp_path, e
     c.sh_impl = Runner(tmp_path, stdout={"dt-cloud interval-store current": "g1\n"})
     S.interval_store(c, None)
     assert [x for x in c.sh_impl.calls if x.startswith("dt-cloud publish-r2")] == published
+
+
+@pytest.mark.parametrize(("rc", "token", "warmed"), [(0, True, True), (1, True, False), (0, False, False)])
+def test_interval_store_warms_the_series_once_its_append_lands(tmp_path, env, monkeypatch, rc, token, warmed):
+    """A landed append changes every size-over-time series' cache key: the step warms them then (`warm-cache -S`, two at a
+    time), not hours later at `warm-cache`; only with the site's token, never after a failed append."""
+    from dt_cloud import scan_runs
+
+    monkeypatch.setattr(scan_runs, "run_grouped", lambda cmd, timeout, grace, **kw: scan_runs.Ran(rc, False, None))
+    env["R2_ARCHIVE"] = "r2://idx"
+    if token:
+        env.update(SITE_TOKEN="st", SITE_URL="https://site.example.org")
+    c = gcs_ctx(tmp_path, dict(env), monkeypatch)
+    c.sh_impl = Runner(tmp_path, stdout={"dt-cloud interval-store current": "g1\n"})
+    S.interval_store(c, None)
+    warm = [x for x in c.sh_impl.calls if x.startswith("dt-cloud warm-cache")]
+    assert warm == ([f"dt-cloud warm-cache -S -j 2 -d 2026-10-16T1200 -r {S._snap_root(c)}"] if warmed else [])
 
 
 def test_interval_store_adds_from_the_store_or_the_data_store(tmp_path, env, monkeypatch):
@@ -821,6 +1135,27 @@ def test_interval_store_adds_from_the_store_or_the_data_store(tmp_path, env, mon
     with pytest.raises(ValueError) as e:
         gcs_ctx(tmp_path, dict(env), monkeypatch, **{"interval-store": {"source": "r2"}})
     assert str(e.value) == "profile: options.interval-store.source: 'r2' (one of store, data)"
+
+
+@pytest.mark.parametrize("fail,ends", [
+    ((), [("begin", "publish"), ("end", "publish", 0, False, None), ("begin", "lifecycle"), ("end", "lifecycle", 0, False, None),
+          ("begin", "rules"), ("end", "rules", 0, False, None)]),
+    (("dt-cloud lifecycle pull",), [("begin", "publish"), ("end", "publish", 0, False, None),
+                                    ("begin", "lifecycle"), ("end", "lifecycle", 1, True, "lifecycle pull failed"),
+                                    ("begin", "rules"), ("end", "rules", 0, False, None)]),
+])
+def test_publish_side_outputs_are_phases_of_their_own(tmp_path, env, fail, ends):
+    """The lifecycle pull and the attribution rules run as phases of their own after `publish` (`SOFT_PHASES`): a failed
+    pull is `lifecycle`'s, a side issue (cw's key that can't read bucket settings, 2026-12-09: `incomplete · publish`
+    on scans that were whole), and `publish` stays done."""
+    c = ctx(tmp_path, env, Runner(tmp_path, fail=fail))
+    c.profile.options["index"] = {**c.profile.opts("index"), "lifecycle": True, "rules": True}
+    c.run = Ends()
+    web = tmp_path / "web"
+    web.mkdir()
+    S._publish(c, web)
+    assert c.run.calls == ends
+    assert {p: S.failure_table()[p]["side"] for p in ("lifecycle", "rules")} == {"lifecycle": True, "rules": True}
 
 
 def test_lifecycle_pull_takes_the_s3_sources_endpoint(tmp_path, env, monkeypatch):
@@ -848,7 +1183,7 @@ def hf_profile(**kw):
                          "index": {"webdata": ["dt-cloud", "path-index", "-d", "{scan}", "-l", "{data}/raw/{scan}/ns/*.parquet", "-o", "{web}"],
                                    "args": ["-T", "{work}/duckdb-tmp"]},
                          "static-names": {"gen": "2026-10-15hf", "mem": "8GB", "build_args": ["-x", "16,8"]},
-                         "digest": {"template": "cw", "config": "d.yml"}}, **kw)
+                         "digest": {"template": "quota", "config": "d.yml"}}, **kw)
 
 
 def test_hf_list_then_index(tmp_path, env, monkeypatch):
@@ -875,6 +1210,25 @@ def test_hf_list_then_index(tmp_path, env, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("option, earlier, args, logged", [
+    ({}, True, " -l <tmp>/data/raw/2026-10-15T0800/ns", []),
+    ({}, False, "", ["no earlier completed listing of ns: not checking for buckets/repos the token no longer sees"]),
+    ({"last": False}, True, "", []),
+])
+def test_hf_lists_against_the_last_listing(tmp_path, env, monkeypatch, capsys, option, earlier, args, logged):
+    """`-l`: the source's newest earlier listing that completed, which the lister checks what it no longer sees against."""
+    for scan, done in (("2026-10-14T0800", earlier), ("2026-10-15T0800", earlier), ("2026-10-16T0800", False)):
+        (tmp_path / f"data/raw/{scan}/ns").mkdir(parents=True)
+        if done:
+            (tmp_path / f"data/raw/{scan}/ns/_SUCCESS.json").write_text("{}")
+    p = hf_profile()
+    p["options"]["list"].update(option)
+    c = ctx(tmp_path, env, **p)
+    S.list_source(c, "hf://ns")
+    assert c.sh_impl.calls == [f"disk-tree bulk-list hf://ns -o <tmp>/data/raw/2026-10-16T1200/ns -w 3 -x clear{args}"]
+    assert [line for line in capsys.readouterr().err.splitlines() if "earlier completed listing" in line] == logged
+
+
 @pytest.mark.parametrize("has_gen, has_successor, pointer, sub, threads", [
     (True, False, None, ["add"], None),
     (False, False, None, ["build"], None),
@@ -888,7 +1242,7 @@ def test_static_names_one_machine(tmp_path, env, monkeypatch, has_gen, has_succe
     monkeypatch.setattr(S.Ctx, "nproc", property(lambda self: 4))
     asked = []
     monkeypatch.setattr(S.Ctx, "store_has", lambda self, root, key: asked.append((root, key)) or (has_gen if key.endswith("scans.json") else has_successor))
-    env.update(R2_ENDPOINT="https://r2.example.org", R2_BUCKET="r2b", R2_ACCESS_KEY_ID="k", R2_SECRET_ACCESS_KEY="s")
+    env.update(**BATCH, R2_ENDPOINT="https://r2.example.org", R2_BUCKET="r2b", R2_ACCESS_KEY_ID="k", R2_SECRET_ACCESS_KEY="s")
     profile = hf_profile()
     if pointer:
         profile["options"]["static-names"]["current_key"] = pointer
@@ -933,8 +1287,8 @@ def test_digest_uploads_with_the_pages_token(tmp_path, env):
     del env["CF_PAGES_TOKEN"]
     S.digest(c, None)
     assert [(cmd, e["CLOUDFLARE_API_TOKEN"]) for cmd, e in zip(c.sh_impl.calls, c.sh_impl.envs)] == [
-        ("dt-cloud digest -T cw -C d.yml -P slack -r <tmp>/data/snapshots/hf", "pages"),
-        ("dt-cloud digest -T cw -C d.yml -P slack -r <tmp>/data/snapshots/hf", "d1"),
+        ("dt-cloud digest -T quota -C d.yml -P slack -r <tmp>/data/snapshots/hf", "pages"),
+        ("dt-cloud digest -T quota -C d.yml -P slack -r <tmp>/data/snapshots/hf", "d1"),
     ]
 
 
@@ -945,7 +1299,7 @@ def test_digest_root_from_the_profile(tmp_path, env):
     hf = hf_profile()
     c = ctx(tmp_path, env, **{**hf, "options": {**hf["options"], "digest": {**hf["options"]["digest"], "root": "r2://idx/{snapshots}"}}})
     S.digest(c, None)
-    assert c.sh_impl.calls == ["dt-cloud digest -T cw -C d.yml -P slack -r r2://idx/snapshots/hf"]
+    assert c.sh_impl.calls == ["dt-cloud digest -T quota -C d.yml -P slack -r r2://idx/snapshots/hf"]
 
 
 class Ends:
@@ -1085,9 +1439,166 @@ def test_digest_failure_fails_its_phase(tmp_path, env):
         ("begin", "digest"), ("end", "digest", 1, True, "slack usage-digest step failed"),
         ("begin", "digest"), ("end", "digest", 0, False, None),
     ], [
-        "dt-cloud digest -T cw -C d.yml -P slack -r <tmp>/data/snapshots/hf",
-        "dt-cloud digest -T cw -C d.yml -P discord -r <tmp>/data/snapshots/hf",
+        "dt-cloud digest -T quota -C d.yml -P slack -r <tmp>/data/snapshots/hf",
+        "dt-cloud digest -T quota -C d.yml -P discord -r <tmp>/data/snapshots/hf",
     ], None)
+
+
+CONVERGED = (["dt-cloud digest -T quota -C d.yml -P slack -r <tmp>/data/snapshots/hf"],
+             [("begin", "digest"), ("end", "digest", 0, False, None)], [("digest", None)])
+NOT_LANDED = "this run's interval-store append didn't land, so the scan is on the map once index-sync lists it"
+HANDED_OFF = ([], [("begin", "digest"), ("end", "digest", 0, False, None)], [("digest", S.HANDED_OFF + NOT_LANDED)])
+NOTHING = ([], [], [])
+#: A failed early call's note in the record: its exit code, then its command's last output line.
+REFUSED = "failed (exit 1), digest-cfn: j1 failed: chat.update: invalid_blocks, image https://r2.example.org/a/ab.png"
+AFTER_REFUSED = "after `digest early` failed (exit 1); digest-cfn: j1 failed: chat.update: invalid_blocks; image https://r2.example.org/a/ab.png"
+RECOVERED = (*CONVERGED[:2], [("digest", f"converged {AFTER_REFUSED}")])
+
+
+class Noted(Ends):
+    """`Ends`, and each phase's closing note."""
+
+    def __init__(self):
+        super().__init__()
+        self.notes = []
+
+    def end(self, name, rc=0, warn=False, msg=None, note=None, **kw):
+        self.notes.append((name, note))
+        return super().end(name, rc, warn, msg, note, **kw)
+
+
+@pytest.mark.parametrize("arg, stored, want", [
+    # its own task (`early`), the append landed (and no site to ask: `on_map`): the thread converges now
+    ("early", [("interval-store", "done", None)], CONVERGED),
+    ("early", [("interval-store", "done", "compaction g.c001 → c002 submitted: job j in r (due); its run and outcome are its own")], CONVERGED),
+    # the append didn't land, or nothing says it did: the phase closes handed off, the post task's call converges
+    ("early", [("interval-store", "done", S.deferred_note(None))], HANDED_OFF),
+    ("early", [("interval-store", "done", S.INTERVAL_STORE_BUSY)], HANDED_OFF),
+    ("early", [("interval-store", "done", "skipped: no current generation")], HANDED_OFF),
+    ("early", [("interval-store", "failed", "failed (exit 124)")], HANDED_OFF),
+    ("early", [("interval-store", "running", "appending")], HANDED_OFF),
+    ("early", [], HANDED_OFF),
+    # the post task's (`late`): the early call converged, so nothing more this run (nothing posts twice)
+    ("late", [("interval-store", "done", None), ("digest", "done", None)], NOTHING),
+    # it failed: this call converges, its phase (which replaces the early one's) saying both
+    ("late", [("interval-store", "done", None), ("digest", "failed", REFUSED)], RECOVERED),
+    # it handed off (its phase says so), never ran, or died mid-converge (its phase left running): this call converges
+    ("late", [("interval-store", "done", S.deferred_note(None)), ("digest", "done", S.HANDED_OFF + NOT_LANDED)], CONVERGED),
+    ("late", [("interval-store", "done", S.deferred_note(None))], CONVERGED),
+    ("late", [("interval-store", "done", None), ("digest", "running", "posting")], CONVERGED),
+    # no argument: a DAG without the digest's own task (no interval store), as ever
+    (None, [], CONVERGED),
+], ids=["early-appended", "early-compaction-submitted", "early-deferred", "early-busy", "early-no-generation", "early-failed",
+        "early-running", "early-no-record", "late-after-early", "late-after-early-failed", "late-after-handoff",
+        "late-no-digest-phase", "late-early-died", "post-step"])
+def test_digest_converges_once_the_append_lands_else_after_index_sync(tmp_path, env, arg, stored, want):
+    """#115: where the interval store is on, the digest's own task converges the thread right after the append, which puts
+    the scan on the map (its links, its plot's diff map); a run whose append didn't land has it on the map only once
+    index-sync lists it, so the early call closes its phase `handed off: <why>` and the post task's call converges
+    instead. Exactly one of them converges, read from the run's record: the late one too when the early call failed."""
+    env.update(SLACK_BOT_TOKEN="x", SLACK_CHANNEL="C1")
+    c = ctx(tmp_path, env, **hf_profile())
+    c.run = Noted()
+    c.run.phases = lambda: [{"phase": p, "seq": i, "status": s, "note": n} for i, (p, s, n) in enumerate(stored)]
+    S.digest(c, arg)
+    assert (c.sh_impl.calls, c.run.calls, c.run.notes) == want
+
+
+@pytest.mark.parametrize("arg, stored, fails, want", [
+    ("early", [], True, (1, "digest-cfn: j2 failed: why", "failed")),
+    ("late", [("digest", "failed", REFUSED)], True, (1, f"digest-cfn: j2 failed: why, {AFTER_REFUSED}", "failed")),
+    ("late", [("digest", "failed", REFUSED)], False, (0, f"converged {AFTER_REFUSED}", "done")),
+], ids=["early-fails", "late-fails-too", "late-recovers"])
+def test_a_failed_digests_note_says_why(tmp_path, env, monkeypatch, arg, stored, fails, want):
+    """A failed converge's phase keeps its command's last output line, so the record says why (r2 2026-12-09T2118 said
+    only `failed (exit 1)`), and the late call's says how both ended; a recovery's note reads as done, not failed."""
+    from contextlib import nullcontext
+
+    from dt_cloud.heartbeat import Tail
+    from dt_cloud.scan_runs import phase_status
+
+    env.update(SLACK_BOT_TOKEN="x", SLACK_CHANNEL="C1")
+    monkeypatch.setattr(S, "digest_handoff", lambda ctx: None)
+    c = ctx(tmp_path, env, Runner(tmp_path, fail=("dt-cloud digest -T",) if fails else ()), **hf_profile())
+    tail = Tail()
+    tail.feed("digest-cfn: j2 failed: why\n")
+    c.run = Noted()
+    c.run.phases = lambda: [{"phase": p, "seq": i, "status": s, "note": n} for i, (p, s, n) in enumerate(stored)]
+    c.run.heartbeat = lambda name: nullcontext(tail)
+    S.digest(c, arg)
+    [(_, _, rc, *_)] = [x for x in c.run.calls if x[0] == "end"]
+    [(_, note)] = c.run.notes
+    assert (rc, note, phase_status(f"failed (exit {rc}), {note}" if rc else note)) == want
+
+
+def test_digest_early_hands_off_when_the_site_doesnt_have_the_scan(tmp_path, env, monkeypatch):
+    """The append landed, but the site doesn't serve the scan to every reader yet (`on_map`, given when it ended): the
+    early call hands off with the site's reason."""
+    env.update(SLACK_BOT_TOKEN="x", SLACK_CHANNEL="C1")
+    monkeypatch.setattr(S, "on_map", lambda ctx, landed: f"not listed (appended at {landed})")
+    c = ctx(tmp_path, env, **hf_profile())
+    c.run = Noted()
+    c.run.phases = lambda: [{"phase": "interval-store", "seq": 0, "status": "done", "note": None, "finished_ts": 500}]
+    S.digest(c, "early")
+    assert (c.sh_impl.calls, c.run.calls, c.run.notes) == (
+        [], [("begin", "digest"), ("end", "digest", 0, False, None)], [("digest", S.HANDED_OFF + "not listed (appended at 500)")])
+
+
+class Clock:
+    """A fake clock whose `sleep` moves it."""
+
+    def __init__(self, t: float):
+        self.t, self.slept = t, []
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.slept.append(s)
+        self.t += s
+
+
+LISTED, OLD = ["2026-10-16T1200", "2026-10-16T0600"], ["2026-10-16T0600"]
+
+
+@pytest.mark.parametrize("landed, answers, slept, why", [
+    # the append ended 200 s ago, past every cache of the site's state: its list names the scan, converge now
+    (800.0, [LISTED], [], None),
+    # 30 s ago: wait out the caches (90 s more), then ask
+    (970.0, [LISTED], [90.0], None),
+    # no end time recorded: the whole TTL from now
+    (None, [LISTED], [120.0], None),
+    # named on the third ask
+    (800.0, [OLD, OLD, LISTED], [15, 15], None),
+    # never named, or never readable, within the wait: hand off, saying what the list showed
+    (800.0, [OLD] * 17, [15] * 16,
+     "the site's scan list didn't name 2026-10-16T1200 240 s on (newest 2026-10-16T0600): it serves the scan once index-sync lists it"),
+    (800.0, [None] * 17, [15] * 16,
+     "the site's scan list didn't name 2026-10-16T1200 240 s on (unreadable): it serves the scan once index-sync lists it"),
+], ids=["past-ttl", "within-ttl", "no-end-time", "third-ask", "never-named", "unreadable"])
+def test_on_map_waits_out_the_sites_caches_then_asks_its_scan_list(tmp_path, env, monkeypatch, landed, answers, slept, why):
+    """The early digest converges only once every reader of the site has the scan: `SITE_STATE_TTL_S` (120) past the
+    append's end (the site's interval-store state is cached 60 s at the colo and 60 s more in an isolate, and
+    `/api/digest-image` draws a scan it lacks as an empty diff), then its scan list (`site_scans`) naming the scan, asked
+    every 15 s for at most 240 s."""
+    env.update(SITE_URL="https://site.example.org", SITE_TOKEN="st")
+    c = ctx(tmp_path, env, **hf_profile())
+    it = iter(answers)
+    monkeypatch.setattr(S, "site_scans", lambda ctx: next(it))
+    clock = Clock(1000.0)
+    assert (S.on_map(c, landed, now=clock.now, sleep=clock.sleep), clock.slept) == (why, slept)
+
+
+def test_on_map_without_a_site_has_nothing_to_ask(tmp_path, env):
+    clock = Clock(1000.0)
+    assert (S.on_map(ctx(tmp_path, env, **hf_profile()), 990.0, now=clock.now, sleep=clock.sleep), clock.slept) == (None, [])
+
+
+def test_digest_refuses_an_unknown_argument(tmp_path, env):
+    c = ctx(tmp_path, env, **hf_profile())
+    with pytest.raises(S.StepFailed) as e:
+        S.digest(c, "soon")
+    assert (str(e.value), c.sh_impl.calls) == ("digest soon: the argument is early or late (scan_dag), or none", [])
 
 
 def meta_ctx(tmp_path, env, **opts):
@@ -1099,7 +1610,7 @@ def meta_ctx(tmp_path, env, **opts):
 def test_store_passes_through(tmp_path, env):
     """`store: meta`: every command that files rows per store gets `-s meta` (both index-sync halves, the per-scan and
     the files index-gc, the over-time groups); `index-sync.variants` reach both halves; `index-gc.dry` lists only."""
-    env.update(CLOUDFLARE_API_TOKEN="tok", CLOUDFLARE_ACCOUNT_ID="acct", R2_ENDPOINT="https://r2.example.org", R2_BUCKET="r2b",
+    env.update(**BATCH, CLOUDFLARE_API_TOKEN="tok", CLOUDFLARE_ACCOUNT_ID="acct", R2_ENDPOINT="https://r2.example.org", R2_BUCKET="r2b",
                R2_ACCESS_KEY_ID="k", R2_SECRET_ACCESS_KEY="s")
     c = meta_ctx(tmp_path, env, **{"index-sync": {"variants": ["path", "age-pyramid-1h"], "retain": 7}, "index-gc": {"dry": True, "grace": "36h"}})
     for f in (S.index_rows, S.index_sync, S.over_time, S.index_gc):
@@ -1158,7 +1669,7 @@ def test_path_index_age_pyramids_and_verify(tmp_path, env, monkeypatch):
                "work": "gs://dvx/nf", "data": "gs://dvx", "store": "meta", "skip": ["interval-store", "warm-cache", "probe"],
                "layout": {"layer2": "meta-l2/{scan}/", "snapshots": "meta", "listing": "listing/{scan}/"},
                "sources": ["gcs://east", "gcs://eu"],
-               "options": {"index": {"mode": "path-index", "args": ["-U"], "mem": "12GB", "age_pyramids": True, "verify": True},
+               "options": {"index": {"mode": "path-index", "args": ["-U"], "mem": "12GB", "age_pyramids": True, "age_floor": "8MiB", "verify": True},
                            "static-names": {"profile": "sn.json"}, "digest": {"template": "t", "config": "d.yml"}}})
     c = S.make_ctx(p, {**env, "DT_DATA_MOUNT": str(tmp_path / "mnt")})
     runner = Runner(tmp_path)
@@ -1187,7 +1698,7 @@ def test_path_index_age_pyramids_and_verify(tmp_path, env, monkeypatch):
         "/gcs/dvx/listing/2026-10-16T1200/east/_SUCCESS.json /gcs/dvx/listing/2026-10-16T1200/eu/_SUCCESS.json",
         f"dt-cloud path-index -d 2026-10-16T1200 -l {st}/east/*.parquet -l {st}/eu/*.parquet -o {w}/snap "
         f"-c <tmp>/mnt/dvx/listing/2026-10-16T1200/dir-cache -P {w}/path-index/path-index.parquet -U",
-        f"dt-cloud age-pyramid -c -m 12GB -t 8 -o {w}/path-index {w}/path-index/path-index.parquet",
+        f"dt-cloud age-pyramid -c -F 8MiB -m 12GB -t 8 -o {w}/path-index {w}/path-index/path-index.parquet",
         f"dt-cloud index-verify -m 12GB -t 8 -d 2026-10-16T1200 -g G1 -b east -b eu -l {st}/east/*.parquet -l {st}/eu/*.parquet "
         f"-s {w}/snap -o {w}/path-index/verification.json {w}/path-index/path-index.parquet",
     ]
@@ -1325,6 +1836,50 @@ def test_non_live_measures_a_providers_buckets_in_one_call(tmp_path, env):
         f"dt-cloud non-live -c soft-deleted -j {snap} -o {out}/{{bucket}}.parquet gcs://a gcs://b gcs://c",
         f"dt-cloud non-live -c delete-marker -E https://s3.example.org -j {snap} -o {out}/{{bucket}}.parquet s3://v",
     ]
+
+
+def test_non_live_metric_source_measures_every_gcs_bucket_in_one_call(tmp_path, env):
+    """`source: metric`: every `gs://` source in one `dt-cloud non-live -s metric` call (other sources aren't the
+    metric's), the history to `snapshots/non-live/series.json` in the data store and the R2 archive (`history` days when
+    set); a class the metric lacks is refused at the step; an unknown source too."""
+    env["R2_ARCHIVE"] = "r2://idx"
+    sources = ["gcs://a", "gcs://b", "r2://c"]
+    c = ctx(tmp_path, env, steps=["non-live"], sources=sources,
+            options={"non-live": {"classes": ["soft-deleted", "mpu"], "source": "metric", "history": 400}, **NL_OPTS})
+    S.non_live(c, None)
+    out = "<tmp>/data/l2/2026-10-16T1200/non-live"
+    snap = "<tmp>/data/snapshots/sub/2026-10-16T1200/non-live.json"
+    assert c.sh_impl.calls == [
+        f"dt-cloud non-live -s metric -c soft-deleted,mpu -H 400 -j {snap} -o {out}/{{bucket}}.parquet "
+        "-S <tmp>/data/snapshots/non-live/series.json -S r2://idx/snapshots/non-live/series.json gcs://a gcs://b",
+    ]
+    bad = ctx(tmp_path, env, steps=["non-live"], sources=sources,
+              options={"non-live": {"classes": ["delete-marker"], "source": "metric"}, **NL_OPTS})
+    with pytest.raises(ValueError) as e:
+        S.non_live(bad, None)
+    assert str(e.value) == "non-live: source metric has no delete-marker (it has soft-deleted, noncurrent, mpu)"
+    odd = ctx(tmp_path, env, steps=["non-live"], sources=sources,
+              options={"non-live": {"classes": ["mpu"], "source": "api"}, **NL_OPTS})
+    with pytest.raises(ValueError) as e:
+        S.non_live(odd, None)
+    assert str(e.value) == "non-live: source 'api': listing or metric"
+
+
+@pytest.mark.parametrize("code, msg", [
+    (3, "non-live (metric): Cloud Monitoring refused the read (403) on the buckets' project: nothing measured (the scan's "
+        "other outputs stand)"),
+    (1, "non-live (metric) failed on gcs://a, gcs://b (the scan's other outputs stand)"),
+])
+def test_non_live_metric_says_when_monitoring_refuses_the_read(tmp_path, env, code, msg):
+    """`dt-cloud non-live -s metric`'s exit 3 (`REFUSED`): the step's warning says Monitoring refused the read, not which
+    buckets failed (gcs's six, every scan from 2026-12-08); any other failure still names them."""
+    c = ctx(tmp_path, env, runner=Runner(tmp_path, codes={"dt-cloud non-live -s": code}), steps=["non-live"],
+            sources=["gcs://a", "gcs://b"], options={"non-live": {"classes": ["mpu"], "source": "metric"}, **NL_OPTS})
+    calls = []
+    c.run.begin = lambda name: calls.append(("begin", name))
+    c.run.end = lambda name, rc=0, **kw: calls.append(("end", name, rc, kw))
+    S.non_live(c, None)
+    assert calls == [("begin", "non-live"), ("end", "non-live", code, {"warn": True, "msg": msg, "note": None})]
 
 
 def test_dups_reads_the_size_sort_and_writes_beside_the_index(tmp_path, env):
@@ -1683,7 +2238,7 @@ def test_cf_usage_snapshots_to_the_data_store_and_r2(tmp_path, env):
     c = ctx(tmp_path, env)
     S.cf_usage(c, None)
     assert c.sh_impl.calls == []  # no token: skipped
-    env.update(CF_ANALYTICS_TOKEN="t", R2_ENDPOINT="https://r2.example.org", R2_BUCKET="r2b", R2_ACCESS_KEY_ID="k", R2_SECRET_ACCESS_KEY="s")
+    env.update(**BATCH, CF_ANALYTICS_TOKEN="t", R2_ENDPOINT="https://r2.example.org", R2_BUCKET="r2b", R2_ACCESS_KEY_ID="k", R2_SECRET_ACCESS_KEY="s")
     c = ctx(tmp_path, env, options={"cf-usage": {"days": 14, "config": "/app/site/wrangler.toml"},
                                      "list": {"import": True}, "static-names": {"profile": "sn.json"}, "digest": {"template": "t", "config": "c.yml"}})
     S.cf_usage(c, None)
@@ -1714,7 +2269,7 @@ def test_soft_delete_reads_each_gcs_source_to_the_data_store_and_r2(tmp_path, en
     c = ctx(tmp_path, env, steps=["soft-delete"], sources=sources)
     S.soft_delete(c, None)
     assert c.sh_impl.calls == ["dt-cloud soft-delete -b g1 -b g2 -b s3://a -E https://s3.example.org -o <tmp>/data/snapshots/soft-delete"]
-    r2 = {**env, "R2_ENDPOINT": "https://r2.example.org", "R2_BUCKET": "r2b", "R2_ACCESS_KEY_ID": "k", "R2_SECRET_ACCESS_KEY": "s"}
+    r2 = {**env, **BATCH, "R2_ENDPOINT": "https://r2.example.org", "R2_BUCKET": "r2b", "R2_ACCESS_KEY_ID": "k", "R2_SECRET_ACCESS_KEY": "s"}
     c = ctx(tmp_path, r2, steps=["soft-delete"], sources=sources, options={
         "soft-delete": {"buckets": ["x", "y"]},
         "list": {"import": True}, "static-names": {"profile": "sn.json"}, "digest": {"template": "t", "config": "c.yml"},
@@ -1724,6 +2279,64 @@ def test_soft_delete_reads_each_gcs_source_to_the_data_store_and_r2(tmp_path, en
     for none in (ctx(tmp_path, env, steps=["soft-delete"], sources=[{"uri": "r2://r", "endpoint": "https://r2.example.org"}]), ctx(tmp_path, {**env, "REPROC": "1"}, steps=["soft-delete"], sources=sources)):
         S.soft_delete(none, None)
         assert none.sh_impl.calls == []
+
+
+def test_access_requesters_rolls_up_the_days_before_the_scan(tmp_path, env):
+    """`access-requesters` (listed in `steps`): `dt-cloud access requesters -s` over the data store's access logs, for
+    the `days` (default 2) UTC days before the scan's, oldest first, with the depth and DuckDB limits it's given;
+    REPROC: nothing run."""
+    c = ctx(tmp_path, env, steps=["access-requesters"])
+    S.access_requesters(c, None)
+    assert c.sh_impl.calls == ["dt-cloud access requesters -s -r <tmp>/data/access -D2 2026-10-14 2026-10-15"]
+    c = ctx(tmp_path, env, steps=["access-requesters"], options={**NL_OPTS, "access-requesters": {"days": 1, "depth": 3, "mem": "48GB", "threads": 8}})
+    S.access_requesters(c, None)
+    assert c.sh_impl.calls == ["dt-cloud access requesters -s -r <tmp>/data/access -D3 -M 48GB -p 8 2026-10-15"]
+    c = ctx(tmp_path, env, steps=["access-requesters"], options={**NL_OPTS, "access-requesters": {"mem": "48GB", "hourly": 3, "attribute": True}})
+    S.access_requesters(c, None)
+    assert c.sh_impl.calls == [
+        "dt-cloud access requesters -s -r <tmp>/data/access -D2 -M 48GB 2026-10-14 2026-10-15",
+        "dt-cloud access requesters -s -H -r <tmp>/data/access -D3 -M 48GB 2026-10-14 2026-10-15",
+        "dt-cloud access attribute -s -r <tmp>/data/access 2026-10-14 2026-10-15",
+    ]
+    none = ctx(tmp_path, {**env, "REPROC": "1"}, steps=["access-requesters"])
+    S.access_requesters(none, None)
+    assert none.sh_impl.calls == []
+
+
+def test_access_jobs_submits_the_deployments_image_for_the_days_before_the_scan(tmp_path, env):
+    """`access-jobs` (listed in `steps`): `dt-cloud access jobs` under the data store's `access/jobs`, for the `days`
+    (default 2) UTC days before the scan's, with `batch`'s options as its flags; REPROC: nothing run."""
+    batch = {"image": "r/finelog:latest", "region": "us-central1", "cross_region": True, "env": {"MARIN_MIRROR_BUDGET_GB": "5"}}
+    c = ctx(tmp_path, env, steps=["access-jobs"], options={**NL_OPTS, "access-jobs": {"batch": batch}})
+    S.access_jobs(c, None)
+    assert c.sh_impl.calls == ["dt-cloud access jobs -r <tmp>/data/access/jobs -i r/finelog:latest -L us-central1 -X "
+                               "-e MARIN_MIRROR_BUDGET_GB=5 2026-10-14 2026-10-15"]
+    none = ctx(tmp_path, {**env, "REPROC": "1"}, steps=["access-jobs"], options={**NL_OPTS, "access-jobs": {"batch": batch}})
+    S.access_jobs(none, None)
+    assert none.sh_impl.calls == []
+
+
+def test_egress_reads_and_attributes_the_days_before_the_scan(tmp_path, env):
+    """`egress` (listed in `steps`): `dt-cloud egress hosts -s` from each of `projects`, then `egress attribute -s`
+    against the job tables `access-jobs` writes, both under the data store, for the `days` (default 2) UTC days before
+    the scan's; a profile naming no project is refused; REPROC: nothing run."""
+    c = ctx(tmp_path, env, steps=["egress"], options={**NL_OPTS, "egress": {"projects": ["p1", "p2"]}})
+    S.egress(c, None)
+    assert c.sh_impl.calls == [
+        "dt-cloud egress hosts -s -r <tmp>/data/egress -p p1 -p p2 2026-10-14 2026-10-15",
+        "dt-cloud egress attribute -s -r <tmp>/data/egress -j <tmp>/data/access/jobs 2026-10-14 2026-10-15",
+    ]
+    c = ctx(tmp_path, env, steps=["egress"], options={**NL_OPTS, "egress": {"projects": ["p1"], "days": 1}})
+    S.egress(c, None)
+    assert c.sh_impl.calls == [
+        "dt-cloud egress hosts -s -r <tmp>/data/egress -p p1 2026-10-15",
+        "dt-cloud egress attribute -s -r <tmp>/data/egress -j <tmp>/data/access/jobs 2026-10-15",
+    ]
+    bare = ctx(tmp_path, env, options=NL_OPTS).profile  # not enabling it: a profile that does is refused at parse
+    assert S.STEPS["egress"].requires(bare) == [f"store {bare.store}: egress: options.egress.projects names no project to read"]
+    none = ctx(tmp_path, {**env, "REPROC": "1"}, steps=["egress"], options={**NL_OPTS, "egress": {"projects": ["p1"]}})
+    S.egress(none, None)
+    assert none.sh_impl.calls == []
 
 
 def test_soft_delete_failure_fails_its_phase_not_the_run(tmp_path, env):
@@ -1755,7 +2368,7 @@ def test_gcp_cost_snapshot_to_the_data_store_and_r2(tmp_path, env):
     assert c.sh_impl.calls == [
         "dt-cloud cost -n fix -w 30d -H 1y,2y -J app=disky,deployment=fix -o <tmp>/data/snapshots/cost/gcp",
     ]
-    env.update(R2_ENDPOINT="https://r2.example.org", R2_BUCKET="r2b", R2_ACCESS_KEY_ID="k", R2_SECRET_ACCESS_KEY="s")
+    env.update(**BATCH, R2_ENDPOINT="https://r2.example.org", R2_BUCKET="r2b", R2_ACCESS_KEY_ID="k", R2_SECRET_ACCESS_KEY="s")
     c = ctx(tmp_path, env, options={
         "gcp-cost": {"buckets": ["b1", "b2"], "bucket-labels": "deployment=fix", "job-labels": "app=disky,deployment=fix|old",
                      "locations": ["us-central1"], "project": "proj", "window": "14d", "horizons": "6m,1y", "prices": "/app/prices.yml"},
@@ -1844,6 +2457,21 @@ class Notes(Ends):
         self.calls.append(("alert", level, message))
 
 
+def test_vm_pack_on_another_store_needs_its_own_store(tmp_path):
+    """Another store's `vm-pack` writes beside its own interval store (its own pointer, a vmd tenant of its own), so its
+    profile names that store; one that doesn't would write over the primary's `R2_ARCHIVE` pointer and is refused."""
+    from dt_cloud.scan_profile import ProfileError
+
+    skip = ["bucket-check", "over-time", "warm-cache", "probe", "digest"]
+    base = {"list": {"import": True}, "static-names": {"profile": "sn.json"}, "digest": {"template": "t", "config": "c.yml"}}
+    p = profile(tmp_path, store="meta", skip=skip, steps=["vm-pack"], options={**base, "interval-store": {"store": "r2://idx/meta"}})
+    assert (p.store, p.primary, p.opts("interval-store")["store"]) == ("meta", False, "r2://idx/meta")
+    with pytest.raises(ProfileError) as e:
+        profile(tmp_path, store="meta", skip=skip, steps=["vm-pack"], options=base)
+    assert [x for x in e.value.problems if "vm-pack" in x] == [
+        "store meta: vm-pack needs its own store (options.vm-pack.store or options.interval-store.store; R2_ARCHIVE is the primary's)"]
+
+
 def test_vm_pack_builds_beside_the_interval_store(tmp_path, env):
     """`vm-pack` (listed in `steps`): `dt-cloud vm-pack build` over `options.vm-pack.store`, else the interval store's
     store, else `R2_ARCHIVE`; skipped (and said so) without a store or an `fsb`; nothing on REPROC."""
@@ -1879,6 +2507,30 @@ def test_vm_pack_builds_beside_the_interval_store(tmp_path, env):
     c.run = Notes()
     S.vm_pack(c, None)
     assert (c.sh_impl.calls, c.run.calls) == ([], [])
+
+
+def test_vm_pack_warms_the_vm_views_it_built(tmp_path, env):
+    """A pack built here, with the job's `SITE_TOKEN`: phase `warm-vm`, `warm-cache -b vm` waiting `VM_WARM_WAIT_S` for
+    the VM to serve it; `options.vm-pack.warm: false` turns it off; no warm-up after a failed build."""
+    fsb = {**env, "FSB": "/usr/local/bin/fsb", "SITE_TOKEN": "tok"}
+    opts = {"list": {"import": True}, "static-names": {"profile": "sn.json"}, "digest": {"template": "t", "config": "c.yml"}}
+    w = "<tmp>/t/dt-scan/2026-10-16T1200/vm-pack"
+    build = f"dt-cloud vm-pack build -o gs://packs -w {w} -k 2"
+    runs = []
+    for o in ({"store": "gs://packs"}, {"store": "gs://packs", "warm": False}):
+        c = ctx(tmp_path, fsb, steps=["vm-pack"], options={**opts, "vm-pack": o})
+        c.run = Notes()
+        S.vm_pack(c, None)
+        runs.append((c.sh_impl.calls, [x[:2] for x in c.run.calls]))
+    warm = f"dt-cloud warm-cache -d 2026-10-16T1200 -r {S._snap_root(c)} -b vm -v {S.VM_WARM_WAIT_S}".replace(str(tmp_path), "<tmp>")
+    assert runs == [
+        ([build, warm], [("begin", "vm-pack"), ("end", "vm-pack"), ("begin", "warm-vm"), ("end", "warm-vm")]),
+        ([build], [("begin", "vm-pack"), ("end", "vm-pack")]),
+    ]
+    c = ctx(tmp_path, fsb, Runner(tmp_path, fail=("dt-cloud vm-pack build",)), steps=["vm-pack"], options={**opts, "vm-pack": {"store": "gs://packs"}})
+    c.run = Notes()
+    S.vm_pack(c, None)
+    assert c.sh_impl.calls == [build]
 
 
 def test_vm_pack_submits_its_own_batch_job(tmp_path, env):
@@ -1923,8 +2575,29 @@ def test_vm_pack_batch_profile_check():
         return str(e.value)
     assert [problems(b) for b in ({"machin": "x"}, {"spot": "no", "ssd_gb": True, "env": {"A": 1}}, ["x"])] == [
         "profile: options.vm-pack.batch.machin: unknown key (known: image, service_account, region, project, machine, spot, "
-        "ssd_gb, memory_mib, env, secrets, cross_region)",
+        "ssd_gb, memory_mib, env, secrets, cross_region, events_topic)",
         "profile:\n  options.vm-pack.batch.spot: true or false\n  options.vm-pack.batch.ssd_gb: an integer\n"
         "  options.vm-pack.batch.env: a mapping of strings",
         "profile: options.vm-pack.batch: a mapping",
+    ]
+
+
+def test_run_cost_saves_the_runs_report_beside_the_cost_snapshots(tmp_path, env):
+    """`run-cost` (listed in `steps`): `dt-cloud scan-run cost -O` for the run (`$SCAN_RUN_ID`, else `$DT_RUN_ID`) into
+    the data store's `snapshots/cost/runs` and the R2 archive's; skipped without a run id, nothing on REPROC."""
+    opts = {"list": {"import": True}, "static-names": {"profile": "sn.json"}, "digest": {"template": "t", "config": "c.yml"}}
+    runs = []
+    for e, o in (({**env, "SCAN_RUN_ID": "cw-usage-1", "R2_ARCHIVE": "r2://arch"}, {}), ({**env, "DT_RUN_ID": "r2"}, {}), (env, {}),
+                 ({**env, "SCAN_RUN_ID": "x", "REPROC": "1"}, {}), ({**env, "SCAN_RUN_ID": "b"}, {"run-cost": {"billing": "p.d.t", "days": 3}})):
+        c = ctx(tmp_path, e, steps=["run-cost"], options={**opts, **o})
+        c.run = Notes()
+        S.run_cost(c, None)
+        runs.append((c.sh_impl.calls, c.run.calls))
+    done = [("begin", "run-cost"), ("end", "run-cost", 0, False, None, None)]
+    assert runs == [
+        (["dt-cloud scan-run cost -s 2026-10-16T1200 -r 7 -O <tmp>/data/snapshots/cost/runs -O r2://arch/snapshots/cost/runs cw-usage-1"], done),
+        (["dt-cloud scan-run cost -s 2026-10-16T1200 -r 7 -O <tmp>/data/snapshots/cost/runs r2"], done),
+        ([], []),
+        ([], []),
+        (["dt-cloud scan-run cost -s 2026-10-16T1200 -r 3 -O <tmp>/data/snapshots/cost/runs -B p.d.t b"], done),
     ]

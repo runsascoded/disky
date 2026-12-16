@@ -4,6 +4,9 @@
  *   GET /api/diff?from=<scan>&to=<scan>&path=<P>&w=<px>&h=<px>[&minArea=<px²>][&top=<n>]
  *                 [&lens=user:<id>|user:me][&o=owned|unowned][&q=<name filter>][&summary=1][&depth=<levels>]
  *
+ * `g=<name>` (specs/bucket-groups.md, `_lib/groups.ts`): at the root, the diff of that bucket group's members alone
+ * (`groupDiff`); below the root it is ignored.
+ *
  * `summary=1` answers with the totals only (both sides' scoped root reads,
  * no walk — `rows` empty): the section's headline, seconds before the rows.
  *
@@ -12,7 +15,7 @@
  * immutable per (from, to, path, budget, scope) plus the ledger head under a
  * user lens, and edge-cached accordingly.
  */
-import { filterJson, hiddenNotFound, isHidden, restrictDiff, restrictedScopeRefused, restrictedSearchRefused, restrictionFor, scopeReachesHidden } from '../_lib/restrict.js'
+import { filterJson, hiddenNotFound, isHidden, restrictDiff, restrictedGroupRefused, restrictedScopeRefused, restrictedSearchRefused, restrictionFor, scopeReachesHidden } from '../_lib/restrict.js'
 import { type Env, type Identity, json, presentsCredentials, requireViewer } from '../_lib/auth.js'
 import { DESCENT_V } from '../_lib/diffDescent.js'
 import { DiffUnavailable, intervalsOn, ivRefusal, ivRetry, pathGens, withPathStore, storeReady, type Lens } from '../_lib/index.js'
@@ -21,7 +24,7 @@ import { classKey, parseClasses, parseOwner, queryParam, QueryError } from '../_
 import { ATTEN_DEFAULT, buildDiff, type DiffRow, type DiffSides, FILTER_VIEW_V, LensUnavailable, lookupCapOf, MIN_AREA_DEFAULT, NotFound, QUANT, readRootAgg, scopedTag, WALK_V } from '../_lib/view.js'
 import { hexNote, hexQuery, indexedGate, staticTag } from '../_lib/staticFilter.js'
 import { FilterRejected, indexedOnly, pathTerms, rejectBody, rejectQuery, rejectScope } from '../_lib/indexedOnly.js'
-import { cacheEnvTag, cacheKeyFor, cacheMatch, cacheStore, cutReason, isPartial, keepFor, serverTiming, UPGRADE_PHASE2_MS, UPGRADE_SEARCH_LIMITS, UPGRADE_WALK_MS, upgradePartial } from '../_lib/edgeCache.js'
+import { cacheEnvTag, cacheKeyFor, cacheMatch, cacheStore, cutReason, isPartial, keepFor, memberTimings, serverTiming, UPGRADE_PHASE2_MS, UPGRADE_SEARCH_LIMITS, UPGRADE_WALK_MS, upgradePartial } from '../_lib/edgeCache.js'
 import type { SearchLimits } from '../_lib/search.js'
 import { LENS_PRIMARY_ONLY, storeKey, withStore } from '../_lib/stores.js'
 import { lensParam, ME_UNRESOLVED, resolveLens } from '../_lib/me.js'
@@ -30,7 +33,10 @@ import { scanArg } from '../_lib/scanArg.js'
 import { ahead, HELD_BYTES, loadScopes, traceJoins } from '../_lib/shared.js'
 import { cutoffOf, type FilteredRoot, memberOf, memberRequest, membersAt, openUnion, type Refusal, refusalOf, refusalResponse, type Union, UnionOverlap, unionFilterFields, unionFor } from '../_lib/union.js'
 import { filterThreshold } from '../_lib/filter.js'
-import type { UnionView } from '../_lib/stores.js'
+import { isPrimary, type UnionView } from '../_lib/stores.js'
+import { BeTrack, beOf, stampBe, vmDiffBody, vmServe, vmWhyNot } from '../_lib/vmServe.js'
+import { vmOwnerScope } from '../_lib/vmRegions.js'
+import { atRoot, groupBlock, groupDiffRows, groupOf, groupReachesHidden, memberRequestOf, requestedGroup } from '../_lib/groups.js'
 
 type DiffCtx = { request: Request; env: Env; waitUntil?: (p: Promise<unknown>) => void }
 
@@ -39,7 +45,10 @@ export const onRequestGet = async (ctx0: DiffCtx): Promise<Response> => {
   // one never leaves `diffOf`.
   const u = unionFor(ctx0.request, ctx0.env)
   if (u instanceof Response) return u
-  return u ? unionDiff(ctx0, u) : diffOf(ctx0)
+  if (u) return unionDiff(ctx0, u)
+  // A bucket group's root (`g=`, `_lib/groups.ts`); below the root `g` is ignored.
+  const g = requestedGroup(ctx0.request)
+  return g !== null && atRoot(ctx0.request) ? groupDiff(ctx0, g) : diffOf(ctx0)
 }
 
 /** A union member's diff (`unionDiff`): the identity its gate already resolved, the union root's common byte
@@ -50,7 +59,13 @@ interface MemberDiff {
   same?: boolean
 }
 
+/** One store's diff (`diffOfStore`), saying which backend answered it (the session's pin, as `/api/subtree`'s). */
 async function diffOf(ctx0: DiffCtx, member?: MemberDiff): Promise<Response> {
+  const be = new BeTrack(ctx0.request, ctx0.env)
+  return stampBe(await diffOfStore(ctx0, be, member), be)
+}
+
+async function diffOfStore(ctx0: DiffCtx, be: BeTrack, member?: MemberDiff): Promise<Response> {
   const st = serverTiming()
   // `store=<key>`: a secondary store's env overlay (none = the primary, as is).
   const ctx1 = withStore(ctx0)
@@ -111,7 +126,7 @@ async function diffOf(ctx0: DiffCtx, member?: MemberDiff): Promise<Response> {
   await loadScopes()
   const early = ahead(ctx.env, !!member || await presentsCredentials(ctx as never))
   try {
-    return await diffGated(ctx, st, early, gate, { from, to, path, w, h, minArea, atten, top, summary, depth, lens, rawOwner, owner, classes, qRaw, qp, query, member })
+    return await diffGated(ctx, st, early, gate, { from, to, path, w, h, minArea, atten, top, summary, depth, lens, rawOwner, owner, classes, qRaw, qp, query, member, be })
   } finally {
     early.done()
   }
@@ -123,9 +138,9 @@ async function diffGated(
   st: ReturnType<typeof serverTiming>,
   early: ReturnType<typeof ahead>,
   gate: Promise<Identity | null | Response>,
-  o: { from: string; to: string; path: string; w: number; h: number; minArea: number; atten: number; top: number; summary: boolean; depth?: number; lens?: Lens; rawOwner: string | null; owner: ReturnType<typeof parseOwner>; classes: ReturnType<typeof parseClasses>; qRaw: string; qp: ReturnType<typeof queryParam>; query: ReturnType<typeof queryParam>['query']; member?: MemberDiff },
+  o: { from: string; to: string; path: string; w: number; h: number; minArea: number; atten: number; top: number; summary: boolean; depth?: number; lens?: Lens; rawOwner: string | null; owner: ReturnType<typeof parseOwner>; classes: ReturnType<typeof parseClasses>; qRaw: string; qp: ReturnType<typeof queryParam>; query: ReturnType<typeof queryParam>['query']; member?: MemberDiff; be: BeTrack },
 ): Promise<Response> {
-  const { from, to, path, w, h, minArea, atten, top, summary, depth, rawOwner, owner, classes, qRaw, qp, member } = o
+  const { from, to, path, w, h, minArea, atten, top, summary, depth, rawOwner, owner, classes, qRaw, qp, member, be } = o
   let { lens, query } = o
   const url = new URL(ctx.request.url)
   const scans = early.later(() => Promise.all(['from', 'to'].map(key => scanArg(ctx.env, url.searchParams, key))))
@@ -145,8 +160,8 @@ async function diffGated(
     storeKey(ctx.env),
   )
   // Unscoped and unfiltered (the map's diffs): the key is the gate's to none of (no lens, ledger head or name rule), so
-  // its lookup starts beside the gate too.
-  const plain = !lens && !owner && !query
+  // its lookup starts beside the gate too. A `vm` session's first lookup is `vmd`'s key's, after the gate.
+  const plain = !lens && !owner && !query && be.pin !== 'vm'
   const early1 = plain ? early.later(async () => {
     const g = await gens()
     const key = keyOf(0, g, lensParam(undefined), descentOf(false))
@@ -188,6 +203,29 @@ async function diffGated(
     const deltaOk = descentOf(!!lens)
     const descent = deltaOk && ctx.env.DIFF_DESCENT === '1'
     const cacheKey = keyOf(head, g, lensTag, deltaOk)
+    // A `vm` session: `vmd` answers what it can (as `/api/subtree`'s), else the index reader, saying why. Where the
+    // index reader's answer is the descent's, `vmd`'s is its Δ map (`delta`, specs/vm-mode.md §2.3).
+    if (be.pin === 'vm') {
+      const not = vmWhyNot({ primary: isPrimary(ctx.env), store: storeKey(ctx.env), tenant: ctx.env.VM_TENANT, query, lens, owner, restricted: !!restriction })
+      if (not?.outside) be.outside(not.why)
+      else if (not) be.fallback(not.why)
+      else {
+        const ast = query?.ast
+        const r = await vmServe(ctx, st, {
+          scans: [from, to],
+          view: { from, to, path, w, h, minArea, atten, maxDepth: summary ? 1 : depth, classes, ...(ast ? { query: ast } : {}), ...(member?.threshold !== undefined ? { floorBytes: member.threshold } : {}), ...(descent ? { delta: true } : {}) },
+          // A lens or an owner pool: its selection and the live ledger's regions under the folder (`vmRegions.ts`).
+          ...(lens || owner ? { scope: () => vmOwnerScope(ctx.env, { path, lens: lens?.key, owner }) } : {}),
+          idxKey: cacheKey,
+          body: async a => ({ ...(lens ? { lens: lensTag } : {}), ...(owner ? { owner } : {}), ...await vmDiffBody(a, { from, to, path, top, summary, ...(depth !== undefined ? { depth } : {}), ...(ast ? { query: { q: qRaw, ast } } : {}) }) }),
+        })
+        if (r instanceof Response) {
+          be.vm()
+          return r
+        }
+        be.fallback(r.why)
+      }
+    }
     // …and both scans covered by the static index for this literal (else `scan-not-indexed`).
     if (query && indexedOnly(ctx.env)) {
       const r = await st.time('indexed', indexedGate(ctx.env, query.ast, path, [from, to], { maxBytes: HELD_BYTES }))
@@ -307,7 +345,7 @@ async function unionDiff(ctx0: DiffCtx, view: UnionView): Promise<Response> {
       const pre = performance.now() - t0
       return withUnionTiming(await ask(p, { id: un.id }), unionTiming(pre, marks))
     }
-    const scoped = (['lens', 'o', 'cl'] as const).filter(k => sp.get(k))
+    const scoped = (['lens', 'o', 'cl', 'g'] as const).filter(k => sp.get(k))
     if (scoped.length) return new Response(`a union view's root is unscoped (${scoped.join(', ')}: drill into one store)`, { status: 400 })
     const w = Math.ceil((Number(sp.get('w')) || 1280) / QUANT) * QUANT
     const h = Math.ceil((Number(sp.get('h')) || 800) / QUANT) * QUANT
@@ -318,12 +356,12 @@ async function unionDiff(ctx0: DiffCtx, view: UnionView): Promise<Response> {
       const pre = performance.now() - t0
       const answer = await unionFilteredDiff(view, comparable, (p, threshold) => ask(p, { id: un.id, ...(threshold === undefined ? {} : { threshold }) }), { w, h, minArea })
       if (answer instanceof Response) return answer
-      const { reads, refused, ...body } = answer
-      return new Response(JSON.stringify({ prev: cf.date, curr: ct.date, path, q, ...body, union: { view: view.key, sources: sources.map(s => refusedOf(s, refused)) } }), { headers: {
+      const { reads, stores, refused, ...body } = answer
+      return stampBe(new Response(JSON.stringify({ prev: cf.date, curr: ct.date, path, q, ...body, union: { view: view.key, sources: sources.map(s => refusedOf(s, refused)) } }), { headers: {
         'content-type': 'application/json; charset=utf-8',
-        'server-timing': `${unionTiming(pre, marks)}, members;dur=${Math.round(performance.now() - t0 - pre)}`,
+        'server-timing': [`${unionTiming(pre, marks)}, members;dur=${Math.round(performance.now() - t0 - pre)}`, ...memberTimings(reads.map((res, i) => ({ name: stores[i], res })))].join(', '),
         'cache-control': reads.map(r => r.headers.get('cache-control')).find(c => c === 'no-store') ?? reads[0]?.headers.get('cache-control') ?? 'no-store',
-      } })
+      } }), beOf(ctx0.request, ctx0.env, reads))
     }
     const tr = performance.now()
     const roots = await Promise.all(comparable.map(p => Promise.all([p.from!, p.to!].map(date => ivRetry(() => readRootAgg(p.env, { date, path: '' }))))))
@@ -341,7 +379,7 @@ async function unionDiff(ctx0: DiffCtx, view: UnionView): Promise<Response> {
     const still = comparable.flatMap((p, i) => p.change === 'unchanged' ? [roots[i][0] ?? { b: 0, o: 0 }] : [])
     const sum = (k: keyof DiffSides | 'expansions' | 'lookups') =>
       bodies.reduce((n, b) => n + b[k], 0) + (k === 'expansions' || k === 'lookups' ? 0 : still.reduce((n, r) => n + (k.startsWith('bytes') ? r.b : r.o), 0))
-    return new Response(JSON.stringify({
+    return stampBe(new Response(JSON.stringify({
       prev: cf.date, curr: ct.date, path,
       rows: unionDiffRows(view, bodies.map((b, i) => ({ store: changed[i].store, rows: b.rows, total: b }))),
       bytes_before: sum('bytes_before'), bytes_after: sum('bytes_after'), objects_before: sum('objects_before'), objects_after: sum('objects_after'),
@@ -355,14 +393,124 @@ async function unionDiff(ctx0: DiffCtx, view: UnionView): Promise<Response> {
       union: { view: view.key, sources },
     }), { headers: {
       'content-type': 'application/json; charset=utf-8',
-      'server-timing': `${unionTiming(pre, marks)}, members;dur=${Math.round(performance.now() - t0 - pre)}`,
+      'server-timing': [`${unionTiming(pre, marks)}, members;dur=${Math.round(performance.now() - t0 - pre)}`, ...memberTimings(reads.map((res, i) => ({ name: changed[i].store, res })))].join(', '),
       'cache-control': reads.map(r => r.headers.get('cache-control')).find(c => c === 'no-store') ?? reads[0]?.headers.get('cache-control') ?? 'no-store',
-    } })
+    } }), beOf(ctx0.request, ctx0.env, reads))
   } catch (e) {
     const refused = ivRefusal(e)
     if (refused) return refused
     const msg = String((e as Error).message ?? e)
     if (e instanceof UnionOverlap) return new Response(msg, { status: 500 })
+    if (/D1_ERROR|internal error/i.test(msg)) return new Response(`index backend unavailable, retry: ${msg}`, { status: 503, headers: { 'retry-after': '5' } })
+    return new Response(`diff failed: ${msg}`, { status: 500 })
+  }
+}
+
+/**
+ * `/api/diff?g=<name>` at the root (specs/bucket-groups.md): the diff of the group's buckets alone, its rows those of
+ * the store's root restricted to them (`groupDiffRows`). Composed from each member's own diff (`path=<bucket>`, no
+ * `g`; its own cache keys): first each member's totals (`summary=1`), which give the group's totals and one byte
+ * threshold (from the larger side, as a root's); then, past a `summary=1` or `depth=1` request, each member with bytes
+ * or objects on either side diffed under that threshold (`&T=`, attenuated one level: a bucket's children are the
+ * group root's grandchildren), its rows below its own. Every member a scan holds has its depth-1 row, an unchanged one
+ * included; one neither scan holds is absent, and so, under a scope, is one the scope leaves empty. The scope axes
+ * (`lens`, `o`, `cl`, `q`) pass to each member. A path-restricted link is refused a group holding a hidden dir.
+ */
+async function groupDiff(ctx0: DiffCtx, name: string): Promise<Response> {
+  const ctx1 = withStore(ctx0)
+  if (ctx1 instanceof Response) return ctx1
+  const ctx = await withPathStore(ctx1)
+  if (!storeReady(ctx.env)) return new Response('diff API not configured (missing index store creds)', { status: 503 })
+  const sp = new URL(ctx.request.url).searchParams
+  const from = sp.get('from') ?? ''
+  const to = sp.get('to') ?? ''
+  if (!isScanId(from) || !isScanId(to)) return new Response('bad from/to', { status: 400 })
+  if (from >= to) return new Response('from must precede to', { status: 400 })
+  const id = await requireViewer(ctx as never)
+  if (id instanceof Response) return id
+  const group = groupOf(ctx.env, name)
+  if (group instanceof Response) return group
+  const restriction = restrictionFor(id, ctx.env)
+  if (restriction && groupReachesHidden(group, restriction)) return restrictedGroupRefused()
+  try {
+    // Both ends must be indexed scans: a miss is a 404, never another scan.
+    for (const key of ['from', 'to']) {
+      const scan = await scanArg(ctx.env, sp, key)
+      if (scan instanceof Response) return scan
+    }
+    const w = Math.ceil((Number(sp.get('w')) || 1280) / QUANT) * QUANT
+    const h = Math.ceil((Number(sp.get('h')) || 800) / QUANT) * QUANT
+    const minArea = Number(sp.get('minArea')) || MIN_AREA_DEFAULT
+    const atten = Number(sp.get('atten')) || ATTEN_DEFAULT
+    const summary = sp.get('summary') === '1'
+    const depth = Number(sp.get('depth')) || undefined
+    const q = (sp.get('q') ?? '').trim() ? sp.get('q')! : ''
+    const ask = (bucket: string, set: Record<string, string>, drop: string[], threshold?: number) =>
+      diffOf({ ...ctx0, request: memberRequestOf(ctx0.request, bucket, set, drop) }, { id, ...(threshold === undefined ? {} : { threshold }) })
+    /** Each member's answer (null: neither scan holds it); a failure is the group's. */
+    const read = async (buckets: readonly string[], one: (b: string) => Promise<Response>): Promise<{ bodies: (MemberDiffBody | null)[]; reads: Response[] } | Response> => {
+      const reads = await Promise.all(buckets.map(one))
+      const bodies: (MemberDiffBody | null)[] = []
+      for (const r of reads) {
+        if (r.status === 404) { bodies.push(null); continue }
+        if (!r.ok) return r
+        bodies.push(await r.json() as MemberDiffBody)
+      }
+      return { bodies, reads }
+    }
+    const scoped = !!(q || sp.get('lens') || parseOwner(sp.get('o')) || parseClasses(sp.get('cl')))
+    const first = await read(group.buckets, b => ask(b, { summary: '1' }, ['depth']))
+    if (first instanceof Response) return first
+    const held = group.buckets.flatMap((bucket, i) => (first.bodies[i] ? [{ bucket, body: first.bodies[i]! }] : []))
+    const side = (k: keyof DiffSides) => held.reduce((n, m) => n + m.body[k], 0)
+    const threshold = (Math.max(side('bytes_before'), side('bytes_after')) * minArea) / (w * h)
+    const nonEmpty = ({ body: b }: { body: DiffSides }) => !!(b.bytes_before || b.bytes_after || b.objects_before || b.objects_after)
+    // Every member a scan holds has its row, an unchanged one included; under a scope, one it leaves empty is absent
+    // (as in the group's subtree).
+    let members = held.filter(m => !scoped || nonEmpty(m))
+    /** The member reads behind the answer's meta (expansions, lookups, tier, flags). */
+    let bs = held.map(m => m.body)
+    let reads = first.reads
+    if (!summary && depth !== 1) {
+      // Each member with anything on either side, under the group's threshold; `depth=N` is N − 1 levels below a bucket.
+      const drawn = held.filter(nonEmpty)
+      const below: Record<string, string> = depth && depth > 1 ? { depth: String(depth - 1) } : {}
+      const second = await read(drawn.map(m => m.bucket), b => ask(b, below, depth ? [] : ['depth'], threshold * atten))
+      if (second instanceof Response) return second
+      const deeper = new Map(drawn.flatMap((m, i) => (second.bodies[i] ? [[m.bucket, second.bodies[i]!] as const] : [])))
+      // A member left out of the second pass (empty on both sides) keeps its totals, with no rows below.
+      members = members.map(m => ({ bucket: m.bucket, body: deeper.get(m.bucket) ?? { ...m.body, rows: [] } }))
+      bs = [...deeper.values()]
+      reads = second.reads
+    }
+    const sum = (k: 'expansions' | 'lookups') => bs.reduce((n, b) => n + b[k], 0)
+    const lead = held[0]?.body as (MemberDiffBody & { lens?: string; owner?: unknown }) | undefined
+    return stampBe(new Response(JSON.stringify({
+      prev: from, curr: to, path: '',
+      ...(lead?.lens ? { lens: lead.lens } : {}),
+      ...(lead?.owner ? { owner: lead.owner } : {}),
+      ...(q ? { q } : {}),
+      rows: summary ? [] : groupDiffRows(members.map(m => ({ bucket: m.bucket, total: m.body, rows: depth === 1 ? [] : m.body.rows }))),
+      bytes_before: side('bytes_before'), bytes_after: side('bytes_after'), objects_before: side('objects_before'), objects_after: side('objects_after'),
+      expansions: sum('expansions'),
+      truncated: bs.some(b => b.truncated),
+      threshold: Math.round(threshold),
+      tier: bs[0]?.tier ?? lead?.tier ?? 'none',
+      lookups: sum('lookups'),
+      lookups_capped: bs.some(b => b.lookups_capped),
+      ...(bs.some(b => b.lookups_late) ? { lookups_late: true } : {}),
+      ...(bs.some(b => b.searchLate) ? { searchLate: true } : {}),
+      ...(bs.some(b => b.budgetCut) ? { budgetCut: true } : {}),
+      ...(q ? unionFilterFields(members.map(m => ({ store: m.bucket, body: m.body })), []) : {}),
+      group: groupBlock(group),
+    }), { headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': reads.map(r => r.headers.get('cache-control')).find(c => c === 'no-store') ?? reads[0]?.headers.get('cache-control') ?? 'no-store',
+    } }), beOf(ctx0.request, ctx0.env, reads))
+  } catch (e) {
+    const refused = ivRefusal(e)
+    if (refused) return refused
+    const msg = String((e as Error).message ?? e)
     if (/D1_ERROR|internal error/i.test(msg)) return new Response(`index backend unavailable, retry: ${msg}`, { status: 503, headers: { 'retry-after': '5' } })
     return new Response(`diff failed: ${msg}`, { status: 500 })
   }
@@ -389,7 +537,7 @@ async function unionFilteredDiff<P extends Comparable>(
   comparable: readonly P[],
   ask: (p: P, threshold?: number) => Promise<Response>,
   o: { w: number; h: number; minArea: number },
-): Promise<Response | Record<string, unknown> & { reads: Response[]; refused: Refusal[] }> {
+): Promise<Response | Record<string, unknown> & { reads: Response[]; stores: string[]; refused: Refusal[] }> {
   const reads = await Promise.all(comparable.map(p => ask(p)))
   const refused: Refusal[] = []
   const bodies = new Map<number, MemberDiffBody>()
@@ -427,6 +575,7 @@ async function unionFilteredDiff<P extends Comparable>(
     ...(bs.some(b => b.budgetCut) ? { budgetCut: true } : {}),
     ...unionFilterFields(members, refused),
     reads: answered.map(i => reads[i]),
+    stores: answered.map(i => comparable[i].store),
     refused,
   }
 }

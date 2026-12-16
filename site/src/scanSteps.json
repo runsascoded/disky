@@ -23,5 +23,12 @@
   "cf-usage": {"leaves": "Cloudflare usage snapshots not written", "side": true, "converges": true, "checks": false},
   "gcp-cost": {"leaves": "today's cloud cost snapshot not written", "side": true, "converges": false, "checks": false},
   "soft-delete": {"leaves": "today's soft-delete reading not written: the site keeps the last one, dated", "side": true, "converges": false, "checks": false},
-  "vm-pack": {"leaves": "VM mode's pack not written: the VM serves the previous one until a later run writes it", "side": true, "converges": true, "checks": false}
+  "quota-check": {"leaves": "the digest's quotas not checked against their providers this run", "side": true, "converges": false, "checks": true},
+  "access-requesters": {"leaves": "the previous days' requester rollups not written: `dt-cloud access requesters -s` backfills them", "side": true, "converges": false, "checks": false},
+  "access-jobs": {"leaves": "the previous days' job tables not written: a later run's job writes every missing day in its window", "side": true, "converges": true, "checks": false},
+  "egress": {"leaves": "the previous days' VM egress not read or not attributed: a later run's step does every day in its window", "side": true, "converges": true, "checks": false},
+  "vm-pack": {"leaves": "VM mode's pack not written: the VM serves the previous one until a later run writes it", "side": true, "converges": true, "checks": false},
+  "run-cost": {"leaves": "this run's cost report not written: `dt-cloud scan-run cost -s <scan> <run> -O …` writes it later", "side": true, "converges": false, "checks": false},
+  "lifecycle": {"leaves": "the buckets' lifecycle rules not recorded for this scan: its Bucket lifecycle section has none", "side": true, "converges": false, "checks": false},
+  "rules": {"leaves": "the attribution rules not refreshed: the site keeps the last ones written", "side": true, "converges": false, "checks": false}
 }

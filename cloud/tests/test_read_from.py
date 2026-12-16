@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import interval_compact as ic
 from dt_cloud import interval_local as il
@@ -71,7 +72,7 @@ def stores(tmp_path_factory):
     build(world, store, tmp / "wb", "g", DATES[1])
     for d in DATES[2:4]:
         res = CliRunner().invoke(il.add_cmd, ["-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(tmp / "wa"), "-r", str(RG), "-p", "2",
-                                              "-M", "1GB", "-C", "3", "-t", d], catch_exceptions=False)
+                                              "-M", tree_mem(), "-C", "3", "-t", d], catch_exceptions=False)
         assert res.exit_code == 0, res.output
     return {"tmp": tmp, "world": world, "store": store}
 
@@ -94,7 +95,7 @@ def test_compaction_reads_the_copy(stores, tmp_path):
     """`run_compaction` with `read_from="r2"` (the copy a `Store` over a dir): the generation the in-place read
     makes, the read logged from the copy; a copy lacking a file the bucket has is refused before anything is written."""
     gcs_a, gcs_b, r2 = _copy(stores, tmp_path / "a"), _copy(stores, tmp_path / "b"), _copy(stores, tmp_path / "r2")
-    kw = dict(policy=ar.NEVER, force=True, threads=2, mem="1GB", log=lambda m: None, now=0.0)
+    kw = dict(policy=ar.NEVER, force=True, threads=2, mem=tree_mem(), log=lambda m: None, now=0.0)
     a = ar.run_compaction(Store(str(gcs_a)), ic.compactor(RG), "g", gcs_a, tmp_path / "wa", **kw)
     b = ar.run_compaction(Store(str(gcs_b)), ic.compactor(RG), "g", Path("/nonexistent"), tmp_path / "wb", read_from="r2", source=Store(str(r2)), **kw)
     reads = b["compact"]["reads"]
@@ -134,7 +135,7 @@ def test_add_reads_the_copy(stores, tmp_path):
     file."""
     world = stores["world"]
     a, b, r2 = _copy(stores, tmp_path / "a"), _copy(stores, tmp_path / "b"), _copy(stores, tmp_path / "r2")
-    args = ["-L", LAYOUT, "-s", str(world["root"]), "-r", str(RG), "-p", "2", "-M", "1GB", "-C", "3", "-t", DATES[4]]
+    args = ["-L", LAYOUT, "-s", str(world["root"]), "-r", str(RG), "-p", "2", "-M", tree_mem(), "-C", "3", "-t", DATES[4]]
     for store, extra in ((a, []), (b, ["-F", str(r2)])):
         res = CliRunner().invoke(il.add_cmd, [*args, "-o", str(store), "-w", str(tmp_path / f"w-{store.name}"), *extra], catch_exceptions=False)
         assert res.exit_code == 0, res.output

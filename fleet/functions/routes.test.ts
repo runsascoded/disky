@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emailSub, sessionCookie, signSession } from '@open-athena/auth'
 import { imagePath, ogKey, expDay } from '@disk-tree/pages-kit/og/sign'
 import type { Env } from './_lib/env'
+import { resetFaces } from './_lib/faces'
 import { readFleet } from './_lib/fleet'
-import { ANSWERS, fleetEnv, NOW, stubFetch } from './_lib/testFleet'
+import { ANSWERS, fleetEnv, NOW, STARTER, stubFetch } from './_lib/testFleet'
 
 // On Workers the wasm import is a compiled module (wrangler's bundling); Node would load it as an ES module instead.
 vi.mock('@resvg/resvg-wasm/index_bg.wasm', async () => {
@@ -64,6 +65,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW * 1000)
   slackCalls = []
   slackAnswers = []
+  resetFaces()
   const deployments = stubFetch(ANSWERS)
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -136,7 +138,17 @@ describe('/api/fleet', () => {
     expect({ ...body, card: { dark: sigless(body.card.dark), light: sigless(body.card.light) } }).toEqual({
       ...await readFleet(envOf(), NOW, stubFetch(ANSWERS)),
       card: { dark: `${ORIGIN}/og/fleet.png?v=${NOW}&sig=<sig>`, light: `${ORIGIN}/og/fleet.png?theme=light&v=${NOW}&sig=<sig>` },
+      faces: {},
     })
+    expect(slackCalls).toEqual([])
+  })
+  it('with the bot\'s token, carries its hand starters\' images and no other of the workspace\'s emoji, its list read once', async () => {
+    const staff = await sessionFor('ann@example.test')
+    const env = envOf({ DISKY_SLACK_BOT_TOKEN: 'xoxb-test' })
+    const faces = async () => (await (await apiFleet(ctx(req('/api/fleet', { cookie: staff }), env))).json() as { faces: unknown }).faces
+    slackAnswers = [{ ok: true, emoji: { ada: 'alias:ada-l', 'ada-l': 'https://emoji.test/ada.png', bob: 'https://emoji.test/bob.png' } }]
+    expect([await faces(), await faces(), slackCalls.map(c => c.method)])
+      .toEqual([{ [STARTER]: 'https://emoji.test/ada.png' }, { [STARTER]: 'https://emoji.test/ada.png' }, ['emoji.list']])
   })
 })
 
@@ -162,6 +174,11 @@ describe('/og/fleet.png', () => {
       [200, 'image/png', 'full', 'private, no-store', 'PNG'],
     ])
   })
+  it('with `FLEET_CARD_PUBLIC`: the full card for anyone, signed or not, held 5 min', async () => {
+    const r = await og(ctx(req('/og/fleet.png'), envOf({ FLEET_CARD_PUBLIC: '1' })))
+    expect([r.status, r.headers.get('content-type'), r.headers.get('x-og-tier'), r.headers.get('cache-control')])
+      .toEqual([200, 'image/png', 'full (public)', 'public, max-age=300'])
+  })
   it('any other card is not found', async () => {
     expect((await og(ctx(req('/og/map.png'), envOf()))).status).toBe(404)
   })
@@ -185,41 +202,18 @@ describe('POST /api/fleet/slack', () => {
     expect(slackCalls).toEqual([])
   })
 
-  it('posts once, keeping the post in FLEET_KV, then edits it in place; each run with a newly signed card', async () => {
-    const kv = new Map<string, string>()
-    const FLEET_KV = { get: async (k: string) => (kv.has(k) ? JSON.parse(kv.get(k)!) : null), put: async (k: string, v: string) => { kv.set(k, v) } } as unknown as KVNamespace
-    const env = envOf({ ...SLACK, FLEET_KV })
-    slackAnswers = [{ ok: true, channel: 'C0FLEET', ts: '1762524000.000100' }, { ok: true, channel: 'C0FLEET', ts: '1762524000.000100' }]
-    const first = await (await post(env)).json() as Record<string, string>
-    vi.setSystemTime((NOW + 3600) * 1000)
-    const second = await (await post(env)).json() as Record<string, string>
-    const image = (now: number) => `${ORIGIN}/og/fleet.png?v=${now}&sig=<sig>`
-    expect([{ ...first, image: sigless(first.image) }, { ...second, image: sigless(second.image) }]).toEqual([
-      { action: 'posted', channel: 'C0FLEET', ts: '1762524000.000100', image: image(NOW) },
-      { action: 'updated', channel: 'C0FLEET', ts: '1762524000.000100', image: image(NOW + 3600) },
-    ])
-    expect(slackCalls.map(c => [c.method, c.body.channel, c.body.ts ?? null, sigless((c.body.blocks as { image_url?: string }[])[1].image_url!)])).toEqual([
-      ['chat.postMessage', 'C0FLEET', null, image(NOW)],
-      ['chat.update', 'C0FLEET', '1762524000.000100', image(NOW + 3600)],
-    ])
-    expect([...kv]).toEqual([['slack-fleet-post', '{"channel":"C0FLEET","ts":"1762524000.000100"}']])
-  })
-
-  it('with nowhere to keep the post, refuses to post a new one each run; `?new=1` posts one; `?dry=1` posts nothing', async () => {
-    slackAnswers = [{ ok: true, channel: 'C0FLEET', ts: '1.2' }]
+  it('with nowhere to keep the post, refuses to post a new one each run; `?dry=1` answers the message and its card, posting nothing', async () => {
     const refused = await post(envOf(SLACK))
-    const fresh = await post(envOf(SLACK), '?new=1')
-    const dry = await (await post(envOf(SLACK), '?dry=1')).json() as { action: string; text: string }
+    const dry = await (await post(envOf(SLACK), '?dry=1')).json() as { action: string; text: string; card_bytes: number; blocks: { type: string }[] }
     expect([
       [refused.status, await refused.json()],
-      [fresh.status, ((await fresh.json()) as { action: string }).action],
-      [dry.action, dry.text],
-      slackCalls.map(c => c.method),
+      [dry.action, dry.text, dry.card_bytes > 10_000, dry.blocks.map(b => b.type)],
+      slackCalls,
     ]).toEqual([
       [502, { error: 'no post to update: bind FLEET_KV, or post one with `?new=1` and set SLACK_FLEET_TS to its ts' }],
-      [200, 'posted'],
-      ['dry', 'disky fleet: gcs ok, cw 1 step issue open (warm-cache), hf ok, r2 ok'],
-      ['chat.postMessage'],
+      ['dry', 'disky fleet: gcs finished; cw finished · 1 open: warm-cache; hf finished; r2 finished', true, ['section', 'section', 'section', 'section', 'section', 'context']],
+      // the refused run read the workspace's custom emoji (answered with an error: written as they are); the dry run, nothing
+      [{ method: 'emoji.list', body: {} }],
     ])
   })
 })

@@ -81,7 +81,7 @@ def main() -> int:
                     if any(st != 200 for st, _ in parts):
                         bad.append((q["id"], f"shard refused ({rounds} rounds)", [st for st, _ in parts]))
                         continue
-                    m = {"answers": [r["answer"] for _, r in parts], "path": b["path"], "cell": b["cell"], "diff": "from" in b, "flat": True}
+                    m = {"answers": [r["answer"] for _, r in parts], "path": b["path"], "cell": b["cell"], "diff": "from" in b, "flat": True, "search": "q" in b}
                     st, r = v.post("/v1/merge", m)
                     if st != 200 or r["answer"] != got[0][1]["answer"] or r["tree"] != got[0][1]["tree"]:
                         bad.append((q["id"], f"merged across HTTP ({rounds} rounds), it differs", st))

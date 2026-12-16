@@ -13,7 +13,7 @@ listed by immutable manifests:
   the `compact` job when it's submitted, adopted and renewed by the job until it ends, whoever submitted it; a `run`
   meanwhile exits `BUSY`, and once the successor is written it follows there.
 - **Stages** (`Runner`): each skipped when its output exists, so a rerun resumes at the first missing one; Batch jobs
-  submitted over the API and polled (`BatchRunner`, at most every 30 s), several at once where they're independent
+  submitted through the job backend and polled (`BatchRunner`, at most every 30 s), several at once where they're independent
   (`Runner.concurrently`), labelled for cost attribution (`job_spec`, `cost_labels`).
 - **Publish** adds only the scan's own level-0 run: `manifests/<id>.json`, written once, last, after every file of every
   run it lists exists.
@@ -47,22 +47,26 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
-from typing import Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from click import ParamType
 
 from . import heartbeat as hb
 from .cost_labels import label_batch_spec
+from .job_watch import LOG_EVERY_S
 from .maint_runs import Recorder
 from .owner_carry import OwnerCarry
 from .scan_id import SCAN_ID
 from .static_profile import COMPACT_LEVEL, Profile, parse_compact_level
+
+if TYPE_CHECKING:
+    from .job_backend import JobBackend
 
 
 class Level(ParamType):
@@ -81,7 +85,7 @@ class Level(ParamType):
 LEVEL_HELP = f"Compaction level: no carry reaches it; `none`: unbounded (default {COMPACT_LEVEL})"
 
 
-POLICY_FORMS = "`L` / `level:L` (an integer ≥ 1), `every:<N>d` / `every:<N>s` (days, scans), `geometric:<r>` (r > 0) or `none`"
+POLICY_FORMS = "`L` / `level:L` (an integer ≥ 1), `every:<N>d` / `every:<N>s` (days, scans), `geometric:<r>` / `bytes:<r>` (r > 0) or `none`"
 
 
 class PolicyType(ParamType):
@@ -112,6 +116,9 @@ NOT_NEXT = 3
 BUSY = 4
 #: Exit status: the newest manifest lists more unmerged runs than the binary counter leaves (`runs lag`).
 UNMERGED = 5
+#: Exit status, where a CLI asks for it (`exit_on(compacting=True)`): a live compaction holds the generation
+#: (`Compacting`), so the append is deferred to the compaction's catch-up or the next run's; elsewhere it exits `BUSY`.
+COMPACTING = 6
 #: Revision suffix width: `<id>.m001.json` … `<id>.m999.json` sort in revision order.
 REV_DIGITS = 3
 MANIFEST = re.compile(rf"(?P<scan>[^/]+?)(?:\.m(?P<rev>\d{{{REV_DIGITS}}}))?\.json")
@@ -120,12 +127,15 @@ MANIFEST = re.compile(rf"(?P<scan>[^/]+?)(?:\.m(?P<rev>\d{{{REV_DIGITS}}}))?\.js
 LEASE_S = 4 * 3600
 #: A Batch task's longest run (`job_spec`).
 MAX_RUN_S = 4 * 3600
-#: Stages that fold a whole generation on one VM (`compact`): they run longer than `MAX_RUN_S` (gcs's first interval-store
-#: compaction, 2026-10-21: a 2 h 10 min fold, then ~35 min per served sort in series), and always STANDARD, since a
-#: reclaimed spot task restarts from zero (the static one was reclaimed ~3 h in). No merge lease is held through them.
-#: `anchors` too: one backlogged scan's anchored-search build ran past `MAX_RUN_S` twice on cw (2026-10-22, n2-highmem-16,
-#: with its probe joins bounded), each retry from zero.
+#: Stages whose tasks may run past `MAX_RUN_S`, so they get `LONG_RUN_S`: a fold of a whole generation on one VM (`compact`:
+#: gcs's first interval-store compaction, 2026-10-21, a 2 h 10 min fold, then ~35 min per served sort in series; no merge
+#: lease is held through it), and `anchors` (one backlogged scan's anchored-search build ran past `MAX_RUN_S` twice on cw,
+#: 2026-10-22, n2-highmem-16, with its probe joins bounded, each retry from zero).
 LONG_STAGES = ("compact", "anchors")
+#: Of those, the stages always STANDARD, since a reclaimed spot task restarts from zero (the static compaction was reclaimed
+#: ~3 h in). Whether `anchors` is, is the profile's `standard_stages`: one scan's build is ~20–30 min (cw, 2026-11), so a
+#: reclaim costs little; a backlog's runs long either way.
+STANDARD_STAGES = ("compact",)
 LONG_RUN_S = 16 * 3600
 #: A merge job whose carries reach this level runs as a long stage (STANDARD, `LONG_RUN_S`), and its lease lives as long:
 #: a carry's inputs double per level (gcs's level-4 carry, 16 scans' runs: 183 min on a spot n2-highmem-16, 2026-10-16),
@@ -139,6 +149,8 @@ MERGE_STATUS = "merging.json"
 HEARTBEAT_S = 300
 #: The merge job's env var naming its Batch job (`Runner.carries`): the status record's `holder`.
 JOB_NAME_VAR = "DT_JOB_NAME"
+#: The Batch region a job runs in (its submitter sets it, `Runner.record_env`): a lease record's `region`.
+JOB_REGION_VAR = "DT_JOB_REGION"
 
 
 class NotNext(Exception):
@@ -146,7 +158,23 @@ class NotNext(Exception):
 
 
 class Busy(Exception):
-    """Another coordinator holds the store's coordinator lease: exit 4."""
+    """Another coordinator holds the store's coordinator lease: exit 4. `held`: the holding lease's record (`holder`,
+    `since`, a compaction's `gen`, …) when one was read; `lease`: which lease (`coordinator`, `compaction`)."""
+
+    def __init__(self, message: str, held: Mapping[str, Any] | None = None, lease: str | None = None):
+        super().__init__(message)
+        self.held, self.lease = (dict(held) if held is not None else None), lease
+
+
+class Compacting(Busy):
+    """A live compaction holds the generation (`Runner.wait_compaction`): the append is deferred, not refused for good.
+    `gen` the generation being compacted, `holder` the compaction's job, `since` when it took the lease; `held` its
+    lease's record."""
+
+    def __init__(self, gen: str, holder: str, since: str, held: Mapping[str, Any] | None = None):
+        super().__init__(f"generation {gen} is being compacted by {holder} (since {since}): the append waits for its successor",
+                         held={**(held or {}), "holder": holder, "gen": gen}, lease="compaction")
+        self.gen, self.holder, self.since = gen, holder, since
 
 
 class LeaseLost(RuntimeError):
@@ -154,7 +182,12 @@ class LeaseLost(RuntimeError):
 
 
 class StillRunning(Exception):
-    """A Batch job outlived the wait given for it (it keeps running; nothing is cancelled)."""
+    """A job outlived the wait given for it (it keeps running; nothing is cancelled)."""
+
+
+class JobFailed(RuntimeError):
+    """A job ended FAILED, CANCELLED or being deleted (`BatchRunner`): what a stage's job failing raises, apart from the
+    run's own errors (`LeaseLost`, a poll that kept failing)."""
 
 
 class Superseded(Exception):
@@ -184,6 +217,38 @@ def pending_scans(have: list[str], published: list[str], scan_id: str, catch_up:
     if todo[0] != scan_id and not catch_up:
         raise NotNext(f"{len(todo) - 1} earlier published scan(s) pending: {', '.join(todo[:-1])} (append them first, or -c)")
     return todo
+
+
+def deferral(have: list[str], published: list[str], scan_id: str) -> dict:
+    """Where a deferred append (`Compacting`) leaves the store, for `scan_id`'s run: the generation's newest scan
+    (`newest`), the published scans after it through `scan_id` (`pending`), and of those the ones before `scan_id`
+    (`stuck`): an earlier run's append didn't land them, and this run's catch-up can't either. A compaction outlasting
+    a scan, or a stuck one, is what leaves `stuck` non-empty: no clock is involved."""
+    pending = sorted(s for s in published if have[-1] < s <= scan_id)
+    return {"newest": have[-1], "pending": pending, "stuck": [s for s in pending if s < scan_id]}
+
+
+#: A compaction job's label naming what its terminal Batch state asks of `batch-events serve` (`batch_events.compaction`;
+#: `interval_append.with_events` sets it): `catch-up` (the job that publishes the new generation's pointer: on success,
+#: submit the catch-up append) or `alert` (an earlier job of the compaction: only its failure or cancel matters).
+EVENTS_LABEL = "events"
+CATCH_UP, ALERT = "catch-up", "alert"
+
+
+def latest_pending(have: list[str], published: list[str]) -> str | None:
+    """The newest published scan the generation doesn't hold yet (`have`: its scans, oldest first), else None."""
+    return max((s for s in published if s > have[-1]), default=None)
+
+
+def deferral_episode(stuck: list[str], marked: str | None) -> str | None:
+    """One alert per deferral episode: `start` when scans are stuck and the marker (the oldest stuck scan the last alert
+    named) isn't this episode's oldest (alert, then mark it), `end` when none is stuck and a marker is left (unmark),
+    else None. Appends go in scan-id order, so an episode's oldest stuck scan names it."""
+    if stuck and marked != stuck[0]:
+        return "start"
+    if marked is not None and not stuck:
+        return "end"
+    return None
 
 
 # ── Runs and manifests ─────────────────────────────────────────────────────
@@ -278,7 +343,7 @@ def plan_carries(runs: list[dict], drilled: Collection[str] = frozenset(), max_l
 
 
 #: A policy's rules (`Policy.rule`).
-RULES = ("level", "every", "geometric", "none")
+RULES = ("level", "every", "geometric", "bytes", "none")
 
 
 @dataclass(frozen=True)
@@ -292,6 +357,10 @@ class Policy:
       (`s`). Carries are unbounded below the trigger.
     - `geometric` r: once the scans past the base number at least r × the base's own (r = 1: at 2, 4, 8, … × the first
       base's). Each compaction rewrites the whole base, so this keeps its cost per scan constant. Carries unbounded.
+    - `bytes` r: once the runs' bytes reach r × the base's (`split_sizes`: each listed run's files, against the
+      generation's others). A fold rewrites about the base and the runs, so each byte of change is rewritten ≈ (1 + r) / r
+      times, and a query reads at most ≈ (1 + r) × a just-folded generation; it tracks the churn, where `level` and
+      `every` count scans (cw's c004 folded 5 runs holding 8.6B counted rows). Carries unbounded.
     - `none`: never; carries unbounded."""
     rule: str
     level: int | None = None
@@ -303,6 +372,7 @@ class Policy:
         ok = {"level": isinstance(self.level, int) and not isinstance(self.level, bool) and self.level >= 1,
               "every": isinstance(self.every, int) and not isinstance(self.every, bool) and self.every >= 1 and self.unit in ("d", "s"),
               "geometric": isinstance(self.ratio, (int, float)) and not isinstance(self.ratio, bool) and self.ratio > 0,
+              "bytes": isinstance(self.ratio, (int, float)) and not isinstance(self.ratio, bool) and self.ratio > 0,
               "none": True}
         if self.rule not in ok or not ok[self.rule]:
             raise ValueError(f"not a compaction policy: {self!r}")
@@ -312,8 +382,8 @@ class Policy:
             return f"level:{self.level}"
         if self.rule == "every":
             return f"every:{self.every}{self.unit}"
-        if self.rule == "geometric":
-            return f"geometric:{self.ratio:g}"
+        if self.rule in ("geometric", "bytes"):
+            return f"{self.rule}:{self.ratio:g}"
         return "none"
 
     @property
@@ -322,13 +392,13 @@ class Policy:
         return self.level if self.rule == "level" else None
 
     def to_json(self) -> dict | str:
-        """As a profile's `compact` field: `{"level": L}`, `{"every": "7d"}`, `{"geometric": r}`, or `"none"`."""
+        """As a profile's `compact` field: `{"level": L}`, `{"every": "7d"}`, `{"geometric": r}`, `{"bytes": r}`, or `"none"`."""
         if self.rule == "level":
             return {"level": self.level}
         if self.rule == "every":
             return {"every": f"{self.every}{self.unit}"}
-        if self.rule == "geometric":
-            return {"geometric": self.ratio}
+        if self.rule in ("geometric", "bytes"):
+            return {self.rule: self.ratio}
         return "none"
 
 
@@ -341,8 +411,9 @@ def level_policy(level: int | None) -> Policy:
 
 
 def parse_policy(var: str, raw: Any) -> Policy:
-    """A profile's `compact` value (JSON: `{"level": 5}`, `{"every": "7d"}`, `{"geometric": 1}`, `"none"`, or a bare
-    level), or an env var's / option's text (`5`, `level:5`, `every:7d`, `every:30s`, `geometric:1.5`, `none`), as a
+    """A profile's `compact` value (JSON: `{"level": 5}`, `{"every": "7d"}`, `{"geometric": 1}`, `{"bytes": 0.5}`, `"none"`,
+    or a bare level), or an env var's / option's text (`5`, `level:5`, `every:7d`, `every:30s`, `geometric:1.5`, `bytes:0.5`,
+    `none`), as a
     `Policy`; `var` names the source in the error (`SystemExit`)."""
     bad = SystemExit(f"{var}: {raw!r} is not a compaction policy ({POLICY_FORMS})")
     if isinstance(raw, Policy):
@@ -363,9 +434,9 @@ def parse_policy(var: str, raw: Any) -> Policy:
             return Policy("level", level=int(arg))
         if rule == "every" and arg[-1:] in ("d", "s"):
             return Policy("every", every=int(arg[:-1]), unit=arg[-1])
-        if rule == "geometric":
+        if rule in ("geometric", "bytes"):
             r = float(arg)
-            return Policy("geometric", ratio=int(r) if r.is_integer() else r)
+            return Policy(rule, ratio=int(r) if r.is_integer() else r)
     except ValueError:
         pass
     raise bad
@@ -377,10 +448,11 @@ def as_policy(p: Policy | int | None) -> Policy:
 
 
 def compaction_why(runs: list[dict], policy: Policy | int | None, drilled: Collection[str] = frozenset(), *,
-                   base: Collection[str] = ()) -> str | None:
+                   base: Collection[str] = (), sizes: tuple[int, int] | None = None) -> str | None:
     """Why the generation whose newest manifest lists `runs` (oldest first) is due a compaction under `policy` (a
     `Policy`, or a compaction level: None unbounded), or None when it isn't; the reason names the rule that fired.
-    `base`: the base generation's scan ids, oldest first (`every …d` and `geometric` read them). Never without runs."""
+    `base`: the base generation's scan ids, oldest first (`every …d` and `geometric` read them). `sizes`: the runs' bytes
+    and the base's (`split_sizes`; `bytes` reads them). Never without runs."""
     policy = as_policy(policy)
     if not runs or policy.rule == "none":
         return None
@@ -393,6 +465,14 @@ def compaction_why(runs: list[dict], policy: Policy | int | None, drilled: Colle
     past = sum(len(r["scans"]) for r in runs)
     if policy.rule == "every" and policy.unit == "s":
         return f"every {policy.every}s: {past} scans past the base" if past >= (policy.every or 0) else None
+    if policy.rule == "bytes":
+        from .heartbeat import fmt_bytes
+
+        if sizes is None:
+            raise ValueError(f"compaction policy {policy}: the runs' and the base's sizes are needed")
+        ran, based = sizes
+        return (f"bytes {policy.ratio:g}: the runs' {fmt_bytes(ran)} ≥ {policy.ratio:g} × the base's {fmt_bytes(based)}"
+                if ran >= (policy.ratio or 0) * based else None)
     base = list(base)
     if not base:
         raise ValueError(f"compaction policy {policy}: the base's scans are needed")
@@ -407,12 +487,23 @@ def compaction_why(runs: list[dict], policy: Policy | int | None, drilled: Colle
             if past >= ratio * len(base) else None)
 
 
-def compaction_due(runs: list[dict], policy: Policy | int | None, drilled: Collection[str] = frozenset(), *, base: Collection[str] = ()) -> bool:
+def compaction_due(runs: list[dict], policy: Policy | int | None, drilled: Collection[str] = frozenset(), *, base: Collection[str] = (),
+                   sizes: tuple[int, int] | None = None) -> bool:
     """Whether `runs` (a manifest's, oldest first) are due to fold with the base into a new base generation under
     `policy` (`compaction_why`). Under a level L (an int, or `Policy` `level`): once their due carries are made
     (`plan_carries`), two runs at level L − 1 — the carry between them would reach the compaction level (every 2^L scans
     past the base). Never when unbounded (None, `none`)."""
-    return compaction_why(runs, policy, drilled, base=base) is not None
+    return compaction_why(runs, policy, drilled, base=base, sizes=sizes) is not None
+
+
+def split_sizes(listing: Mapping[str, int], runs: list[dict]) -> tuple[int, int]:
+    """The runs' bytes and the base's, from ``listing`` (``{key under the generation: bytes}``): a run's are its key's
+    files; the base's every other file but `manifests/` and the runs' parent dirs (a superseded run awaiting its prune
+    counts as neither)."""
+    keys = [r["key"].rstrip("/") + "/" for r in runs]
+    tops = {k.split("/", 1)[0] for k in keys} | {"manifests"}
+    return (sum(n for k, n in listing.items() if any(k.startswith(p) for p in keys)),
+            sum(n for k, n in listing.items() if k.split("/", 1)[0] not in tops))
 
 
 def rebase(runs: list[dict], inputs: list[str], out: dict) -> list[dict] | None:
@@ -541,12 +632,19 @@ class LocalLeaseFile:
 
 
 class GcsLeaseFile:
-    """`LeaseFile` on a GCS object, by generation preconditions."""
+    """`LeaseFile` on a GCS object, by generation preconditions. The storage client is made at first use (a job that
+    never takes the lease needs no credentials for it)."""
 
     def __init__(self, bucket: str, key: str, client=None):
-        from google.cloud import storage
+        self.bucket, self.key, self.client, self._blob = bucket, key, client, None
 
-        self.blob = (client or storage.Client()).bucket(bucket).blob(key)
+    @property
+    def blob(self):
+        if self._blob is None:
+            from google.cloud import storage
+
+            self._blob = (self.client or storage.Client()).bucket(self.bucket).blob(self.key)
+        return self._blob
 
     def create(self, text: str) -> bool:
         from google.api_core.exceptions import PreconditionFailed
@@ -590,26 +688,121 @@ class GcsLeaseFile:
             return False
 
 
+class S3LeaseFile:
+    """`LeaseFile` on an S3-API object (R2, S3), by ETag preconditions: `PutObject` with `If-None-Match: *` creates,
+    with `If-Match: <etag>` replaces. A delete re-reads the ETag, then deletes with `If-Match` (R2 and S3 honor it;
+    a store that ignored it would leave only the window between that read and the delete)."""
+
+    def __init__(self, bucket: str, key: str, client):
+        self.bucket, self.key, self.client = bucket, key, client
+
+    @staticmethod
+    def _code(e: Exception) -> str:
+        return str(getattr(e, "response", {}).get("Error", {}).get("Code", ""))
+
+    def _refused(self, e: Exception) -> bool:
+        """A precondition that failed (the record exists, or moved), or a record that's gone: a lost race, not an error."""
+        return self._code(e) in ("PreconditionFailed", "412", "ConditionalRequestConflict", "409", "NoSuchKey", "404")
+
+    def create(self, text: str) -> bool:
+        try:
+            self.client.put_object(Bucket=self.bucket, Key=self.key, Body=text.encode(), ContentType="application/json", IfNoneMatch="*")
+            return True
+        except Exception as e:
+            if self._refused(e):
+                return False
+            raise
+
+    def read(self) -> tuple[dict, Any] | None:
+        try:
+            got = self.client.get_object(Bucket=self.bucket, Key=self.key)
+        except Exception as e:
+            if self._code(e) in ("NoSuchKey", "404"):
+                return None
+            raise
+        with got["Body"] as body:
+            return json.loads(body.read()), got["ETag"]
+
+    def replace(self, text: str, token: Any) -> Any | None:
+        try:
+            return self.client.put_object(Bucket=self.bucket, Key=self.key, Body=text.encode(), ContentType="application/json", IfMatch=token)["ETag"]
+        except Exception as e:
+            if self._refused(e):
+                return None
+            raise
+
+    def delete(self, token: Any) -> bool:
+        if (cur := self.read()) is None or cur[1] != token:
+            return False
+        try:
+            self.client.delete_object(Bucket=self.bucket, Key=self.key, IfMatch=token)
+            return True
+        except Exception as e:
+            if self._refused(e):
+                return False
+            raise
+
+
+def lease_file(url: str) -> LeaseFile:
+    """The `LeaseFile` for a lease record at `url`: `gs://` (`GcsLeaseFile`), `r2://` / `s3://` (`S3LeaseFile`, an R2
+    bucket's endpoint and credential profile from `blobfs`), else a local path (`LocalLeaseFile`)."""
+    from urllib.parse import urlparse
+
+    u = urlparse(url)
+    key = u.path.lstrip("/")
+    if u.scheme == "gs":
+        return GcsLeaseFile(u.netloc, key)
+    if u.scheme in ("r2", "s3"):
+        import boto3
+        from disk_tree import blobfs
+
+        endpoint = blobfs.r2_endpoint(u.netloc) if u.scheme == "r2" else None
+        if u.scheme == "r2" and not endpoint:
+            raise RuntimeError(f"{url}: no R2 endpoint for {u.netloc} (`blobfs.r2_endpoint`)")
+        profile = blobfs.bucket_profile(u.netloc)
+        session = boto3.Session(profile_name=profile) if profile else boto3.Session()
+        client = session.client("s3", endpoint_url=endpoint, **({"region_name": "auto"} if endpoint else {}))
+        return S3LeaseFile(u.netloc, key, client)
+    if u.scheme:
+        raise ValueError(f"{url}: no lease backend for {u.scheme}://")
+    return LocalLeaseFile(Path(url))
+
+
 class CoordinatorLease:
     """The coordinator lease on `file`, for one run (`owner`, a fresh uuid): `take` it (or raise `Busy`), `renew` it
     (the heartbeat; a renewal that finds it changed marks it lost), `check` (raises `LeaseLost` once lost), `release`.
 
     `extra`: more fields in the record (the compaction lease's `gen`). `adopt`: `take` a record whose `holder` is this
     one's, live or not (the compaction lease its submitter wrote for the job, `Runner.compact_stage`). `tolerate_errors`:
-    a renewal that raises is retried at the next beat instead of losing the lease (its TTL spans three beats)."""
+    a renewal that raises is retried at the next beat instead of losing the lease (its TTL spans three beats).
+
+    `region`: the holder's Batch region, kept in the record (default `$DT_JOB_REGION`; an adopted record's when unset).
+    `ended`: given a holder that names a job (`JOB_NAME`) and the region its record says it runs in, why it has ended
+    (`<job> <STATE>`, `job_ended`) or None while it runs; a held lease whose holder ended is taken at once, not after its
+    TTL (a cancelled fold's lease held the next coordinator off for 15 min, cw 2026-11-27). Only a record that names its
+    region is looked up (`fallback_region` stands in for one that doesn't, where the taker submitted the holder itself):
+    a lookup in another region 404s, which must never read as "gone" for a live holder. A failed read falls back to the
+    TTL, never to a take."""
 
     def __init__(self, file: LeaseFile, *, holder: str, now: Callable[[], datetime], ttl_s: int = COORD_TTL_S, extra: dict | None = None,
-                 adopt: bool = False, tolerate_errors: bool = False, what: str = "coordinator lease", log: Callable[[str], None] = err):
+                 adopt: bool = False, tolerate_errors: bool = False, what: str = "coordinator lease", log: Callable[[str], None] = err,
+                 region: str | None = None, ended: Callable[[str, str], str | None] | None = None, fallback_region: str | None = None):
         from uuid import uuid4
 
         self.file, self.holder, self.now, self.ttl_s = file, holder, now, ttl_s
         self.extra, self.adopt, self.tolerate_errors, self.what, self.log = extra or {}, adopt, tolerate_errors, what, log
+        self.region = region or os.environ.get(JOB_REGION_VAR) or None
+        self.ended, self.fallback_region = ended, fallback_region
         self.owner, self.token, self.lost = uuid4().hex, None, None
+        #: When its holder took it (`take`; an adopted record's own): the record's `since`, kept across renewals (`at`).
+        self.since: str | None = None
 
     def record(self) -> str:
-        return json.dumps({"owner": self.owner, "holder": self.holder, "at": self.now().isoformat(), "ttl_s": self.ttl_s, **self.extra}) + "\n"
+        return json.dumps({"owner": self.owner, "holder": self.holder, "at": self.now().isoformat(), "since": self.since, "ttl_s": self.ttl_s,
+                           **({"region": self.region} if self.region else {}), **self.extra}) + "\n"
 
     def take(self) -> None:
+        self.since = self.now().isoformat()
         for _ in range(3):
             if self.file.create(self.record()):
                 self.token = self.file.read()[1]
@@ -618,14 +811,17 @@ class CoordinatorLease:
                 continue
             held, token = cur
             if self.adopt and held.get("holder") == self.holder:
+                self.since = held.get("since") or self.since
+                self.region = self.region or held.get("region")
                 if (new := self.file.replace(self.record(), token)) is not None:
                     self.token = new
                     return
                 continue
-            if not lease_stale(held, self.now(), self.ttl_s):
-                raise Busy(f"the {self.what} is held by {held.get('holder', held['owner'])} (since {held['at']})")
+            if not lease_stale(held, self.now(), self.ttl_s) and not self._holder_ended(held):
+                raise Busy(f"the {self.what} is held by {held.get('holder', held['owner'])} (since {held.get('since') or held['at']})",
+                           held=held, lease=self.what.removesuffix(" lease"))
             self.file.delete(token)
-        raise Busy(f"the {self.what} changed hands while being taken")
+        raise Busy(f"the {self.what} changed hands while being taken", lease=self.what.removesuffix(" lease"))
 
     def renew(self) -> None:
         if self.lost is not None:
@@ -652,13 +848,51 @@ class CoordinatorLease:
         if self.lost is None and self.token is not None:
             self.file.delete(self.token)
 
+    def _holder_ended(self, held: dict) -> bool:
+        """Whether `held`'s holder is a job that has ended (`ended`, in the record's region), logged; False when it isn't
+        a job name, its region is unknown, it runs, or its state can't be read (the TTL decides then)."""
+        holder, region = held.get("holder") or "", held.get("region") or self.fallback_region
+        if self.ended is None or not region or not JOB_NAME.fullmatch(holder):
+            return False
+        try:
+            why = self.ended(holder, region)
+        except Exception as e:  # noqa: BLE001 — an unreadable state never takes a lease: the TTL decides
+            self.log(f"{self.what}: holder {holder}'s state unreadable ({type(e).__name__}: {e}); its TTL decides")
+            return False
+        if why is not None:
+            self.log(f"{self.what}: its holder ended ({why}): taking it")
+        return why is not None
+
+
+#: A Batch job's name (a lease `holder` that is one; host:pid holders aren't).
+JOB_NAME = re.compile(r"[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def job_ended(project: str | None = None) -> Callable[[str, str], str | None]:
+    """`CoordinatorLease`'s `ended` over the deployment's job backend (`job_backend.resolve`) in `project`: `<job>
+    <STATE>` once the job is terminal in the region asked, `<job> gone` when the backend has no such job there (404),
+    None while it runs; other errors raise."""
+    from .job_backend import TERMINAL, resolve
+
+    def ended(job: str, region: str) -> str | None:
+        try:
+            state = resolve(region=region, project=project).status(job).state
+        except Exception as e:
+            if getattr(getattr(e, "response", None), "status_code", None) == 404:
+                return f"{job} gone"
+            raise
+        return f"{job} {state}" if state in TERMINAL else None
+    return ended
+
 
 @contextmanager
 def coordinator_lease(file: LeaseFile, *, holder: str | None = None, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                      ttl_s: int = COORD_TTL_S, heartbeat_s: float = HEARTBEAT_S) -> Iterator[Callable[[], None]]:
+                      ttl_s: int = COORD_TTL_S, heartbeat_s: float = HEARTBEAT_S,
+                      ended: Callable[[str, str], str | None] | None = None) -> Iterator[Callable[[], None]]:
     """Hold the coordinator lease on `file` (`holder`: `$DT_JOB_NAME`, else host:pid), renewed every `heartbeat_s` on a
-    thread; yields its `check`. Raises `Busy` when another holds it. Released on the way out, unless it was lost."""
-    lease = CoordinatorLease(file, holder=holder or default_holder(), now=now, ttl_s=ttl_s)
+    thread; yields its `check`. Raises `Busy` when another holds it (a holder whose job `ended` doesn't: `CoordinatorLease`).
+    Released on the way out, unless it was lost."""
+    lease = CoordinatorLease(file, holder=holder or default_holder(), now=now, ttl_s=ttl_s, ended=ended)
     lease.take()
     with heartbeat(lease, heartbeat_s):
         yield lease.check
@@ -700,7 +934,7 @@ def coordinator_prefix(store, prefix: str, gen: str) -> str:
 
 def gcs_coordinator_lease(scratch: str, prefix: str, client=None) -> AbstractContextManager[Callable[[], None]]:
     """`coordinator_lease` at `gs://<scratch>/<prefix>/coordinator.lease.json`."""
-    return coordinator_lease(GcsLeaseFile(scratch, f"{prefix}/{COORD_LEASE}", client))
+    return coordinator_lease(GcsLeaseFile(scratch, f"{prefix}/{COORD_LEASE}", client), ended=job_ended())
 
 
 # ── The compaction lease: a running compaction holds off appends to its generation ──
@@ -720,26 +954,50 @@ COMPACT_LEASE = "compacting.lease.json"
 #: job that never starts holds appends off this long.
 COMPACT_START_S = 3600
 
+# ── Adopting a candidate (specs/candidate-compaction.md): catch it up, then promote it ──
+#
+# A candidate's fold (`compact -N`) lets appends go on into its source; `Runner.adopt` then appends those scans to the
+# candidate under the candidate's own coordinator lease (`coordinator_prefix`), and promotes it under the source's (the
+# one every scan's append holds), so no append to the source runs between the last check and the pointer move.
 
-def compaction_holds(file: LeaseFile, gen: str, now: datetime) -> dict | None:
-    """The compaction lease's record, when a live one (within its `ttl_s`) is compacting generation `gen`; else None."""
+#: Catch-up rounds before `adopt` gives up for this run (each: the scans the source gained since, then the promote try).
+ADOPT_ROUNDS = 8
+#: How long `adopt` waits in all for the source's coordinator lease (a scan's append holds it for an hour or more).
+ADOPT_WAIT_S = 12 * 3600
+#: How often `adopt` retries the source's coordinator lease while a scan's append holds it.
+ADOPT_POLL_S = 300
+
+
+def compaction_holds(file: LeaseFile, gen: str, now: datetime, *, appends: bool = False) -> dict | None:
+    """The compaction lease's record, when a live one (within its `ttl_s`) is compacting generation `gen`; else None.
+    `appends`: only a compaction that holds appends off, not a candidate's (`candidate` in its record: its fold doesn't
+    supersede on an append, `adopt` catches it up)."""
     if (cur := file.read()) is None:
         return None
     held = cur[0]
-    return held if held.get("gen") == gen and not lease_stale(held, now, COORD_TTL_S) else None
+    if held.get("gen") != gen or lease_stale(held, now, COORD_TTL_S):
+        return None
+    return None if appends and held.get("candidate") else held
 
 
 @contextmanager
 def compaction_lease(file: LeaseFile, gen: str, *, holder: str | None = None, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                     ttl_s: int = COORD_TTL_S, heartbeat_s: float = HEARTBEAT_S, log: Callable[[str], None] = err) -> Iterator[CoordinatorLease]:
+                     ttl_s: int = COORD_TTL_S, heartbeat_s: float = HEARTBEAT_S, candidate: bool = False,
+                     log: Callable[[str], None] = err) -> Iterator[CoordinatorLease]:
     """Hold the compaction lease on `file` for generation `gen` (`holder`: `$DT_JOB_NAME`, else host:pid), adopting the
     record its submitter wrote for it, renewed every `heartbeat_s` (a failed renewal retried at the next); raises `Busy`
-    when another live compaction holds it. Released on the way out."""
-    lease = CoordinatorLease(file, holder=holder or default_holder(), now=now, ttl_s=ttl_s, extra={"gen": gen}, adopt=True,
+    when another live compaction holds it. Released on the way out. `candidate`: the record says so (`candidate: true`):
+    another compaction is still refused, appends aren't held off (`compaction_holds(appends=True)`)."""
+    lease = CoordinatorLease(file, holder=holder or default_holder(), now=now, ttl_s=ttl_s, extra=compaction_extra(gen, candidate), adopt=True,
                              tolerate_errors=True, what="compaction lease", log=log)
     lease.take()
     with heartbeat(lease, heartbeat_s):
         yield lease
+
+
+def compaction_extra(gen: str, candidate: bool = False) -> dict:
+    """The compaction lease record's own fields: the generation compacted, and `candidate: true` for a candidate's fold."""
+    return {"gen": gen, **({"candidate": True} if candidate else {})}
 
 
 def gcs_compaction_lease_file(scratch: str | None, prefix: str, client=None) -> LeaseFile | None:
@@ -1253,13 +1511,14 @@ def job_spec(p: Profile, name: str, tasks: int, commands: list[str], *, stage: s
              r2: bool = False, machine: str | None = None, ssd_gb: int | None = None, long: bool = False) -> dict:
     """A Batch job of `tasks` tasks (in parallel) running `commands` (one shell script, `&&`-chained) in the image, the
     data bucket (and `scratch`) mounted read-only under /gcs, a local SSD at /stage. `r2`: as the R2 account, with its
-    credentials from Secret Manager. `purpose` labels the job; `component` is its cost label (`cost_labels`). `long`: run it as a
-    `LONG_STAGES` stage (STANDARD, `LONG_RUN_S`) whatever its stage (a merge reaching `LONG_MERGE_LEVEL`)."""
+    credentials from Secret Manager. `purpose` labels the job; `component` is its cost label (`cost_labels`). `long`: run it
+    STANDARD for `LONG_RUN_S` whatever its stage (a merge reaching `LONG_MERGE_LEVEL`). A `LONG_STAGES` stage gets
+    `LONG_RUN_S`; spot unless it's a `STANDARD_STAGES` one or the profile's `standard_stages` names it."""
     per = getattr(p, "machine_for", None)  # a profile with per-stage overrides (static names); else its one machine
     machine = machine or (per(stage) if per else p.machine)
     vcpus = int(machine.rsplit("-", 1)[-1])
+    spot = p.spot and not long and stage not in STANDARD_STAGES and stage not in p.standard_stages
     long = long or stage in LONG_STAGES
-    spot = p.spot and stage not in p.standard_stages and not long
     buckets = [p.bucket, *([p.scratch] if scratch else [])]
     env = {"STATIC_NAMES_BUCKET": p.bucket, "STATIC_NAMES_SCRATCH": p.scratch}
     environment: dict = {"variables": env}
@@ -1305,6 +1564,18 @@ def job_spec(p: Profile, name: str, tasks: int, commands: list[str], *, stage: s
     }, component)
 
 
+#: The label a carry (`carry`) or a fold (`fold`) carries on its job and allocation: store upkeep, which serves every scan it
+#: merges, so a run's cost lists it apart from the run's own (`scan_cost.report`, `scan_runs.finish_cmd`).
+UPKEEP_LABEL = "upkeep"
+
+
+def upkeep(spec: dict, kind: str) -> dict:
+    """`spec` (a merge or compaction job) labelled `upkeep: <kind>` on the job and its allocation (what its VMs bill under)."""
+    spec.setdefault("labels", {})[UPKEEP_LABEL] = kind
+    spec.setdefault("allocationPolicy", {}).setdefault("labels", {})[UPKEEP_LABEL] = kind
+    return spec
+
+
 def label(v: str) -> str:
     return "".join(c if c.isalnum() or c in "-_" else "-" for c in v.lower())[:63]
 
@@ -1313,6 +1584,14 @@ def job_id(prefix: str, stage: str, scan_id: str, now: datetime | None = None) -
     """`<prefix>-<stage>-<scan>-<hhmmss>`: Batch ids are lowercase letters, digits and hyphens."""
     t = (now or datetime.now(timezone.utc)).strftime("%H%M%S")
     return f"{prefix}-{stage}-{scan_id.lower().replace('t', '-')}-{t}"
+
+
+def candidate_job_id(prefix: str, stage: str, gen: str) -> str:
+    """`<prefix>-<stage>-<gen>` (the generation as a label: `.` → `-`): one id per candidate generation, so a job of it
+    already submitted is found by its name, never started twice. A `ValueError` for an id Batch would refuse."""
+    from .batch import check_job_id
+
+    return check_job_id(f"{prefix}-{stage}-{label(gen)}")
 
 
 #: A poll of a Batch job that fails transiently (`transient`) is retried this many times in a row, backing off from the
@@ -1332,46 +1611,58 @@ def transient(e: BaseException) -> bool:
 
 
 class BatchRunner:
-    """Submit a Batch job and wait for it (REST over ADC, `batch.submit_job` / `gcp.batch_job`); a transient poll error is
-    retried (`POLL_RETRIES`)."""
+    """Submit a job and wait for it, through the deployment's job backend (`job_backend.resolve`: GCP Batch unless
+    `$DISKY_JOB_BACKEND` names another; `backend` overrides); a transient poll error is retried (`POLL_RETRIES`). Each
+    poll's state line (`job_watch.JobWatch`: state, time in it, tasks done, the job's latest log line every `log_every`
+    s; `None`: no log reads) is logged and is the stage's liveness detail while it waits (`heartbeat.set_wait`)."""
 
-    def __init__(self, p: Profile, log: Callable[[str], None], *, delay: float = 10, max_delay: float = 30):
+    def __init__(self, p: Profile, log: Callable[[str], None], *, delay: float = 10, max_delay: float = 30,
+                 backend: JobBackend | None = None, log_every: float | None = LOG_EVERY_S,
+                 clock: Callable[[], float] = monotonic):
         """Polls every `delay` s, doubling up to `max_delay`: each stage's end is noticed up to one poll late, so the cap
         stays low (at 120 s, gcs 10-10's static chain lost minutes between stages; the interval store's jobs run a minute
         or a few)."""
-        self.p, self.log, self.delay, self.max_delay = p, log, delay, max_delay
+        self.p, self.log, self.delay, self.max_delay, self.backend = p, log, delay, max_delay, backend
+        self.log_every, self.clock = log_every, clock
 
     def __call__(self, name: str, spec: dict, wait: float | None = None) -> None:
-        """Submit, then poll until the job ends; `wait`: stop polling after that many seconds (`StillRunning`; the job runs on)."""
-        from .batch import submit_job
-        from .gcp import batch_job
+        """Submit, then poll until the job ends; `wait`: stop polling after that many seconds (`StillRunning`; the job runs on,
+        so it is submitted as one nothing waits on: `batch.submit_job`'s `waited`)."""
+        from .job_backend import resolve
+        from .job_watch import LOG_LINES, JobWatch
 
-        submit_job(spec, name, region=self.p.region)
+        jobs = self.backend or resolve(region=self.p.region, project=self.p.project)
+        jobs.submit(spec, name, waited=wait is None)
         self.log(f"submitted {name}")
+        watch = JobWatch(name, logs=None if self.log_every is None else lambda: jobs.logs(name, LOG_LINES),
+                         log_every=self.log_every or 0, clock=self.clock, log=self.log)
         delay, t0, fails = self.delay, monotonic(), 0
-        while True:
-            if wait is not None and monotonic() - t0 >= wait:
-                raise StillRunning(f"Batch job {name}: still running after {wait:.0f}s")
-            try:
-                st = batch_job(name, project=self.p.project, region=self.p.region).get("status", {})
-            except Exception as e:
-                if not transient(e) or fails >= POLL_RETRIES:
-                    raise
-                fails += 1
-                back = min(self.delay * 2 ** (fails - 1), POLL_RETRY_MAX_S)
-                self.log(f"{name}: polling failed ({type(e).__name__}: {e}): retry {fails}/{POLL_RETRIES} in {back:.0f}s")
-                time.sleep(back)
-                continue
-            fails = 0
-            state = st.get("state", "?")
-            counts = " ".join(f"{k}={v}" for g in (st.get("taskGroups") or {}).values() for k, v in sorted(g.get("counts", {}).items()))
-            self.log(f"{name} {state} {counts}")
-            if state == "SUCCEEDED":
-                return
-            if state in ("FAILED", "DELETION_IN_PROGRESS", "CANCELLED"):
-                raise RuntimeError(f"Batch job {name}: {state}")
-            time.sleep(delay if wait is None else max(0.0, min(delay, wait - (monotonic() - t0))))
-            delay = min(delay * 2, self.max_delay)
+        try:
+            while True:
+                if wait is not None and monotonic() - t0 >= wait:
+                    raise StillRunning(f"{jobs.what} {name}: still running after {wait:.0f}s")
+                try:
+                    st = jobs.status(name)
+                except Exception as e:
+                    if not transient(e) or fails >= POLL_RETRIES:
+                        raise
+                    fails += 1
+                    back = min(self.delay * 2 ** (fails - 1), POLL_RETRY_MAX_S)
+                    self.log(f"{name}: polling failed ({type(e).__name__}: {e}): retry {fails}/{POLL_RETRIES} in {back:.0f}s")
+                    time.sleep(back)
+                    continue
+                fails = 0
+                line = watch.observe(st.state, st.tasks, st.detail)
+                hb.set_wait(name, line)
+                self.log(line)
+                if st.state == "SUCCEEDED":
+                    return
+                if st.state in ("FAILED", "DELETION_IN_PROGRESS", "CANCELLED"):
+                    raise JobFailed(f"{jobs.what} {name}: {st.state}")
+                time.sleep(delay if wait is None else max(0.0, min(delay, wait - (monotonic() - t0))))
+                delay = min(delay * 2, self.max_delay)
+        finally:
+            hb.set_wait(name, None)
 
 
 # ── Prune: the newest complete open-version state only ─────────────────────
@@ -1590,7 +1881,8 @@ def r2_copy(bucket: str, objs: list, *, workers: int = 8, dry_run: bool = False,
     skipping objects already there with the same size and md5. An object R2 throttles is copied again, whole
     (`publish.copy_retrying`); any other failure raises. Returns `{objects, copied, bytes, s}` (`keys` too on a dry run: what
     would be copied). `local_root`: upload the builder's existing files after checking their size and md5 against
-    GCS, avoiding another download of the generation. Without it, stream from GCS."""
+    GCS, avoiding another download of the generation; a key it has no file for (one written straight to the store: a
+    candidate's `candidate.json`) is streamed from GCS. Without it, stream from GCS."""
     from . import publish as pub
 
     s3, r2 = pub.r2_client(), pub.r2_bucket()
@@ -1599,22 +1891,25 @@ def r2_copy(bucket: str, objs: list, *, workers: int = 8, dry_run: bool = False,
     total = sum(o.size for o in todo)
     if dry_run:
         return {"objects": len(objs), "copied": 0, "bytes": total, "s": 0, "keys": [o.key for o in todo]}
-    t0, done = monotonic(), 0
+    t0, done, n = monotonic(), 0, 0
 
     def one(o):
         source = bucket
-        if local_root is not None:
-            path = local_root / o.key
+        if local_root is not None and (path := local_root / o.key).exists():
             if path.stat().st_size != o.size or o.md5 is None or pub.file_md5(path) != o.md5:
                 raise ValueError(f"{path}: local output differs from its published source object")
             source = str(local_root.resolve())
         pub.copy_retrying(source, s3, r2, o, log=log)
         return o
 
-    with ThreadPoolExecutor(workers) as ex:
-        for o in ex.map(one, todo):
-            done += o.size
-            log(f"  → {o.key} ({o.size:,} B; {done / total:.1%}, {done / max(monotonic() - t0, 1e-9) / 1e6:.0f} MB/s)")
+    try:
+        with ThreadPoolExecutor(workers) as ex:
+            for o in ex.map(one, todo):
+                done, n = done + o.size, n + 1
+                log(f"  → {o.key} ({o.size:,} B; {done / total:.1%}, {done / max(monotonic() - t0, 1e-9) / 1e6:.0f} MB/s)")
+    finally:
+        # what reached R2 (the run-cost report's egress), a failed copy's partial run too
+        pub.log_egress(done, n)
     return {"objects": len(objs), "copied": len(todo), "bytes": total, "s": round(monotonic() - t0, 1)}
 
 
@@ -1651,6 +1946,33 @@ def r2_publish(bucket: str, root: str, manifest: str, *, served: tuple[str, ...]
 # ── The chain ──────────────────────────────────────────────────────────────
 
 
+def record_job_env(p: Any, name: str, spec: dict, environ: Mapping[str, str], log: Callable[[str], None] = err) -> dict:
+    """`spec` (a merge or compaction job, named `name`, of profile `p`) with what its run's record on `/scans` needs
+    (`maint_runs`): its job facts (`DT_JOB_NAME`, `DT_JOB_REGION`, `DT_JOB_MACHINE`, `DT_JOB_SPOT`, `DT_JOB_IMAGE`), and
+    when the profile names the D1 token's secret (`record_secrets`) and `environ` has `$D1_DB_ID` and
+    `$CLOUDFLARE_ACCOUNT_ID`, those (with `$SCAN_RUNS_PROFILE`, for the cost) and the token from Secret Manager. Without
+    them the job runs unrecorded (it says so in its log)."""
+    from .maint_runs import FACT_ENV, PASS_ENV
+
+    env = spec["taskGroups"][0]["taskSpec"].setdefault("environment", {})
+    v = env.setdefault("variables", {})
+    inst = spec["allocationPolicy"]["instances"][0]["policy"]
+    image = spec["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["imageUri"].rsplit("/", 1)[-1]
+    facts = {"job_name": name, "region": p.region, "machine": inst["machineType"],
+             "spot": "1" if inst["provisioningModel"] == "SPOT" else "0", "image": image}
+    v.update({FACT_ENV[k]: x for k, x in facts.items() if x})
+    secrets = dict(getattr(p, "record_secrets", None) or {})
+    missing = [k for k in ("D1_DB_ID", "CLOUDFLARE_ACCOUNT_ID") if not (environ.get(k) or "").strip()]
+    if secrets and not missing:
+        v.update({k: environ[k].strip() for k in PASS_ENV if (environ.get(k) or "").strip()})
+        env.setdefault("secretVariables", {}).update({k: f"projects/{p.project}/secrets/{x}/versions/latest" for k, x in sorted(secrets.items())})
+    else:
+        # said here, where it's decided: the job only logs that it isn't recorded (c001's 16 h compaction never reached /scans)
+        log(f"{name}: not recorded on /scans: " + (f"no {', '.join('$' + k for k in missing)} in the submitter's environment"
+                                                   if secrets else "the profile names no `record_secrets`"))
+    return spec
+
+
 @dataclass(kw_only=True)
 class Runner:
     """A store's append chain over injectable effects (tests pass fakes): `exists(key)` / `count(prefix, suffix)` /
@@ -1671,11 +1993,19 @@ class Runner:
     prepare: Callable[[str], None]
     prune: Callable[[str], None]
     list_keys: Callable[[str], list[str]] = lambda prefix: []
+    #: `{key: bytes}` under a prefix (the data bucket): what the `bytes` compaction rule measures (`sizes`). None: this
+    #: store lists no sizes, and a `bytes` policy is refused rather than read as zero.
+    list_sizes: Callable[[str], dict[str, int]] | None = None
     log: Callable[[str], None] = err
     dry_run: bool = False
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
     merge: bool = True
     merge_wait: float | None = 0
+    #: How long the compaction stage waits on its last job (`compact_stage`): 0 submits it and goes, None waits to its
+    #: end. Apart from `merge_wait`: a merge is minutes, a fold hours (gcs's 2026-11-21: 2 h 30 min), and a scan's step
+    #: waiting on one only runs into its own timeout (that day's `interval-store` phase, killed at 60 min while the fold
+    #: went on to publish). The compaction is its own job, with its own `/scans` record and alerts.
+    compact_wait: float | None = 0
     timings: dict = field(default_factory=dict)
     #: The manifests this run's R2 jobs copied (stems): the merge stage doesn't copy one again.
     copied: set = field(default_factory=set)
@@ -1687,7 +2017,8 @@ class Runner:
     #: scan's step submits a coordinator of its own rather than wait out an hours-long fold inside the scan).
     defer_compaction: bool = False
     deferred: str | None = None
-    #: The compaction stage writes a candidate (`compact -N`): no compaction lease taken, nothing pointed at it.
+    #: The compaction stage writes a candidate (`compact -N`): nothing pointed at it, its compaction lease marked
+    #: `candidate` (appends go on); `adopt` catches it up and promotes it.
     candidate: bool = False
     #: The submitter's env: what its merge and compaction jobs record their runs with (`record_env`).
     environ: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
@@ -1698,6 +2029,9 @@ class Runner:
     #: The compaction lease's file (`compaction_lease`): `append` waits (`Busy`) while a live compaction holds the
     #: generation, and `compact_stage` writes it for its job. None: no lease (dry runs, tests).
     compacting: Callable[[], LeaseFile] | None = None
+    #: Whether a lease holder's job has ended (`CoordinatorLease`'s `ended`); None: the deployment's job backend in the
+    #: profile's project (`job_ended`).
+    job_ended: Callable[[str, str], str | None] | None = None
 
     store_prefix: ClassVar[str]
     job_prefix: ClassVar[str]
@@ -1711,6 +2045,13 @@ class Runner:
     @property
     def root(self) -> str:
         return f"{self.store_prefix}/{self.p.gen}"
+
+    def sizes(self, runs: list[dict]) -> tuple[int, int]:
+        """The runs' bytes and the base's in this generation (`split_sizes` over `list_sizes`)."""
+        if self.list_sizes is None:
+            raise ValueError(f"{type(self).__name__}: the `bytes` compaction rule needs the store's sizes (`list_sizes`)")
+        top = f"{self.root}/"
+        return split_sizes({k[len(top):]: n for k, n in self.list_sizes(top).items() if k.startswith(top)}, runs)
 
     def manifests(self) -> list[str]:
         """The manifests' keys, oldest first: by scan, then revision (`manifest_keys`)."""
@@ -1773,8 +2114,8 @@ class Runner:
     def wait_compaction(self) -> None:
         """`Busy` while a live compaction holds the generation (`compaction_holds`): a scan appended to it would supersede
         the compaction; once it wrote its successor, the next run appends there (`follow`)."""
-        if self.compacting is not None and (held := compaction_holds(self.compacting(), self.p.gen, self.now())):
-            raise Busy(f"generation {self.p.gen} is being compacted by {held['holder']} (since {held['at']}): the append waits for its successor")
+        if self.compacting is not None and (held := compaction_holds(self.compacting(), self.p.gen, self.now(), appends=True)):
+            raise Compacting(self.p.gen, held["holder"], held.get("since") or held["at"], held=held)
 
     def one(self, d: str) -> None:
         raise NotImplementedError
@@ -1893,30 +2234,8 @@ class Runner:
         return read_from_arg(self.p)
 
     def record_env(self, name: str, spec: dict) -> dict:
-        """`spec` (a merge or compaction job, named `name`) with what its run's record on `/scans` needs (`maint_runs`):
-        its job facts (`DT_JOB_NAME`, `DT_JOB_REGION`, `DT_JOB_MACHINE`, `DT_JOB_SPOT`, `DT_JOB_IMAGE`), and when the
-        profile names the D1 token's secret (`record_secrets`) and this process has `$D1_DB_ID` and
-        `$CLOUDFLARE_ACCOUNT_ID`, those (with `$SCAN_RUNS_PROFILE`, for the cost) and the token from Secret Manager.
-        Without them the job runs unrecorded (it says so in its log)."""
-        from .maint_runs import FACT_ENV, PASS_ENV
-
-        env = spec["taskGroups"][0]["taskSpec"].setdefault("environment", {})
-        v = env.setdefault("variables", {})
-        inst = spec["allocationPolicy"]["instances"][0]["policy"]
-        image = spec["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["imageUri"].rsplit("/", 1)[-1]
-        facts = {"job_name": name, "region": self.p.region, "machine": inst["machineType"],
-                 "spot": "1" if inst["provisioningModel"] == "SPOT" else "0", "image": image}
-        v.update({FACT_ENV[k]: x for k, x in facts.items() if x})
-        secrets = dict(getattr(self.p, "record_secrets", None) or {})
-        missing = [k for k in ("D1_DB_ID", "CLOUDFLARE_ACCOUNT_ID") if not (self.environ.get(k) or "").strip()]
-        if secrets and not missing:
-            v.update({k: self.environ[k].strip() for k in PASS_ENV if (self.environ.get(k) or "").strip()})
-            env.setdefault("secretVariables", {}).update({k: f"projects/{self.p.project}/secrets/{x}/versions/latest" for k, x in sorted(secrets.items())})
-        else:
-            # said here, where it's decided: the job only logs that it isn't recorded (c001's 16 h compaction never reached /scans)
-            self.log(f"{name}: not recorded on /scans: " + (f"no {', '.join('$' + k for k in missing)} in the submitter's environment"
-                                                            if secrets else "the profile names no `record_secrets`"))
-        return spec
+        """`record_job_env` with this run's profile, environment and log."""
+        return record_job_env(self.p, name, spec, self.environ, self.log)
 
     def compact_jobs(self, scan: str) -> list[tuple[str, dict]]:
         """The compaction's Batch jobs, in order: `compact` (one task: `run_compaction`, GCS, then R2 when the job can hold
@@ -1943,19 +2262,24 @@ class Runner:
 
     def compact_stage(self, scan: str) -> None:
         """The compaction stage (`compaction` says why): its Batch jobs (`compact_jobs`), the last waited on up to
-        `merge_wait` s; they publish the new generation on GCS, then R2 (its pointer last), so the next run appends to it
+        `compact_wait` s (default 0: submitted, not waited on); they publish the new generation on GCS, then R2 (its pointer last), so the next run appends to it
         (`follow`). Non-fatal, as the merge stage: a rerun resumes (the job follows a finished compaction's successor).
 
         Before submitting, the compaction lease (`compacting`) is written for the `compact` job (its `holder`, which the
-        job adopts): appends to the generation wait from then on, whether or not this run stays to watch the job. None is
-        submitted while another live compaction holds it."""
-        jobs = self.compact_jobs(scan)
+        job adopts): appends to the generation wait from then on, whether or not this run stays to watch the job (a
+        candidate's record says `candidate`: appends go on). None is submitted while another live compaction holds it, nor
+        while the generation's candidate is whole (`whole_candidate`: `adopt` it; folding again would replace it)."""
+        if (cand := self.whole_candidate()) is not None:
+            self.log(f"compact: {cand} is a whole candidate of {self.p.gen}: not folding again (`adopt` catches it up and promotes it)")
+            return
+        jobs = [(name, upkeep(spec, "fold")) for name, spec in self.compact_jobs(scan)]
         if jobs:
             # the first job folds and publishes: its run is recorded (`compact-r2`, the R2 account's, isn't)
             jobs[0] = (jobs[0][0], self.record_env(*jobs[0]))
-            if self.compacting is not None and not self.dry_run and not self.candidate:
-                lease = CoordinatorLease(self.compacting(), holder=jobs[0][0], now=self.now, ttl_s=COMPACT_START_S, extra={"gen": self.p.gen},
-                                         what="compaction lease", log=self.log)
+            if self.compacting is not None and not self.dry_run:
+                lease = CoordinatorLease(self.compacting(), holder=jobs[0][0], now=self.now, ttl_s=COMPACT_START_S,
+                                         extra=compaction_extra(self.p.gen, self.candidate), what="compaction lease", log=self.log,
+                                         region=self.p.region, ended=self.job_ended or job_ended(self.p.project), fallback_region=self.p.region)
                 try:
                     lease.take()
                 except Busy as e:
@@ -1963,14 +2287,166 @@ class Runner:
                     return
         try:
             for i, (name, spec) in enumerate(jobs):
-                wait = self.merge_wait if i == len(jobs) - 1 else None
+                wait = self.compact_wait if i == len(jobs) - 1 else None
 
                 def one(name: str = name, spec: dict = spec, wait: float | None = wait) -> None:
                     self.run_job(name, spec, wait=wait)
                 self.stage(f"compact: {self.compaction}" if i == 0 else f"compact: {spec['labels']['stage']}", one)
         except StillRunning as e:
             self.log(f"compact: {e}; it publishes the new generation (GCS, then R2) when done, "
-                     + ("a candidate: `promote` points prod at it" if self.candidate else "and the next run appends to it"))
+                     + ("a candidate: `adopt` catches it up and promotes it" if self.candidate else "and the next run appends to it"))
+
+    def whole_candidate(self) -> str | None:
+        """The generation's candidate when its fold finished (`next_gen`: `candidate.json` naming this generation, and
+        `compaction.json`) and nothing points at it yet (no `successor.json` here); else None."""
+        new = next_gen(self.p.gen)
+        at = f"{self.store_prefix}/{new}"
+        if self.exists(f"{self.root}/{SUCCESSOR}") or not (self.exists(f"{at}/{CANDIDATE}") and self.exists(f"{at}/{COMPACTION}")):
+            return None
+        return new if self.read_json(f"{at}/{CANDIDATE}").get("from") == self.p.gen else None
+
+    def gen_scans(self, gen: str) -> list[str]:
+        """The scans generation `gen` holds: its base's, then its newest manifest's runs' (`have`'s, for any generation)."""
+        root = f"{self.store_prefix}/{gen}"
+        keys = manifest_keys([k.removeprefix(f"{root}/") for k in self.list_keys(f"{root}/manifests/")])
+        runs = self.read_json(f"{root}/{keys[-1]}")["runs"] if keys else []
+        return scans_of(self.read_json(f"{root}/scans.json"), runs)
+
+    def lacking(self, old: str, new: str) -> list[str]:
+        """The scans generation `old` holds and `new` doesn't, oldest first."""
+        have = set(self.gen_scans(new))
+        return [s for s in self.gen_scans(old) if s not in have]
+
+    def promote_jobs(self, scan: str, old: str, new: str) -> list[tuple[str, dict]]:
+        """The Batch jobs, in order, that point prod at candidate `new` (`promote_gen`: `old`'s `successor.json`, the store's
+        pointer, then the R2 copy's), `scan` its newest."""
+        raise NotImplementedError
+
+    def alerting(self, spec: dict) -> dict:
+        """`spec`, a job nothing may wait on to its end (a carry past `merge_wait`), publishing its end to the profile's
+        events topic labelled `alert` (`batch_events.catch_all` alerts on its failure; `batch.unalerted`), when the
+        store's profile names one; else unchanged (the default: a store with no events topic)."""
+        return spec
+
+    def candidate_r2_job(self, scan: str, old: str, new: str) -> tuple[str, dict] | None:
+        """The job copying candidate `new` (compacted from `old`) to R2 (`compact-r2 -N`: `publish_r2_candidate`), under
+        its one id (`candidate_job_id`), `scan` the candidate's newest; None when the store has none (`heal_r2` then
+        leaves a failed promote to raise)."""
+        return None
+
+    def heal_r2(self, scan: str, old: str, new: str, failed: JobFailed) -> bool:
+        """After candidate `new`'s promote job failed (`failed`) with GCS unmoved (`old` has no successor record): whether to
+        leave it unpromoted for now rather than raise. `promote_gen` refuses while R2 lacks a file of the candidate (its
+        compaction's R2 copy failed: cw's 12-04 fold), and this run, without the R2 credentials, can't tell that refusal
+        from another failure. So the candidate's R2 copy
+        (`candidate_r2_job`, idempotent: what R2 holds is skipped), by its one id:
+        - not submitted yet: submitted (not waited on); the next run's promote finds R2 whole. True.
+        - running: the next run's promote, then. True.
+        - FAILED (or cancelled): its own Batch events alerted; it awaits a retry by hand, under a new id. True: later runs
+          don't alert the same cause again.
+        - SUCCEEDED: R2 holds the candidate, so the promote failed for another reason, which nobody has been told. False."""
+        if (job := self.candidate_r2_job(scan, old, new)) is None:
+            return False
+        name, spec = job
+        ended = (self.job_ended or job_ended(self.p.project))(name, self.p.region)
+        if ended is None:
+            self.log(f"adopt: {failed}; {new}'s R2 copy {name} is still running: a later run promotes {new}")
+            return True
+        if ended == f"{name} gone":
+            try:
+                self.run_job(name, spec, wait=0)
+            except StillRunning:
+                pass
+            self.log(f"adopt: {failed}; submitted {name}, {new}'s R2 copy (`promote` refuses while R2 lacks a file of it): "
+                     f"a later run promotes {new}")
+            return True
+        if ended.endswith(" SUCCEEDED"):
+            self.log(f"adopt: {failed}, though {new}'s R2 copy {name} succeeded")
+            return False
+        self.log(f"adopt: {failed}; {new}'s R2 copy {name} ended {ended.rsplit(' ', 1)[-1]}: awaiting a retry by hand (under a new id)")
+        return True
+
+    def catch_up(self, new: str, through: str) -> list[str]:
+        """Append to candidate `new` every published scan through `through` it lacks (`run(through, catch_up=True)`), under
+        its own coordinator lease (`coordinator_prefix`), its compaction deferred (a candidate is never folded). Returns
+        the scans appended."""
+        saved = self.cfg, self.defer_compaction, self.compact_now, self.compaction, self.deferred, self.copied
+        self.cfg, self.defer_compaction, self.compact_now, self.copied = self.with_gen(new), True, False, set()
+        try:
+            self.log(f"adopt: catching {new} up through {through}")
+            return self.run(through, catch_up=True)
+        finally:
+            self.cfg, self.defer_compaction, self.compact_now, self.compaction, self.deferred, self.copied = saved
+
+    def adopt(self, *, rounds: int = ADOPT_ROUNDS, wait_s: float = ADOPT_WAIT_S, poll_s: float = ADOPT_POLL_S,
+              sleep: Callable[[float], None] = time.sleep) -> dict | None:
+        """The generation's whole candidate (`whole_candidate`), caught up and promoted (specs/candidate-compaction.md):
+        each round appends the scans the generation gained since (`catch_up`), then takes the generation's coordinator
+        lease (the one its appends hold: retried every `poll_s` while one runs, `wait_s` in all) and, when nothing landed
+        meanwhile, runs `promote_jobs` to their end under it; when something did, the lease is let go and the next round
+        catches that up. Returns `{from, gen, rounds, appended, promoted}`, `promoted` false once `rounds` or `wait_s` ran
+        out, when another coordinator holds the candidate's lease (it is adopting it), or when a promote job failed and
+        `heal_r2` (the candidate's R2 copy) leaves it to a later run; a later `adopt` resumes. A promote job failing
+        otherwise raises. None when there's no whole candidate."""
+        self.follow()
+        old = self.p.gen
+        if (new := self.whole_candidate()) is None:
+            self.log(f"adopt: {old} has no whole candidate")
+            return None
+        appended: list[str] = []
+        waited = 0.0
+
+        def done(i: int, promoted: bool) -> dict:
+            return {"from": old, "gen": new, "rounds": i, "appended": appended, "promoted": promoted}
+
+        def hold(stack: ExitStack) -> Callable[[], None] | None:
+            nonlocal waited
+            while True:
+                try:
+                    return stack.enter_context(self.coordination()) if self.coordination is not None else (lambda: None)
+                except Busy as e:
+                    if waited + poll_s > wait_s:
+                        self.log(f"adopt: {e}; waited {waited / 3600:.1f} h for {old}'s coordinator lease: giving up for now")
+                        return None
+                    self.log(f"adopt: {e}; retrying in {poll_s:.0f}s")
+                    sleep(poll_s)
+                    waited += poll_s
+
+        for i in range(1, rounds + 1):
+            if lack := self.lacking(old, new):
+                try:
+                    appended += self.catch_up(new, lack[-1])
+                except Busy as e:
+                    self.log(f"adopt: {e}: another coordinator is catching {new} up")
+                    return done(i, False)
+            if self.dry_run:
+                self.log(f"adopt: would promote {new} under {old}'s coordinator lease")
+                return done(i, False)
+            with ExitStack() as stack:
+                if (check := hold(stack)) is None:
+                    return done(i, False)
+                if lack := self.lacking(old, new):
+                    self.log(f"adopt: {old} gained {len(lack)} scan{'s' * (len(lack) != 1)} meanwhile ({lack[0]} … {lack[-1]}): catching up again")
+                    continue
+                self.check_lease = check
+                scan, stage = self.gen_scans(new)[-1], None
+                try:
+                    for name, spec in self.promote_jobs(scan, old, new):
+                        stage = spec["labels"]["stage"]
+                        self.stage(f"promote {new}: {stage}", lambda name=name, spec=spec: self.run_job(name, spec, wait=None))
+                except JobFailed as e:
+                    # healed only while GCS hasn't moved (no successor record yet): a failure after it did (the R2 pointers',
+                    # in its own job or `promote -r`'s) raises, since no later run would move R2's pointers
+                    if stage != "promote" or self.exists(f"{self.store_prefix}/{old}/{SUCCESSOR}") or not self.heal_r2(scan, old, new, e):
+                        raise
+                    return done(i, False)
+                finally:
+                    self.check_lease = None
+            self.cfg = self.with_gen(new)
+            self.log(f"adopt: {new} promoted after {i} round{'s' * (i != 1)} ({len(appended)} scans caught up)")
+            return done(i, True)
+        self.log(f"adopt: {old} kept gaining scans through {rounds} rounds: {new} not promoted yet")
+        return done(rounds, False)
 
     def carries(self, fatal: bool = False) -> None:
         """The merge stage, once after the scans: the newest manifest's due carries (`plan_carries`), when any, as one Batch
@@ -1992,18 +2468,28 @@ class Runner:
             _, merges = plan_carries(m["runs"], drilled, policy.carry_level)
             needs_base = policy.rule == "geometric" or (policy.rule == "every" and policy.unit == "d")
             base = [s["id"] for s in self.base()["scans"]] if needs_base and m["runs"] else []
-            self.compaction = why = compaction_why(m["runs"], policy, drilled, base=base)
+            sizes = self.sizes(m["runs"]) if policy.rule == "bytes" and m["runs"] else None
+            self.compaction = why = compaction_why(m["runs"], policy, drilled, base=base, sizes=sizes)
             compact = why is not None
             if compact and policy.rule == "level":
                 self.log(f"merge: level {policy.level} is due: compact into a new base generation (carries stop below it)")
             elif compact:
                 self.log(f"merge: compaction due under {policy} ({why}): compact into a new base generation")
             forced = self.compact_now and bool(m["runs"]) and not compact
+            n = f"{len(merges)} merge{'s' * (len(merges) != 1)}"
             if merges and forced:
-                self.log(f"merge: compaction forced (-K): it folds every run, so the due carries are skipped ({len(merges)} merge{'s' * (len(merges) != 1)})")
+                self.log(f"merge: compaction forced (-K): it folds every run, so the due carries are skipped ({n})")
+            elif merges and compact:
+                # a carry first only delays the fold: submitted detached (`merge_wait` 0) it returned here, before the
+                # compaction (gcs 2026-11-25 and 11-26: the level 5 fold never submitted)
+                self.log(f"merge: the due compaction folds every run, so the due carries are skipped ({n})")
             elif merges:
                 desc = "; ".join(f"{len(ins)} runs → {out['key']} (level {out['level']})" for ins, out in merges)
                 name, spec = self.merge_job(m["date"], long=merge_is_long(merges, self.long_merge_rows))
+                if self.merge_wait is not None:
+                    # past `merge_wait` nothing waits on it (`StillRunning` below): its own Batch events alert on its failure
+                    spec = self.alerting(spec)
+                upkeep(spec, "carry")
                 # its status record's holder (`StatusMirror`)
                 spec["taskGroups"][0]["taskSpec"]["environment"]["variables"][JOB_NAME_VAR] = name
                 self.record_env(name, spec)
@@ -2034,16 +2520,46 @@ class Runner:
             self.log(f"merge: failed, not fatal (every listed run is whole; the next run plans again): {e}")
 
 
-def exit_on(label_: str, fn: Callable[[], Any], log: Callable[[str], None]) -> Any:
-    """`fn()`, a CLI's run: `NotNext` exits `NOT_NEXT`, `Busy` `BUSY`, a failed stage (`RuntimeError`, `LeaseLost`) exits 1, each logged as
-    `<label>: <why>`."""
+#: Where `exit_on` writes a `Busy`'s holder (`busy_record`, one JSON object), when set: the caller (a scan's static-names
+#: or interval-store step) names the holder in its phase note and alert, linked to its run (`scan_steps.busy_reason`).
+BUSY_OUT_VAR = "DT_BUSY_OUT"
+
+
+def busy_record(e: Busy, facts: Mapping[str, str | None] | None = None) -> dict:
+    """What a `Busy` says about its holder, each field only when known: `lease` (`coordinator`, `compaction`), `holder`
+    (its Batch job's name, else `host:pid`), `since` (when the holder took the lease; a record from before `since` was
+    kept has none), a compaction's `gen` and the generation it writes (`to`, `next_gen`), and `facts` (`region`,
+    `project`: where the store's jobs run)."""
+    held = e.held or {}
+    gen = held.get("gen") if e.lease == "compaction" else None
+    out = {"lease": e.lease, "holder": held.get("holder") or held.get("owner"), "since": held.get("since"), "gen": gen,
+           "to": next_gen(gen) if gen else None, **dict(facts or {})}
+    return {k: v for k, v in out.items() if v}
+
+
+def write_busy(e: Busy, facts: Mapping[str, str | None] | None = None, env: Mapping[str, str] = os.environ) -> None:
+    """`busy_record(e, facts)` to `$DT_BUSY_OUT` (nothing when it is unset)."""
+    if out := env.get(BUSY_OUT_VAR):
+        Path(out).write_text(json.dumps(busy_record(e, facts)) + "\n")
+
+
+def exit_on(label_: str, fn: Callable[[], Any], log: Callable[[str], None], compacting: bool = False,
+            facts: Mapping[str, str | None] | None = None) -> Any:
+    """`fn()`, a CLI's run: `NotNext` exits `NOT_NEXT`, `Busy` `BUSY` (with `compacting`, a `Compacting` one `COMPACTING`), a
+    failed stage (`RuntimeError`, `LeaseLost`) exits 1, each logged as `<label>: <why>`. A `Busy` also writes its holder
+    (`write_busy`, with `facts`) where `$DT_BUSY_OUT` says."""
     try:
         return fn()
     except NotNext as e:
         log(f"{label_}: {e}")
         sys.exit(NOT_NEXT)
+    except Compacting as e:
+        log(f"{label_}: {e}")
+        write_busy(e, facts)
+        sys.exit(COMPACTING if compacting else BUSY)
     except Busy as e:
         log(f"{label_}: {e}")
+        write_busy(e, facts)
         sys.exit(BUSY)
     except RuntimeError as e:
         log(f"{label_}: {e}")
@@ -2158,10 +2674,13 @@ def carry_markers(store, prefix: str, old: str, into: str, files: Iterable[str] 
 
 
 def prune_predecessors(store, prefix: str, gen: str, *, now: float, grace_s: float = GRACE_S, dry_run: bool = False,
-                       retire: Callable[[str], int] | None = None, log: Callable[[str], None] = err) -> list[dict]:
+                       only: Collection[str] | None = None, retire: Callable[[str], int] | None = None,
+                       log: Callable[[str], None] = err) -> list[dict]:
     """Each generation `gen` was compacted from (its `compaction.json`'s `from`, and theirs while unpruned), deleted from
     `store` once its successor's `compaction.json` is `grace_s` old — but for its `successor.json` — unless the pointer
-    names it. One record per predecessor still holding files: `{gen, objects, bytes, age_s, deleted}`. `retire`
+    names it. One record per predecessor still holding files: `{gen, into, objects, bytes, age_s, due, deleted}` (`into`:
+    the generation compacted from it; `due`: past the grace, not current and (given `only`, a plan checked earlier) in
+    `only`, so deleted unless `dry_run`: a generation the plan didn't name is never deleted, whatever changed). `retire`
     (`owner_carry`): called with each generation about to go, first, so a failure leaves its files for the next prune to
     find (`owner_rows`: what it deleted)."""
     # The chain first (a pruned generation's `compaction.json` goes with it), newest first, to the first pruned one.
@@ -2178,15 +2697,17 @@ def prune_predecessors(store, prefix: str, gen: str, *, now: float, grace_s: flo
     cur = current(store, prefix)
     for g, old, mt, files in found:
         age = now - mt
-        go = age >= grace_s and old != cur
-        rec = {"gen": old, "objects": len(files), "bytes": sum(files.values()), "age_s": round(age), "deleted": 0}
+        planned = only is None or old in only
+        go = age >= grace_s and old != cur and planned
+        rec = {"gen": old, "into": g, "objects": len(files), "bytes": sum(files.values()), "age_s": round(age), "due": go, "deleted": 0}
         if go and not dry_run:
             if retire is not None:
                 rec["owner_rows"] = retire(old)
             rec["markers"] = carry_markers(store, prefix, old, gen, files)
             rec["deleted"] = store.delete(sorted(files))
         log(f"prune {old} (compacted into {g} {round(age)}s ago): {len(files)} objects, {rec['bytes']:,} B "
-            + ("deleted" if go and not dry_run else "would be deleted" if go else f"kept (grace {grace_s:.0f}s" + (", current" if old == cur else "") + ")"))
+            + ("deleted" if go and not dry_run else "would be deleted" if go else f"kept (grace {grace_s:.0f}s" + (", current" if old == cur else "")
+                                                                                   + ("" if planned else ", not in the plan") + ")"))
         out.append(rec)
     return out
 
@@ -2213,7 +2734,10 @@ def due_in(gen_dir: Path, policy: Policy | int | None, drilled: Collection[str] 
     if not runs:
         return None
     base = [s["id"] for s in json.loads((gen_dir / "scans.json").read_text())["scans"]]
-    return compaction_why(runs, policy, drilled, base=base)
+    sizes = None
+    if as_policy(policy).rule == "bytes":
+        sizes = split_sizes({f.relative_to(gen_dir).as_posix(): f.stat().st_size for f in gen_dir.rglob("*") if f.is_file()}, runs)
+    return compaction_why(runs, policy, drilled, base=base, sizes=sizes)
 
 
 def forced(gen_dir: Path, why: str = "forced (-K)") -> str | None:
@@ -2524,11 +3048,12 @@ def run_compaction(store, c: Compactor, gen: str, mount: Path, work: Path, *, le
                    **kw) -> dict:
     """`compact_generation` (`kw` its options) holding the compaction lease (`lease`, `compaction_lease`) on the
     generation, followed to its newest successor, from before it is read until the job ends: appends to it wait meanwhile
-    (`Runner.wait_compaction`). Raises `Busy` while another live compaction holds the lease."""
+    (`Runner.wait_compaction`), but for a candidate's (`promote` off: its record says `candidate`, and only another
+    compaction is refused). Raises `Busy` while another live compaction holds the lease."""
     if lease is None:
         return compact_generation(store, c, gen, mount, work, log=log, **kw)
     gen = resolve_gen(store, c.prefix, gen, log)
-    with compaction_lease(lease, gen, log=log):
+    with compaction_lease(lease, gen, candidate=not kw.get("promote", True), log=log):
         return compact_generation(store, c, gen, mount, work, log=log, **kw)
 
 
@@ -2542,7 +3067,8 @@ def compact_generation(store, c: Compactor, gen: str, mount: Path, work: Path, *
     the new generation, then its pointer last); then (`c.prune`) the predecessors past the grace leave the data bucket.
     `read_from` `gcs`: the generation is read in place from `mount` (`<mount>/<prefix>/<gen>/`, the bucket's mount);
     `r2`: what the fold reads (`c.keep`) is mirrored from the R2 copy (`source`, default `R2Source()`) first, refused
-    when it lacks any of it (`read_tree`). Idempotent: a rerun after a compaction finds the successor, which isn't due.
+    when it lacks any of it (`read_tree`); `store`: mirrored from `store` itself (a store no job mounts: the one-machine
+    path's, `interval_compact_job`). Idempotent: a rerun after a compaction finds the successor, which isn't due.
     `promote` off: a candidate (`compact_store`), nothing pruned; `promote_gen` points at it later. Returns `{gen, why,
     compact, predecessors}`.
 
@@ -2564,9 +3090,10 @@ def compact_generation(store, c: Compactor, gen: str, mount: Path, work: Path, *
     rec.start(scans[-1], prefix)
     try:
         with phase(rec, "read") as ph:
-            if read_from == "r2":
+            if read_from in ("r2", "store"):
                 gen_dir = work / "read" / prefix
-                reads = read_tree(source or R2Source(), prefix, gen_dir, keep=c.keep, want=store.listing(prefix), label=f"compact {gen}: read", log=log)
+                src = store if read_from == "store" else source or R2Source()
+                reads = read_tree(src, prefix, gen_dir, keep=c.keep, want=store.listing(prefix), label=f"compact {gen}: read", log=log)
             else:
                 gen_dir = Path(mount) / prefix
                 reads = in_place({k: n for k, n in store.listing(prefix).items() if c.keep(k[len(prefix) + 1:])}, f"{store.root} (mount)",
@@ -2652,7 +3179,7 @@ def compact_options(fn):
         option("-K", "--compact-now", "force", is_flag=True, help="Compact whatever the policy says (when the generation has runs)"),
         option("-m", "--mount", required=True, help="Local mount of the data bucket (the fold reads the generation from it)"),
         option("-M", "--mem", default="100GB", help="The interval store's fold: its whole process tree's memory (`tree_mem`); the static store's: DuckDB's limit"),
-        option("-N", "--no-promote", "promote", is_flag=True, default=True, flag_value=False, help="A candidate: the new generation published (and copied to R2 with -r) but nothing pointed at it, the compaction lease not held (appends go on); `promote` points prod at it"),
+        option("-N", "--no-promote", "promote", is_flag=True, default=True, flag_value=False, help="A candidate: the new generation published (and copied to R2 with -r) but nothing pointed at it; the compaction lease marked `candidate` (appends go on, another compaction waits); `promote` points prod at it"),
         option("-p", "--threads", default=16, type=int, help="DuckDB threads"),
         option("-r", "--r2", "to_r2", is_flag=True, help="Then the R2 copy (`r2_publish_gen`: the new generation, its pointer last): the job has the R2 env"),
         option("-T", "--tmp", default="/stage/tmp", help="Work dir (the new generation is written here, then uploaded)"),
@@ -2696,8 +3223,12 @@ class R2Source:
 def read_tree(src, prefix: str, dst: Path, *, keep: Callable[[str], bool] = lambda rel: True, want: dict[str, int] | None = None,
               workers: int = 8, label: str = "read", log: Callable[[str], None] = err) -> dict:
     """`prefix`'s files (those `keep(rel)` takes) from `src` (a `blobstore.Store` or `R2Source`) into `dst` (`dst/<rel>`;
-    a file already there with the same size is kept). `want`: the data bucket's listing of the same keys: refused
-    (`SystemExit`) when `src` lacks one of them or holds it with another size. Returns `{source, files, bytes, s}`."""
+    a file already there with the same size is kept): a `Store`'s through `blobstore.fetch` (a URL's in ranged slices),
+    an `R2Source`'s `workers` files at a time (boto3's own multipart download each). `want`: the data bucket's listing of
+    the same keys: refused (`SystemExit`) when `src` lacks one of them or holds it with another size. Returns `{source,
+    files, bytes, s}`."""
+    from .blobstore import Store, fetch
+
     t0 = monotonic()
     have = src.listing(prefix)
     rel = lambda k: k[len(prefix.rstrip("/")) + 1:]  # noqa: E731
@@ -2707,8 +3238,11 @@ def read_tree(src, prefix: str, dst: Path, *, keep: Callable[[str], bool] = lamb
             raise SystemExit(f"{label}: {src.root} lacks {len(bad)} of the data bucket's files under {prefix}/ (e.g. {bad[0]}): "
                              "it holds the readers' files only; read from gcs")
     todo = [(k, dst / rel(k)) for k, n in sorted(have.items()) if keep(rel(k)) and not ((dst / rel(k)).is_file() and (dst / rel(k)).stat().st_size == n)]
-    with ThreadPoolExecutor(workers) as ex:
-        list(ex.map(lambda kd: src.get(*kd), todo))
+    if isinstance(src, Store):
+        fetch(src, prefix.rstrip("/"), {rel(k): have[k] for k, _ in todo}, dst, label=label, log=log)
+    else:
+        with ThreadPoolExecutor(workers) as ex:
+            list(ex.map(lambda kd: src.get(*kd), todo))
     doc: dict[str, Any] = {"source": src.root, "files": sum(1 for k in have if keep(rel(k))), "bytes": sum(n for k, n in have.items() if keep(rel(k))),
            "fetched": sum(have[k] for k, _ in todo), "s": round(monotonic() - t0, 1)}
     log(f"{label}: {doc['files']} files, {doc['bytes'] / 2**30:.3f} GiB from {doc['source']} ({doc['fetched'] / 2**30:.3f} GiB fetched) in {doc['s']}s")

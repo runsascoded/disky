@@ -117,3 +117,31 @@ def test_wait_drained_requires_stop_and_valid_summary(tmp_path):
     expected = {"plan": run, "for_real": True, "buckets": {"b1": {"decisions": {"delete": 5}}}}
     (tmp_path / "deleted-summary.json").write_text(json.dumps(expected))
     assert wait_drained(run, timeout=0) == expected
+
+
+def test_a_submitted_reviewed_job_alerts_through_its_templates_topic(template, tmp_path, monkeypatch):
+    """`job submit-reviewed --submit`: nothing waits on the deletion job, so it publishes its end to the topic its template's
+    job did, labelled `events: alert` (read through the template's `SITE_REFRESH` when it names one, else
+    `batch_events.catch_all`); a template naming no topic submits it as built."""
+    from click.testing import CliRunner
+
+    from dt_cloud import batch
+    from dt_cloud.cli import main
+
+    topic = "projects/p/topics/gcs-scan-events"
+    got: list[tuple[str, dict, bool]] = []
+    monkeypatch.setattr(batch, "submit_job", lambda spec, name, region, *, waited, **kw: got.append((name, spec, waited)) or name)
+    name = "gcs-sweep-real-20261207-000000z"
+    built = reviewed_job_spec(template, "gs://data/dry", "gs://data/plan.json", f"gs://data/sweep/runs/{name}", IMAGE, 32, 8000, True)
+    for described in ({**template, "notifications": [{"pubsubTopic": topic, "message": {"type": "JOB_STATE_CHANGED"}}]}, template):
+        path = tmp_path / "template.json"
+        path.write_text(json.dumps(described))
+        res = CliRunner().invoke(main, ["job", "submit-reviewed", "-i", IMAGE, "-n", name, "-o", f"gs://data/sweep/runs/{name}",
+                                        "-p", "gs://data/plan.json", "-t", str(path), "--for-real", "--submit", "gs://data/dry"],
+                                 catch_exceptions=False)
+        assert (res.exit_code, res.stdout) == (0, f"{name}\n")
+    assert got == [
+        (name, {**built, "labels": {**built["labels"], "events": "alert"},
+                "notifications": [{"pubsubTopic": topic, "message": {"type": "JOB_STATE_CHANGED"}}]}, False),
+        (name, built, False),
+    ]
