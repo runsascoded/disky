@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Render each deployment's status card (`functions/_lib/deployCard.ts`, open question #87) from saved reads, without
-// Slack, credentials or a server: PNGs per deployment and theme, the variants, and a review sheet.
+// Slack, credentials or a server: PNGs per deployment and theme, the variants, the link-preview layout (`/scans`' card,
+// `deployOgSvg`) and a review sheet.
 // From fleet/: node scripts/deploy-cards.mjs --data ../tmp/deploy-cards/data --out ../tmp/deploy-cards
 // `--data` holds, per deployment, `<dep>-runs.json` (`/api/scan-runs` reduced in the reading page to the card's input:
 // each run's `familySeconds`, family names by index into `families`) and `<dep>-series.json` (`/api/series`' points).
@@ -22,7 +23,7 @@ const STATE = { f: 'failed', c: 'cancelled', r: 'running' }
 
 const server = await createServer({ root: ROOT, configFile: false, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true, entries: [] }, server: { middlewareMode: true, hmr: false } })
 try {
-  const { deployCardSvg, DEPLOY_ZOOM } = await server.ssrLoadModule('/functions/_lib/deployCard.ts')
+  const { deployCardSvg, deployOgSvg, DEPLOY_ZOOM, OG_ZOOM } = await server.ssrLoadModule('/functions/_lib/deployCard.ts')
   const { scanTime } = await server.ssrLoadModule('/functions/_lib/fleet.ts')
   const { ensureWasm, svgToPng } = await server.ssrLoadModule('@disk-tree/pages-kit/og/render')
   await ensureWasm(readFileSync(join(ROOT, 'node_modules/@resvg/resvg-wasm/index_bg.wasm')))
@@ -48,6 +49,7 @@ try {
     '14d': { mode: 'family', window: { days: 14 } },
   }
   mkdirSync(join(out, 'variants'), { recursive: true })
+  mkdirSync(join(out, 'og'), { recursive: true })
   const written = []
   for (const input of inputs) {
     for (const [v, opts] of Object.entries(VARIANTS)) {
@@ -58,6 +60,11 @@ try {
         if (!v) writeFileSync(join(out, `${input.name}-${theme}.svg`), svg + '\n')
         written.push(file)
       }
+    }
+    for (const theme of ['light', 'dark']) {
+      const file = `og/${input.name}-${theme}.png`
+      writeFileSync(join(out, file), svgToPng(deployOgSvg({ ...input, theme }), fonts, OG_ZOOM))
+      written.push(file)
     }
   }
 
@@ -83,6 +90,7 @@ ${row('At phone width (360 px), dark', names.map(n => `${n}-dark.png`), 360)}
 ${row('At desktop width (560 px), light and dark', names.flatMap(n => [`${n}-light.png`, `${n}-dark.png`]), 560)}
 ${row('Variant: outcome colour only (no step split), last 30 runs, at 360 px', names.flatMap(n => [`variants/${n}-outcome-light.png`, `variants/${n}-outcome-dark.png`]), 360)}
 ${row('Variant: stacked by step, every run in the last 14 days, at 360 px', names.flatMap(n => [`variants/${n}-14d-light.png`, `variants/${n}-14d-dark.png`]), 360)}
+${row('Link-preview layout (`/scans`\' og:image, 1200 × 630), at 500 px', names.flatMap(n => [`og/${n}-light.png`, `og/${n}-dark.png`]), 500)}
 </body></html>
 `
   writeFileSync(join(out, 'sheet.html'), html)

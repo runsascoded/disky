@@ -489,6 +489,52 @@ describe('a page\'s anonymous preview, from the URL alone', () => {
     })
   })
 
+  describe('`/scans`: the runs, where previews show data', () => {
+    const runsEnv = async (extra: Partial<OgEnv> = {}, running = false) => {
+      const { db } = await sqliteD1()
+      const add = (id: string, store: string, kind: string, status: string, started: number, finished: number | null) =>
+        db.prepare("INSERT INTO scan_runs (run_id, store, scan, kind, status, started_ts, finished_ts, source, updated_ts) VALUES (?, ?, 'scan-private', ?, ?, ?, ?, 'job', ?)")
+          .bind(id, store, kind, status, started, finished, finished ?? started).run()
+      await add('a', 'primary', 'scan', 'succeeded', 1793000000, 1793003600)
+      await add('b', 'primary', 'scan', running ? 'running' : 'failed', 1793010000, running ? null : 1793013600)
+      // none of these is drawn: a no-op, another kind of run, another store's
+      await add('n', 'primary', 'scan', 'nop', 1793020000, 1793020001)
+      await add('m', 'primary', 'merge', 'succeeded', 1793030000, 1793030060)
+      await add('x', 'meta', 'scan', 'succeeded', 1793040000, 1793040060)
+      return { DB: db, ...extra } as Partial<OgEnv>
+    }
+    it('its newest scan run\'s state, and the card at the runs\' version; `generic`, or another store\'s page, keeps the named card', async () => {
+      const STORES_JSON = JSON.stringify({ meta: { path: '/meta', vars: { ROOT_LABEL: 'CW — meta' } } })
+      const out = await inOrder([['full', '/scans'], ['shape', '/scans'], ['generic', '/scans'], ['full', '/meta/scans']], async ([p, path]) =>
+        preview(path, await runsEnv({ OG_ANONYMOUS: p, STORES_JSON } as Partial<OgEnv>)))
+      const named = { desc: 'What each scan job did: status, phases and timing.', image: img('scans') }
+      expect(out).toEqual([
+        { title: 'Scan runs · CW storage', desc: 'Newest scan run: Failed · finished 2026-10-26 11:20 UTC', image: '/og/scans.png?v=2.1793013600&r=8&c=1' },
+        { title: 'Scan runs · CW storage', desc: 'Newest scan run: Failed · finished 2026-10-26 11:20 UTC', image: '/og/scans.png?v=2.1793013600&r=8&c=1' },
+        { title: 'Scan runs · CW storage', ...named },
+        { title: 'Scan runs · CW — meta', ...named },
+      ])
+    })
+    it('while the newest runs, its version rolls every 5 minutes; no runs, no table or no D1 is the named card', async () => {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1793010000 * 1000 + 299_000)
+      try {
+        const e = await runsEnv({ OG_ANONYMOUS: 'full' } as Partial<OgEnv>, true)
+        const running = await preview('/scans', e)
+        now.mockReturnValue(1793010000 * 1000 + 301_000)
+        const later = await preview('/scans', e)
+        expect([running?.desc, running?.image, later?.image]).toEqual([
+          'Newest scan run: Running · started 2026-10-26 10:20 UTC', '/og/scans.png?v=2.1793010000.r5976700&r=8&c=1', '/og/scans.png?v=2.1793010000.r5976701&r=8&c=1',
+        ])
+      } finally {
+        now.mockRestore()
+      }
+      const { db } = await sqliteD1()
+      const missing = { prepare: vi.fn(), batch: vi.fn().mockRejectedValue(new Error('no such table: scan_runs')) }
+      const out = await inOrder([{ DB: db }, { DB: missing }, {}], async e => (await preview('/scans', { OG_ANONYMOUS: 'full', ...e } as unknown as Partial<OgEnv>))?.image)
+      expect(out).toEqual([img('scans'), img('scans'), img('scans')])
+    })
+  })
+
   it.each([
     ['/og/users.png', 'Users', 'Sign in to see who owns what'],
     ['/og/user.png?id=private', 'User', 'Sign in to see their storage'],

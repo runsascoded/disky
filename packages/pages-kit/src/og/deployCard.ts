@@ -17,7 +17,7 @@
  * opaque background, `THEMES`' palette and outcome colours (`frame.ts`). Pure and DOM-free.
  */
 import { fmtSI, interWidth } from './text.js'
-import { DAY, fmtCount, fmtUsd, md, mix, OUTCOME_COLOR, r1, stamp, text, type Theme, THEMES } from './frame.js'
+import { DAY, fmtCount, fmtUsd, md, mix, OUTCOME_COLOR, type Palette, r1, stamp, text, type Theme, THEMES } from './frame.js'
 import { type Outcome, runOutcome } from './runOutcome.js'
 
 export const DEPLOY_W = 400
@@ -359,30 +359,15 @@ export function hiOf(secs: number[]): { hi: number; ticks: number[] } {
   return { hi: n * step, ticks: Array.from({ length: n }, (_, i) => (i + 1) * step) }
 }
 
-export function deployCardSvg(c: DeployCardInput): string {
-  const P = THEMES[c.theme]
-  const O = OUTCOME_COLOR[c.theme]
-  const mode = c.mode ?? 'family'
-  const win = c.window ?? { runs: CARD_RUNS }
-  const { bars, hued } = barModel(c)
-  const out: string[] = []
-  const W = DEPLOY_W
-  const left = PAD + AXIS
-  const right = W - PAD
+/** A swatched label in a key: its swatch, label and an emphasized tail. */
+interface Item { swatch: string; label: string; strong?: string }
 
-  // header: the deployment, what the bars are, when
-  out.push(`<circle cx="${PAD + 5}" cy="${PAD + 10}" r="5" fill="${c.color}"/>`)
-  out.push(text(PAD + 15, PAD + 15, c.name, 16, { fill: P.ink, weight: 600 }))
-  const what = c.runsError ? 'scan runs n/a' : 'runs' in win ? `last ${bars.length} scan runs` : `scan runs, last ${win.days} days`
-  out.push(text(PAD + 15 + interWidth(c.name, 16, 600) + 8, PAD + 15, what, 11, { fill: P.ink3 }))
-  out.push(text(right, PAD + 15, `${stamp(c.now)} UTC`, 10, { fill: P.ink3, anchor: 'end' }))
-
-  // the key above the bars: each hued family (its last run's time, and × its median when that's off by a third), or the
-  // outcomes
-  let y = PAD + 26
-  const items: { swatch: string; label: string; strong?: string }[] = []
+/** The key above the bars: each hued family (its last run's time, and × its median when that's off by a third), or the
+ *  outcomes. */
+function keyItems(bars: Bar[], hued: string[], theme: Theme, mode: BarMode): Item[] {
+  const items: Item[] = []
   if (mode === 'family') {
-    for (const l of legendModel(bars, hued, c.theme)) {
+    for (const l of legendModel(bars, hued, theme)) {
       if (l.last === null || (l.family === IDLE && !l.median)) continue
       const name = l.family === IDLE ? 'overhead' : l.family
       const ratio = l.median ? l.last / l.median : null
@@ -390,25 +375,46 @@ export function deployCardSvg(c: DeployCardInput): string {
       items.push({ swatch: l.color, label: `${name} ${fmtDur(l.last)}`, strong: off })
     }
   } else {
+    const O = OUTCOME_COLOR[theme]
     for (const [o, label] of [['ok', 'clean'], ['issues', 'open issue'], ['failed', 'failed'], ['cancelled', 'cancelled'], ['running', 'running']] as const) {
       if (bars.some(b => b.outcome === o)) items.push({ swatch: O[o], label })
     }
   }
-  let x = PAD
-  y += 4
+  return items
+}
+
+/** `items` in rows from `x0`, the first row's top at `y`, wrapping at `right`: the last row's top. */
+function drawItems(out: string[], items: Item[], P: Palette, x0: number, y: number, right: number): number {
+  let x = x0
   for (const it of items) {
     const w = 12 + interWidth(it.label, 10.5) + (it.strong ? interWidth(it.strong, 10.5, 600) : 0) + 10
-    if (x + w - 10 > right && x > PAD) { x = PAD; y += 15 }
+    if (x + w - 10 > right && x > x0) { x = x0; y += 15 }
     out.push(`<rect x="${r1(x)}" y="${r1(y + 1)}" width="8" height="8" rx="1.5" fill="${it.swatch}"/>`)
     out.push(text(x + 12, y + 9, it.label, 10.5, { fill: P.ink2 }))
     if (it.strong) out.push(text(x + 12 + interWidth(it.label, 10.5), y + 9, it.strong, 10.5, { fill: P.ink, weight: 600 }))
     x += w
   }
-  y += 18
+  return y
+}
 
-  // the bars
-  const H = 112
-  const y0 = y + 8
+/** The header: the deployment, what the bars are, and when, `right` the stamp's end. */
+function drawHeader(out: string[], c: DeployCardInput, n: number, right: number): void {
+  const P = THEMES[c.theme]
+  const win = c.window ?? { runs: CARD_RUNS }
+  out.push(`<circle cx="${PAD + 5}" cy="${PAD + 10}" r="5" fill="${c.color}"/>`)
+  out.push(text(PAD + 15, PAD + 15, c.name, 16, { fill: P.ink, weight: 600 }))
+  const what = c.runsError ? 'scan runs n/a' : 'runs' in win ? `last ${n} scan runs` : `scan runs, last ${win.days} days`
+  out.push(text(PAD + 15 + interWidth(c.name, 16, 600) + 8, PAD + 15, what, 11, { fill: P.ink3 }))
+  out.push(text(right, PAD + 15, `${stamp(c.now)} UTC`, 10, { fill: P.ink3, anchor: 'end' }))
+}
+
+/** The bars over `[left, right]`, `H` tall from `y0` (the duration axis's labels left of `left`), a rule where each UTC day
+ *  begins and its date under the first bar of the day: the dates' baseline. */
+function drawBars(out: string[], c: DeployCardInput, bars: Bar[], hued: string[], left: number, right: number, y0: number, H: number): number {
+  const P = THEMES[c.theme]
+  const O = OUTCOME_COLOR[c.theme]
+  const mode = c.mode ?? 'family'
+  const win = c.window ?? { runs: CARD_RUNS }
   const base = y0 + H
   const { hi, ticks } = hiOf(bars.map(b => b.secs))
   const Y = (s: number) => base - (Math.min(s, hi) / hi) * H
@@ -473,9 +479,15 @@ export function deployCardSvg(c: DeployCardInput): string {
     }
     if (b.manual) out.push(person(cx(i), base + 3, P.ink3))
   })
+  return dateY
+}
 
-  // the marks' key, under the dates
-  y = dateY + 8
+/** The marks' key (open issue, failed, step failed, cancelled, running, manual), in rows of 14 from `y`, wrapping at
+ *  `right`: the y under it. */
+function drawMarks(out: string[], c: DeployCardInput, bars: Bar[], y: number, right: number): number {
+  const P = THEMES[c.theme]
+  const O = OUTCOME_COLOR[c.theme]
+  const mode = c.mode ?? 'family'
   const keys: [string, string][] = []
   let kx = PAD
   const key = (draw: string, label: string) => { keys.push([draw, label]) }
@@ -498,38 +510,89 @@ export function deployCardSvg(c: DeployCardInput): string {
     out.push(text(lx, y + 8.5, label, 9.5, { fill: P.ink3 }))
     kx = lx + interWidth(label, 9.5) + 12
   }
-  if (keys.length) y += 14
+  return keys.length ? y + 14 : y
+}
+
+/** A metric's cell at `(x0, y)`, `cw` wide: its label, value and 7-day change over a sparkline `SH` tall of `STRIP_DAYS`,
+ *  the last 7 shaded. `SH + 36` tall. */
+function drawCell(out: string[], c: DeployCardInput, m: Metric, x0: number, y: number, cw: number, SH: number): void {
+  const P = THEMES[c.theme]
+  const sx0 = c.now - STRIP_DAYS * DAY
+  const line = c.theme === 'light' ? mix(c.color, '#000000', 0.3) : c.color
+  out.push(`<rect x="${r1(x0)}" y="${r1(y)}" width="${r1(cw)}" height="${SH + 36}" rx="4" fill="${P.panel}"/>`)
+  out.push(text(x0 + 6, y + 12, m.label, 9.5, { fill: P.ink3 }))
+  out.push(text(x0 + 6, y + 28, m.value ?? 'n/a', 13.5, { fill: m.value ? P.ink : P.ink3, weight: 600 }))
+  if (m.delta) out.push(text(x0 + cw - 5, y + 12, m.delta, 9.5, { fill: P.ink2, weight: 600, anchor: 'end' }))
+  const sy = y + 32
+  const X = (t: number) => x0 + 5 + ((t - sx0) / (c.now - sx0)) * (cw - 10)
+  out.push(`<rect x="${r1(X(c.now - 7 * DAY))}" y="${r1(sy)}" width="${r1(X(c.now) - X(c.now - 7 * DAY))}" height="${SH}" fill="${mix(P.panel, P.ink, 0.06)}"/>`)
+  if (m.pts.length) {
+    const vs = m.pts.map(p => p[1])
+    const [lo, hiV] = [Math.min(...vs), Math.max(...vs)]
+    const Yv = (v: number) => sy + SH - 2 - (hiV > lo ? (v - lo) / (hiV - lo) : 0.5) * (SH - 4)
+    const pts = m.pts.map(p => `${r1(X(p[0]))},${r1(Yv(p[1]))}`).join(' ')
+    if (m.pts.length > 1) out.push(`<polyline points="${pts}" fill="none" stroke="${line}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>`)
+    const [lt, lv] = m.pts[m.pts.length - 1]
+    out.push(`<circle cx="${r1(X(lt))}" cy="${r1(Yv(lv))}" r="2.2" fill="${line}"/>`)
+  }
+}
+
+/** The card's frame: its own opaque background and border around `body`. */
+const frame = (c: DeployCardInput, W: number, Hh: number, body: string[]): string => {
+  const P = THEMES[c.theme]
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${Hh}" viewBox="0 0 ${W} ${Hh}" font-family="Inter">`
+    + `<rect x="0.5" y="0.5" width="${W - 1}" height="${Hh - 1}" rx="8" fill="${P.bg}" stroke="${P.border}"/>${body.join('')}</svg>`
+}
+
+export function deployCardSvg(c: DeployCardInput): string {
+  const P = THEMES[c.theme]
+  const { bars, hued } = barModel(c)
+  const out: string[] = []
+  const W = DEPLOY_W
+  const right = W - PAD
+  drawHeader(out, c, bars.length, right)
+  const y = drawItems(out, keyItems(bars, hued, c.theme, c.mode ?? 'family'), P, PAD, PAD + 30, right) + 18
+  const dateY = drawBars(out, c, bars, hued, PAD + AXIS, right, y + 8, 112)
+  let sy = drawMarks(out, c, bars, dateY + 8, right)
 
   // the strip: 4 cells over 30 days, the last 7 shaded
-  y += 6
-  const metrics = stripModel(c)
+  sy += 6
   const gap = 6
   const cw = (W - 2 * PAD - 3 * gap) / 4
   const SH = 24
-  const sx0 = c.now - STRIP_DAYS * DAY
-  const line = c.theme === 'light' ? mix(c.color, '#000000', 0.3) : c.color
-  metrics.forEach((m, i) => {
-    const x0 = PAD + i * (cw + gap)
-    out.push(`<rect x="${r1(x0)}" y="${r1(y)}" width="${r1(cw)}" height="${SH + 36}" rx="4" fill="${P.panel}"/>`)
-    out.push(text(x0 + 6, y + 12, m.label, 9.5, { fill: P.ink3 }))
-    out.push(text(x0 + 6, y + 28, m.value ?? 'n/a', 13.5, { fill: m.value ? P.ink : P.ink3, weight: 600 }))
-    if (m.delta) out.push(text(x0 + cw - 5, y + 12, m.delta, 9.5, { fill: P.ink2, weight: 600, anchor: 'end' }))
-    const sy = y + 32
-    const X = (t: number) => x0 + 5 + ((t - sx0) / (c.now - sx0)) * (cw - 10)
-    out.push(`<rect x="${r1(X(c.now - 7 * DAY))}" y="${r1(sy)}" width="${r1(X(c.now) - X(c.now - 7 * DAY))}" height="${SH}" fill="${mix(P.panel, P.ink, 0.06)}"/>`)
-    if (m.pts.length) {
-      const vs = m.pts.map(p => p[1])
-      const [lo, hiV] = [Math.min(...vs), Math.max(...vs)]
-      const Yv = (v: number) => sy + SH - 2 - (hiV > lo ? (v - lo) / (hiV - lo) : 0.5) * (SH - 4)
-      const pts = m.pts.map(p => `${r1(X(p[0]))},${r1(Yv(p[1]))}`).join(' ')
-      if (m.pts.length > 1) out.push(`<polyline points="${pts}" fill="none" stroke="${line}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>`)
-      const [lt, lv] = m.pts[m.pts.length - 1]
-      out.push(`<circle cx="${r1(X(lt))}" cy="${r1(Yv(lv))}" r="2.2" fill="${line}"/>`)
-    }
-  })
-  y += SH + 36 + 13
-  out.push(text(PAD, y, '%: change over 7 days. $/run, run time: the median of the last 7 days’ clean runs', 9, { fill: P.ink3 }))
-  const Hh = Math.ceil(y + PAD - 2)
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${Hh}" viewBox="0 0 ${W} ${Hh}" font-family="Inter">`
-    + `<rect x="0.5" y="0.5" width="${W - 1}" height="${Hh - 1}" rx="8" fill="${P.bg}" stroke="${P.border}"/>${out.join('')}</svg>`
+  stripModel(c).forEach((m, i) => drawCell(out, c, m, PAD + i * (cw + gap), sy, cw, SH))
+  sy += SH + 36 + 13
+  out.push(text(PAD, sy, '%: change over 7 days. $/run, run time: the median of the last 7 days’ clean runs', 9, { fill: P.ink3 }))
+  return frame(c, W, Math.ceil(sy + PAD - 2), out)
+}
+
+/** The link-preview layout (`/scans`' `og:image`): `OG_W` × `OG_H`, rasterized at `OG_ZOOM` to the 1200 × 630 a preview
+ *  takes. The same bars, key and marks on the left, the strip's 4 cells stacked in a column on the right; no footnote. */
+export const OG_W = 480
+export const OG_H = 252
+export const OG_ZOOM = 2.5
+const OG_COL = 116
+
+export function deployOgSvg(c: DeployCardInput): string {
+  const P = THEMES[c.theme]
+  const { bars, hued } = barModel(c)
+  const out: string[] = []
+  const colX = OG_W - PAD - OG_COL
+  const right = colX - 8
+  const bottom = OG_H - PAD
+  drawHeader(out, c, bars.length, OG_W - PAD)
+  const y = drawItems(out, keyItems(bars, hued, c.theme, c.mode ?? 'family'), P, PAD, PAD + 30, right) + 18
+  // the marks' rows set the bars' height: measured first, then drawn under the dates
+  const marks = drawMarks([], c, bars, 0, right)
+  const dateY = bottom - (marks ? marks + 5 : 3)
+  const y0 = y + 8
+  drawBars(out, c, bars, hued, PAD + AXIS, right, y0, dateY - 21 - y0)
+  drawMarks(out, c, bars, dateY + 8, right)
+
+  // the strip, as a column from the key's top to the bottom
+  const gap = 6
+  const top = PAD + 26
+  const ch = (bottom - top - 3 * gap) / 4
+  stripModel(c).forEach((m, i) => drawCell(out, c, m, colX, top + i * (ch + gap), OG_COL, ch - 36))
+  return frame(c, OG_W, OG_H, out)
 }

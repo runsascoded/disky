@@ -10,6 +10,7 @@ import { stagedImageVersion } from '../stagedSlack.js'
 import { assignmentsCard, stagedCard, userCard, usersCard } from './pages.js'
 import { runCardSvg, runImagePath, runMaxAge, validRunId } from './run.js'
 import { runAt, runShapeAt } from './runData.js'
+import { scansDesc, scansHead, scansImagePath } from './scans.js'
 import { ensureWasm, FONT_FILES, svgToPng } from './render.js'
 import { KIND_SECTION, pageView, shellPage, storeOfPath, urlName, type OgKind, type PageView } from './routes.js'
 import { imagePath, ogKey, resolveImage, type OgTier } from './sign.js'
@@ -129,7 +130,10 @@ async function stampShell(env0: OgEnv, url: URL, html: Response): Promise<Respon
   if ((shell.page === 'map' || DRAWN.has(shell.page as OgKind)) && anonymousPolicy(env) !== 'generic') return html
   const id = shell.id && validRunId(shell.id) ? shell.id : null
   const run = id ? await scanRunRow(env, id) : null
-  return uncachedHtml(stampMeta(html, genericMeta(env, url, shell.page, id && `Scan ${id}`, run && scanRunDesc(run))))
+  const meta = genericMeta(env, url, shell.page, id && `Scan ${id}`, run && scanRunDesc(run))
+  // The primary's scan runs, drawn (`scans.ts`) where its previews show data
+  const head = shell.page === 'scans' && !at && env.OG_CARDS && anonymousPolicy(env) !== 'generic' ? await scansHead(env, storeKey(env), now()) : null
+  return uncachedHtml(stampMeta(html, head ? { ...meta, desc: scansDesc(head), image: url.origin + scansImagePath(head.version) } : meta))
 }
 
 /** The kinds this build draws; the rest keep their static card. */

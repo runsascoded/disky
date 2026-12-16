@@ -1,6 +1,6 @@
 /** A deployment's status card (`deployCard.ts`): its reductions as specs, and the card's text over a small fixture. */
 import { describe, expect, it } from 'vitest'
-import { type CardRun, barModel, deployCardInput, deployCardSvg, familySeconds, fmtDelta, fmtDur, fmtTick, hiOf, IDLE, OTHER, stripModel } from './deployCard'
+import { type CardRun, barModel, deployCardInput, deployCardSvg, deployOgSvg, familySeconds, fmtDelta, fmtDur, fmtTick, hiOf, IDLE, OG_H, OG_W, OG_ZOOM, OTHER, stripModel } from './deployCard'
 import type { FleetDeployment } from './fleetTypes'
 
 const DAY = 86400
@@ -104,6 +104,18 @@ describe('the card', () => {
       'open issue', 'step failed', 'running', 'manual', 'key times: newest run',
       'data', '2.20 TB', '+10%', 'objects', '1.1K', '+10%', '$/run', '$2.50', 'run time', '2m',
       '%: change over 7 days. $/run, run time: the median of the last 7 days’ clean runs',
+    ])
+  })
+  it('the link-preview layout: 480 × 252 (1200 × 630 at its zoom), the same text in the same order less the note', () => {
+    const svg = deployOgSvg({ name: 'gcs', color: '#EA4335', theme: 'dark', now: NOW, runs: RUNS, points: POINTS })
+    expect([/^<svg[^>]* width="(\d+)" height="(\d+)"/.exec(svg)?.slice(1), OG_W * OG_ZOOM, OG_H * OG_ZOOM]).toEqual([['480', '252'], 1200, 630])
+    expect([...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(m => m[1])).toEqual([
+      'gcs', 'last 3 scan runs', '1970-01-31 12:00 UTC',
+      'list 70s', 'digest 38s', 'other steps 2s', 'overhead 10s',
+      '1m', '2m',
+      '1/29',
+      'open issue', 'step failed', 'running', 'manual', 'key times: newest run',
+      'data', '2.20 TB', '+10%', 'objects', '1.1K', '+10%', '$/run', '$2.50', 'run time', '2m',
     ])
   })
   it('outcome mode: one fill per bar, the outcomes as the key', () => {
