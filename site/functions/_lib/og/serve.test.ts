@@ -509,8 +509,8 @@ describe('a page\'s anonymous preview, from the URL alone', () => {
         preview(path, await runsEnv({ OG_ANONYMOUS: p, STORES_JSON } as Partial<OgEnv>)))
       const named = { desc: 'What each scan job did: status, phases and timing.', image: img('scans') }
       expect(out).toEqual([
-        { title: 'Scan runs · CW storage', desc: 'Newest scan run: Failed · finished 2026-10-26 11:20 UTC', image: '/og/scans.png?v=2.1793013600&r=8&c=1' },
-        { title: 'Scan runs · CW storage', desc: 'Newest scan run: Failed · finished 2026-10-26 11:20 UTC', image: '/og/scans.png?v=2.1793013600&r=8&c=1' },
+        { title: 'Scan runs · CW storage', desc: 'Newest scan run: Failed · finished 2026-10-26 11:20 UTC', image: '/og/scans.png?v=2.1793013600&r=8&c=2' },
+        { title: 'Scan runs · CW storage', desc: 'Newest scan run: Failed · finished 2026-10-26 11:20 UTC', image: '/og/scans.png?v=2.1793013600&r=8&c=2' },
         { title: 'Scan runs · CW storage', ...named },
         { title: 'Scan runs · CW — meta', ...named },
       ])
@@ -523,7 +523,7 @@ describe('a page\'s anonymous preview, from the URL alone', () => {
         now.mockReturnValue(1793010000 * 1000 + 301_000)
         const later = await preview('/scans', e)
         expect([running?.desc, running?.image, later?.image]).toEqual([
-          'Newest scan run: Running · started 2026-10-26 10:20 UTC', '/og/scans.png?v=2.1793010000.r5976700&r=8&c=1', '/og/scans.png?v=2.1793010000.r5976701&r=8&c=1',
+          'Newest scan run: Running · started 2026-10-26 10:20 UTC', '/og/scans.png?v=2.1793010000.r5976700&r=8&c=2', '/og/scans.png?v=2.1793010000.r5976701&r=8&c=2',
         ])
       } finally {
         now.mockRestore()

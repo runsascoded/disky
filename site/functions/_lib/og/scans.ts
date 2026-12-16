@@ -11,8 +11,9 @@ import { RUNNING_TTL_S } from './run.js'
 
 const { floor } = Math
 
-/** Bump when the drawing changes: an unchanged version's URL is otherwise the same image for its whole cache life. */
-const SCANS_CARD_V = '1'
+/** Bump when the drawing changes: an unchanged version's URL is otherwise the same image for its whole cache life (a
+ *  colo's, a browser's, and Slack's for a link already shared). `scansCard.test.ts` pins the drawing's hash beside it. */
+export const SCANS_CARD_V = '2'
 
 /** The store's scan runs as the page's preview reads them: how many, their newest write, and the newest run. */
 export interface ScansHead {

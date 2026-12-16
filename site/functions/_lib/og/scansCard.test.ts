@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BUILD } from '../build'
 import { sqliteD1 } from '../testD1'
+import { SCANS_CARD_V } from './scans'
 import type { OgEnv } from './serve'
 import { serveScansCard } from './scansCard'
 
@@ -52,8 +53,15 @@ describe('`/scans`\' card', () => {
       '15m', '30m', '45m', '1h',
       'data', '2 TB', 'objects', '1K', '$/run', '$2.00', 'run time', '60m',
     ])
-    const key = `https://cw.example/og/scans.png?v=1.${NOW - DAY + 3600}&r=8&c=1&bld=${BUILD.sha}`
+    const key = `https://cw.example/og/scans.png?v=1.${NOW - DAY + 3600}&r=8&c=2&bld=${BUILD.sha}`
     expect([mocks.match.mock.calls.map(c => c[0].url), mocks.put.mock.calls.map(c => c[0].url)]).toEqual([[key], [key]])
+  })
+
+  it('a change to the drawing comes with a new card version: the fixture\'s drawing, hashed, pinned beside `SCANS_CARD_V`', async () => {
+    const r = await get(await env(), '/og/scans.png')
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await r.arrayBuffer()))
+    const sha = [...digest].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16)
+    expect([SCANS_CARD_V, sha]).toEqual(['2', '41be86c4781b5fd1'])
   })
 
   it('a cached render is served without reading the runs again', async () => {
