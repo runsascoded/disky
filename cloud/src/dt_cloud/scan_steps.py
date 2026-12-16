@@ -1,5 +1,6 @@
 """A scan's steps (specs/pipelines-everywhere.md §2.1): `dt-cloud scan step <name> [arg]`, one idempotent function per
-step, each run as its own task by `job/nf/scan.nf` (or by hand on a machine holding the data store's mount).
+step, each run in a task of the scan's DAG (`scan_dag`; Nextflow runs it as the head's rendered `scan.nf`), or by hand
+on a machine holding the data store's mount.
 
 Every step reads two things:
 - the deployment's profile (`scan_profile.ScanProfile`, from `$DT_SCAN_PROFILE_JSON`, which the head sets, or
@@ -21,8 +22,9 @@ Adding a step (gcs's access-ingest, rules, healthcheck, … are steps like any o
 
 - `core`: on for every deployment unless the profile `skip`s it (`skippable`); a non-core step runs only where the
   profile's `steps` lists it.
-- `stage`: where `scan.nf` runs it. `pre` (beside `list`, before `index`), `post` (after `index-sync`, in the post
-  task, in registry order). The core's own stages (`list`, `index`, `serve`, `sync`) are wired in `scan.nf` itself.
+- `stage`: where the DAG runs it (`scan_dag.build`). `pre` (beside `list`, before `index`), `side` (its own task from
+  the start), `post` (after `index-sync`, in the post task, in registry order). The core's own stages (`list`, `index`,
+  `serve`, `sync`) are wired in `scan_dag.build` itself, and so is `digest`'s own task after the interval-store append.
 - `soft`: the step never fails the run (an unexpected error is a warning, exit 0), so a dependent step always runs:
   the DAG's "soft dependency" (index waits for access-ingest, but runs without its output).
 - `leaves`, `side`, `converges`, `checks`: a soft step's failure, as /scans reads it (the run succeeded, so its
@@ -48,7 +50,8 @@ Adding a step (gcs's access-ingest, rules, healthcheck, … are steps like any o
   (`ctx.need(path)`), and `scan head -F` reruns every task with the cache off (each then skips what's done).
 
 Tests and DAG checks: `DT_SCAN_STEP_FAKE=<file>` makes every step append `<name> <arg>` to the file and return;
-`DT_SCAN_STEP_FAIL=<name>` makes that step exit 1 (its marker unwritten).
+`DT_SCAN_STEP_FAIL=<name>` makes that step exit 1 (its marker unwritten); `DT_SCAN_STEP_FAIL_ONCE=<name> <arg>` (a marker
+line) makes only its first run exit 1 (a `<fake file>.failed` sentinel), so a retry succeeds.
 """
 from __future__ import annotations
 
@@ -58,15 +61,18 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
 from disk_tree.env import name as env_name
 
-from .heartbeat import Tail, run_teed, set_stage
+from .append_runner import JOB_NAME as BATCH_JOB_NAME
+from .heartbeat import Tail, clip, run_teed, set_stage
 from .index_parts import PART_JSON, Part, part_ids, split_parts
 from .scan_profile import ScanProfile
 from .task_size import NPROC_ENV, task_cpus, task_ram
@@ -80,6 +86,7 @@ PROFILE_PATH_ENV = "DT_SCAN_PROFILE"
 DATA_MOUNT_ENV = "DT_DATA_MOUNT"
 FAKE_ENV = "DT_SCAN_STEP_FAKE"
 FAIL_ENV = "DT_SCAN_STEP_FAIL"
+FAIL_ONCE_ENV = "DT_SCAN_STEP_FAIL_ONCE"
 IDENTITY = ("SNAP_ID", "GEN", "DT_JOB_START")
 #: Credentials whose absence turns a serving step into a logged skip (the gate; the values never reach argv or logs).
 CF = ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")
@@ -140,10 +147,22 @@ def step(name: str, *, core: bool = True, skippable: bool = True, stage: str = "
     return deco
 
 
+#: A core step's nonfatal parts that run as phases of their own (`_publish`'s side outputs), so a failure reads as
+#: that part's, with its own failure fields, and not as the core step's phase, which would say the scan is short.
+SOFT_PHASES: dict[str, dict[str, str | bool | None]] = {
+    "lifecycle": {"leaves": "the buckets' lifecycle rules not recorded for this scan: its Bucket lifecycle section has none",
+                  "side": True, "converges": False, "checks": False},
+    "rules": {"leaves": "the attribution rules not refreshed: the site keeps the last ones written",
+              "side": True, "converges": False, "checks": False},
+}
+
+
 def failure_table() -> dict[str, dict[str, str | bool | None]]:
-    """Each soft step's failure fields, in registry order: what /scans classifies a succeeded run's failed (or
-    skipped) phase by. A phase named for no soft step isn't here, and reads as leaving the scan short."""
-    return {n: {"leaves": s.leaves, "side": s.side, "converges": s.converges, "checks": s.checks} for n, s in STEPS.items() if s.soft}
+    """Each soft step's failure fields, in registry order, then each of `SOFT_PHASES`: what /scans classifies a
+    succeeded run's failed (or skipped) phase by. A phase named for neither isn't here, and reads as leaving the scan
+    short."""
+    return {**{n: {"leaves": s.leaves, "side": s.side, "converges": s.converges, "checks": s.checks} for n, s in STEPS.items() if s.soft},
+            **SOFT_PHASES}
 
 
 def failure_json() -> str:
@@ -179,8 +198,8 @@ class _Printer:
         err(phase_line(name, self._clock(), note))
         return 0 if warn else rc
 
-    def alert(self, level: str, message: str) -> None:
-        err(f"alert ({level}, no run recorded): {message}")
+    def alert(self, level: str, message: str, links: Sequence[tuple[str, str]] = ()) -> None:
+        err(f"alert ({level}, no run recorded): {message}" + "".join(f" · {label}: {url}" for label, url in links))
 
     def phases(self) -> list[dict]:
         return []
@@ -234,7 +253,7 @@ class Ctx:
     work: Path
     run: object
     #: How `sh` runs a command (`subprocess.run`'s shape; tests pass a fake). The default, `run_teed`, also feeds the
-    #: open phase's heartbeat `tail` its output.
+    #: open phase's heartbeat `tail` (else one of its own) its output, and so the liveness line.
     sh_impl: Callable[..., subprocess.CompletedProcess] = run_teed
     #: The open phase's first nonfatal command failure (exit code, warning): the phase ends failed with a warn alert
     failure: tuple[int, str] | None = None
@@ -244,6 +263,8 @@ class Ctx:
     last: subprocess.CompletedProcess | None = None
     #: The open phase's explicit skip (`skip`): its end's note says `skipped (<kind>): <reason>`
     skipped: str | None = None
+    #: The skip's alert links (`skip`'s `links`: `(label, url)` pairs, e.g. the job holding a store's lease)
+    skip_links: tuple[tuple[str, str], ...] = ()
     #: The open phase's end note, set by its body (e.g. the probe's verdict); None: `phase`'s own `note`
     note: str | None = None
 
@@ -382,7 +403,9 @@ class Ctx:
         accepts only documented expected nonzero results, such as exit 1 for attribution-rule findings."""
         argv = [str(a) for a in argv]
         err("+ " + " ".join(argv))
-        teed = {"tail": self.tail} if self.tail is not None and self.sh_impl is run_teed else {}
+        # always teed (a `Tail` of its own outside a recorded phase): while it runs, the command is this process's
+        # child (`heartbeat.current_child`), whose latest line the liveness line shows (a nested `dt-cloud` has none)
+        teed = {"tail": self.tail or Tail()} if self.sh_impl is run_teed else {}
         r = self.last = self.sh_impl(argv, env={**self.env, **(env or {})}, stdout=subprocess.PIPE if capture else None, text=True, **teed)
         if r.returncode and r.returncode not in allowed_codes:
             if fatal:
@@ -401,6 +424,7 @@ class Ctx:
         self.run.begin(name)
         set_stage(name)
         self.failure = self.skipped = self.note = None
+        self.skip_links = ()
         try:
             with self.beating(name):
                 yield
@@ -411,32 +435,40 @@ class Ctx:
             self.run.end(name, 1)
             raise
         finally:
-            failure, skipped, set_note = self.failure, self.skipped, self.note
+            failure, skipped, set_note, links = self.failure, self.skipped, self.note, self.skip_links
             self.failure = self.skipped = self.note = None
+            self.skip_links = ()
         note = set_note or note
         if failure:
             self.run.end(name, failure[0], warn=True, msg=failure[1], note=note)
         elif skipped:
             self.run.end(name, 0, note=f"{note}, {skipped}" if note else skipped)
-            self.run.alert("warn", f"{name} {skipped}")
+            self.run.alert("warn", f"{name} {skipped}", **({"links": links} if links else {}))
         else:
             self.run.end(name, 0, note=note)
 
-    def skip(self, kind: str, reason: str) -> None:
+    def skip(self, kind: str, reason: str, links: Sequence[tuple[str, str]] = ()) -> None:
         """The open phase's work was skipped, for `reason`: it ends done, its note's `skipped (<kind>): <reason>`
         (`scan_runs.phase_skip`) making the run read short on /scans with that reason (as its step's failure would),
-        and a warn alert names it."""
+        and a warn alert names it, with `links` (`(label, url)`: what the reason names, e.g. the job holding a lease)."""
         self.skipped = f"skipped ({kind}): {reason}"
+        self.skip_links = tuple(links)
+
+    def recorded(self, phase: str) -> dict | None:
+        """This run's record's latest closed attempt at `phase` (its row: `status`, `note`, …), else None: never guessed,
+        only read from the record (a running phase's note is a heartbeat's output line, not its verdict; a recorder that
+        can't read the record, or a failed read, has none)."""
+        read = getattr(self.run, "phases", None)  # a recorder that can't read the record: nothing recorded
+        rows = [p for p in (read() if read else []) if p["phase"] == phase and p.get("status") != "running"]
+        return max(rows, key=lambda p: p["seq"]) if rows else None
 
     def recorded_skip(self, phase: str) -> str | None:
         """`<phase> skipped (<kind>): <reason>` when this run's record says `phase`'s latest closed attempt was skipped
-        (`scan_runs.phase_skip`), else None: never guessed, only read from the record (a running phase's note is a
-        heartbeat's output line, not its verdict)."""
+        (`scan_runs.phase_skip`), else None (`recorded`)."""
         from .scan_runs import phase_skip
 
-        read = getattr(self.run, "phases", None)  # a recorder that can't read the record: nothing recorded
-        rows = [p for p in (read() if read else []) if p["phase"] == phase and p.get("status") != "running"]
-        clause = phase_skip(max(rows, key=lambda p: p["seq"])["note"]) if rows else None
+        row = self.recorded(phase)
+        clause = phase_skip(row.get("note")) if row else None
         return f"{phase} {clause}" if clause else None
 
     @contextmanager
@@ -703,12 +735,14 @@ def _import(ctx: Ctx, bucket: str, kind: str, listing: Path) -> None:
 
 
 @step("list", skippable=False, stage="list", arg=True, requires=_list_check,
-      options={"import": bool, "bulk_args": list, "import_args": list, "threads": int, "weights": bool})
+      options={"import": bool, "bulk_args": list, "import_args": list, "last": bool, "threads": int, "weights": bool})
 def list_source(ctx: Ctx, uri: str | None) -> None:
     """One source's listing (`disk-tree bulk-list`, `-x clear`: a retried task never merges a half-finished attempt's
     shards), and with `options.list.import` its layer-2 at once (the per-source machine imports what it listed; the
     layer-2 goes to the data store, the canonical input every later one-shot reads). Skips when its output exists.
-    `options.list.weights`: chunk weights (`-W`) from the source's newest earlier listing in the data store."""
+    `options.list.weights`: chunk weights (`-W`) from the source's newest earlier listing in the data store. An `hf://`
+    source is listed against that same earlier listing (`-l`: what the token no longer sees fails the task, where the Hub
+    would just leave it out) unless `options.list.last` is false, for a scan after the last private unit was deleted."""
     if not uri:
         raise StepFailed(2, "list needs the source URI")
     src = ctx.profile.source(uri)
@@ -735,12 +769,19 @@ def list_source(ctx: Ctx, uri: str | None) -> None:
             err(f"WARN: no earlier completed listing of {b}: listing with unweighted chunks")
         else:
             weights = ["-W", f"{prior}/*.parquet"]
+    last: list[object] = []
+    if src.kind == "hf" and ctx.opt("list", "last", True):
+        prior = ctx.prior_listing(b)
+        if prior is None:
+            err(f"no earlier completed listing of {b}: not checking for buckets/repos the token no longer sees")
+        else:
+            last = ["-l", prior]
     with ctx.phase(f"list {b}"):
         ctx.sh(["disk-tree", "bulk-list", *ctx.opt("list", "bulk_args", []), uri,
                 *(["-E", endpoint] if endpoint else []), "-o", ctx.listing_out(b),
                 # the Hub lister is one rate-limited process (`-w` requests in flight); it refuses `-P`
                 *(["-P", src.procs or ctx.nproc] if src.kind != "hf" else []),
-                *(["-w", threads] if threads else []), "-x", "clear", *weights, *src.args])
+                *(["-w", threads] if threads else []), "-x", "clear", *weights, *last, *src.args])
     if imports:
         with ctx.phase(f"import {b}"):
             _import(ctx, b, src.kind, listing)
@@ -751,8 +792,18 @@ def _index_check(p: ScanProfile) -> list[str]:
     mode = o.get("mode", "layer2")
     if mode not in ("layer2", "path-index"):
         return [f"options.index.mode: layer2 or path-index (got {mode!r})"]
+    sized = []
+    if "age_floor" in o:
+        from .digest import parse_bytes
+
+        try:
+            parse_bytes(o["age_floor"])
+        except ValueError:
+            sized = [f"options.index.age_floor: a size, as 64MiB (got {o['age_floor']!r})"]
+        if mode == "path-index" and not o.get("age_pyramids"):
+            sized.append("options.index.age_floor: nothing to floor without age_pyramids (path-index mode writes no age pyramids otherwise)")
     if mode == "path-index":
-        problems = [f"options.index.{k}: only with mode layer2" for k in ("webdata", "threads") if k in o]
+        problems = sized + [f"options.index.{k}: only with mode layer2" for k in ("webdata", "threads") if k in o]
         if p.opts("list").get("import"):
             problems.append("options.list.import: path-index reads the listings themselves (no per-source layer-2)")
         if urlparse(p.data).scheme not in ("gs", "gcs", ""):
@@ -770,7 +821,7 @@ def _index_check(p: ScanProfile) -> list[str]:
                     except ValueError as e:
                         problems.append(f"options.index.parts.{b}: {e}")
         return problems
-    return [f"options.index.{k}: only with mode path-index" + (" (index-write writes the age pyramids itself)" if k == "age_pyramids" else "")
+    return sized + [f"options.index.{k}: only with mode path-index" + (" (index-write writes the age pyramids itself)" if k == "age_pyramids" else "")
             for k in ("attribution", "access", "rules", "age_pyramids", "verify", "annotate", "parts") if k in o]
 
 
@@ -790,7 +841,7 @@ def index_parts(profile: ScanProfile) -> list[tuple[str, Part]]:
 
 @step("index", skippable=False, stage="index", requires=_index_check,
       options={"mode": str, "webdata": list, "lifecycle": bool, "mem": str, "threads": int, "args": list,
-               "attribution": list, "access": str, "rules": bool, "age_pyramids": bool, "verify": bool, "annotate": list,
+               "attribution": list, "access": str, "rules": bool, "age_pyramids": bool, "age_floor": str, "verify": bool, "annotate": list,
                "parts": dict})
 def index(ctx: Ctx, arg: str | None) -> None:
     """Every source's layer-2 (imported here from the listings unless `list` did), the snapshot JSONs
@@ -798,10 +849,11 @@ def index(ctx: Ctx, arg: str | None) -> None:
     published to `snapshots/<subdir>/<scan>/` (+ `lifecycle.json`), and the index tiers (`dt-cloud index-write`) under
     `<layer2>/index/<gen>/`, `path-index.parquet` copied last: the skip-if-done mark. `options.index.mode: path-index`
     builds both from the listings in one pass instead (`path_index`; with `age_pyramids` and `verify`).
+    `options.index.age_floor`: the age pyramids' per-path floor, fixed (`_age_floor`), in either mode.
     `options.index.mem`: DuckDB's memory limit (index-write's; under path-index, the age pyramids' and the check's).
 
     `options.index.parts` (path-index mode; `{bucket: [split bounds]}`, `{}` for one part per bucket): the index
-    sharded (`index_parts`). `scan step index <part id>` (scan.nf's `index_part` fan-out, one task per part) writes
+    sharded (`index_parts`). `scan step index <part id>` (the DAG's `index_part` fan-out, one task per part) writes
     one part to `<layer2>/index-parts/<gen>/<id>/`; `scan step index` then merges them into exactly the one pass's
     outputs and carries on as it does."""
     if ctx.opt("index", "mode", "layer2") == "path-index":
@@ -840,22 +892,31 @@ def index(ctx: Ctx, arg: str | None) -> None:
         return
     out = ctx.work / "index"
     with ctx.phase("index-write"):
-        ctx.sh(["dt-cloud", "index-write", *(["-m", ctx.opt("index", "mem")] if ctx.opt("index", "mem") else []),
+        ctx.sh(["dt-cloud", "index-write", *(["-m", ctx.opt("index", "mem")] if ctx.opt("index", "mem") else []), *_age_floor(ctx),
                 "-t", ctx.opt("index", "threads") or ctx.nproc, "-o", out, *ctx.expand(ctx.opt("index", "args", [])), *srcs])
         files = sorted(out.glob("*.parquet"), key=lambda p: (p.name == "path-index.parquet", p.name))
         for f in files:
             copy_atomic(f, key_dir / f.name)
 
 
+def _age_floor(ctx: Ctx) -> list[str]:
+    """`options.index.age_floor` (`64MiB`) as the age pyramid writers' `-F`; unset: their own rule, which follows the
+    scan's total."""
+    floor = ctx.opt("index", "age_floor")
+    return ["-F", str(floor)] if floor else []
+
+
 def _publish(ctx: Ctx, web: Path) -> None:
-    """The snapshot JSONs in `web` to `snapshots/<subdir>/<scan>/` (+ the sources' `lifecycle.json`, and with
-    `options.index.rules` the attribution rules' `snapshots/<subdir>/rules.json`; both never fatal)."""
+    """The snapshot JSONs in `web` to `snapshots/<subdir>/<scan>/`, then, each in a phase of its own (`SOFT_PHASES`:
+    never fatal, and a failure leaves the scan whole), the sources' `lifecycle.json` (`lifecycle`) and with
+    `options.index.rules` the attribution rules' `snapshots/<subdir>/rules.json` (`rules`)."""
     dest = ctx.data_root / ctx.snapshots / ctx.scan
     with ctx.phase("publish"):
         dest.mkdir(parents=True, exist_ok=True)
         for f in sorted(web.glob("*.json")):
             copy_atomic(f, dest / f.name)
-        if ctx.opt("index", "lifecycle", False):
+    if ctx.opt("index", "lifecycle", False):
+        with ctx.phase("lifecycle"):
             # a GCS source by its `gs://` URI (the pull picks the cloud by scheme); `-k`: an unreadable bucket is left out
             # the S3 sources' endpoint from the profile (one per pull: they share a store), not the sweep's env var
             eps = sorted({src.endpoint for src in ctx.profile.sources if src.kind != "gcs" and src.endpoint})
@@ -865,7 +926,8 @@ def _publish(ctx: Ctx, web: Path) -> None:
             ctx.sh(["dt-cloud", "lifecycle", "pull", "-k", *(["-E", eps[0]] if eps else []),
                     *[a for s in ctx.profile.sources for a in ("-b", f"gs://{s.bucket}" if s.kind == "gcs" else s.bucket)],
                     "-o", dest / "lifecycle.json"], fatal=False, warn="lifecycle pull failed")
-        if ctx.opt("index", "rules", False):
+    if ctx.opt("index", "rules", False):
+        with ctx.phase("rules"):
             rules = ctx.work / "rules.json"
             ctx.sh(["dt-cloud", "rules", "-o", rules], fatal=False, allowed_codes=(1,), warn="attribution rules failed")
             if rules.exists():
@@ -947,7 +1009,7 @@ def path_index(ctx: Ctx) -> None:
     duck = [*(["-m", ctx.opt("index", "mem")] if ctx.opt("index", "mem") else []), "-t", ctx.nproc]
     if ctx.opt("index", "age_pyramids", False):
         with ctx.phase("age-index"):
-            ctx.sh(["dt-cloud", "age-pyramid", "-c", *duck, "-o", pi, pi / "path-index.parquet"])
+            ctx.sh(["dt-cloud", "age-pyramid", "-c", *_age_floor(ctx), *duck, "-o", pi, pi / "path-index.parquet"])
     if ctx.opt("index", "verify", False):
         with ctx.phase("verify"):
             ctx.sh(["dt-cloud", "index-verify", *duck, "-d", ctx.scan, "-g", ctx.gen,
@@ -1135,24 +1197,27 @@ def static_names(ctx: Ctx, arg: str | None) -> None:
                    else ["build", *args, *ctx.opt("static-names", "build_args", [])])
             ctx.sh(["dt-cloud", "static-names", *sub], fatal=False, warn=f"static-names {sub[0]} failed for {ctx.scan}")
         return
-    from .append_runner import BUSY, NOT_NEXT
+    from .append_runner import BUSY, BUSY_OUT_VAR, NOT_NEXT
 
     prof = ctx.opt("static-names", "profile") or ctx.env["STATIC_NAMES_PROFILE"]
     # exit 4: another coordinator (a catch-up, or an earlier scan's run) or a compaction holds the store's lease; it
     # appends this scan too, else the next run does. Until then search refuses the scan: an explicit skip (the probe
     # reads it from the record and skips those refusals; /scans shows the run `incomplete`, with this reason, until a
-    # later run's append makes it `recovered`)
+    # later run's append makes it `recovered`). The reason names the holder (`busy_reason`), its alert links it
     with ctx.phase("static-names", note="overlapped"):
         # `merge: false`: the due carries (and a compaction) wait for `runs merge` on its own schedule, never a scan's task.
         # `compact_cmd`: the carries are submitted here (not waited on), and a due compaction, an hours-long fold, is
         # deferred (`-D`) to this command, which runs `runs merge` apart (cw: its own coordinator job)
         merge = ctx.opt("static-names", "merge", True)
         compact_cmd = ctx.opt("static-names", "compact_cmd") if merge else None
+        busy = busy_out(ctx, "static-names")
         out = ctx.sh(["dt-cloud", "static-names", "runs", "add", "-c", *([] if merge else ["-M"]), *(["-D"] if compact_cmd else []), ctx.scan],
-                     env={"STATIC_NAMES_PROFILE": str(prof)}, fatal=False, warn=f"static-names runs add failed for {ctx.scan}",
-                     allowed_codes=(BUSY,), capture=bool(compact_cmd))
+                     env={"STATIC_NAMES_PROFILE": str(prof), BUSY_OUT_VAR: str(busy)}, fatal=False,
+                     warn=f"static-names runs add failed for {ctx.scan}", allowed_codes=(BUSY,), capture=bool(compact_cmd))
         if ctx.last is not None and ctx.last.returncode == BUSY:
-            ctx.skip("busy", STATIC_NAMES_BUSY)
+            rec = read_busy(busy)
+            ctx.skip("busy", busy_reason(rec, "static-names", **STATIC_NAMES_AFTER) if rec else STATIC_NAMES_BUSY,
+                     links=busy_links(ctx.env, rec))
         elif ctx.last is not None and ctx.last.returncode == NOT_NEXT:
             ctx.note = PASSED_OVER  # failed, and no later run's append takes the scan: /scans never reads it recovered
         elif out and (deferred := json.loads(out.strip().splitlines()[-1]).get("deferred")):
@@ -1185,11 +1250,18 @@ def static_lag(ctx: Ctx, probe: bool = False) -> dict | None:
                               "that many tiers; run `dt-cloud static-names runs merge`")
     if lag and lag["episode"] == "start":
         why = " (this deployment skips its static-names step)" if "static-names" in ctx.profile.skip else (
-            f" (static-names skipped: {r})" if (r := ctx.recorded_skip("static-names")) else "")
+            f" ({skip_kind(r)})" if (r := ctx.recorded_skip("static-names")) else "")
         ctx.run.alert("warn", f"static name index lags: its newest scan is {lag['newest']}, {len(lag['behind'])} published scans behind "
                               f"({lag['behind'][0]} … {lag['behind'][-1]}, {lag['s'] / 3600:.1f} h){why}; search refuses them until the "
                               "catch-up appends them")
     return lag
+
+
+def skip_kind(skip: str) -> str:
+    """A recorded skip (`Ctx.recorded_skip`: `<phase> skipped (<kind>): <reason>`) as `<phase> skipped: <kind>` (bare
+    `<phase> skipped` without a kind), for a line beside the skip's own alert, which carries its reason."""
+    m = re.match(r"(.+? skipped)(?: \(([^)]*)\))?: ", skip)
+    return skip if not m else f"{m[1]}: {m[2]}" if m[2] else m[1]
 
 
 #: A staged append refused the scan (`append_runner.NOT_NEXT`, with `-c`: a newer scan was appended first, or its
@@ -1197,9 +1269,66 @@ def static_lag(ctx: Ctx, probe: bool = False) -> dict | None:
 #: later run's takes it, and /scans (`scanRunsModel.phasePassedOver`) never reads the failure as recovered by one.
 PASSED_OVER = "passed over: the store's append order is past this scan, or its path sort isn't published; no later run appends it"
 
-#: Why a scan's static-names step was skipped (`runs add` exit `BUSY`): its phase note's reason, and the probe's.
+#: Why a scan's static-names step was skipped (`runs add` exit `BUSY`): its phase note's reason, and the probe's, when
+#: the CLI said nothing of the holder (`busy_reason` names it).
 STATIC_NAMES_BUSY = ("another coordinator or a compaction holds the static-names store's lease; search for this scan "
                      "comes with its append or the next run")
+#: What comes of a scan the static-names store's lease held off (`busy_reason`'s tails), by who held it.
+STATIC_NAMES_AFTER = {"coordinator": "search for this scan comes with its append or the next run",
+                      "compaction": "search for this scan comes with the first append after it publishes"}
+
+def busy_out(ctx: Ctx, step: str) -> Path:
+    """Where `step`'s append writes the holder it found (`append_runner.BUSY_OUT_VAR`), any earlier run's removed."""
+    p = ctx.work / f"{step}.busy.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.unlink(missing_ok=True)
+    return p
+
+
+def read_busy(p: Path) -> dict | None:
+    """The holder an append exiting `BUSY` wrote (`append_runner.busy_record`); None when it wrote none (a CLI from before
+    the record)."""
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def busy_when(since: str, now: datetime) -> str:
+    """A lease's `since` in UTC: `21:58Z` on `now`'s UTC day, else `11-25 21:58Z`."""
+    t = datetime.fromisoformat(since).astimezone(timezone.utc)
+    return t.strftime("%H:%MZ" if t.date() == now.astimezone(timezone.utc).date() else "%m-%d %H:%MZ")
+
+
+def busy_reason(rec: Mapping, store: str, coordinator: str, compaction: str, now: datetime | None = None) -> str:
+    """A skip's reason naming the lease's holder (`append_runner.busy_record`): `compaction <gen> → <its successor's
+    suffix> (job <name> in <region>, since <time>) holds the <store> store; <compaction>`, or `another coordinator (…)
+    holds the <store> store's lease; <coordinator>`. A holder that is no Batch job name (`host:pid`) is named bare; any
+    part the record lacks is left out. /scans links the `job <name>` (`scanRunsModel.reasonHolder`)."""
+    now = now or datetime.now(timezone.utc)
+    h = rec.get("holder")
+    who = [] if not h else [f"job {h}" + (f" in {rec['region']}" if rec.get("region") else "") if BATCH_JOB_NAME.fullmatch(h) else h]
+    who += [f"since {busy_when(rec['since'], now)}"] if rec.get("since") else []
+    paren = f" ({', '.join(who)})" if who else ""
+    if rec.get("lease") == "compaction":
+        gens = f" {rec['gen']} → {rec['to'].rsplit('.', 1)[-1]}" if rec.get("gen") and rec.get("to") else ""
+        return f"compaction{gens}{paren} holds the {store} store; {compaction}"
+    return f"another coordinator{paren} holds the {store} store's lease; {coordinator}"
+
+
+def busy_links(env: Mapping[str, str], rec: Mapping | None) -> tuple[tuple[str, str], ...]:
+    """A busy skip's alert link to the lease's holder, labelled by its lease (`compaction job`): `<SITE_URL>/scans?job=…`
+    (`scan_runs.job_scans_url`: the site opens the job's recorded run, else its Batch job), else, without `$SITE_URL`, the
+    job's Batch console page (the record's project and region). None for a holder that is no Batch job, or nowhere to
+    link."""
+    from .scan_runs import batch_job_url, job_scans_url
+
+    h = (rec or {}).get("holder")
+    if not rec or not h or not BATCH_JOB_NAME.fullmatch(h):
+        return ()
+    label = f"{rec.get('lease') or 'holder'} job"
+    if (site := (env.get("SITE_URL") or "").strip()):
+        return ((label, job_scans_url(site, h, rec.get("region"))),)
+    if rec.get("project") and rec.get("region"):
+        return ((label, batch_job_url(rec["project"], rec["region"], h)),)
+    return ()
 
 
 @step("publish-r2", stage="serve", soft=True, options={"args": list, "require": list, "keys": list, "barrier": bool},
@@ -1236,11 +1365,16 @@ def _iv_check(p: ScanProfile) -> list[str]:
         bad.append("options.interval-store.source: only on the one-machine path (the staged one reads its profile's layouts)")
     if not p.primary and not o.get("store"):
         bad.append("options.interval-store.store: required for a secondary store (an independent namespace)")
+    if (job := o.get("compact_job")) is not None:
+        if o.get("profile"):
+            bad.append("options.interval-store.compact_job: only on the one-machine path (the staged one submits its compactions itself)")
+        if set(job) != {"profile"} or not isinstance(job.get("profile"), str) or not job["profile"]:
+            bad.append(f"options.interval-store.compact_job: {job!r} (`{{profile: <the job's profile JSON>}}`)")
     return bad
 
 
 @step("interval-store", stage="serve", soft=True, options={"store": str, "timeout": str, "mem": str, "profile": str, "merge_wait": int,
-                                                             "source": str, "compact": str, "publish_on_failure": bool},
+                                                             "source": str, "compact": str, "publish_on_failure": bool, "compact_job": dict},
       requires=_iv_check,
       converges=True, leaves="the interval store doesn't hold this scan")
 def interval_store(ctx: Ctx, arg: str | None) -> None:
@@ -1250,10 +1384,17 @@ def interval_store(ctx: Ctx, arg: str | None) -> None:
     `options.interval-store.source: data` from the data store, as `static-names` does (so `publish-r2 -S` needn't copy
     the sorts to the store: specs/lean-scans.md §1.1). `options.interval-store.compact`: the one-machine path's compaction
     policy (`-C`, e.g. `none` to hold a due compaction while carries continue; default `add`'s).
+    `options.interval-store.compact_job: {profile: <path>}`: a due compaction becomes a Batch job of its own
+    (`add -J`, `interval_compact_job`; the profile names its machine, disk, account and secrets, the image is this task's
+    `$JOB_IMAGE`), submitted and not waited on: the phase's note names the job, its run is its own record on `/scans`
+    and a failure its own alert (`batch-events serve`). While it holds the generation, the step's append is deferred
+    (`deferred_note`) and the next run's catches the scan up. A job that couldn't be submitted (`add` exit 7) leaves the
+    scan appended: the phase is done, with a warning and a note, and the next due append submits it.
     `options.interval-store.publish_on_failure`: a failed append copies the scan's whole served set to R2, for a site that
     reads only R2 under `publish-r2 -S`: it will list this scan, and read its per-scan sorts until a later run appends it.
     `options.interval-store.profile`: the staged path instead (`interval-store append -c`, its per-range stages Batch
-    jobs of their own, in this task's image; `merge_wait` seconds on the merge job), for a store too big for one task. It
+    jobs of their own, in this task's image; `merge_wait` seconds on the merge job; a due compaction is submitted, never
+    waited on: its job publishes the new generation and has its own `/scans` record), for a store too big for one task. It
     never reads `options.interval-store.compact`: its policy is the profile's `append.compact` / `append.compact_level`."""
     if ctx.reproc:
         err(f"interval-store: not appending {ctx.scan} (REPROC)")
@@ -1262,20 +1403,28 @@ def interval_store(ctx: Ctx, arg: str | None) -> None:
 
     timeout = ctx.opt("interval-store", "timeout")
     if ctx.opt("interval-store", "profile"):
-        from .append_runner import BUSY, NOT_NEXT
+        from .append_runner import BUSY, BUSY_OUT_VAR, COMPACTING, NOT_NEXT
 
         cmd = ["dt-cloud", "interval-store", "append", "-c", "-w", str(ctx.opt("interval-store", "merge_wait", 0)), ctx.scan]
         env = {"INTERVAL_STORE_PROFILE": str(ctx.opt("interval-store", "profile"))}
         if ctx.env.get("JOB_IMAGE"):
             env["INTERVAL_STORE_IMAGE"] = ctx.env["JOB_IMAGE"]
+        busy = busy_out(ctx, "interval-store")
         ctx.run.begin("interval-store")
         err("+ " + " ".join(cmd))
         with ctx.beating("interval-store") as tail:
-            ran = run_grouped(cmd, duration(timeout) if timeout else None, 30.0, env={**ctx.env, **env}, tail=tail)
+            ran = run_grouped(cmd, duration(timeout) if timeout else None, 30.0, env={**ctx.env, **env, BUSY_OUT_VAR: str(busy)}, tail=tail)
         if ran.rc == BUSY:
             # this run appended nothing: an explicit skip (`scan_runs.phase_skip`), so /scans reads the scan short until
-            # an append holds it, and never takes this step for one that did an earlier run's work
-            ctx.run.end("interval-store", 0, note=INTERVAL_STORE_BUSY)
+            # an append holds it, and never takes this step for one that did an earlier run's work; the note names the
+            # holder when the CLI said (`busy_reason`)
+            rec = read_busy(busy)
+            ctx.run.end("interval-store", 0, note=f"skipped (busy): {busy_reason(rec, 'interval', **INTERVAL_STORE_AFTER)}" if rec else INTERVAL_STORE_BUSY)
+            return
+        if ran.rc == COMPACTING:
+            # a live compaction holds the generation: deferred, not failed (`scanRunsModel.phaseDeferred`); the next run's append takes
+            # this scan. Alerts once when an earlier run's scan is still out (`deferral`)
+            ctx.run.end("interval-store", 0, note=deferred_note(interval_deferral(ctx, env)))
             return
         if ran.rc == NOT_NEXT:
             ctx.run.end("interval-store", ran.rc, warn=True, msg="the scan reads per-scan: the store's append passed it over", note=PASSED_OVER,
@@ -1283,6 +1432,8 @@ def interval_store(ctx: Ctx, arg: str | None) -> None:
             return
         ctx.run.end("interval-store", ran.rc, warn=True, msg="the scan reads per-scan until a later run appends it",
                     timed_out=timeout if ran.timed_out else None, terminated=ran.signal if ran.rc else None)
+        if not ran.rc:
+            warm_series(ctx)
         return
     store = ctx.opt("interval-store", "store") or ctx.env.get("R2_ARCHIVE")
     if not store:
@@ -1300,21 +1451,176 @@ def interval_store(ctx: Ctx, arg: str | None) -> None:
         return
     layout = ctx.profile.layout.layer2.replace("{scan}", "{id}") + "index/{gen}/path-index.parquet"
     source = ctx.data_uri if ctx.opt("interval-store", "source", "store") == "data" else store
+    job = ctx.opt("interval-store", "compact_job")
     cmd = ["dt-cloud", "interval-store", "add", "-L", layout, "-s", source, "-o", store, "-w", str(ctx.work / "interval-store"),
            *(["-M", ctx.opt("interval-store", "mem")] if ctx.opt("interval-store", "mem") else []), "-p", str(ctx.nproc),
-           *(["-C", str(ctx.opt("interval-store", "compact"))] if ctx.opt("interval-store", "compact") else [])]
+           *(["-C", str(ctx.opt("interval-store", "compact"))] if ctx.opt("interval-store", "compact") else []),
+           *(["-J", str(job["profile"])] if job else [])]
+    env = dict(ctx.env)
+    if job:
+        from .append_runner import BUSY_OUT_VAR, COMPACTING
+        from .interval_compact_job import IMAGE_ENV, NOT_SUBMITTED, OUT_ENV
+
+        busy, submitted = busy_out(ctx, "interval-store"), ctx.work / "interval-store.compact.json"
+        submitted.unlink(missing_ok=True)
+        env.update({BUSY_OUT_VAR: str(busy), OUT_ENV: str(submitted), **({IMAGE_ENV: ctx.env["JOB_IMAGE"]} if ctx.env.get("JOB_IMAGE") else {})})
     err("+ " + " ".join(cmd))
     with ctx.beating("interval-store") as tail:
-        ran = run_grouped(cmd, duration(timeout) if timeout else None, 30.0, env=ctx.env, tail=tail)
+        ran = run_grouped(cmd, duration(timeout) if timeout else None, 30.0, env=env, tail=tail)
+    if job and ran.rc == COMPACTING:
+        rec = read_busy(busy)
+        ctx.run.end("interval-store", 0, note=deferred_note({"gen": rec["gen"], "compacting": {"holder": rec.get("holder"), "since": rec.get("since")}}
+                                                           if rec and rec.get("gen") else None))
+        return
+    if job and ran.rc == NOT_SUBMITTED:
+        # the scan is appended and published: the phase is done, its compaction's missing job a warning of its own
+        note = compact_job_note(json.loads(submitted.read_text())) if submitted.exists() else "compaction due, not submitted; the next due append submits it"
+        ctx.run.alert("warn", f"interval store: {note}")
+        ctx.run.end("interval-store", 0, note=note)
+        warm_series(ctx)
+        return
+    note = compact_job_note(json.loads(submitted.read_text())) if job and not ran.rc and submitted.exists() else None
     ctx.run.end("interval-store", ran.rc, warn=True, msg="the scan reads per-scan until a later run appends it",
-                timed_out=timeout if ran.timed_out else None, terminated=ran.signal if ran.rc else None)
+                timed_out=timeout if ran.timed_out else None, terminated=ran.signal if ran.rc else None, **({"note": note} if note else {}))
+    if not ran.rc:
+        warm_series(ctx)
     if ran.rc and ctx.opt("interval-store", "publish_on_failure", False):
         ctx.sh(["dt-cloud", "publish-r2", "-a", ctx.scan], fatal=False, warn=f"publish-r2 of {ctx.scan}'s sorts failed: the site can't read it until a later run appends it")
+
+
+def compact_job_note(doc: Mapping) -> str:
+    """The interval-store phase's note when the append handed its generation's compaction to a job (`add -J`,
+    `interval_compact_job.submit`'s record): `compaction <gen> → <suffix> submitted: job <name> in <region> (<why>)`
+    (/scans links the `job <name>`), or, when a live compaction already held the lease, who did."""
+    from .append_runner import next_gen
+
+    to = f"{doc['gen']} → {next_gen(doc['gen']).rsplit('.', 1)[-1]}"
+    if doc.get("submitted"):
+        return f"compaction {to} submitted: job {doc['job']} in {doc['region']} ({doc['why']}); its run and outcome are its own"
+    if doc.get("error"):
+        return f"compaction {to} due, job {doc['job']} not submitted ({doc['error']}); the scan is appended, the next due append submits it"
+    held = doc.get("held") or {}
+    return f"compaction {to} due, not submitted: {held.get('holder') or 'another compaction'} holds the lease"
+
+
+def warm_series(ctx: Ctx) -> None:
+    """Warm the size-over-time series (`warm-cache -S`) the moment an append lands: the new run changes every series'
+    cache key, and `warm-cache` itself runs only at the run's end (after `static-names`: 03:48Z on cw's 2026-11-18T0002,
+    80 min after its append), so a root `split=roots` series asked in between computed cold, and under the page's other
+    requests answered 503 after 64 s. Two at a time, as cold series under more concurrency 503 (`warm.SERVER_RETRIES`).
+    Only where `warm-cache` runs (its gate: the primary store, a site token, not REPROC); never fatal."""
+    if ("warm-cache" not in ctx.profile.enabled() or not ctx.profile.primary or ctx.reproc
+            or not (ctx.has("SITE_TOKEN") or ctx.has("CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"))):
+        return
+    ctx.sh(["dt-cloud", "warm-cache", "-S", "-j", "2", "-d", ctx.scan, "-r", _snap_root(ctx)], fatal=False,
+           warn=f"series warm-up after {ctx.scan}'s append failed: its first size-over-time views load cold")
 
 
 #: Why a scan's staged interval-store step was skipped (`append` exit `BUSY`): its phase note.
 INTERVAL_STORE_BUSY = ("skipped (busy): another coordinator holds the interval store's lease; this scan comes with its "
                        "append or the next run")
+#: What comes of a scan the interval store's lease held off (`busy_reason`'s tails). A compaction holding the generation
+#: exits `COMPACTING` instead (`deferred_note`), so its tail is only for a record that says so on exit `BUSY`.
+INTERVAL_STORE_AFTER = {"coordinator": "this scan comes with its append or the next run",
+                        "compaction": "this scan comes with the first append after it publishes"}
+
+
+def interval_deferral(ctx: Ctx, env: Mapping[str, str]) -> dict | None:
+    """A deferred append's state (`interval-store deferral`: the compaction holding the generation, the pending and stuck
+    scans, the alert episode), and its alert: once per episode (`episode: start`), when scans an earlier run deferred are
+    still out behind a compaction, the scans themselves the trigger (no clock). None when it can't be read (the note then
+    names no compaction; no alert)."""
+    out = ctx.sh(["dt-cloud", "interval-store", "deferral", ctx.scan], env=env, fatal=False, capture=True,
+                 warn=f"interval-store deferral failed for {ctx.scan}")
+    if out is None:
+        ctx.failure = None  # the append was deferred, not failed: a missed read leaves only the note's detail out
+        return None
+    d = json.loads(out)
+    if d["episode"] == "start" and d["compacting"]:
+        stuck = d["stuck"]
+        ctx.run.alert("warn", f"interval store: {len(stuck)} earlier scan{'s' * (len(stuck) != 1)} ({stuck[0]}"
+                              f"{f' … {stuck[-1]}' if len(stuck) > 1 else ''}) still not appended: generation {d['gen']}'s compaction "
+                              f"({d['compacting']['holder']}, since {d['compacting']['since']}) has held appends across a scan; the "
+                              "first append after it publishes catches them up. A compaction job that ended without publishing "
+                              "leaves its lease to lapse (~15 min), after which the next append catches up on the old generation")
+    return d
+
+
+#: A deferred append's phase note's start (`deferred_note`; the site's `scanRunsModel.phaseDeferred`).
+DEFERRED = "deferred: "
+
+
+def deferred_note(d: dict | None) -> str:
+    """The interval-store phase's note for a deferred append: a `deferred: …` clause, which /scans reads as `deferred`
+    (`scanRunsModel.phaseDeferred`), neither a skip (`scan_runs.phase_skip`) nor a failure."""
+    held = (d or {}).get("compacting")
+    who = (f"generation {d['gen']} is being compacted by {held['holder']} (since {held['since']})" if d and held
+           else "a compaction holds the interval store's generation")
+    return f"{DEFERRED}{who}; the next run's append, after it publishes, catches this scan up"
+
+
+def append_landed(ctx: Ctx) -> bool:
+    """Whether this run's interval-store step put the scan in the store, as the run's record says (`Ctx.recorded`): its
+    latest closed attempt done, neither skipped (`scan_runs.phase_skip`: busy, no generation yet) nor deferred
+    (`deferred_note`). A site serving the interval store (`PATH_STORE = "intervals"`) then has the scan on the map. False
+    when the record says otherwise or nothing (no such phase: REPROC, no store; no record to read)."""
+    from .scan_runs import phase_skip
+
+    row = ctx.recorded("interval-store")
+    note = (row or {}).get("note") or ""
+    return row is not None and row.get("status") == "done" and not phase_skip(note) and not note.startswith(DEFERRED)
+
+
+#: The site caches its interval-store state up to 60 s at its colo and 60 s more in an isolate (`site/functions/_lib/
+#: index.ts` `currentGen`, `ivStates`), so the early digest converges no sooner than this long after the append ended, when
+#: every reader has the scan: before that its links may open a map without it (`/api/digest-image` asks past both caches).
+SITE_STATE_TTL_S = 120
+#: Then the site's scan list must name the scan, asked every `ON_MAP_POLL_S` for at most `ON_MAP_WAIT_S` (a site that
+#: doesn't serve the interval store yet lists it only after index-sync: a hand-off).
+ON_MAP_POLL_S, ON_MAP_WAIT_S = 15, 240
+
+
+def site_scans(ctx: Ctx) -> list[str] | None:
+    """The scans the site's Map lists now (`GET <SITE_URL>/data/<sub>/scans.json`, its scan picker's list, with
+    `$SITE_TOKEN` when set), else None (unreadable)."""
+    from .healthcheck import _http_get
+
+    sub = ctx.profile.layout.snapshots
+    status, body = _http_get(f"{ctx.env['SITE_URL'].rstrip('/')}/data/{sub + '/' if sub else ''}scans.json",
+                             token=(ctx.env.get("SITE_TOKEN") or "").strip() or None, timeout=30)
+    try:
+        scans = json.loads(body) if status == 200 else None
+    except ValueError:
+        return None
+    return scans if isinstance(scans, list) else None
+
+
+def on_map(ctx: Ctx, landed: float | None, *, now: Callable[[], float] = time.time,
+           sleep: Callable[[float], None] = time.sleep) -> str | None:
+    """None once every reader of the site has this run's scan: `SITE_STATE_TTL_S` past the append's end (``landed``,
+    epoch seconds; unknown: from now), and the site's scan list (`site_scans`) naming it. Else, after `ON_MAP_WAIT_S` of
+    asking, why not (the hand-off's note). Without `$SITE_URL` there is nothing to ask: None (the append's record
+    stands).
+
+    The floor, not the poll, is what covers the site's caches: keep it at least their sum. Before `index-sync` writes
+    the scan's D1 pointers, the list names it only from the interval store's state (`pathScans`: D1 pointers ∪
+    `storeHeldScans`), the state the map and `/api/digest-image` read, but one answer proves only that the isolate
+    serving it holds a fresh copy, not every isolate. The poll covers what the floor can't: a site that doesn't serve
+    the interval store yet (it lists the scan only after `index-sync`)."""
+    if not ctx.has("SITE_URL"):
+        return None
+    if (wait := (landed if landed is not None else now()) + SITE_STATE_TTL_S - now()) > 0:
+        sleep(wait)
+    deadline = now() + ON_MAP_WAIT_S
+    while True:
+        scans = site_scans(ctx)
+        if scans is not None and ctx.scan in scans:
+            return None
+        if now() >= deadline:
+            seen = "unreadable" if scans is None else f"newest {scans[0]}" if scans else "empty"
+            return (f"the site's scan list didn't name {ctx.scan} {ON_MAP_WAIT_S} s on ({seen}): it serves the scan once "
+                    "index-sync lists it")
+        sleep(ON_MAP_POLL_S)
 
 
 def _sync_args(ctx: Ctx) -> list[str]:
@@ -1607,7 +1913,12 @@ def _snap_root(ctx: Ctx) -> str:
     return f"{ctx.env.get('R2_ARCHIVE') or ctx.data_uri}/{ctx.snapshots}"
 
 
-@step("non-live", core=False, stage="side", soft=True, options={"classes": list},
+#: Where `non-live`'s metric history goes (`options.non-live.source: metric`): one file, rewritten whole each scan
+#: (`non-live` is never a scan id).
+NON_LIVE_SERIES = "snapshots/non-live/series.json"
+
+
+@step("non-live", core=False, stage="side", soft=True, options={"classes": list, "source": str, "history": int},
       side=True, leaves="non-live bytes not measured for this scan: its map's non-live line is short or absent")
 def non_live(ctx: Ctx, arg: str | None) -> None:
     """Each source's non-live bytes (`dt-cloud non-live`, specs/non-live-bytes.md phase 1): per class of
@@ -1618,12 +1929,40 @@ def non_live(ctx: Ctx, arg: str | None) -> None:
     scan's start, beside `list` and `index`, which never wait on it (gcs's soft-deleted listings take ~18 min); only
     `publish-r2` (its snapshot dir reaches R2 with the scan's others) and the post steps do. Read-only; off unless the
     profile lists it in `steps`. Never fatal: a failure warns, the scan's other outputs stand (`side=True`: the map's
-    one line reads `non-live.json` as optional, and nothing else reads it)."""
+    one line reads `non-live.json` as optional, and nothing else reads it).
+
+    `options.non-live.source: metric` (GCS): the classes from Cloud Monitoring's storage metrics instead of listings
+    (`dt-cloud non-live -s metric`: whole buckets, every `gs://` source in one query; it also sees what a soft-deleted
+    listing can't once a bucket's policy is off), plus their daily history (`history` days, default the CLI's) as
+    `<data>/snapshots/non-live/series.json` (+ the R2 archive's copy, which `/api/non-live` reads). Needs
+    `monitoring.timeSeries.list` on the buckets' project: its warning says when Monitoring refuses that (`REFUSED`)."""
     classes = ctx.opt("non-live", "classes", [])
     if not classes:
         err("non-live: no options.non-live.classes: nothing measured")
         return
-    from .non_live import PROVIDER_CLASSES, split_uri
+    from .non_live import METRIC_CLASSES, PROVIDER_CLASSES, REFUSED, split_uri
+
+    snap = ctx.data_root / ctx.snapshots / ctx.scan / "non-live.json"
+    out = ctx.data_root / ctx.layer2 / "non-live" / "{bucket}.parquet"
+    if (source := ctx.opt("non-live", "source", "listing")) == "metric":
+        uris = [s.uri for s in ctx.profile.sources if s.kind == "gcs"]
+        if not uris:
+            err("non-live: source metric needs gs:// sources: nothing measured")
+            return
+        if bad := [c for c in classes if c not in METRIC_CLASSES["gs"]]:
+            raise ValueError(f"non-live: source metric has no {', '.join(bad)} (it has {', '.join(METRIC_CLASSES['gs'])})")
+        series = [f"{ctx.data_uri}/{NON_LIVE_SERIES}", *([f"{ctx.env['R2_ARCHIVE']}/{NON_LIVE_SERIES}"] if ctx.env.get("R2_ARCHIVE") else [])]
+        history = ctx.opt("non-live", "history", None)
+        with ctx.phase("non-live"):
+            ctx.sh(["dt-cloud", "non-live", "-s", "metric", "-c", ",".join(classes), *(["-H", str(history)] if history else []),
+                    "-j", snap, "-o", out, *(a for d in series for a in ("-S", d)), *uris],
+                   fatal=False, warn=f"non-live (metric) failed on {', '.join(uris)} (the scan's other outputs stand)")
+            if ctx.failure and ctx.last is not None and ctx.last.returncode == REFUSED:
+                ctx.failure = (REFUSED, "non-live (metric): Cloud Monitoring refused the read (403) on the buckets' project: "
+                                        "nothing measured (the scan's other outputs stand)")
+        return
+    if source != "listing":
+        raise ValueError(f"non-live: source {source!r}: listing or metric")
 
     with ctx.phase("non-live"):
         # each source measures the classes its provider has (an hf:// source none: the Hub's held bytes are in its
@@ -1638,8 +1977,7 @@ def non_live(ctx: Ctx, arg: str | None) -> None:
             groups.setdefault((tuple(has), endpoint), []).append(src.uri)
         for (has, endpoint), uris in groups.items():
             ctx.sh(["dt-cloud", "non-live", "-c", ",".join(has), *(["-E", endpoint] if endpoint else []),
-                    "-j", ctx.data_root / ctx.snapshots / ctx.scan / "non-live.json",
-                    "-o", ctx.data_root / ctx.layer2 / "non-live" / "{bucket}.parquet", *uris],
+                    "-j", snap, "-o", out, *uris],
                    fatal=False, warn=f"non-live failed on {', '.join(uris)} (the scan's other outputs stand)")
 
 
@@ -1722,6 +2060,28 @@ def behind_note(lag: dict | None, summary: dict) -> str:
 DIGEST_TRANSPORTS = {"slack": ("SLACK_BOT_TOKEN", "SLACK_CHANNEL"), "discord": ("DISCORD_GCS_USAGE_WEBHOOK", "DISCORD_BOT_TOKEN")}
 
 
+#: The `digest` step's argument where the scan DAG gives it a task of its own (`scan_dag.build`: the interval store on):
+#: `early` in that task, right after the append; `late` in the post task, the fallback when the early call handed off or
+#: failed.
+DIGEST_EARLY, DIGEST_LATE = "early", "late"
+#: An early call that hands off closes its `digest` phase with this note and why (/scans says so); the late call
+#: converges after it.
+HANDED_OFF = "handed off: "
+#: The late call's phase replaces the early one's in the record (one row a phase), so after a failed early call its note
+#: says so: this, then the early note.
+EARLY_FAILED = f"after `digest {DIGEST_EARLY}` "
+#: The longest reason a failed digest's note keeps (its command's last output line).
+DIGEST_WHY_CHARS = 400
+
+
+def digest_handoff(ctx: Ctx) -> str | None:
+    """Why the early digest leaves this scan to the post task's (`digest late`), else None: it converges now. The append
+    didn't land (`append_landed`), or the site doesn't have the scan for every reader yet (`on_map`)."""
+    if not append_landed(ctx):
+        return "this run's interval-store append didn't land, so the scan is on the map once index-sync lists it"
+    return on_map(ctx, (ctx.recorded("interval-store") or {}).get("finished_ts"))
+
+
 def _digest_check(p: ScanProfile) -> list[str]:
     o = p.opts("digest")
     problems = [f"options.digest.{k}: required (or skip: [digest])" for k in ("template", "config") if not o.get(k)]
@@ -1740,7 +2100,8 @@ def staged_card(ctx: Ctx, arg: str | None) -> None:
         ctx.sh(["dt-cloud", "staged-card"], fatal=False, warn=f"staged card refresh failed for {ctx.scan} (it stays at the scan before)")
 
 
-@step("digest", soft=True, options={"template": str, "config": str, "args": list, "platforms": list, "root": str}, requires=_digest_check,
+@step("digest", soft=True, options={"template": str, "config": str, "args": list, "platforms": list, "root": str, "cfn": bool, "shadow": str},
+      requires=_digest_check,
       side=True, converges=True, leaves="usage digest not posted")
 def digest(ctx: Ctx, arg: str | None) -> None:
     """Converge the usage-digest thread on each platform (`dt-cloud digest -T <template> -C <config> -P <platform>`;
@@ -1748,19 +2109,62 @@ def digest(ctx: Ctx, arg: str | None) -> None:
     (`wrangler pages deploy`) authenticates with `CLOUDFLARE_API_TOKEN`: `$CF_PAGES_TOKEN` when set, for a deployment
     whose D1 token can't deploy Pages. `options.digest.root` (`{snapshots}` filled): the snapshots root the digest reads
     and keeps its thread state beside (`<root>/digest/…`), when that isn't the data store's (`<data>/<snapshots>`), e.g.
-    a deployment whose live state and earlier snapshots are on R2: a wrong root finds no state and posts a second OP."""
+    a deployment whose live state and earlier snapshots are on R2: a wrong root finds no state and posts a second OP.
+    `options.digest.cfn`: the site converges the Slack thread instead (`dt-cloud digest-cfn`, specs/slack-in-workers.md;
+    the site's `DIGEST_CFN = "1"`); `options.digest.shadow`: a dev stack's URL whose shadow converge (`DIGEST_CFN =
+    "shadow"`) runs after, writing nothing, its audit of the thread in the run's log.
+
+    Where the interval store is on, the DAG runs it as soon as the append puts the scan on the map (`digest early`, a
+    task of its own), not at the run's end after static-names. Its replies' links and its plot's diff map read the scan
+    from the site, so the early call converges only when this run's append landed and the site has the scan for every
+    reader (`digest_handoff`: `append_landed`, `on_map`); else (deferred, busy, failed, no record to say, or the site
+    not listing it) it closes its phase `handed off: <why>` and leaves the scan to the post task's `digest late`, which
+    runs after `index-sync` lists it, and converges unless this run's record says the early call did: a closed `digest`
+    phase, done, that didn't hand off. After a failed early call (its note the command's last line: r2 2026-12-09T2118,
+    one Slack refusal left the thread a scan behind) the late one's phase says both (`EARLY_FAILED`). A failed phase
+    whose thread did converge (its shadow or other platform failed) is converged again, which edits and never reposts."""
     if ctx.reproc:
         err("REPROC: skipping the usage digest")
         return
-    with ctx.phase("digest"):
-        for platform in ctx.opt("digest", "platforms", ["slack"]):
+    if arg not in (None, DIGEST_EARLY, DIGEST_LATE):
+        raise StepFailed(2, f"digest {arg}: the argument is {DIGEST_EARLY} or {DIGEST_LATE} (scan_dag), or none")
+    if arg == DIGEST_EARLY and (why := digest_handoff(ctx)):
+        with ctx.phase("digest", note=f"{HANDED_OFF}{why}"):
+            err(f"digest: {why}: the post task's `digest {DIGEST_LATE}` converges the thread for {ctx.scan}")
+        return
+    early = ctx.recorded("digest") if arg == DIGEST_LATE else None
+    failed = early is not None and early.get("status") == "failed"
+    if early and not failed and not (early.get("note") or "").startswith(HANDED_OFF):
+        err(f"digest: its own task already converged the thread for {ctx.scan}, after the append (`digest {DIGEST_EARLY}`; its phase is recorded)")
+        return
+    # its commas are clause marks in a phase's note (`phase_status`, `phase_skip`): here they'd read as this call's own
+    after = EARLY_FAILED + (early.get("note") or "failed").replace(",", ";") if failed else None
+
+    def run(argv: Sequence[str], **kw) -> None:
+        """`argv`, nonfatal; the first failure's last output line is the phase's note: why, for whoever reads the record."""
+        first = ctx.failure is None
+        if ctx.sh(argv, fatal=False, **kw) is None and first:
+            line = ctx.tail.latest()[0] if ctx.tail else None
+            ctx.note = ", ".join(filter(None, [clip(line, DIGEST_WHY_CHARS) if line else None, after])) or None
+
+    with ctx.phase("digest", note=f"converged {after}" if after else None):
+        if ctx.opt("digest", "cfn", False):
+            # the site converges the thread (specs/slack-in-workers.md): this run only drives its job
+            if ctx.has("SITE_TOKEN", "SITE_URL"):
+                run(["dt-cloud", "digest-cfn"], warn="the site's digest converge failed")
+            else:
+                err("no SITE_TOKEN/SITE_URL: skipping the site's digest converge")
+        for platform in [] if ctx.opt("digest", "cfn", False) else ctx.opt("digest", "platforms", ["slack"]):
             if not ctx.has(*DIGEST_TRANSPORTS[platform]):
                 err(f"no {platform} transport ({'+'.join(DIGEST_TRANSPORTS[platform])}): skipping its digest")
                 continue
-            ctx.sh(["dt-cloud", "digest", "-T", ctx.opt("digest", "template"), "-C", ctx.opt("digest", "config"), "-P", platform,
-                    *ctx.opt("digest", "args", []), "-r", _digest_root(ctx)], fatal=False,
-                   warn=f"{platform} usage-digest step failed",
-                   env={"CLOUDFLARE_API_TOKEN": ctx.env["CF_PAGES_TOKEN"]} if ctx.has("CF_PAGES_TOKEN") else None)
+            run(["dt-cloud", "digest", "-T", ctx.opt("digest", "template"), "-C", ctx.opt("digest", "config"), "-P", platform,
+                 *ctx.opt("digest", "args", []), "-r", _digest_root(ctx)],
+                warn=f"{platform} usage-digest step failed",
+                env={"CLOUDFLARE_API_TOKEN": ctx.env["CF_PAGES_TOKEN"]} if ctx.has("CF_PAGES_TOKEN") else None)
+        if (shadow := ctx.opt("digest", "shadow", None)) and ctx.has("SITE_TOKEN"):
+            # a dev stack's shadow converge of the same thread: it writes nothing, and audits what it would render
+            run(["dt-cloud", "digest-cfn", "-u", shadow], warn=f"the shadow digest converge at {shadow} failed")
 
 
 def _digest_root(ctx: Ctx) -> str:
@@ -1891,14 +2295,143 @@ def soft_delete(ctx: Ctx, arg: str | None) -> None:
                fatal=False, warn="soft-delete reading failed (the scan's outputs stand; the site keeps the last one, dated)")
 
 
+@step("quota-check", core=False, soft=True, options={"config": str},
+      requires=primary_only("quota-check", "the quotas are the deployment's, checked once by its primary"),
+      side=True, checks=True, leaves="the digest's quotas not checked against their providers this run")
+def quota_check(ctx: Ctx, arg: str | None) -> None:
+    """Each digest quota against where its provider states it (`dt-cloud quota check -C`, `quota_check`): the config is
+    `options.quota-check.config`, else the digest step's (`options.digest.config`). A drift (the digest measures against
+    a quota the provider has since changed), a quota the source no longer states, or a source it couldn't read fails
+    the phase: a warn alert in the admin channel, the run unaffected. A quota naming no source (`live`; Hugging Face
+    serves none) is listed, never a failure. The source's credentials (`COREWEAVE_API_TOKEN`) go in
+    `options.quota-check.secrets`. Skipped on REPROC or with no config. Not core: a deployment whose quotas have a live
+    source lists it in `steps`."""
+    if ctx.reproc:
+        err("REPROC: skipping the quota check")
+        return
+    config = ctx.opt("quota-check", "config", None) or ctx.opt("digest", "config", None)
+    if not config:
+        err("quota-check: no options.quota-check.config (or options.digest.config): nothing to check")
+        return
+    with ctx.phase("quota-check"):
+        ctx.sh(["dt-cloud", "quota", "check", "-C", str(config)], fatal=False,
+               warn="quota check: a quota differs from its provider's, or its source was unreadable (the digest still measures against the config's)")
+
+
+@step("access-requesters", core=False, soft=True, options={"days": int, "depth": int, "mem": str, "threads": int, "hourly": int,
+                                                         "attribute": bool},
+      requires=primary_only("access-requesters", "the rollup is the deployment's, written once by its primary"),
+      side=True, leaves="the previous days' requester rollups not written: `dt-cloud access requesters -s` backfills them")
+def access_requesters(ctx: Ctx, arg: str | None) -> None:
+    """Who made the scanned buckets' requests (`dt-cloud access requesters`): the access logs' raw rows for each of the
+    `options.access-requesters.days` (default 2) UTC days before the scan's, rolled up per bucket × operation ×
+    client × requester × path prefix into `<data>/access/requesters/<day>.parquet`. A day already written from the raw
+    parts there now is left (`-s`); one the access ingest has added to since is rolled again, so `days: 2` gives each
+    day a second pass after its logs have landed (gcs's ingest lags its logs by up to ~14 h, so the first pass, the
+    next morning, misses the day's last hours). Needs `access/raw/` (the access ingest's). Skipped on REPROC; never
+    fatal.
+
+    `hourly: N` also rolls the days up per UTC hour, keeping N path segments (`requesters-hourly/`, `-H -D N`: 3 keeps
+    the store a training job reads); `attribute: true` then joins those to the hourly host snapshots and the job tables
+    (`access hosts`, `access-jobs`) into `attributed/<day>.parquet` (`dt-cloud access attribute -s`: a day is redone
+    when its inputs changed, so the job tables that land after this run reach it on the next)."""
+    if ctx.reproc:
+        err("REPROC: skipping the requester rollup")
+        return
+    import datetime as dt
+
+    scan_day = dt.date.fromisoformat(ctx.date)
+    days = [(scan_day - dt.timedelta(days=k)).isoformat() for k in range(int(ctx.opt("access-requesters", "days", 2)), 0, -1)]
+    args = [f"-D{ctx.opt('access-requesters', 'depth', 2)}"]
+    for flag, key in (("-M", "mem"), ("-p", "threads")):
+        if ctx.opt("access-requesters", key):
+            args += [flag, str(ctx.opt("access-requesters", key))]
+    with ctx.phase("access-requesters"):
+        ctx.sh(["dt-cloud", "access", "requesters", "-s", "-r", f"{ctx.data_uri}/access", *args, *days],
+               fatal=False, warn="requester rollup failed (the scan's outputs stand; `dt-cloud access requesters -s` backfills)")
+        if hourly := ctx.opt("access-requesters", "hourly"):
+            ok = ctx.sh(["dt-cloud", "access", "requesters", "-s", "-H", "-r", f"{ctx.data_uri}/access", f"-D{hourly}", *args[1:], *days],
+                        fatal=False, warn="hourly requester rollup failed (`dt-cloud access requesters -s -H` backfills)")
+            if ok is not None and ctx.opt("access-requesters", "attribute"):
+                ctx.sh(["dt-cloud", "access", "attribute", "-s", "-r", f"{ctx.data_uri}/access", *days],
+                       fatal=False, warn="request attribution failed (`dt-cloud access attribute -s` backfills)")
+
+
+def _access_jobs_check(p: ScanProfile) -> list[str]:
+    from .access_jobs import batch_problems
+
+    return primary_only("access-jobs", "the job tables are the deployment's, written once by its primary")(p) + batch_problems(p.opts("access-jobs").get("batch") or {})
+
+
+@step("access-jobs", core=False, soft=True, options={"days": int, "batch": dict},
+      requires=_access_jobs_check,
+      side=True, converges=True, leaves="the previous days' job tables not written: a later run's job writes every missing day in its window")
+def access_jobs(ctx: Ctx, arg: str | None) -> None:
+    """Which jobs ran on which VMs (`dt-cloud access jobs`, specs/access-job-attribution.md phase 2): for each of the
+    `options.access-jobs.days` (default 2) UTC days before the scan's not yet under `<data>/access/jobs/<day>/`, the
+    deployment's own job-table image (`options.access-jobs.batch.image`: its scheduler's client, kept out of this
+    image) runs as a Batch job of its own. Submitted, not waited on. A day before the newest still missing means an
+    earlier run's job failed: it is resubmitted and the phase warns. `batch`'s keys (`access_jobs.BATCH_KEYS`) are
+    `access jobs`'s options: `image` (required), `service_account` (`$JOB_SA`), `region` (`$BATCH_REGION`), `project`,
+    `machine`, `spot`, `env`, `secrets`, `cross_region`. Not core: a deployment opts in (`steps`)."""
+    if ctx.reproc:
+        err("REPROC: not submitting job tables")
+        return
+    import datetime as dt
+
+    from .access_jobs import submit_args
+
+    scan_day = dt.date.fromisoformat(ctx.date)
+    days = [(scan_day - dt.timedelta(days=k)).isoformat() for k in range(int(ctx.opt("access-jobs", "days", 2)), 0, -1)]
+    with ctx.phase("access-jobs"):
+        ctx.sh(["dt-cloud", "access", "jobs", "-r", f"{ctx.data_uri}/access/jobs", *submit_args(ctx.opt("access-jobs", "batch") or {}), *days],
+               fatal=False, warn="job tables missing or their job not submitted (a later run resubmits every missing day in its window)")
+
+
+def _egress_check(p: ScanProfile) -> list[str]:
+    mine = [] if p.opts("egress").get("projects") else [f"store {p.store}: egress: options.egress.projects names no project to read"]
+    return primary_only("egress", "the egress tables are the deployment's, written once by its primary")(p) + mine
+
+
+@step("egress", core=False, soft=True, options={"projects": list, "days": int},
+      requires=_egress_check,
+      side=True, converges=True, leaves="the previous days' VM egress not read or not attributed: a later run's step does every day in its window")
+def egress(ctx: Ctx, arg: str | None) -> None:
+    """What the VMs in `options.egress.projects` sent out of the cloud, and which jobs sent it (specs/vm-egress.md): for
+    each of the `options.egress.days` (default 2) UTC days before the scan's, `dt-cloud egress hosts -s` (Monitoring's
+    `vm_flow` per instance and hour, into `<data>/egress/hosts/<day>.parquet`; a day already there is left), then
+    `dt-cloud egress attribute -s` against the job tables `access-jobs` writes (`<data>/access/jobs`, into
+    `<data>/egress/attributed/<day>.parquet`; redone when they land after it, so a day missing its tables now is
+    attributed by a later run). Reads Monitoring only: the job's account needs `monitoring.viewer` on each project.
+    Skipped on REPROC; never fatal. Not core: a deployment opts in (`steps`)."""
+    if ctx.reproc:
+        err("REPROC: skipping the egress tables")
+        return
+    import datetime as dt
+
+    scan_day = dt.date.fromisoformat(ctx.date)
+    days = [(scan_day - dt.timedelta(days=k)).isoformat() for k in range(int(ctx.opt("egress", "days", 2)), 0, -1)]
+    root = f"{ctx.data_uri}/egress"
+    projects = [a for p in ctx.opt("egress", "projects") for a in ("-p", str(p))]
+    with ctx.phase("egress"):
+        ctx.sh(["dt-cloud", "egress", "hosts", "-s", "-r", root, *projects, *days],
+               fatal=False, warn="VM egress not read (a Monitoring read came back short; a later run reads every missing day in its window)")
+        ctx.sh(["dt-cloud", "egress", "attribute", "-s", "-r", root, "-j", f"{ctx.data_uri}/access/jobs", *days],
+               fatal=False, warn="VM egress not attributed (`dt-cloud egress attribute -s` backfills; a later run redoes its window)")
+
+
 def _vm_pack_check(p: ScanProfile) -> list[str]:
     from .vm_pack import batch_problems
 
     batch = p.opts("vm-pack").get("batch")
-    return primary_only("vm-pack", "a pack is the primary interval store's")(p) + ([] if batch is None else batch_problems(batch))
+    # Another store's pack lives beside its own interval store (its own `vm-pack/CURRENT.json`, a vmd tenant of its
+    # own); without its own store it would land on `R2_ARCHIVE`, the primary's, over the primary's pointer.
+    own = p.primary or p.opts("vm-pack").get("store") or p.opts("interval-store").get("store")
+    mine = [] if own else [f"store {p.store}: vm-pack needs its own store (options.vm-pack.store or options.interval-store.store; R2_ARCHIVE is the primary's)"]
+    return mine + ([] if batch is None else batch_problems(batch))
 
 
-@step("vm-pack", core=False, soft=True, options={"store": str, "keep": int, "batch": dict},
+@step("vm-pack", core=False, soft=True, options={"store": str, "keep": int, "batch": dict, "warm": bool},
       requires=_vm_pack_check,
       side=True, converges=True, leaves="VM mode's pack not written: the VM serves the previous one until a later run writes it")
 def vm_pack(ctx: Ctx, arg: str | None) -> None:
@@ -1918,7 +2451,13 @@ def vm_pack(ctx: Ctx, arg: str | None) -> None:
     Without `batch`, the build runs here (a small deployment's: no Batch, little memory).
 
     Needs `fsb` in the image that builds (`$FSB` or PATH; `job/Dockerfile` `FSB=build`): this one when building here or
-    when the job runs this task's image; without it the step is skipped, said in its note."""
+    when the job runs this task's image; without it the step is skipped, said in its note.
+
+    A pack built here is then warmed (`options.vm-pack.warm`, default on, with the job's `SITE_TOKEN`): phase `warm-vm`,
+    `warm-cache -b vm -v VM_WARM_WAIT_S`, which waits for the site to answer the scan from `vmd` (its waiting requests,
+    answered from the indexes, ask `vmd` for the pack sync: the VM pulls it within about a minute, or within its 10-minute
+    timer for a `vmd` without `/v1/sync`), then replays the page's requests with `be=vm`; a site without VM mode says so
+    at once."""
     if ctx.reproc:
         err("REPROC: not writing a VM pack")
         return
@@ -1941,8 +2480,17 @@ def vm_pack(ctx: Ctx, arg: str | None) -> None:
             ctx.sh(["dt-cloud", "vm-pack", "submit", "-o", store, "-k", keep, *submit_args(batch)],
                    fatal=False, warn=f"VM pack job not submitted for {ctx.scan} (the VM keeps serving the previous pack)")
             return
-        ctx.sh(["dt-cloud", "vm-pack", "build", "-o", store, "-w", str(ctx.work / "vm-pack"), "-k", keep],
-               fatal=False, warn=f"VM pack not written for {ctx.scan} (the VM keeps serving the previous pack)")
+        built = ctx.sh(["dt-cloud", "vm-pack", "build", "-o", store, "-w", str(ctx.work / "vm-pack"), "-k", keep],
+                       fatal=False, warn=f"VM pack not written for {ctx.scan} (the VM keeps serving the previous pack)")
+    if built is not None and ctx.opt("vm-pack", "warm", True) and ctx.has("SITE_TOKEN"):
+        with ctx.phase("warm-vm"):
+            ctx.sh(["dt-cloud", "warm-cache", "-d", ctx.scan, "-r", _snap_root(ctx), "-b", "vm", "-v", str(VM_WARM_WAIT_S)],
+                   fatal=False, warn=f"VM views not warmed for {ctx.scan} (their first viewer pays)")
+
+
+#: How long `vm-pack`'s warm-up waits for the VM to serve the new pack (its pack sync pulls on the site's request, else
+#: every 10 min).
+VM_WARM_WAIT_S = 1200
 
 
 #: Core steps a profile may `skip`.
@@ -1974,18 +2522,34 @@ def setup_env(profile: ScanProfile, env: dict[str, str]) -> None:
 def r2_profile(env: dict[str, str], home: Path | None = None) -> None:
     """The R2 archive through blobfs (`R2_ARCHIVE=r2://$R2_BUCKET`): R2's own credentials profile (`r2`) + a
     `buckets.yml` entry with its endpoint, so a source's `AWS_*` keys (another provider's) stay the lister's. Never
-    `DISKY_R2_ENDPOINT_URL`: it would override every bucket's endpoint."""
+    `DISKY_R2_ENDPOINT_URL`: it would override every bucket's endpoint.
+
+    It replaces the registry blobfs reads (`<root>/buckets.yml`, the root `$DISKY_ROOT`, else `~/.config/disk-tree`),
+    so it writes only where that registry is the job's: a Batch task (`$BATCH_TASK_INDEX`; the key in `$TMPDIR`), or a
+    local root `env` names that isn't `~/.config/disk-tree` (the key beside it). Anywhere else (a laptop sourcing
+    `job/r2-env.sh`) it raises, writing nothing: the registry there is the machine's own."""
     if not all(env.get(k) for k in ("R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID")):
         return
-    creds = Path(env.get("TMPDIR") or "/tmp") / "r2-credentials"
+    from disk_tree.env import get as env_get
+
+    default = (home or Path(env.get("HOME") or Path.home())) / ".config" / "disk-tree"
+    root = env_get("ROOT", env=env)
+    named = Path(root).expanduser() if root and "://" not in root else None
+    own = named is not None and named.resolve() != default.resolve()
+    batch = "BATCH_TASK_INDEX" in env
+    if not (batch or own):
+        raise RuntimeError(f"r2_profile: not a Batch task ($BATCH_TASK_INDEX unset) and no disk-tree root but {default}: "
+                           "writing buckets.yml there would replace this machine's own registry; set DISKY_ROOT to a scratch dir")
+    cfg = named if own else default
+    # On Batch the key stays in the task's scratch, never a root that may be a mounted bucket
+    creds = Path(env.get("TMPDIR") or "/tmp") / "r2-credentials" if batch else cfg / "r2-credentials"
+    cfg.mkdir(parents=True, exist_ok=True)
     old = os.umask(0o077)
     try:
         creds.write_text(f"[r2]\naws_access_key_id = {env['R2_ACCESS_KEY_ID']}\naws_secret_access_key = {env.get('R2_SECRET_ACCESS_KEY', '')}\n")
     finally:
         os.umask(old)
     env["AWS_SHARED_CREDENTIALS_FILE"] = str(creds)
-    cfg = (home or Path(env.get("HOME") or Path.home())) / ".config" / "disk-tree"
-    cfg.mkdir(parents=True, exist_ok=True)
     (cfg / "buckets.yml").write_text(f"buckets:\n  - uri: r2://{env['R2_BUCKET']}\n    endpoint_url: {env['R2_ENDPOINT']}\n    profile: r2\n")
     env["R2_ARCHIVE"] = f"r2://{env['R2_BUCKET']}"
 
@@ -2055,6 +2619,11 @@ def run_step(name: str, arg: str | None, env: dict[str, str] | None = None, prof
     if env.get(FAIL_ENV) == name:
         err(f"scan step {name}: failing ({FAIL_ENV})")
         return 1
+    once = Path(f"{env.get(FAKE_ENV)}.failed")
+    if env.get(FAKE_ENV) and env.get(FAIL_ONCE_ENV) == f"{name} {arg or ''}".rstrip() and not once.exists():
+        once.write_text(f"{name} {arg or ''}".rstrip() + "\n")
+        err(f"scan step {name}: failing once ({FAIL_ONCE_ENV})")
+        return 1
     if env.get(FAKE_ENV):
         with open(env[FAKE_ENV], "a") as f:
             f.write(f"{name} {arg or ''}".rstrip() + "\n")
@@ -2082,3 +2651,32 @@ def run_step(name: str, arg: str | None, env: dict[str, str] | None = None, prof
         err(f"WARN: {name} failed (exit {rc}); soft step, the scan goes on")
         return 0
     return rc
+
+
+#: Each run's compute report (`dt-cloud scan-run cost -O`), `<prefix>/<scan>/<root uid>.json`, beside the cost snapshots.
+RUN_COST_PREFIX = "snapshots/cost/runs"
+
+
+@step("run-cost", core=False, soft=True, options={"days": int, "billing": str},
+      side=True, leaves="this run's cost report not written: `dt-cloud scan-run cost -s <scan> <run> -O …` writes it later")
+def run_cost(ctx: Ctx, arg: str | None) -> None:
+    """This run's compute by job (`dt-cloud scan-run cost -s <scan> <run> -O`): its head, its tasks and every job they
+    submitted (`scan_run`), priced at the profile's rates, with store upkeep (carries, folds) apart
+    (specs/scan-cost-by-stage.md), saved as `<data>/snapshots/cost/runs/<scan>/<run>.json` (+ the R2 archive's copy, which
+    the site reads under `SERVED_R2`). It also rereads the saved reports of the last `options.run-cost.days` (7) days that
+    still listed a job running (each run's own head, a detached fold), so they end whole. `options.run-cost.billing`: the
+    billing export (`project.dataset.table`), whose lines (cost + credits, about a day late) each report of those days gets
+    beside its estimate (`scan_cost.with_billed`). Last of the post steps (the
+    registry's order). Needs the run's id (`$SCAN_RUN_ID`, the head's); skipped without one or on REPROC; never fatal."""
+    run_id = ctx.env.get("SCAN_RUN_ID") or ctx.env.get("DT_RUN_ID")
+    if ctx.reproc or not run_id:
+        err(f"run-cost: {'REPROC' if ctx.reproc else 'no $SCAN_RUN_ID'}: skipping the run's cost report")
+        return
+    with ctx.phase("run-cost"):
+        outs = [f"{ctx.data_uri}/{RUN_COST_PREFIX}"]
+        if ctx.env.get("R2_ARCHIVE"):
+            outs.append(f"{ctx.env['R2_ARCHIVE']}/{RUN_COST_PREFIX}")
+        billing = ctx.opt("run-cost", "billing", None)
+        ctx.sh(["dt-cloud", "scan-run", "cost", "-s", ctx.scan, "-r", str(ctx.opt("run-cost", "days", 7)),
+                *(a for o in outs for a in ("-O", o)), *(["-B", billing] if billing else []), run_id],
+               fatal=False, warn="run cost report failed (the scan's outputs stand; the next run rereads the saved ones that still listed a job running)")

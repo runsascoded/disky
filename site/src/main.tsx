@@ -11,7 +11,9 @@ import { UnitsProvider } from './units'
 import { withoutOg, withoutSso } from './sharePreview'
 import { migrateSection } from './homeSections'
 import { bootSessionLog } from './sessionLogBoot'
+import { markAgentTab } from './agentTab'
 import { forwardPs } from './pathStoreParam'
+import { forwardBe } from './backend'
 import { describeUrlParams } from './urlParams'
 import { QUERY_DEFAULTS } from './queryDefaults'
 import { watchApiShape } from './apiShape'
@@ -31,17 +33,23 @@ if (clean != null) history.replaceState(history.state, '', clean)
 // The silent sign-in's `?sso=` marker likewise: what it had to stop, it stopped on the way here.
 const unmarked = withoutSso(location.href)
 if (unmarked != null) history.replaceState(history.state, '', unmarked)
+// An agent's tab (`?via=agent`, kept for the tab): marked, the param dropped, its `/api/` requests and session log
+// saying so (`agentTab.ts`).
+const agent = markAgentTab(window)
 // A link from before `?v=` names its section `?section=over-time`: rewritten in place, before the scroll-spy reads it.
 const migrated = migrateSection(location.search)
 if (migrated != null) history.replaceState(history.state, '', `${location.pathname}${migrated}${location.hash}`)
 
 // `?ps=…`: every `/api/` request reads the path store the page names (`pathStoreParam.ts`).
 forwardPs(window)
+// VM mode's session pin (`backend.ts`): a `vm` pin rides in the page's URL and on its `/api/` requests, and the map
+// answers say which backend gave them (the top bar's badge).
+forwardBe(window)
 // The URL params' descriptions, for the "URL params" dialog (`urlParams.ts`).
 describeUrlParams()
 
 // The session log (specs/session-log.md): off unless the deployment's window is open; never awaited.
-void bootSessionLog()
+void bootSessionLog(agent)
 
 async function start() {
   // Redeem and strip a share link's `key=` before BrowserRouter snapshots the

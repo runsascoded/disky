@@ -175,6 +175,85 @@ class JobAccount(ComponentResource):
         self.register_outputs({"email": self.email})
 
 
+#: The data-bucket prefix under which `/admin/slack`'s digest re-apply job writes each run's output and rewrite plan
+#: (`digest/reapply/<job>.{txt,plan.json}`, `site/functions/api/digest-reapply.ts`).
+REAPPLY_PREFIX = "digest/reapply/"
+
+
+class SiteDispatcher(ComponentResource):
+    """What a deployment's site account (the Pages secret `GCP_SA_KEY`) may start on GCP: one flag per capability, each
+    granting exactly what that capability's routes call. The account is the caller's (`JobAccount(roles=[],
+    acts_as_self=False)`); `job` is the job account whatever the site submits runs as; `data_bucket` the deployment's
+    data bucket. No flag set: no grants.
+
+    - "Run a scan" (`/api/scan-runs/dispatch`) is not here: `BatchSubmitCron(dispatchers={name: account.member})`
+      grants `run.jobsExecutorWithOverrides` on the submitter job, whose env guard limits the overrides.
+    - `reapply`: `/admin/slack`'s digest re-apply (`/api/digest-reapply`): submits, reads and cancels its Batch job as
+      `job` (`batch.jobsEditor`: Batch has no per-job IAM; `serviceAccountUser` on `job`), and reads the run's output
+      and rewrite plan, only under `REAPPLY_PREFIX` (`objectViewer`, conditioned). The job writes them, as `job`.
+    - `sweeps`: the sweep console (`_lib/sweepDispatch.ts`): the same Batch submit and act-as, and each run's
+      `plan.json` dropped into the bucket before the submit (`objectCreator`: create-only, no read, overwrite or
+      delete). `sweep_reads` adds an unconditioned `objectViewer` on the bucket (a console that reads its runs'
+      results there).
+
+    `aliases` (keyed `jobs`, `act`, `reapply`, `sweep-create`, `sweep-read`) let a stack that granted these by hand
+    adopt them without replacement.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        project: str,
+        account: JobAccount,
+        job: JobAccount,
+        data_bucket: pulumi.Input[str],
+        reapply: bool = False,
+        sweeps: bool = False,
+        sweep_reads: bool = False,
+        aliases: dict[str, Sequence[pulumi.Input[str] | pulumi.Alias]] | None = None,
+        opts: ResourceOptions | None = None,
+    ):
+        super().__init__("disky:gcp:SiteDispatcher", name, None, opts)
+        if sweep_reads and not sweeps:
+            raise ValueError("sweep_reads needs sweeps")
+        aliases = aliases or {}
+        if unknown := set(aliases) - {"jobs", "act", "reapply", "sweep-create", "sweep-read"}:
+            raise ValueError(f"unknown SiteDispatcher alias keys: {sorted(unknown)}")
+
+        def child(key: str) -> ResourceOptions:
+            return ResourceOptions(parent=self, aliases=list(aliases.get(key, [])))
+
+        self.grants: dict[str, pulumi.CustomResource] = {}
+        if reapply or sweeps:
+            self.grants["jobs"] = gcp.projects.IAMMember(
+                f"{name}-batch-jobsEditor", project=project, role="roles/batch.jobsEditor", member=account.member, opts=child("jobs"))
+            self.grants["act"] = gcp.serviceaccount.IAMMember(
+                f"{name}-act-{job.email_literal.split('@')[0]}", service_account_id=job.account.name,
+                role="roles/iam.serviceAccountUser", member=f"serviceAccount:{account.email_literal}", opts=child("act"))
+        if reapply:
+            self.grants["reapply"] = gcp.storage.BucketIAMMember(
+                f"{name}-reapply-reader",
+                bucket=data_bucket,
+                role="roles/storage.objectViewer",
+                member=account.member,
+                condition={
+                    "title": "digest-reapply-runs",
+                    "description": "Only /admin/slack's digest re-apply output and rewrite plans",
+                    "expression": pulumi.Output.from_input(data_bucket).apply(
+                        lambda b: f'resource.name.startsWith("projects/_/buckets/{b}/objects/{REAPPLY_PREFIX}")'),
+                },
+                opts=child("reapply"),
+            )
+        if sweeps:
+            self.grants["sweep-create"] = gcp.storage.BucketIAMMember(
+                f"{name}-sweep-creator", bucket=data_bucket, role="roles/storage.objectCreator", member=account.member, opts=child("sweep-create"))
+        if sweep_reads:
+            self.grants["sweep-read"] = gcp.storage.BucketIAMMember(
+                f"{name}-sweep-reader", bucket=data_bucket, role="roles/storage.objectViewer", member=account.member, opts=child("sweep-read"))
+        self.register_outputs({})
+
+
 #: An image repo's cleanup (`DeploymentImages`): the deployment's tag kept, the newest builds kept, the rest deleted past
 #: this age (probe and test tags `<purpose>-<sha>` included).
 IMAGE_KEEP_TAGS = ("latest",)
@@ -543,7 +622,10 @@ class BatchCron(ComponentResource):
     truth: the deployment's tracked `job/*-submit.sh`. The cron calls Batch as
     `sa_email`, which the spec's own `allocationPolicy.serviceAccount` should
     match. A body whose job or allocation policy lacks the stack's cost labels
-    is refused (`check_cron_labels`), before any resource is declared.
+    is refused (`check_cron_labels`), before any resource is declared, and so
+    is one whose failure would alert no one (`alerting_spec`): `notify` (the
+    stack's `BatchEvents` topic) is added to the body, else `silent_because`
+    says why the job may fail unheard.
     """
 
     def __init__(
@@ -560,9 +642,11 @@ class BatchCron(ComponentResource):
         adopt: Adopt,
         existing: bool = False,
         depends_on: list[pulumi.Resource] | None = None,
+        notify: Sequence[str] = (),
+        silent_because: str | None = None,
         opts: ResourceOptions | None = None,
     ):
-        spec = checked_spec(submitter, name)
+        spec = alerting_spec(checked_spec(submitter, name), name, notify, silent_because)
         super().__init__("disky:gcp:BatchCron", name, None, opts)
         self.spec = spec
         self.job = _cron(
@@ -723,13 +807,60 @@ def env_guard(env: dict[str, str], overridable: Sequence[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def with_notifications(spec: dict, topics: Sequence[str]) -> dict:
+    """`spec` publishing its job's state changes (`JOB_STATE_CHANGED`) to each of `topics` (full `projects/…/topics/…`
+    names; `BatchEvents.topic_path`); `spec` itself when there are none."""
+    if not topics:
+        return spec
+    return {**spec, "notifications": [{"pubsubTopic": t, "message": {"type": "JOB_STATE_CHANGED"}} for t in topics]}
+
+
+#: The twins of `dt_cloud.batch.SCAN_COMPONENT` and `dt_cloud.append_runner.EVENTS_LABEL` / `ALERT` / `CATCH_UP` (infra is
+#: its own uv project).
+SCAN_COMPONENT = "scan"
+EVENTS_LABEL = "events"
+EVENTS_ALERTING = ("alert", "catch-up")
+
+
+def unalerted(spec: dict) -> str | None:
+    """What keeps a Batch job's failure from alerting anyone when nothing waits on its end, else None: the twin of
+    `dt_cloud.batch.unalerted`. Alerting takes notifications publishing its `JOB_STATE_CHANGED` to a topic (the stack's
+    `BatchEvents`, whose `batch-events serve` records a scan head's end), and, for any job but a scan head (component
+    `scan`), an `events` label of `alert` or `catch-up`, on whose failure that service alerts."""
+    labels = spec.get("labels") or {}
+    missing = []
+    if not any(n.get("pubsubTopic") and (n.get("message") or {}).get("type") == "JOB_STATE_CHANGED" for n in spec.get("notifications") or []):
+        missing.append("Batch notifications (JOB_STATE_CHANGED to the events topic)")
+    if labels.get("component") != SCAN_COMPONENT and labels.get(EVENTS_LABEL) not in EVENTS_ALERTING:
+        missing.append(f"an `{EVENTS_LABEL}` label (`alert` or `catch-up`)")
+    return " and ".join(missing) or None
+
+
+def alerting_spec(spec: dict, name: str, notify: Sequence[str], silent_because: str | None) -> dict:
+    """A cron's Batch job `spec` publishing to `notify` (`with_notifications`), refused unless its failure alerts someone
+    (`unalerted`) or `silent_because` says why nobody need hear of it. Nothing waits on a cron's job, so its own events
+    are the only way a failure is heard: `dt-cloud batch submit` notes (and will refuse) such a job at submit, which a
+    `BatchCron`'s body never reaches (Cloud Scheduler posts it to Batch), so the check is here, at preview. A reason on
+    a job that does alert is refused too: an opt-out doesn't outlive its cause."""
+    spec = with_notifications(spec, notify)
+    why = unalerted(spec)
+    reason = (silent_because or "").strip()
+    if why and not reason:
+        raise ValueError(f"cron {name}: its Batch job alerts no one on failure, lacking {why}: pass `notify=[<the stack's BatchEvents>.topic_path]` "
+                         "(and an `events` label on a job that isn't a scan head), or `silent_because=` why nobody need hear of a failure")
+    if reason and not why:
+        raise ValueError(f"cron {name}: `silent_because` ({reason!r}) on a job that alerts: drop it")
+    return spec
+
+
 class BatchSubmitCron(RunJobCron):
     """A cron that submits a Batch job through a Cloud Run job, which retries and alerts, instead of Cloud Scheduler
     posting the body to Batch once (`BatchCron`), where a 5xx is a silently missed run and a retried POST a possible
     second job.
 
     The spec is `checked_spec(submitter)` as `BatchCron`'s (rendered and label-checked at `up`; `submitter` is a
-    `job/*-submit.sh` or the spec dict a deployment rendered itself, e.g. r2's `job/r2-scan plan`), handed to the job as
+    `job/*-submit.sh` or the spec dict a deployment rendered itself, e.g. r2's `job/r2-scan plan`), publishing to `notify`
+    unless `silent_because` says why its failure may go unheard (`alerting_spec`, as `BatchCron`'s), handed to the job as
     `$BATCH_SPEC` beside `env`; the job runs `script` (a deployment's tracked shell script, its text passed as `bash -c`,
     so the job runs what the stack previewed, whatever the image's checkout). The script owns the submit: an
     idempotent one (`dt-cloud batch submit -t -e -r`: the job named for its period, a 409 counted as submitted, transient
@@ -760,9 +891,11 @@ class BatchSubmitCron(RunJobCron):
         memory: str = "1Gi",
         timeout: str = "2400s",
         retry: gcp.cloudscheduler.JobRetryConfigArgs = IDEMPOTENT_RETRY,
+        notify: Sequence[str] = (),
+        silent_because: str | None = None,
         **kw,
     ):
-        self.spec = checked_spec(submitter, name)
+        self.spec = alerting_spec(checked_spec(submitter, name), name, notify, silent_because)
         labels_env = {LABELS_ENV: os.environ[LABELS_ENV]} if LABELS_ENV in os.environ else {}
         job_env = {SPEC_ENV: json.dumps(self.spec, sort_keys=True), **labels_env, **(env or {})}
         guard = env_guard(job_env, overridable) if overridable or dispatchers else ""
@@ -1031,3 +1164,144 @@ class MonitoringRelay(ComponentResource):
         self.channel: pulumi.Output[str] = self.notification_channel.name
         self.register_outputs({"channel": self.channel, "topic": self.topic.id, "service": self.service.uri})
 
+
+#: Batch's service agent, which publishes a job's `notifications` (it needs `pubsub.publisher` on each topic).
+BATCH_AGENT = "service-{number}@gcp-sa-cloudbatch.iam.gserviceaccount.com"
+
+
+class BatchEvents(ComponentResource):
+    """Batch job state changes, as they happen, to a Cloud Run service: a topic that jobs name in their spec's
+    `notifications` (`with_notifications(spec, [events.topic_path])`, or `BatchSubmitCron(notify=…)`), published to by
+    Batch's service agent, and a push subscription delivering each change to a service running `command` from `image`
+    as `run_as` (an account that already holds what `command` needs, e.g. the job's own: nothing is granted to it
+    here), with `env` and `secret_env` (`{VAR: secret id}`; `run_as` must be able to read them). The push authenticates
+    as its own account (`account_id`: `run.invoker` on the service and nothing else), whose OIDC tokens the Pub/Sub
+    service agent mints. Undelivered (a 5xx), a message is retried, 10 s backing off to 10 min, for a day.
+
+    disky's use: a scan head's terminal state → `dt-cloud batch-events serve` (its run record and Slack thread when the
+    head couldn't write them itself). As `MonitoringRelay`, the service pins the digest `image` meant when its revision
+    was made; a rebuilt image reaches it by a new revision (`job/build.sh promote` re-points the config's services)."""
+
+    TYPE = "disky:gcp:BatchEvents"
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        project: str,
+        region: str,
+        image: pulumi.Input[str],
+        command: Sequence[str],
+        run_as: pulumi.Input[str],
+        account_id: str,
+        env: dict[str, str] | None = None,
+        secret_env: dict[str, str] | None = None,
+        memory: str = "2Gi",
+        labels: dict[str, str] | None = None,
+        opts: ResourceOptions | None = None,
+    ):
+        super().__init__(self.TYPE, name, None, opts)
+        child = ResourceOptions(parent=self)
+        labels = {"component": "batch-events", **(labels or {})}
+        api = gcp.projects.Service(
+            f"{name}-pubsub-api",
+            project=project,
+            service="pubsub.googleapis.com",
+            disable_on_destroy=False,
+            deletion_policy="ABANDON",
+            opts=child,
+        )
+        pubsub_agent = gcp.projects.ServiceIdentity(
+            f"{name}-pubsub-agent",
+            project=project,
+            service="pubsub.googleapis.com",
+            opts=ResourceOptions(parent=self, depends_on=[api]),
+        )
+        #: The topic's full name, as a job spec's `notifications[].pubsubTopic` names it (known before `up`).
+        self.topic_path = f"projects/{project}/topics/{name}"
+        self.topic = gcp.pubsub.Topic(name, project=project, name=name, labels=labels, opts=ResourceOptions(parent=self, depends_on=[api]))
+        number = gcp.organizations.get_project_output(project_id=project).number
+        gcp.pubsub.TopicIAMMember(
+            f"{name}-batch-publisher",
+            project=project,
+            topic=self.topic.name,
+            role="roles/pubsub.publisher",
+            member=number.apply(lambda n: "serviceAccount:" + BATCH_AGENT.format(number=n)),
+            opts=child,
+        )
+        self.account = gcp.serviceaccount.Account(
+            f"{name}-sa",
+            project=project,
+            account_id=account_id,
+            display_name=f"{name}: Pub/Sub push to the Batch-events service",
+            opts=child,
+        )
+        self.service = gcp.cloudrunv2.Service(
+            name,
+            project=project,
+            location=region,
+            name=name,
+            deletion_protection=False,
+            ingress="INGRESS_TRAFFIC_ALL",
+            labels=labels,
+            template=gcp.cloudrunv2.ServiceTemplateArgs(
+                service_account=run_as,
+                timeout="300s",
+                max_instance_request_concurrency=1,
+                scaling=gcp.cloudrunv2.ServiceTemplateScalingArgs(min_instance_count=0, max_instance_count=1),
+                containers=[gcp.cloudrunv2.ServiceTemplateContainerArgs(
+                    image=image,
+                    commands=list(command),
+                    resources=gcp.cloudrunv2.ServiceTemplateContainerResourcesArgs(
+                        limits={"cpu": "1000m", "memory": memory}, cpu_idle=True, startup_cpu_boost=True,
+                    ),
+                    envs=[
+                        gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name=var, value=value)
+                        for var, value in (env or {}).items()
+                    ] + [
+                        gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
+                            name=var,
+                            value_source=gcp.cloudrunv2.ServiceTemplateContainerEnvValueSourceArgs(
+                                secret_key_ref=gcp.cloudrunv2.ServiceTemplateContainerEnvValueSourceSecretKeyRefArgs(secret=sid, version="latest"),
+                            ),
+                        )
+                        for var, sid in (secret_env or {}).items()
+                    ],
+                )],
+            ),
+            opts=ResourceOptions(parent=self, ignore_changes=["client", "clientVersion"]),
+        )
+        member = sa_member(self.account.email)
+        invoker = gcp.cloudrunv2.ServiceIamMember(
+            f"{name}-invoker",
+            project=project,
+            location=region,
+            name=self.service.name,
+            role="roles/run.invoker",
+            member=member,
+            opts=child,
+        )
+        token = gcp.serviceaccount.IAMMember(
+            f"{name}-pubsub-token",
+            service_account_id=self.account.name,
+            role="roles/iam.serviceAccountTokenCreator",
+            member=pubsub_agent.member,
+            opts=child,
+        )
+        self.subscription = gcp.pubsub.Subscription(
+            name,
+            project=project,
+            name=name,
+            topic=self.topic.id,
+            labels=labels,
+            ack_deadline_seconds=300,
+            message_retention_duration="86400s",
+            retry_policy=gcp.pubsub.SubscriptionRetryPolicyArgs(minimum_backoff="10s", maximum_backoff="600s"),
+            expiration_policy=gcp.pubsub.SubscriptionExpirationPolicyArgs(ttl=""),
+            push_config=gcp.pubsub.SubscriptionPushConfigArgs(
+                push_endpoint=self.service.uri,
+                oidc_token=gcp.pubsub.SubscriptionPushConfigOidcTokenArgs(service_account_email=self.account.email, audience=self.service.uri),
+            ),
+            opts=ResourceOptions(parent=self, depends_on=[invoker, token]),
+        )
+        self.register_outputs({"topic": self.topic.id, "service": self.service.uri})

@@ -18,17 +18,27 @@ export interface Env {
   OA_LOGIN_CLIENT_SECRET?: string
   /** The deployments, a JSON list (`fleet.ts` `parseFleet`); each names the secret holding its read token. */
   FLEET_JSON?: string
-  /** How many runs per deployment `/api/fleet` returns (default `DEFAULT_RUNS`). */
+  /** At most this many runs per deployment from the card's window (default `DEFAULT_RUNS`). */
   FLEET_RUNS?: string
+  /** "1": the card is public, the full card without a `sig` (nothing on it is sensitive for this deployment list). Unset:
+   *  only a signed URL draws the numbers; anyone else gets the anonymous frame. */
+  FLEET_CARD_PUBLIC?: string
   /** The Bearer token `POST /api/fleet/slack` takes (the hourly cron's). */
   FLEET_JOB_TOKEN?: string
-  /** "Disky Admin Bot"'s token, and the channel (an id) its fleet post lives in. */
+  /** "Disky Admin Bot"'s token (the post's, and the page's starters' faces: `faces.ts`), and the channel (an id) its
+   *  fleet post lives in. */
   DISKY_SLACK_BOT_TOKEN?: string
   SLACK_FLEET_CHANNEL?: string
   /** The post's ts, when it's pinned by hand rather than kept in `FLEET_KV`. */
   SLACK_FLEET_TS?: string
-  /** Where the post's channel + ts are kept between runs. */
+  /** Where the post's channel + ts are kept between runs (and its replies'). */
   FLEET_KV?: KVNamespace
+  /** The post's run-state emoji over the defaults: a JSON object, keys `ok`, `warn`, `failed`, `running`, `cancelled`,
+   *  each a `:shortcode:` (`slack.ts` `parseEmoji`). */
+  FLEET_EMOJI?: string
+  /** Which image replies the post keeps (`replies.ts`): comma-separated `month`, `timeline`, `cost`, `deployments`;
+   *  unset: all, empty: none. */
+  FLEET_REPLIES?: string
   /** Local dev only (`.dev.vars`, never a Pages secret): a localhost request is this signed-in address. */
   DEV_EMAIL?: string
   /** The deployments' tokens, under the names `FLEET_JSON` gives. */
@@ -60,6 +70,8 @@ export const NO_GRANTS: GrantStore = {
   setDisabled: async () => false,
   update: async () => null,
   rotate: async () => null,
+  keptToken: async () => null,
+  keepToken: async () => false,
   list: async () => [],
 }
 

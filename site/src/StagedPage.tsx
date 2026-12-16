@@ -37,12 +37,12 @@ import { DEFAULT_STORE } from './stores'
 import { buildUserIndex } from './colors'
 import { useCanStage, useIdent } from './auth'
 import { useRowSelection, useRowSelectionKeys } from './rowSelection'
-import { CAPS, useDispatch, useExecJobs, usePrefixHistory, useRunAction, useRunFiles, useScanDeletions, useStagedPlan, useUnstage } from './plans'
+import { CAPS, useDispatch, useExecJobs, usePrefixHistory, useRunAction, useRunFiles, useScanDeletions, useSettleEnded, useStagedPlan, useUnstage } from './plans'
 import { CleanupAgentStatus, useCleanupAgent } from './CleanupAgentStatus'
 import { dispatchFailure } from './dispatchStatus'
 import type { EmptiedBatch, StagedItem } from './plans'
 import { addBatchDeletion } from './batchDeletion'
-import { itemsDigest, joinRuns, LIVE_STATES, reusableDryRun, runFilesRel, viewBuckets, viewLive, type ProgressFile } from './runs'
+import { itemsDigest, joinRuns, LIVE_STATES, reusableDryRun, runFilesRel, viewBuckets, viewLive, viewSettling, viewUnsettled, type ProgressFile } from './runs'
 import { PrefixRecovery } from './PrefixRecovery'
 import { liveTargetOf, prefixExecution } from './prefixExecution'
 import type { PrefixExecution, RunItems } from './prefixExecution'
@@ -104,6 +104,9 @@ function KeysCheckbox({ sel, keys, label }: { sel: { selected: Set<string>; setK
   const all = n === keys.length
   return <input type="checkbox" checked={all} ref={el => { if (el) el.indeterminate = n > 0 && !all }} onChange={() => sel.setKeys(keys, !all)} aria-label={label} />
 }
+
+/** Does any node of the staged map carry an owner other than "unowned"? */
+const anyOwned = (t: TreeNode): boolean => (t.owners ?? []).some(([u]) => u !== 'unowned') || (t.children ?? []).some(anyOwned)
 
 /** A fold triangle (▾ open / ▸ closed), drawn: the text glyphs render tiny. */
 function Tri({ open = false }: { open?: boolean }) {
@@ -221,8 +224,10 @@ export function StagedPage() {
   const pendingJob = dispatched && !views.some(v => v.run?.run_id === dispatched || (v.job?.job_id === dispatched && v.run)) && !['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(dispatchedState ?? '') ? dispatched : null
   const pendingState = pendingJob ? dispatchedState : undefined
   const anyLive = !!pendingJob
-    || views.some(v => viewLive(v) || v.ops.some(o => LIVE_STATES.has(o.state)) || (v.run && !v.run.finished_ts && !v.job))
+    || views.some(v => viewLive(v) || v.ops.some(o => LIVE_STATES.has(o.state)) || (v.run && !v.run.finished_ts && !v.job)
+      || viewSettling(v, Math.floor(Date.now() / 1000)))
   useEffect(() => setLive(anyLive), [anyLive])
+  useSettleEnded(views.some(viewUnsettled), jobs.dataUpdatedAt)
   const history = usePrefixHistory(plan?.id ?? null, anyLive)
   const liveRuns = views.filter(v => v.run?.mode === 'real' && v.run.plan_id === plan?.id && !v.run.finished_ts && (!v.job || viewLive(v)) && v.run.log_dir)
   // Each live run's pinned item set: a row is in a run by this, not by sharing its bucket.
@@ -394,7 +399,7 @@ export function StagedPage() {
     [groups, collapsed, pages, pageSize, activePrefixes], // eslint-disable-line react-hooks/exhaustive-deps
   )
   const sel = useRowSelection(visible, r => r.prefix)
-  useRowSelectionKeys(sel, 'staged', 'Staged')
+  const tblFocus = useRowSelectionKeys(sel, 'staged', 'Staged')
   const selected = activeRows.filter(it => sel.selected.has(it.prefix)).map(it => it.prefix)
   const mine = (it: StagedItem) => !!ident && it.added_by === ident.email
   const canRemove = (it: StagedItem) => admin || (canStage && mine(it))
@@ -460,6 +465,9 @@ export function StagedPage() {
   const tree = useMemo(() => stats && shownPrefixes.length ? stagedMapTree(shownPrefixes, stats, 'staged') : null, [shownPrefixes, stats])
   const selKey = selected.join('\n')
   const selTree = useMemo(() => stats && selected.length ? stagedMapTree(selected, stats, 'selected') : null, [selKey, stats]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Colour by owner when anything staged has one; otherwise (a store without attribution) by tree, as the staged card
+  // does (`og/pages.ts` `stagedCard`), not every cell "unowned" grey.
+  const mapMode = useMemo(() => (tree && anyOwned(tree) ? 'user' : 'tree'), [tree])
 
   const sizesNote = !date ? null : sizing ? 'sizing…' : stats ? null : 'sizes unavailable'
   const loadingContents = items.length > 0 && (!date || sizing || history.isLoading || progressQs.some(query => query.isLoading))
@@ -605,14 +613,14 @@ export function StagedPage() {
             <section className="staged-map">
               <h3>{q.trim() ? <>staged, matching “{q.trim()}”</> : 'everything staged'}</h3>
               <div className="map-box">
-                <Treemap key={`all:${date}`} root={tree} stagedRings={false} mode="user" userIdx={userIdx} dateRange={null} scheme={store.scheme} />
+                <Treemap key={`all:${date}`} root={tree} stagedRings={false} mode={mapMode} userIdx={userIdx} dateRange={null} scheme={store.scheme} />
               </div>
             </section>
             {selTree && (
               <section className="staged-map">
                 <h3>selected · {selected.length} · {fmtBytes(selTotal.b)}</h3>
                 <div className="map-box">
-                  <Treemap key={`sel:${date}:${selKey}`} root={selTree} stagedRings={false} mode="user" userIdx={userIdx} dateRange={null} scheme={store.scheme} />
+                  <Treemap key={`sel:${date}:${selKey}`} root={selTree} stagedRings={false} mode={mapMode} userIdx={userIdx} dateRange={null} scheme={store.scheme} />
                 </div>
               </section>
             )}
@@ -630,7 +638,7 @@ export function StagedPage() {
             </Tooltip>
           </div>
 
-          <div className="staged-batches">
+          <div className="staged-batches" {...tblFocus}>
             <div className="staged-actions">
               {activeShownRows.length > 0 && <label className="sel-all"><KeysCheckbox sel={sel} keys={shownPrefixes} label={q.trim() ? 'select all matching' : 'select all'} /> {selected.length ? `${selected.length} selected · ${fmtBytes(selTotal.b)}` : 'select'}</label>}
               {sel.selected.size > 0 && <button type="button" onClick={sel.clear}>deselect</button>}

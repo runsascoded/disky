@@ -5,6 +5,7 @@ import { defineConfig, type Plugin } from 'vite'
 import { devChildrenActions } from './devChildrenActions'
 import { writeBuildId } from './scripts/build-id.mjs'
 import { parsePeers } from './src/peers'
+import { parseStageRefuse } from './functions/_lib/stageRefuse'
 
 // Ports: `devPort` in package.json (vite), `PORT` env overrides (a second dev
 // stack, or when another worktree already holds 3263); wrangler pages dev (the
@@ -34,6 +35,12 @@ const devSeriesIndex = {
     server.middlewares.use('/data/series.json', (_req, res, next) => {
       const p = 'tmp/series.json'
       if (existsSync(p)) { res.setHeader('content-type', 'application/json'); res.end(readFileSync(p)) }
+      else next()
+    })
+    // likewise `tmp/non-live-series.json` (`dt-cloud non-live -s metric -S …`) as `/api/non-live`'s answer
+    server.middlewares.use('/api/non-live', (_req, res, next) => {
+      const p = 'tmp/non-live-series.json'
+      if (existsSync(p)) { res.setHeader('content-type', 'application/json'); res.end(Buffer.from(`{"series":${readFileSync(p, 'utf8')}}`)) }
       else next()
     })
   },
@@ -128,6 +135,12 @@ const DUPS = process.env.VITE_DUPS ?? VARS.DUPS ?? ''
 // literal string, `PEERS = '[{"label": "…", "prod": "…", …}]'`; `src/peers.ts`). Checked here, so a malformed list
 // fails the build. Unset = no peers.
 const PEERS = parsePeers(process.env.VITE_PEERS ?? VARS.PEERS)
+// Staging (`STAGING = "1"` under [vars] or an env's vars): the primary store stages (`Store.staging`), as the
+// Functions' `STAGING` does, so a dev stack can stage before prod. Unset = the store's own flag.
+const STAGING = process.env.VITE_STAGING ?? VARS.STAGING ?? ''
+// Paths never staged (`STAGE_REFUSE`, `functions/_lib/stageRefuse.ts`): checked here, so a malformed list fails the build.
+const STAGE_REFUSE = process.env.VITE_STAGE_REFUSE ?? VARS.STAGE_REFUSE ?? ''
+parseStageRefuse(STAGE_REFUSE || undefined)
 
 // The favicon + apple-touch icon: the deployment's mark, else its label.
 const markIcons: Plugin = {
@@ -169,6 +182,8 @@ export default defineConfig({
     'import.meta.env.VITE_REPO_URL': JSON.stringify(REPO_URL),
     'import.meta.env.VITE_MARK': JSON.stringify(MARK),
     'import.meta.env.VITE_DUPS': JSON.stringify(DUPS),
+    'import.meta.env.VITE_STAGING': JSON.stringify(STAGING),
+    'import.meta.env.VITE_STAGE_REFUSE': JSON.stringify(STAGE_REFUSE),
     'import.meta.env.VITE_PEERS': JSON.stringify(JSON.stringify(PEERS)),
     'import.meta.env.VITE_BUILD_SHA': JSON.stringify(BUILD_ID.sha),
     'import.meta.env.VITE_BUILD_TIME': JSON.stringify(BUILD_ID.time),

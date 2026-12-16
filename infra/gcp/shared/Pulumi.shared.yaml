@@ -1,0 +1,80 @@
+# The VM pilot's box (specs/vm-pilot.md "The box", Ryan's go 2026-11-27): one e2-standard-4 + a 50 GB pd-balanced data
+# disk in oa-internal-450019, in us-east1 (moved from us-west1-b 2026-12-01, Ryan's go: beside r2's ENAM index bucket and D1
+# and gcs's data; r2's us-west1 data bucket is read cross-region); tenants `oa-r2` (r2.oa.dev; its `deployment` label) and `hf`.
+# Per-deployment isolation: the box holds nothing of a tenant's but the right to mint its job account's tokens.
+config:
+  gcp:project: oa-internal-450019
+  gcp:region: us-east1
+  disky-shared-gcp:labels: app=disky,deployment=shared
+  disky-shared-gcp:vmPilot:
+    accountId: disky-vm-pilot
+    zone: us-east1-b
+    machineType: e2-standard-4
+    # A move gets a new range: Pulumi creates the replacement subnet before deleting the old one, in the same VPC
+    cidr: 10.64.1.0/24
+    bootDiskGb: 20
+    dataDiskGb: 50
+    # The slices' budgets (deploy/vm-pilot/*.slice hold placeholders; bootstrap.sh writes these as drop-ins): 16 GB =
+    # serve's floor + scan's cap + the OS's ~2 GB, page cache between.
+    serveMemoryMin: 3G
+    scanMemoryMax: 8G
+    # The checkout the box runs (the slices and units, `vmd` + `fsb` built from bench/full-scan, `dt-cloud` for the
+    # local job backend and the pack sync). Pin it to the landed `cloud` sha before `up`:
+    # `pulumi config set --path vmPilot.ref <sha>`.
+    repo: https://github.com/Open-Athena/disky.git
+    ref: ef821003c7969b2bbfe0b6fd62d73cd9670efe84
+    tunnelSecret: vm-pilot-tunnel-token
+    # The tenants' image hosts: pulled with the job's own token (deploy/vm-pilot/docker-credential-disky)
+    registries: [us-west1-docker.pkg.dev, us-central1-docker.pkg.dev]
+    tenants:
+      - name: oa-r2
+        # r2's narrow VM account (o/r2 ce94a6fe1, r2's own stack): only what the box runs for r2 (the pack pull and a scan's
+        # runtime secrets: R2 source/index keys, the site grant, D1, the Slack bot), never its search token or Pages edit
+        jobAccount: oa-r2-usage-vm@oa-internal-450019.iam.gserviceaccount.com
+        vmdKeySecret: vm-pilot-vmd-key-oa-r2
+        # vmd's options for the tenant (vmd.json, `TenantConf`): r2's static name index drops hex runs (generation
+        # `2026-10-15r2b.c004`'s `catalog/meta.json`, its profile's `-x 16,8`), so vmd refuses exactly the searches that rule
+        # changes, as the Worker's `hexNote` does
+        vmd:
+          hex_runs: {min: 16, tail: 8}
+        # `dt-cloud vm-pack pull`: the store `vm-pack build` publishes to, beside the interval store the site reads; its
+        # credentials read as the job account
+        pack:
+          store: r2://oa-r2-usage-index
+          env:
+            DISKY_R2_ENDPOINT_URL: https://74981a43be0de7712369306c7b19133d.r2.cloudflarestorage.com
+            AWS_DEFAULT_REGION: auto
+          secrets:
+            AWS_ACCESS_KEY_ID: oa-r2-index-access-key-id
+            AWS_SECRET_ACCESS_KEY: oa-r2-index-secret-access-key
+      - name: oa-r2-meta
+        # r2's "data behind this site" store (`STORES_JSON` `meta`, its `VM_TENANT`): the same deployment, so r2's account,
+        # key and pack credentials; its own pack beside its interval store (`meta/vm-pack/CURRENT.json`) and its own static
+        # generation's hex-run rule (`2026-10-15metab.c001`'s `catalog/meta.json`)
+        jobAccount: oa-r2-usage-vm@oa-internal-450019.iam.gserviceaccount.com
+        vmdKeySecret: vm-pilot-vmd-key-oa-r2
+        vmd:
+          hex_runs: {min: 16, tail: 8}
+        pack:
+          store: r2://oa-r2-usage-index/meta
+          env:
+            DISKY_R2_ENDPOINT_URL: https://74981a43be0de7712369306c7b19133d.r2.cloudflarestorage.com
+            AWS_DEFAULT_REGION: auto
+          secrets:
+            AWS_ACCESS_KEY_ID: oa-r2-index-access-key-id
+            AWS_SECRET_ACCESS_KEY: oa-r2-index-secret-access-key
+      - name: hf
+        # hf's narrow VM account (o/hf b2e7d159d, hf's own stack): a read-only R2 key on oa-hf-usage-index for the pack pull,
+        # nothing else (hf's scans stay on Batch; never its LFS write token)
+        jobAccount: hf-usage-vm@oa-internal-450019.iam.gserviceaccount.com
+        vmdKeySecret: vm-pilot-vmd-key-hf
+        pack:
+          store: r2://oa-hf-usage-index
+          env:
+            AWS_DEFAULT_REGION: auto
+          secrets:
+            DISKY_R2_ENDPOINT_URL: hf-usage-r2-endpoint
+            AWS_ACCESS_KEY_ID: hf-usage-vm-r2-access-key-id
+            AWS_SECRET_ACCESS_KEY: hf-usage-vm-r2-secret-access-key
+secretsprovider: gcpkms://projects/oa-internal-450019/locations/global/keyRings/ops/cryptoKeys/pulumi
+encryptedkey: CiQAqKOWSPPfZ9uoy1UsrC9QWiqfLnYwzKS8+OJJv1LuqnYE9B4SSQAw+4V0i8JpINdtjfy6thUhJkwAUhTg9tDoZMh2u9hrtiVaYhLxoBH97J069T4/GT6qqEdPdwk2JlVVXCF0G6e9EfGubzyhFs0=

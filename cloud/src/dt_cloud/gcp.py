@@ -7,7 +7,11 @@ login`` credentials both work.
 """
 from __future__ import annotations
 
+import os
 import re
+import sys
+import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from json import dumps
 from typing import Any
@@ -59,16 +63,48 @@ def quota_creds(creds):
     return creds
 
 
+#: The statuses a request is tried again on: rate limited, and the server's own failures.
+RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+#: The waits (seconds) between a read's tries (`_read`): one more try than waits.
+READ_WAITS_S = (2.0, 4.0, 8.0, 16.0)
+
+
+def transient(e: BaseException) -> bool:
+    """A connection-level failure worth another try: refused, reset, timed out, or the token fetch failing."""
+    import requests
+    from google.auth.exceptions import TransportError
+
+    return isinstance(e, (requests.ConnectionError, requests.Timeout, TransportError))
+
+
+def _read(send: Callable[[], Any], url: str, sleep: Callable[[float], None] | None = None) -> dict:
+    """`send()`'s JSON, tried again after each of `READ_WAITS_S` on a `RETRY_STATUS` answer or a `transient` failure (one
+    500 from `entries:list` cost hf a run's whole cost report, 2026-12-10); the last try's failure, and any other, is
+    raised. For reads only: a request that creates something isn't safe to send twice (`batch.submit_job` has its own)."""
+    for wait in (*READ_WAITS_S, None):
+        try:
+            r = send()
+        except Exception as e:  # noqa: BLE001: only a transient failure with a try left is caught
+            if wait is None or not transient(e):
+                raise
+            failure = f"{type(e).__name__}: {e}"
+        else:
+            if wait is None or r.status_code not in RETRY_STATUS:
+                r.raise_for_status()
+                return r.json()
+            failure = f"HTTP {r.status_code}"
+        print(f"note: {url}: {failure}; reading again in {wait:g}s", file=sys.stderr)
+        (sleep or time.sleep)(wait)
+    raise AssertionError("unreachable: the last try returns or raises")
+
+
 def _get(url: str, **params: Any) -> dict:
-    r = session().get(url, params=params or None)
-    r.raise_for_status()
-    return r.json()
+    return _read(lambda: session().get(url, params=params or None), url)
 
 
 def _post(url: str, body: dict) -> dict:
-    r = session().post(url, json=body)
-    r.raise_for_status()
-    return r.json()
+    """A read whose query is a POST body (`entries:list`)."""
+    return _read(lambda: session().post(url, json=body), url)
 
 
 def batch_jobs(project: str | None = None, region: str | None = None) -> list[dict]:
@@ -129,16 +165,29 @@ def batch_job_by_uid(uid: str, project: str | None = None, region: str | None = 
         params["pageToken"] = token
 
 
+#: A deployment's own log view of its Batch task logs (`projects/P/locations/L/buckets/B/views/V`,
+#: specs/per-deployment-task-logs.md): task-log reads go through it (`task_log_resource`), and `label_batch_spec` hands it
+#: on to every job, so a job reads its helpers' logs with a grant on that view alone.
+TASK_LOG_VIEW_ENV = "DT_TASK_LOG_VIEW"
+
+
+def task_log_resource(project: str | None = None) -> str:
+    """Where task logs are read: `$DT_TASK_LOG_VIEW`, else the project (every deployment's, as before)."""
+    return os.environ.get(TASK_LOG_VIEW_ENV) or f"projects/{project or gcp_project()}"
+
+
 def log_entries(
     filter_: str,
     project: str | None = None,
     limit: int = 50,
     asc: bool = False,
+    resource: str | None = None,
 ) -> list[dict]:
-    project = project or gcp_project()
+    """Entries matching `filter_` in `resource` (a log view's or bucket's name; default the project), newest first
+    unless `asc`."""
     entries: list[dict] = []
     body = {
-        "resourceNames": [f"projects/{project}"],
+        "resourceNames": [resource or f"projects/{project or gcp_project()}"],
         "filter": filter_,
         "orderBy": "timestamp asc" if asc else "timestamp desc",
         "pageSize": min(limit, 1000),

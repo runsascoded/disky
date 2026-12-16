@@ -8,12 +8,15 @@ from dt_cloud import publish as pub
 from dt_cloud import r2_copy_probe as probe
 
 
-@pytest.mark.parametrize('mode', ['local', 'stream', 'corrupt', 'wrong-size', 'missing-md5'])
+@pytest.mark.parametrize('mode', ['local', 'stream', 'absent', 'corrupt', 'wrong-size', 'missing-md5'])
 def test_copy_uses_only_verified_local_outputs(tmp_path, monkeypatch, mode):
+    """`absent`: a key the builder never wrote locally (a candidate's `candidate.json`, written straight to the store)
+    streams from GCS, as without a local root."""
     key, content = 'p/g/data', b'abc'
     path = tmp_path / key
-    path.parent.mkdir(parents=True)
-    path.write_bytes(b'bad' if mode == 'corrupt' else b'abcd' if mode == 'wrong-size' else content)
+    if mode != 'absent':
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'bad' if mode == 'corrupt' else b'abcd' if mode == 'wrong-size' else content)
     obj = pub.Obj(key, 3, None if mode == 'missing-md5' else hashlib.md5(content).hexdigest())
     calls = []
     monkeypatch.setattr(pub, 'r2_client', lambda: 'client')
@@ -29,7 +32,7 @@ def test_copy_uses_only_verified_local_outputs(tmp_path, monkeypatch, mode):
     else:
         result = ar.r2_copy('gcs', [obj], **kw)
         assert {k: v for k, v in result.items() if k != 's'} == {'objects': 1, 'copied': 1, 'bytes': 3}
-        assert calls == [('gcs' if mode == 'stream' else str(tmp_path), 'client', 'dest', obj)]
+        assert calls == [('gcs' if mode in ('stream', 'absent') else str(tmp_path), 'client', 'dest', obj)]
 
 
 def test_local_generation_uploads_markers_last_and_never_promotes_failed_verification(tmp_path, monkeypatch):

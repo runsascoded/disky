@@ -8,7 +8,8 @@ deployment's own Slack bot (`SLACK_BOT_TOKEN`, `SLACK_ALERT_CHANNEL`), no Monito
 The message is Monitoring's notification JSON (schema `version` 1.2: an `incident` with `policy_name`,
 `condition_name`, `state` `open` | `closed`, `started_at` / `ended_at` epoch seconds, `documentation.content`, `url`).
 An open incident renders the policy, the condition, when it opened, the policy's documentation and a link to the
-incident; a closed one, a short "resolved" notice (`notify` posts top-level, so not in the open one's thread).
+incident; a closed one, a short "resolved" notice (`notify` posts top-level, so not in the open one's thread). In Slack
+the policy is the post's sender (⚠️ or ✅ its icon), its text the rest.
 Text is Slack mrkdwn: `&`, `<`, `>` escaped, Markdown links in the documentation made Slack links.
 
 `serve` answers 204 once a channel took the notice, 500 when none did (Pub/Sub redelivers, with backoff). A body that
@@ -96,13 +97,14 @@ def render(payload: Mapping[str, Any]) -> Notice:
             a, b = utc(started), utc(ended)
             end = b.strftime("%H:%M" if a.date() == b.date() else "%Y-%m-%d %H:%M")
             when = f" · open {a:%Y-%m-%d %H:%M} → {end} UTC ({duration(ended - started)})"
-        return Notice(f"✅ resolved: {escape(policy)}", f"{condition}{when}", url, "incident" if url else None)
-    title = f"⚠️ {escape(policy)}" + (" (still open)" if inc.get("renotify") else "")
+        return Notice(f"✅ resolved: {escape(policy)}", f"{condition}{when}", url, "incident" if url else None,
+                      icon=":white_check_mark:", sender=f"resolved: {policy}")
+    still = " (still open)" if inc.get("renotify") else ""
     lines = [condition + (f" · opened {utc(started):%Y-%m-%d %H:%M} UTC" if started is not None else "")]
     doc = ((inc.get("documentation") or {}).get("content") or "").strip()
     if doc:
         lines.append(mrkdwn(doc))
-    return Notice(title, "\n".join(lines), url, "incident" if url else None, 1)
+    return Notice(f"⚠️ {escape(policy)}{still}", "\n".join(lines), url, "incident" if url else None, 1, icon=":warning:", sender=f"{policy}{still}")
 
 
 def unrecognized(raw: str, why: str) -> Notice:
@@ -110,7 +112,8 @@ def unrecognized(raw: str, why: str) -> Notice:
     from disk_tree.notify.push import Notice
 
     body = raw if len(raw) <= RAW_CHARS else raw[:RAW_CHARS] + "…"
-    return Notice("⚠️ Monitoring notification (unrecognized)", f"{escape(why)}\n```{escape(body)}```", priority=1)
+    title = "Monitoring notification (unrecognized)"
+    return Notice(f"⚠️ {title}", f"{escape(why)}\n```{escape(body)}```", priority=1, icon=":warning:", sender=title)
 
 
 def notice_for(data: bytes) -> Notice:
@@ -203,12 +206,13 @@ def serve_cmd(channels: str, port: int | None) -> None:
 @option("-s", "--send", "do_send", is_flag=True, help="Post the notice (a by-hand test of the channel) instead of printing it")
 @argument("file", type=File("rb"), default="-")
 def render_cmd(channels: str, do_send: bool, file) -> None:
-    """Print the Slack text the relay would post for FILE (a Monitoring notification's JSON; default stdin)."""
+    """Print what the relay would post to Slack for FILE (a Monitoring notification's JSON; default stdin): its sender
+    in brackets, then its text."""
     from disk_tree.notify import push
 
     n = notice_for(file.read())
     if not do_send:
-        print(push.slack_text(n))
+        print(f"[{n.icon} {n.sender}]\n{push.slack_text(n)}")
         return
     chans, env = channels_from(channels, os.environ)
     results = sender(chans, env)(n)

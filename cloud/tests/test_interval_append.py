@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 import pytest
 from test_interval_store import V2_FROM, _scan_rows, _slice_oracle, _universe, _write
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import interval_append as ia
 from dt_cloud import interval_churn as ich
@@ -525,7 +526,7 @@ def _ivstore(laid: Path, tmp_path: Path, cls=ar.LocalRunStore, **kw) -> ar.Local
 
 
 def _ivmerge(store, tmp_path, build=None, **kw) -> dict:
-    c = ia.carry("g", RANGES["k"], threads=2, mem="1GB", rg_rows=RG)
+    c = ia.carry("g", RANGES["k"], threads=2, mem=tree_mem(), rg_rows=RG)
     if build:
         c = ar.Carry(build=build(c.build), missing=c.missing)
     return ar.merge_pending(store, c, store.root, tmp=tmp_path / "work", owner="test", now=lambda: NOW, log=lambda m: None, **kw)
@@ -875,7 +876,8 @@ class Fake:
             read_json=lambda k: self.keys[k], list_keys=lambda prefix: [k for k in self.keys if k.startswith(prefix)],
             published=lambda layouts, start: [s for s in self.published if s >= start], run_job=self.run_job,
             prepare=lambda d: self.keys.__setitem__(f"{G1}/deltas/{d}/scans.json", {}),
-            prune=lambda d: self.log.append(f"prune {d}"), log=self.log.append, dry_run=dry_run, now=lambda: NOW, **kw,
+            prune=lambda d: self.log.append(f"prune {d}"), log=self.log.append, dry_run=dry_run, now=lambda: NOW,
+            **{"job_ended": lambda job, region: None, **kw},
         )
 
     def calls(self) -> list[tuple[str, str]]:
@@ -1063,11 +1065,12 @@ def test_jobs_are_the_profiles_and_carry_the_cost_label(monkeypatch):
     f.runner().run("2026-08-04T1236")  # then a carry: the merge job
     (_, ranges), (_, publish), (_, r2), _, _, (merge_name, merge) = f.jobs
     want = {"app": "disky", "deployment": "t", "component": "interval-store", "scan_run": "root-uid"}
-    for spec, scan, stage in ((ranges, "2026-08-04", "ranges"), (publish, "2026-08-04", "publish"),
-                             (r2, "2026-08-04", "r2"), (merge, "2026-08-04T1236", "merge")):
-        # the cost labels on the job and on its allocation policy (its VMs and disks); the job's own two stay on the job
-        assert spec["allocationPolicy"]["labels"] == {**want, "scan_id": scan.lower(), "stage": stage}
-        assert spec["labels"] == {**want, "scan_id": scan.lower(), "stage": stage, "purpose": "interval-store", "gen": "g1"}
+    for spec, scan, stage, upkeep in ((ranges, "2026-08-04", "ranges", {}), (publish, "2026-08-04", "publish", {}),
+                                      (r2, "2026-08-04", "r2", {}), (merge, "2026-08-04T1236", "merge", {"upkeep": "carry"})):
+        # the cost labels on the job and on its allocation policy (its VMs and disks); the job's own two stay on the job; a
+        # carry is store upkeep on both (specs/scan-cost-by-stage.md)
+        assert spec["allocationPolicy"]["labels"] == {**want, "scan_id": scan.lower(), "stage": stage, **upkeep}
+        assert spec["labels"] == {**want, "scan_id": scan.lower(), "stage": stage, "purpose": "interval-store", "gen": "g1", **upkeep}
     cmd = lambda s: s["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["commands"][1]  # noqa: E731
     assert [s["taskGroups"][0]["taskCount"] for s in (ranges, publish, r2, merge)] == [2, 1, 1, 1]
     assert cmd(ranges) == ("set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m dt_cloud.interval_append ranges "
@@ -1288,3 +1291,28 @@ def test_prune_cmd_gcs_builds_the_gcs_run_store(monkeypatch):
         ("prune", "FakeStore", ia.FOLDED_RETAIN, True, " gcs"),
     ]
     assert json.loads(r.output) == {"gen": "G", "store": "gcs", "deleted": 1}
+
+
+def test_a_sub_range_reads_its_keys_within_the_range():
+    """`sub_preds`: the whole range's own predicates for the whole sub-range; else the range and the sub-range
+    intersected, as `key_range_pieces`' conjunctions."""
+    r = {"i": 1, "lo": [2, "b"], "hi": [3, ""]}
+    assert ia.sub_preds(r, None, None) == sn.range_preds(r) == ["\"depth\" = 2 AND \"path\" >= 'b'", "\"depth\" > 2 AND \"depth\" < 3",
+                                                               "\"depth\" = 3 AND \"path\" < ''"]
+    assert ia.sub_preds(r, (1, "z"), (2, "c")) == ["\"depth\" = 2 AND \"path\" >= 'b' AND \"path\" < 'c'"]
+    assert ia.sub_preds(r, (2, "c"), None) == ["\"depth\" = 2 AND \"path\" >= 'c'", "\"depth\" > 2 AND \"depth\" < 3", "\"depth\" = 3 AND \"path\" < ''"]
+    assert ia.sub_preds({"i": 0, "lo": [0, ""], "hi": None}, (2, "c"), None) == ["\"depth\" = 2 AND \"path\" >= 'c'", "\"depth\" > 2"]
+
+
+def test_the_sub_budget_flag():
+    """`-B`: bytes or a size; `0` whole ranges; unset, DuckDB's limit × (1 − RESERVE) / `APPEND_COPIES`."""
+    assert [ia.sub_budget(raw, "8192MiB") for raw in ("0", "1", "2GB", None)] == [None, 1, 2_000_000_000, 8192 * 2**20 * 3 // 4 // ia.APPEND_COPIES]
+
+
+def test_sub_range_counts_sum_key_by_key():
+    """`add_counts`: two sub-ranges' check docs summed, nested, the first's key order, strings kept."""
+    a = {"pvl": {"rows": 2, "store": 2, "missing": 0, "extra": 0}, "generation": {"objects": 1, "equal": 1, "column": "version"}}
+    b = {"pvl": {"rows": 3, "store": 4, "missing": 1, "extra": 2}, "generation": {"objects": 2, "equal": 1, "column": "version"}, "sv": {"rows": 1}}
+    got = ia.add_counts(a, b)
+    assert (got, list(got)) == ({"pvl": {"rows": 5, "store": 6, "missing": 1, "extra": 2}, "generation": {"objects": 3, "equal": 2, "column": "version"},
+                                 "sv": {"rows": 1}}, ["pvl", "generation", "sv"])

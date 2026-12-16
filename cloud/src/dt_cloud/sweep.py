@@ -26,11 +26,14 @@ an item is in; an exact key ending in `/` is refused.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
 import sys
+import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,8 +60,24 @@ def sweep_bucket() -> str:
     from .deploy import require
     return require("SWEEP_BUCKET", "CW_BUCKET", what="the bucket a sweep deletes from")
 
-# S3 `delete_objects` accepts up to 1000 keys per call.
-DELETE_BATCH = 1000
+#: Keys a `delete_objects` call carries (S3 takes up to 1000). CAIOS checks a batch's per-item ETags one after another,
+#: ~35 ms an item: a 1000-key call took 30-40 s, near botocore's 60 s read timeout, so calls are smaller and more of them
+#: run at once (`DELETE_WORKERS`). cw's 2026-11-26 real run: 191,670 objects at 95/s with 1000 × 4.
+DELETE_BATCH = 250
+#: `DeleteObjects` calls in flight (`execute_plan`'s default; `plan-sweep execute -w`): the throughput lever, since a
+#: call's items are checked serially. The S3 client's connection pool is sized to match (`s3_client`).
+DELETE_WORKERS = 32
+#: An item a `DeleteObjects` reply refuses with one of these (the store throttling or failing, inside a 200 reply: not
+#: an exception botocore's retries see) is sent again, alone with its kind, up to `ITEM_RETRIES` more times with backoff
+#: (its ETag precondition still on it), before it counts as `delete_failed`.
+TRANSIENT_ITEM_ERRORS = frozenset({"SlowDown", "InternalError", "ServiceUnavailable", "RequestTimeout", "500", "503"})
+ITEM_RETRIES = 3
+ITEM_BACKOFF_S = 2.0
+
+#: Endpoint host suffixes of stores whose `DeleteObjects` ignores the per-item `ETag` and deletes anyway, with no error:
+#: R2 (the owned canary, 2026-11-26; specs/delete-preconditions.md §1). `execute_plan` deletes only in that form, so a
+#: real run refuses these stores.
+BATCH_ETAG_IGNORED = ('.r2.cloudflarestorage.com',)
 
 # A plan prefix, once normalized to a relative key prefix: non-empty, no scheme,
 # no leading slash, trailing slash, no `.`/`..` segments or backslashes.
@@ -142,7 +161,7 @@ def load_plan(path: str | Path) -> Plan:
     return plan
 
 
-def s3_client(endpoint: str | None = None) -> "S3Client":
+def s3_client(endpoint: str | None = None, pool: int = DELETE_WORKERS + 4) -> "S3Client":
     """boto3 S3 client for the sweep's store (`endpoint`, default
     `sweep_endpoint()`). Creds come from the env (Secret Manager on Batch:
     AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)."""
@@ -153,7 +172,9 @@ def s3_client(endpoint: str | None = None) -> "S3Client":
         "s3",
         endpoint_url=endpoint or sweep_endpoint(),
         region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
-        config=Config(s3={"addressing_style": "virtual"}, retries={"max_attempts": 10, "mode": "standard"}),
+        # `pool`: one connection per delete call in flight (botocore's default 10 would queue the rest)
+        config=Config(s3={"addressing_style": "virtual"}, retries={"max_attempts": 10, "mode": "standard"},
+                      max_pool_connections=pool, read_timeout=120),
     )
 
 
@@ -347,14 +368,23 @@ def _run_retention_days(client: "S3Client", bucket: str, for_real: bool, min_day
     return days
 
 
+def _endpoint_host(client: "S3Client") -> str:
+    """The host `client` sends to (boto3's `meta.endpoint_url`); empty for a test double, which has no `meta`."""
+    from urllib.parse import urlparse
+
+    meta = getattr(client, "meta", None)
+    return (urlparse(meta.endpoint_url).hostname or "") if meta else ""
+
+
 def execute_plan(
     run_dir: str,
     *,
     for_real: bool = False,
     client: "S3Client | None" = None,
-    delete_workers: int = 16,
+    delete_workers: int = DELETE_WORKERS,
     mtime_tol: int = 1,
     min_soft_delete_days: int = 0,
+    progress_every: float = 30.0,
 ) -> dict:
     """Execute the manifest under `run_dir` against CoreWeave S3 (boto3).
 
@@ -363,6 +393,13 @@ def execute_plan(
     — new keys since the scan are left alone (drift), changed ones skipped
     (overwritten), vanished ones noted (gone). A dry run touches nothing.
 
+    Deletes go `DELETE_BATCH` keys per `DeleteObjects` call, `delete_workers` calls in flight, each item carrying its reviewed
+    ETag as a precondition (CAIOS enforces it per item: specs/delete-preconditions.md). An item refused on it
+    (`PreconditionFailed`: rewritten since the listing) is `skipped_overwritten`; any other item error, an item the reply
+    doesn't answer, or a call that fails outright (after botocore's retries) is `delete_failed`; an item refused as the store
+    throttling (`TRANSIENT_ITEM_ERRORS`) is first sent again, up to `ITEM_RETRIES` times. Nothing is ever retried
+    without its ETag.
+
     `min_soft_delete_days` (`/admin`'s minimum): above 0, a real run refuses a bucket retaining less, or one it can't read.
     At 0 nothing is required of the bucket and a real deletion may be permanent: a key that can't read its versioning still
     deletes, and the run records no retention. The summary carries both.
@@ -370,6 +407,11 @@ def execute_plan(
     Writes a decision-log parquet + `<deleted|would-delete>-summary.json` under
     `run_dir` and returns the summary. Does NOT write D1 — the Functions layer
     reflects this summary into `deletion_runs`/`deletion_bands`.
+
+    While it runs, every `progress_every` seconds (and once at the end, `done`), it writes
+    `progress/<bucket>.json` under `run_dir` and logs the same counts: gcs's executor's
+    snapshot (`sweep_exec.log_execution_progress`; roots listed, then decisions as deletes
+    are answered). The site mirrors the file into `deletion_progress` (`runReflect.ts`).
     """
     started = int(time.time())
     run = Path(run_dir)
@@ -379,7 +421,10 @@ def execute_plan(
     objects = set(plan_summary.get("approved_objects", []))
     roots = listing_roots(plan_summary)
 
-    client = client or s3_client()
+    client = client or s3_client(pool=delete_workers + 4)
+    if for_real and (host := _endpoint_host(client)).endswith(BATCH_ETAG_IGNORED):
+        raise SweepError(f"not deleting: {host}'s DeleteObjects ignores each item's ETag precondition, so a changed object "
+                         "would be deleted (specs/delete-preconditions.md)")
     soft_delete_days = _run_retention_days(client, bucket, for_real, min_soft_delete_days)
 
     manifest_path = run / "manifest" / f"{bucket}.parquet"
@@ -417,6 +462,32 @@ def execute_plan(
     log_rows: list[tuple] = []
     to_delete: list[tuple[str, int, str]] = []
 
+    mode = "deleted" if for_real else "would-delete"
+    prog_lock = threading.Lock()
+    prog: dict = {"bucket": bucket, "mode": mode, "roots": len(roots), "roots_done": 0, "decisions": Counter(), "delete_bytes": 0,
+                  "started": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "updated": None, "done": False}
+
+    def write_progress(final: bool = False) -> None:
+        from .sweep_exec import log_execution_progress
+
+        with prog_lock:
+            snap = {**prog, "decisions": dict(prog["decisions"]), "updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "done": final}
+        log_execution_progress(snap)
+        try:
+            (run / "progress").mkdir(parents=True, exist_ok=True)
+            (run / "progress" / f"{bucket}.json").write_text(json.dumps(snap))
+        except OSError as e:  # progress is advisory; never the run's problem
+            print(f"WARN: progress write failed: {e}", file=sys.stderr)
+
+    prog_stop = threading.Event()
+
+    def progress_loop() -> None:
+        while not prog_stop.wait(progress_every):
+            write_progress()
+
+    write_progress()
+    threading.Thread(target=progress_loop, name="progress", daemon=True).start()
+
     for root in roots:
         token: str | None = None
         while True:
@@ -450,6 +521,8 @@ def execute_plan(
             token = resp.get("NextContinuationToken")
             if not resp.get("IsTruncated"):
                 break
+        with prog_lock:
+            prog["roots_done"] += 1
 
     for key, (size, mtime, _token) in manifest.items():
         if key not in seen:
@@ -458,18 +531,40 @@ def execute_plan(
             band_rec(band)["gone"] += 1
             log_rows.append((key, size, mtime, "skipped_gone", _dir_of(key), band))
 
-    def _apply(item: tuple[str, int, str]) -> tuple[tuple[str, int, str], str]:
-        key = item[0]
-        try:
-            client.delete_object(Bucket=bucket, Key=key, IfMatch=manifest[key][2])
-        except ClientError as e:
-            code = e.response["Error"]["Code"]
-            return item, "skipped_overwritten" if code in ("PreconditionFailed", "412") else "delete_failed"
-        return item, "delete"
+    def _apply(chunk: list[tuple[str, int, str]]) -> list[tuple[tuple[str, int, str], str]]:
+        out: list[tuple[tuple[str, int, str], str]] = []
+        for attempt in range(ITEM_RETRIES + 1):
+            try:
+                resp = client.delete_objects(Bucket=bucket, Delete={
+                    "Objects": [{"Key": key, "ETag": manifest[key][2]} for key, _, _ in chunk], "Quiet": False,
+                })
+            except ClientError as e:
+                print(f"WARN: delete batch of {len(chunk)} failed: {e.response['Error'].get('Code')}", file=sys.stderr)
+                return out + [(item, "delete_failed") for item in chunk]
+            deleted = {d["Key"] for d in resp.get("Deleted", [])}
+            errors = {e["Key"]: str(e.get("Code", "")) for e in resp.get("Errors", [])}
+            again = [item for item in chunk if errors.get(item[0]) in TRANSIENT_ITEM_ERRORS] if attempt < ITEM_RETRIES else []
+            out += [(item, "skipped_overwritten" if errors.get(item[0]) in ("PreconditionFailed", "412")
+                     else "delete_failed" if item[0] in errors or item[0] not in deleted else "delete")
+                    for item in chunk if item not in again]
+            if not again:
+                return out
+            print(f"WARN: {len(again)} of {len(chunk)} refused ({errors[again[0][0]]}): retrying them in {ITEM_BACKOFF_S * 2 ** attempt:g}s",
+                  file=sys.stderr)
+            time.sleep(ITEM_BACKOFF_S * 2 ** attempt)
+            chunk = again
+        return out
+
+    with prog_lock:
+        prog["decisions"].update(skipped_gone=counters["skipped_gone"], skipped_overwritten=counters["skipped_overwritten"])
 
     if for_real and to_delete:
         with ThreadPoolExecutor(max_workers=delete_workers) as ex:
-            for (key, size, band), decision in ex.map(_apply, to_delete):
+            for (key, size, band), decision in (r for rs in ex.map(_apply, _chunks(to_delete, DELETE_BATCH)) for r in rs):
+                with prog_lock:
+                    prog["decisions"][decision] += 1
+                    if decision == "delete":
+                        prog["delete_bytes"] += size
                 if decision == "delete_failed":
                     failed_keys.add(key)
                     counters["delete_failed"] += 1
@@ -488,8 +583,10 @@ def execute_plan(
             counters["deleted_bytes"] += size
             band_rec(band)["objects"] += 1
             band_rec(band)["bytes"] += size
+        with prog_lock:
+            prog["decisions"]["delete"] += len(to_delete)
+            prog["delete_bytes"] += counters["deleted_bytes"]
 
-    mode = "deleted" if for_real else "would-delete"
     log_dir = run / mode / bucket
     log_dir.mkdir(parents=True, exist_ok=True)
     _write_log(log_dir / "part-00000.parquet", sorted(
@@ -513,6 +610,8 @@ def execute_plan(
         "log_dir": str(log_dir),
     }
     (run / f"{mode}-summary.json").write_text(json.dumps(out_summary, indent=2) + "\n")
+    prog_stop.set()
+    write_progress(final=True)
     return out_summary
 
 

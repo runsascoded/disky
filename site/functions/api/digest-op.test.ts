@@ -48,6 +48,15 @@ describe('/api/digest-op', () => {
     }
   })
 
+  it("reads a template's old name as its name: `cw` is `quota`, `gcs` is `cost`", async () => {
+    const cases: [string, string][] = [['cw-sep.json', 'cw'], ['gcs-aug.json', 'gcs']]
+    for (const [n, alias] of cases) {
+      const f = await fixture(n)
+      const old = { ...request(f), cfg: { ...f.cfg, template: alias }, rows: { ...f.rows, template: alias } }
+      expect([n, ...(await post(old))]).toEqual([n, 200, { text: f.op, image: f.image }])
+    }
+  })
+
   it('applies a variant: the quota line under the headline, the pools plot', async () => {
     const f = await fixture('cw-sep.json')
     const [status, body] = await post(request(f, 'qc,pp'))
@@ -59,15 +68,27 @@ describe('/api/digest-op', () => {
     expect(lines[1]).toBe('*Quotas:* :red_circle: hot 99.5% of 100Ti (0.5 Ti free) · :large_orange_circle: main 86.8% of 1P (120.0 Ti free)')
   })
 
+  it("links the next month's thread beside the previous one's, or alone", async () => {
+    const both = await fixture('gcs-aug.json')
+    const [s1, b1] = await post({ ...request(both), next_url: '<next-thread>' })
+    expect([s1, (b1 as { text: string }).text]).toEqual([200, both.op.replace('[← July](<prev-thread>)', '[← July](<prev-thread>) · [September →](<next-thread>)')])
+    expect(both.op.split('\n').slice(-3)).toEqual(['[← July](<prev-thread>)', '', '![GCS usage — August 2026](<plot-url>)'])
+    const alone = await fixture('cw-two-weeks.json')
+    const [s2, b2] = await post({ ...request(alone), next_url: '<next-thread>' })
+    expect([s2, (b2 as { text: string }).text]).toEqual([200, `${alone.op}\n\n[October →](<next-thread>)`])
+  })
+
   it('refuses a malformed request', async () => {
     const f = await fixture('cw-sep.json')
     const cases: [unknown, string][] = [
       [[], 'body: a JSON object'],
       [{ ...request(f), month: '2026-13' }, 'month: YYYY-MM'],
-      [{ ...request(f), cfg: { ...f.cfg, template: 'hf' } }, "cfg.template: 'cw' | 'gcs'"],
-      [{ ...request(f), rows: { ...f.rows, template: 'gcs' } }, "rows: the cw template's rows, at least one scan"],
-      [{ ...request(f), rows: { ...f.rows, rows: [] } }, "rows: the cw template's rows, at least one scan"],
-      [{ ...request(f), plot_url: 3 }, 'params, plot_url, prev_url: strings'],
+      [{ ...request(f), cfg: { ...f.cfg, template: 'hf' } }, "cfg.template: 'quota' | 'cost'"],
+      [{ ...request(f), rows: { ...f.rows, template: 'cost' } }, "rows: the quota template's rows, at least one scan"],
+      [{ ...request(f), rows: { ...f.rows, template: 'gcs' } }, "rows: the quota template's rows, at least one scan"],
+      [{ ...request(f), rows: { ...f.rows, rows: [] } }, "rows: the quota template's rows, at least one scan"],
+      [{ ...request(f), plot_url: 3 }, 'params, plot_url, prev_url, next_url: strings'],
+      [{ ...request(f), next_url: 3 }, 'params, plot_url, prev_url, next_url: strings'],
     ]
     for (const [body, error] of cases) expect(await post(body)).toEqual([400, { error }])
     expect(await post(request(f, 'w30,zz'))).toEqual([400, { error: 'params: digest params: unreadable field "zz" in "w30,zz"' }])

@@ -20,7 +20,7 @@ const tiers = {
 describe('parseDigestRequest: tiers', () => {
   it('parses the tiers (default colours, bottom → top) and the points (time-sorted) over the month frame', () => {
     expect(parseDigestRequest(tiers)).toEqual({
-      kind: 'tiers', title: 'marin GCS — October 2026', note: 'gcs.oa.dev · TiB', units: 'TiB',
+      kind: 'tiers', title: 'marin GCS — October 2026', note: 'gcs.oa.dev · TiB', units: 'TiB', part: 'whole',
       from: OCT - 16 * H, to: NOV - 8 * H, month: OCT,
       tiers: [
         { name: 'Archive', color: TIER_COLORS[0] }, { name: 'Coldline', color: TIER_COLORS[1] },
@@ -64,7 +64,7 @@ describe('parseDigestRequest: usage', () => {
   }
   it('is the kind when none is given (the cw job sends none); its frame widens to the lead-in scan', () => {
     expect(parseDigestRequest(usage)).toEqual({
-      kind: 'usage', title: 'Usage — October 2026', note: 'example.org · TB', units: 'TB',
+      kind: 'usage', title: 'Usage — October 2026', note: 'example.org · TB', units: 'TB', part: 'whole',
       from: Date.UTC(2026, 8, 30, 8), to: NOV - 8 * H, month: OCT,
       points: [{ t: Date.UTC(2026, 8, 30, 8), bytes: 14e12 }, { t: Date.UTC(2026, 9, 1, 8), bytes: 15e12 }],
       quota: { bytes: 253e12, name: '253 TB public' },
@@ -72,9 +72,21 @@ describe('parseDigestRequest: usage', () => {
     })
     expect(parseDigestRequest({ ...usage, kind: 'usage' })).toEqual(parseDigestRequest(usage))
   })
+  it('takes each point\'s object count, on every point or none', () => {
+    const counted = { ...usage, points: [{ scan: '2026-10-01T0800', bytes: 15e12, objects: 1_250_000 }, { scan: '2026-09-30T0800', bytes: 14e12, objects: 1_200_000 }] }
+    const ok = parseDigestRequest(counted)
+    expect(typeof ok === 'string' ? ok : ok.kind === 'usage' && ok.points).toEqual([
+      { t: Date.UTC(2026, 8, 30, 8), bytes: 14e12, objects: 1_200_000 }, { t: Date.UTC(2026, 9, 1, 8), bytes: 15e12, objects: 1_250_000 },
+    ])
+    expect([
+      { ...counted, points: [counted.points[0], usage.points[1]] },
+      { ...counted, points: [{ ...counted.points[0], objects: -1 }, counted.points[1]] },
+      { ...counted, points: [{ ...counted.points[0], objects: 1.5 }, counted.points[1]] },
+    ].map(parseDigestRequest)).toEqual(['points: objects on every point or none', 'points: objects, a count', 'points: objects, a count'])
+  })
   it('drops a malformed quota, and takes no diff', () => {
     expect(parseDigestRequest({ ...usage, quota: { bytes: '1' }, diff: null, units: undefined })).toEqual({
-      kind: 'usage', title: 'Usage — October 2026', note: 'example.org · TB', units: 'TiB',
+      kind: 'usage', title: 'Usage — October 2026', note: 'example.org · TB', units: 'TiB', part: 'whole',
       from: Date.UTC(2026, 8, 30, 8), to: NOV - 8 * H, month: OCT,
       points: [{ t: Date.UTC(2026, 8, 30, 8), bytes: 14e12 }, { t: Date.UTC(2026, 9, 1, 8), bytes: 15e12 }],
       quota: null, diff: null,
@@ -157,7 +169,7 @@ describe('parseDigestRequest: pools', () => {
   }
   it('parses each pool (points time-sorted) and the alert share, over the frame of every pool’s scans', () => {
     expect(parseDigestRequest(pools)).toEqual({
-      kind: 'pools', title: 'CoreWeave usage — October 2026', note: 'cw.oa.dev · TiB', units: 'TiB',
+      kind: 'pools', title: 'CoreWeave usage — October 2026', note: 'cw.oa.dev · TiB', units: 'TiB', part: 'whole',
       from: OCT - 16 * H, to: NOV - 8 * H, month: OCT, alertPct: 85,
       pools: [
         { name: '02a', quota: 910 * T, points: [{ t: Date.UTC(2026, 9, 1, 12, 36), bytes: 690 * T }, { t: Date.UTC(2026, 9, 2), bytes: 700 * T }] },
@@ -166,6 +178,24 @@ describe('parseDigestRequest: pools', () => {
       diff: null,
     })
     expect((parseDigestRequest({ ...pools, alert_pct: undefined }) as { alertPct: number }).alertPct).toBe(90)
+  })
+  it('a quota schedule: a point measured against its own quota, and the changes (time-sorted) as marks', () => {
+    const r = parseDigestRequest({
+      ...pools,
+      pools: [{ name: 'private', quota: 100 * T, points: [{ scan: '2026-10-02', bytes: 50 * T }, { scan: '2026-10-01T1236', bytes: 4 * T, quota: 5 * T }] }],
+      changes: [{ at: '2026-10-25T00:00:00Z', label: '100Ti → 1Ti' }, { at: '2026-10-01T18:00:00Z', label: '5Ti → 100Ti · a grant' }],
+    }) as { pools: unknown; changes: unknown }
+    expect([r.pools, r.changes]).toEqual([
+      [{ name: 'private', quota: 100 * T, points: [{ t: Date.UTC(2026, 9, 1, 12, 36), bytes: 4 * T, quota: 5 * T }, { t: Date.UTC(2026, 9, 2), bytes: 50 * T }] }],
+      [{ t: Date.UTC(2026, 9, 1, 18), label: '5Ti → 100Ti · a grant' }, { t: Date.UTC(2026, 9, 25), label: '100Ti → 1Ti' }],
+    ])
+    const bad = 'changes: up to 8 [{at: ISO 8601, label}]'
+    expect([
+      parseDigestRequest({ ...pools, changes: [{ at: 'soon', label: 'x' }] }),
+      parseDigestRequest({ ...pools, changes: [{ at: '2026-10-25' }] }),
+      parseDigestRequest({ ...pools, changes: {} }),
+      parseDigestRequest({ ...pools, pools: [{ ...pools.pools[0], points: [{ scan: '2026-10-02', bytes: 1, quota: 0 }] }] }),
+    ]).toEqual([bad, bad, bad, 'pools: [{name, quota > 0, points: [{scan, bytes}]}]'])
   })
   it('refuses no pools, a zero quota, a bad point, a bad alert share, or pools with no points at all', () => {
     const bad = 'pools: [{name, quota > 0, points: [{scan, bytes}]}]'
@@ -176,5 +206,16 @@ describe('parseDigestRequest: pools', () => {
       parseDigestRequest({ ...pools, alert_pct: 0 }),
       parseDigestRequest({ ...pools, pools: pools.pools.map(pl => ({ ...pl, points: [] })) }),
     ]).toEqual(['pools: 1–8 [{name, quota, points: [{scan, bytes}]}]', bad, bad, 'alert_pct: (0, 100]', 'pools: at least one point'])
+  })
+})
+
+describe('parseDigestRequest: part', () => {
+  it('`part`: the chart alone, or the map alone (which needs a diff)', () => {
+    const diff = { from: '2026-10-01T0800', to: '2026-10-02T0800', path: '', title: 'Oct 1 → Oct 2' }
+    const part = (b: unknown) => { const r = parseDigestRequest(b); return typeof r === 'string' ? r : r.part }
+    expect([
+      part(tiers), part({ ...tiers, part: 'chart' }), part({ ...tiers, part: 'map', diff }),
+      part({ ...tiers, part: 'map', diff: null }), part({ ...tiers, part: 'both' }),
+    ]).toEqual(['whole', 'chart', 'map', 'part: map needs a diff', "part: 'whole' | 'chart' | 'map'"])
   })
 })

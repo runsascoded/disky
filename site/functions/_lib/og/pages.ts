@@ -5,7 +5,7 @@ import type { Env } from '../auth.js'
 import { canonId, loadRegistry } from '../identity.js'
 import { openPlanId } from '../plans.js'
 import { type PrefixStat } from '../prefixes.js'
-import { countedItems, deletedItems, stagedStats } from '../stagedSlack.js'
+import { countedItems, deletedItems, stagedStats, threadBands } from '../stagedSlack.js'
 import { HI_CONTRAST } from '../../../src/colors.js'
 import { filterStaged } from '../../../src/stagedFilter.js'
 import { type CardData, type CardTile, fmtB } from './card.js'
@@ -19,60 +19,124 @@ async function regOf(env: Env): Promise<Reg> {
   return loadRegistry(env).catch(() => ({}) as Reg)
 }
 
-/** One staged item at the scan: its stats and effective owner. */
-interface Item { prefix: string; addedBy: string; stat?: PrefixStat; owner: string | null }
+/** The leading dirs (`a/b/`, or `''`) every path in `paths` sits under, never a path's own last segment: each keeps a
+ * name after it's cut. */
+function sharedDirs(paths: string[]): string {
+  const dirs = paths.map(p => p.replace(/\/$/, '').split('/').slice(0, -1))
+  let n = Math.min(...dirs.map(d => d.length))
+  for (let i = 0; i < n; i++) {
+    if (dirs.some(d => d[i] !== dirs[0][i])) { n = i; break }
+  }
+  return dirs.length && n > 0 ? `${dirs[0].slice(0, n).join('/')}/` : ''
+}
 
-/** `/staged` (+ `q`): the open plan's items at the latest scan, a tile per
- * bucket holding its items, coloured by the scan's top owner. */
+/** One staged item: its stats (at the scan; a deleted one's, what its runs deleted), effective owner, and whether a real run
+ *  of the plan's thread deleted it. */
+interface Item { prefix: string; addedBy: string; stat?: PrefixStat; owner: string | null; deleted?: boolean }
+
+/** A deleted prefix's colour, and every still-staged one's once the thread has deleted some (the card then shows state). */
+export const DELETED_COLOR = '#8e3b36'
+/** At most this many tiles from one bucket's groups (`stagedCard`); more, and the bucket stays one tile. */
+const MAX_GROUPS = 6
+export const STAGED_COLOR = '#c9922e'
+
+/** `/staged` (+ `q`): what the open plan's thread staged, a tile per bucket holding its items. Before any real run deleted
+ * in the thread: the items still staged at the latest scan, coloured by the scan's top owner. Once one has: every item the
+ * thread staged, deleted ones sized by what was deleted, coloured by state (deleted / still staged), so an emptied queue
+ * still shows what it held. */
 export async function stagedCard(env: Env, site: Site, title: string, params: Record<string, string>, tier: OgTier): Promise<CardData> {
   const base = { tier, site: site.name, title, tiles: [] as CardTile[] }
   if (!env.DB) return { ...base, subtitle: '', total: '', empty: 'nothing staged' }
   const plan = await openPlanId(env.DB).catch(() => null)
-  const rows = plan == null ? [] : (await env.DB.prepare("SELECT prefix, COALESCE(kind, 'prefix') AS kind, added_by FROM plan_items WHERE plan_id = ?").bind(plan).all<{ prefix: string; kind: 'prefix' | 'object'; added_by: string }>()).results
-  // Every prefix, sized at the latest scan (as the Slack parent's totals are).
+  if (plan == null) return { ...base, subtitle: '', total: '', empty: 'nothing staged' }
+  // The thread: a closed one's window (`th`: `<since>-<until>`, its parent's post to the next thread's), else the plan's
+  // current thread (since its parent's post). Its items: those staged before it ended.
+  const th = /^(\d+)-(\d+)$/.exec(params.th ?? '')
+  const thread = th ? null : await env.DB.prepare('SELECT slack_ts FROM plans WHERE id = ?').bind(plan).first<{ slack_ts: string | null }>().catch(() => null)
+  const since = th ? Number(th[1]) : thread?.slack_ts ? Math.floor(Number(thread.slack_ts)) : null
+  const until = th ? Number(th[2]) : null
+  const rows = (await env.DB.prepare("SELECT prefix, COALESCE(kind, 'prefix') AS kind, added_by FROM plan_items WHERE plan_id = ? AND (? IS NULL OR added_ts < ?)").bind(plan, until, until).all<{ prefix: string; kind: 'prefix' | 'object'; added_by: string }>()).results
+  // What the thread's real runs deleted (a real run unstages what it deleted, so these are no longer plan items).
+  const bands: Record<string, PrefixStat> = since == null ? {} : await threadBands(env.DB, plan, since, until).catch(() => ({}))
+  // Every prefix still staged, sized at the latest scan (as the Slack parent's totals are).
   const at = rows.length ? await stagedStats(env, rows.map(r => r.prefix), env.DB) : null
-  if (!rows.length || !at) return { ...base, subtitle: plan == null ? '' : `plan #${plan}`, total: '', empty: 'nothing staged' }
-  const { scan: date, stats } = at
-  const [reg, deleted] = await Promise.all([regOf(env), deletedItems(env.DB, plan!)])
+  if (!Object.keys(bands).length && (!rows.length || !at)) return { ...base, subtitle: `plan #${plan}`, total: '', empty: 'nothing staged' }
+  const date = at?.scan ?? null
+  const stats = at?.stats ?? {}
+  const [reg, deleted] = await Promise.all([regOf(env), deletedItems(env.DB, plan)])
+  // An item's owner: the scan's top owner of its prefix (m3 keeps no ownership ledger); a deleted one's is unknown.
+  const ownerOf = (stat?: PrefixStat): string | null => stat?.owners?.[0]?.[0] ?? null
+  const byPrefix = new Map(rows.map(r => [r.prefix, r]))
   // The prefixes the Slack parent counts: neither deleted by a real run nor empty at the scan.
-  let items: Item[] = countedItems(rows, deleted, stats).map(r => {
-    const stat = stats[r.prefix]
-    return { prefix: r.prefix, addedBy: r.added_by, stat, owner: stat?.owners?.[0]?.[0] ?? null }
-  })
+  let items: Item[] = [
+    // what the thread's real runs deleted, sized by what they deleted
+    ...Object.entries(bands).map(([prefix, stat]) => {
+      const r = byPrefix.get(prefix) ?? { prefix, kind: 'prefix' as const, added_by: '' }
+      return { prefix, addedBy: r.added_by, stat, owner: ownerOf(), deleted: true }
+    }),
+    ...countedItems(rows, deleted, at ? stats : null).filter(r => !bands[r.prefix] && stats[r.prefix]).map(r => ({ prefix: r.prefix, addedBy: r.added_by, stat: stats[r.prefix], owner: ownerOf(stats[r.prefix]) })),
+  ]
   const name = (who: string) => reg[canonId(who, reg)]?.name ?? who.replace(/@.*$/, '')
   if (params.q) {
     const f = filterStaged(items, params.q, i => ({ prefix: i.prefix, owners: i.owner ? [i.owner] : [], stagedBy: i.addedBy }), name)
-    if (f.error) return { ...base, subtitle: `plan #${plan} · scan ${date}`, total: '', empty: 'invalid filter' }
+    if (f.error) return { ...base, subtitle: `plan #${plan}${date ? ` · scan ${date}` : ''}`, total: '', empty: 'invalid filter' }
     items = f.rows
   }
   const owners = ownerColors([])
-  // With no owner known (a store without attribution), every item would be the same grey as its bucket: colour each
-  // by its rank instead, as the map's tree colours do.
-  const anyOwner = items.some(i => i.owner != null)
+  // Once the thread deleted some, the colours say state; before, owner (or, with no owner known, each item's rank, as
+  // the map's tree colours do: else every item is its bucket's grey).
+  const byState = items.some(i => i.deleted)
+  const anyOwner = !byState && items.some(i => i.owner != null)
   const rank = new Map([...items].sort((x, y) => (y.stat?.bytes ?? 0) - (x.stat?.bytes ?? 0)).map((it, i) => [it.prefix, i]))
-  const color = (it: Item) => anyOwner ? owners(it.owner) : HI_CONTRAST[(rank.get(it.prefix) ?? 0) % HI_CONTRAST.length]
+  const color = (it: Item) => byState ? (it.deleted ? DELETED_COLOR : STAGED_COLOR)
+    : anyOwner ? owners(it.owner) : HI_CONTRAST[(rank.get(it.prefix) ?? 0) % HI_CONTRAST.length]
   const byBucket = new Map<string, Item[]>()
   for (const it of items) {
     const bucket = it.prefix.replace(/^[a-z0-9]+:\/\//, '').split('/')[0]
     byBucket.set(bucket, [...(byBucket.get(bucket) ?? []), it])
   }
-  const tiles: CardTile[] = [...byBucket].map(([bucket, its]) => {
-    // each item named within its bucket (the tile names the bucket)
-    const kids = its.map(i => ({ name: i.prefix.replace(/^[a-z0-9]+:\/\//, '').slice(bucket.length).replace(/^\//, ''), b: i.stat?.bytes ?? 0, color: color(i) }))
+  /** A tile: `its` (named within their bucket by `rel`) less the dirs they all share, which `name` (the bucket, and the
+   *  dirs above `at` elided as `…`) carries. */
+  const tileOf = (bucket: string, its: Item[], rel: string[], at = ''): CardTile => {
+    const shared = sharedDirs(rel)
+    const kids = its.map((i, k) => ({ name: rel[k].slice(shared.length), b: i.stat?.bytes ?? 0, color: color(i) }))
     const b = kids.reduce((s, k) => s + k.b, 0)
     const top = [...its].sort((x, y) => (y.stat?.bytes ?? 0) - (x.stat?.bytes ?? 0))[0]
-    return { name: bucket, b, color: anyOwner ? owners(top?.owner ?? null) : UNOWNED_COLOR, kids }
+    const tile = byState ? (its.every(i => i.deleted) ? DELETED_COLOR : its.every(i => !i.deleted) ? STAGED_COLOR : UNOWNED_COLOR)
+      : anyOwner ? owners(top?.owner ?? null) : UNOWNED_COLOR
+    const dirs = shared.slice(at.length).replace(/\/$/, '')
+    return { name: [bucket, ...(at ? ['…'] : []), ...(dirs ? [dirs] : [])].join('/'), b, color: tile, kids }
+  }
+  const tiles: CardTile[] = [...byBucket].flatMap(([bucket, its]) => {
+    // each item named within its bucket, less the dirs every item shares, which the tile names after the bucket
+    const rel = its.map(i => i.prefix.replace(/^[a-z0-9]+:\/\//, '').slice(bucket.length).replace(/^\//, ''))
+    // A few groups under the first dir they part at (one holding several items): a tile each, so the long dirs each group
+    // shares head its tile, not every item's label (where the card would cut what tells them apart).
+    const shared = sharedDirs(rel)
+    const groups = new Map<string, number[]>()
+    rel.forEach((r, k) => {
+      const seg = r.slice(shared.length).split('/')[0]
+      groups.set(seg, [...(groups.get(seg) ?? []), k])
+    })
+    const split = groups.size >= 2 && groups.size <= MAX_GROUPS && [...groups.values()].some(g => g.length > 1)
+    if (!split) return [tileOf(bucket, its, rel)]
+    return [...groups.values()].map(g => tileOf(bucket, g.map(k => its[k]), g.map(k => rel[k]), shared))
   })
-  const b = items.reduce((s, i) => s + (i.stat?.bytes ?? 0), 0)
-  const o = items.reduce((s, i) => s + (i.stat?.objects ?? 0), 0)
+  const sum = (its: Item[], k: 'bytes' | 'objects') => its.reduce((s, i) => s + (i.stat?.[k] ?? 0), 0)
+  const b = sum(items, 'bytes')
+  const o = sum(items, 'objects')
+  const gone = items.filter(i => i.deleted)
+  const goneB = sum(gone, 'bytes')
   const byOwner = new Map<string | null, number>()
   for (const i of items) byOwner.set(i.owner, (byOwner.get(i.owner) ?? 0) + (i.stat?.bytes ?? 0))
-  const legend = anyOwner ? [...byOwner].filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]).slice(0, 6)
-    .map(([u, v]) => ({ label: u ? (reg[u]?.name ?? u) : 'unowned', color: owners(u), b: v })) : []
+  const legend = byState ? [{ label: 'deleted', color: DELETED_COLOR, b: goneB }, { label: 'still staged', color: STAGED_COLOR, b: b - goneB }].filter(l => l.b > 0)
+    : anyOwner ? [...byOwner].filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]).slice(0, 6)
+      .map(([u, v]) => ({ label: u ? (reg[u]?.name ?? u) : 'unowned', color: owners(u), b: v })) : []
+  const state = !byState ? '' : gone.length === items.length ? ' · all deleted' : ` · ${fmtB(goneB)} deleted, ${fmtB(b - goneB)} left`
   return {
     ...base,
-    subtitle: `plan #${plan} · scan ${date}${params.q ? ` · filter “${params.q}”` : ''}`,
-    total: `${fmtN(items.length)} prefixes · ${fmtB(b)} · ${fmtN(o)} objects`,
+    subtitle: `plan #${plan}${date ? ` · scan ${date}` : ''}${params.q ? ` · filter “${params.q}”` : ''}`,
+    total: `${fmtN(items.length)} ${items.length === 1 ? 'prefix' : 'prefixes'} · ${fmtB(b)} · ${fmtN(o)} objects${state}`,
     tiles,
     legend,
     ...(b ? {} : { empty: params.q ? 'no matches' : 'nothing left at this scan' }),

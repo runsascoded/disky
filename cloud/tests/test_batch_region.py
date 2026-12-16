@@ -113,7 +113,7 @@ def test_every_reader_of_the_old_default_needs_a_region(monkeypatch, net):
         "batch_jobs": lambda: gcp.batch_jobs("p"),
         "batch_job": lambda: gcp.batch_job("j", "p"),
         "batch_job_by_uid": lambda: gcp.batch_job_by_uid("u", "p"),
-        "submit_job": lambda: submit_job(job(), "j", project="p"),
+        "submit_job": lambda: submit_job(job(), "j", project="p", waited=True),
         "cancel_labelled": lambda: batch.cancel_labelled({"k": "v"}),
         "listing_job_spec": lambda: batch.listing_job_spec("2026-10-09", ["b1"]),
     }
@@ -128,7 +128,7 @@ def test_every_reader_of_the_old_default_needs_a_region(monkeypatch, net):
 
 def test_an_explicit_region_needs_no_env(monkeypatch, net):
     monkeypatch.delenv("BATCH_REGION")
-    assert submit_job(job("east"), "j", "us-east1", "p") == "j"
+    assert submit_job(job("east"), "j", "us-east1", "p", waited=True) == "j"
     assert net.posts == [post("us-east1", "j")]
 
 
@@ -148,7 +148,7 @@ def test_submit_listing_takes_each_buckets_region_from_its_own_config(monkeypatc
     """`$LISTING_REGIONS` names a bucket's region; only a bucket it doesn't name needs `$BATCH_REGION`."""
     calls = []
     monkeypatch.setattr(batch, "listing_job_spec", lambda date, buckets, **kw: {"buckets": buckets, "region": kw["region"]})
-    monkeypatch.setattr(batch, "submit_job", lambda spec, region, cross_region: calls.append((spec, region, cross_region)) or f"job-{region}")
+    monkeypatch.setattr(batch, "submit_job", lambda spec, region, waited, cross_region: calls.append((spec, region, waited, cross_region)) or f"job-{region}")
     monkeypatch.setenv("LISTING_REGIONS", '{"b1": "europe-west4", "b2": "us-east5"}')
     monkeypatch.delenv("BATCH_REGION")
     r = CliRunner().invoke(main, ["job", "submit-listing", "-d", "2026-10-09", "-b", "b1", "-b", "b2"])
@@ -157,10 +157,10 @@ def test_submit_listing_takes_each_buckets_region_from_its_own_config(monkeypatc
     r = CliRunner().invoke(main, ["job", "submit-listing", "-X", "-d", "2026-10-09", "-b", "b1", "-b", "b3", "-b", "b4"])
     assert (r.exit_code, r.stdout) == (0, "job-europe-west4\njob-us-east1\n")
     assert calls == [
-        ({"buckets": ["b1"], "region": "europe-west4"}, "europe-west4", None),
-        ({"buckets": ["b2"], "region": "us-east5"}, "us-east5", None),
-        ({"buckets": ["b1"], "region": "europe-west4"}, "europe-west4", True),
-        ({"buckets": ["b3", "b4"], "region": "us-east1"}, "us-east1", True),
+        ({"buckets": ["b1"], "region": "europe-west4"}, "europe-west4", False, None),
+        ({"buckets": ["b2"], "region": "us-east5"}, "us-east5", False, None),
+        ({"buckets": ["b1"], "region": "europe-west4"}, "europe-west4", False, True),
+        ({"buckets": ["b3", "b4"], "region": "us-east1"}, "us-east1", False, True),
     ]
 
 
@@ -200,7 +200,7 @@ def test_job_regions_and_mounts():
 
 def test_a_mismatched_region_is_refused_before_the_post(net):
     with pytest.raises(CrossRegion) as e:
-        submit_job(job("east", "us"), "race-1", "us-central1", "p")
+        submit_job(job("east", "us"), "race-1", "us-central1", "p", waited=True)
     assert str(e.value) == f"Batch job race-1 in us-central1: not in the region of its bucket(s) east (US-EAST1). {OVERRIDE}"
     assert (net.gets, net.posts) == (bucket_gets("east", "us"), [])
 
@@ -209,9 +209,9 @@ def test_the_vms_region_is_what_is_checked_not_the_jobs(net):
     """`allowedLocations` places the VMs: a job resource in the bucket's region whose VMs run elsewhere is refused, and
     each mismatched bucket is named."""
     with pytest.raises(CrossRegion) as e:
-        submit_job(job("east", "eu", "placed", allowed=["zones/us-central1-a"]), "race-1", "us-east1", "p")
+        submit_job(job("east", "eu", "placed", allowed=["zones/us-central1-a"]), "race-1", "us-east1", "p", waited=True)
     assert str(e.value) == f"Batch job race-1 in us-central1: not in the region of its bucket(s) east (US-EAST1), eu (EU), placed (US-EAST1+US-WEST1). {OVERRIDE}"
-    assert submit_job(job("east", allowed=["regions/us-east1"]), "race-2", "us-central1", "p") == "race-2"
+    assert submit_job(job("east", allowed=["regions/us-east1"]), "race-2", "us-central1", "p", waited=True) == "race-2"
     assert net.posts == [post("us-central1", "race-2")]
 
 
@@ -219,7 +219,7 @@ def test_the_vms_region_is_what_is_checked_not_the_jobs(net):
 def test_the_override_submits_without_looking(monkeypatch, net, how):
     if how == "env":
         monkeypatch.setenv("BATCH_CROSS_REGION", "1")
-    assert submit_job(job("east"), "race-1", "us-central1", "p", **({"cross_region": True} if how == "argument" else {})) == "race-1"
+    assert submit_job(job("east"), "race-1", "us-central1", "p", waited=True, **({"cross_region": True} if how == "argument" else {})) == "race-1"
     assert (net.gets, net.posts) == ([], [post("us-central1", "race-1")])
 
 
@@ -228,33 +228,33 @@ def test_the_override_env_is_exactly_1(monkeypatch, net, value):
     if value is not None:
         monkeypatch.setenv("BATCH_CROSS_REGION", value)
     with pytest.raises(CrossRegion):
-        submit_job(job("east"), "race-1", "us-central1", "p")
+        submit_job(job("east"), "race-1", "us-central1", "p", waited=True)
     with pytest.raises(CrossRegion):  # an explicit False is not overridden by the env
         monkeypatch.setenv("BATCH_CROSS_REGION", "1")
-        submit_job(job("east"), "race-1", "us-central1", "p", cross_region=False)
+        submit_job(job("east"), "race-1", "us-central1", "p", waited=True, cross_region=False)
     assert net.posts == []
 
 
 def test_a_matching_region_passes_with_one_get_per_bucket_per_process(net, capsys):
-    assert submit_job(job("east", "east/sub"), "a", "us-east1", "p") == "a"
-    assert submit_job(job("east", "nam4"), "b", "us-east1", "p") == "b"
+    assert submit_job(job("east", "east/sub"), "a", "us-east1", "p", waited=True) == "a"
+    assert submit_job(job("east", "nam4"), "b", "us-east1", "p", waited=True) == "b"
     assert (net.gets, net.posts) == (bucket_gets("east", "nam4"), [post("us-east1", "a"), post("us-east1", "b")])
     assert capsys.readouterr().err == ""
 
 
 def test_an_unreadable_bucket_is_noted_and_not_checked(net, capsys):
-    assert submit_job(job("secret", "east", "gone"), "race-1", "us-east1", "p") == "race-1"
+    assert submit_job(job("secret", "east", "gone"), "race-1", "us-east1", "p", waited=True) == "race-1"
     assert capsys.readouterr().err.splitlines() == [
         "note: Batch job race-1: bucket secret: location unreadable (HTTP 403); its region is not checked",
         "note: Batch job race-1: bucket gone: location unreadable (HTTP 404); its region is not checked",
     ]
-    assert submit_job(job("secret"), "race-2", "us-east1", "p") == "race-2"  # remembered: not asked again
+    assert submit_job(job("secret"), "race-2", "us-east1", "p", waited=True) == "race-2"  # remembered: not asked again
     assert (net.gets, net.posts) == (bucket_gets("secret", "east", "gone"), [post("us-east1", "race-1"), post("us-east1", "race-2")])
 
 
 def test_an_unreadable_bucket_does_not_excuse_a_readable_one(net):
     with pytest.raises(CrossRegion) as e:
-        submit_job(job("secret", "east"), "race-1", "us-central1", "p")
+        submit_job(job("secret", "east"), "race-1", "us-central1", "p", waited=True)
     assert str(e.value) == f"Batch job race-1 in us-central1: not in the region of its bucket(s) east (US-EAST1). {OVERRIDE}"
 
 
@@ -283,20 +283,21 @@ def test_a_location_code_the_check_does_not_know_is_noted(net):
 
 def test_a_named_bucket_is_checked_like_a_mounted_one(net):
     with pytest.raises(CrossRegion) as e:
-        submit_job(job("us"), "race-1", "us-central1", "p", buckets=["east", "us"])
+        submit_job(job("us"), "race-1", "us-central1", "p", waited=True, buckets=["east", "us"])
     assert str(e.value) == f"Batch job race-1 in us-central1: not in the region of its bucket(s) east (US-EAST1). {OVERRIDE}"
     assert net.gets == bucket_gets("us", "east")
 
 
 def test_a_job_with_no_buckets_is_not_checked(net):
-    assert submit_job(job(), "race-1", "us-central1", "p") == "race-1"
+    assert submit_job(job(), "race-1", "us-central1", "p", waited=True) == "race-1"
     assert (net.gets, net.posts) == ([], [post("us-central1", "race-1")])
 
 
 def _cli(tmp_path, *args: str, mounts: tuple[str, ...] = ("east",)):
     spec = tmp_path / "spec.json"
     spec.write_text(json.dumps({"taskGroups": job(*mounts)["taskGroups"]}))
-    return CliRunner().invoke(main, ["batch", "submit", "-c", "race", "-p", "p", *args, "race-1", str(spec)])
+    # `-w`: a job someone waits on, so its stderr carries only the region's notes (`test_batch.py` has the alerting one's)
+    return CliRunner().invoke(main, ["batch", "submit", "-c", "race", "-p", "p", "-w", *args, "race-1", str(spec)])
 
 
 def test_cli_refuses_a_mismatched_region(net, tmp_path):

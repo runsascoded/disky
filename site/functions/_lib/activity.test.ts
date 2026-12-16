@@ -8,13 +8,14 @@ import {
   type ActivityEnv, auditWithActivity, burstEvents, bump, burstFor, feedClient, listBursts, loadBurst, purgeActivity, readKinds, recordServer,
   rerender, THROTTLE_MS, type Wait, writeKind,
 } from './activity'
-import { serviceIconPng, sha256Hex } from './publicAvatar'
+import { identiconPng, serviceIconPng, sha256Hex } from './publicAvatar'
+import { badgedAvatarUrl, resetBadgedAvatars } from './badgedAvatar'
 import {
   activityEventLine, activityRefreshLine, addTrail, authLine, type Burst, clientKind, DISCORD, emptyTrail, highlights, joins, keptEvents, mergeKinds, pageLines,
-  renderDetails, renderDiscord, renderHeadline, renderLines, renderSummary, senderName, type ServerEvent, serverKind, serviceReasons, sessionLinks, SLACK,
+  hostTag, renderDetails, renderDiscord, renderHeadline, renderLines, renderSummary, senderName, type ServerEvent, serverKind, serviceReasons, sessionLinks, SLACK,
   tallyClient, uaFamily,
 } from './activityShape'
-import { captureWrite, noteActivity } from './activityHook'
+import { captureWrite, noteActivity, viaOf } from './activityHook'
 import { d1SessionLogStore } from '@open-athena/auth/session-log/d1'
 import type { SessionLogWho, SlogBatch } from '@open-athena/auth/session-log'
 const ingest = (db: D1Database, who: SessionLogWho, ua: string | null, batch: SlogBatch, now: number) => d1SessionLogStore(db).ingest(who, ua, batch, now)
@@ -221,6 +222,37 @@ describe('rendering', () => {
     ])
   })
 
+  it("an admin post says which server it came from: nothing for prod, 🚧 dev for the dev stack, [#N] (the PR) for a PR's preview", () => {
+    const env = { DEV_HOST: 'dev.x.test', PAGES_SUBDOMAIN: 'oa-x.pages.dev', REPO_URL: 'https://github.com/o/r/' }
+    const pr = 'https://github.com/o/r/pull/8'
+    expect([
+      'https://x.test', 'https://dev.x.test', 'https://dev.oa-x.pages.dev', 'https://pr-8.oa-x.pages.dev', 'https://1a2b3c4d.oa-x.pages.dev',
+      'https://oa-x.pages.dev', 'https://a.b.oa-x.pages.dev', 'https://pr-8.other.pages.dev', '',
+    ].map(o => hostTag(o, env, SLACK))).toEqual(['', '🚧 dev', '🚧 dev', `[<${pr}|#8>]`, '[1a2b3c4d]', '', '', '', ''])
+    expect([
+      hostTag('https://pr-8.oa-x.pages.dev', env, SLACK, ':github-pr:'),
+      hostTag('https://pr-8.oa-x.pages.dev', env, DISCORD),
+      hostTag('https://pr-8.oa-x.pages.dev', { PAGES_SUBDOMAIN: 'oa-x.pages.dev' }, SLACK, ':gh:'),
+      hostTag('https://dev.x.test', {}, SLACK),
+    ]).toEqual([`:github-pr: [<${pr}|#8>]`, `[[#8](<${pr}>)]`, ':gh: [#8]', ''])
+    const o = { fmt: SLACK, conf, highlights: highlights(events), tag: '🚧 dev' }
+    expect([renderHeadline(burst, o, true), renderSummary(burst, { ...o, fmt: DISCORD }).split('\n')[0]]).toEqual([
+      `🚧 dev · 3 assignments · 4 page loads · 9 URL changes · 2026-10-21 14:20–15:00Z · <${ORIGIN}/admin/activity?burst=7|activity>`,
+      '🚧 dev · **ann** (browser) · 2026-10-21 14:20–15:00Z',
+    ])
+  })
+
+  it("an agent's tab says so: `agent` leads the line sent as the person, and stands beside who otherwise", () => {
+    const o = { fmt: SLACK, conf, highlights: highlights(events) }
+    const act = `<${ORIGIN}/admin/activity?burst=7|activity>`
+    const agent = { ...burst, via: 'agent' }
+    expect([renderHeadline(agent, o, true), renderHeadline(agent, o, false), renderSummary(agent, { ...o, fmt: DISCORD }).split('\n')[0]]).toEqual([
+      `agent · 3 assignments · 4 page loads · 9 URL changes · 2026-10-21 14:20–15:00Z · ${act}`,
+      `*ann* (agent) · 3 assignments · 4 page loads · 9 URL changes · 2026-10-21 14:20–15:00Z · ${act}`,
+      '**ann** (agent) · 2026-10-21 14:20–15:00Z',
+    ])
+  })
+
   it("Slack's post is one line (sent as the user when signed in, else naming who and how); the rest is its first reply", () => {
     const o = { fmt: SLACK, conf, highlights: highlights(events) }
     const act = `<${ORIGIN}/admin/activity?burst=7|activity>`
@@ -245,6 +277,10 @@ describe('rendering', () => {
       `<${ORIGIN}/admin/sessions/sid-aaaaaaaaaa|session sid-aaaa>`,
     ])
     expect(renderDetails({ ...burst, pages: {}, trail: emptyTrail(), sids: [] }, { ...o, highlights: {} })).toBe('')
+    const deletion = [{ ts: S, kind: 'deletion', line: 'real deletion of plan #2 dispatched (cw-sweep-real-x)', detail: { plan: 2, job: 'cw-sweep-real-x', mode: 'real', thread: { channel: 'C01', ts: '1794900000.123456' } } }]
+    expect(highlights(deletion)).toEqual({ plans: [2], threads: { 2: { channel: 'C01', ts: '1794900000.123456' } } })
+    expect(renderDetails({ ...burst, pages: {}, trail: emptyTrail(), sids: [] }, { ...o, highlights: highlights(deletion) })).toBe(
+      `<${ORIGIN}/staged?plan=2|plan 2> (<https://slack.com/archives/C01/p1794900000123456|thread>)`)
     expect([senderName('ann@example.test', 'Ann Lee'), senderName('ann@example.test', ' '), senderName('ann@example.test', null)]).toEqual(['Ann Lee', 'ann', 'ann'])
   })
 
@@ -293,13 +329,17 @@ describe('rendering', () => {
 
 /** A stubbed `fetch`: Slack posts get ts `1.00000N`, Discord posts id `dN`; every call is recorded. */
 /** Slack (and Discord) as fetch: posts get sequential ids; `auth.test` answers with `scopes` (the installed app's) and
- *  isn't logged. */
-function stubFetch(fail = false, scopes = 'chat:write,chat:write.customize', photo: string | null = null) {
+ *  isn't logged. `photo` is the person's Slack photo: a PNG unless `servePhoto` is off (a 404), its gets not logged. */
+function stubFetch(fail = false, scopes = 'chat:write,chat:write.customize', photo: string | null = null, servePhoto = true) {
   const calls: { url: string; method: string; body: Record<string, unknown> }[] = []
   let n = 0
   resetSlackScopes()
   resetSlackPeople()
+  resetBadgedAvatars()
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    if (photo && url === photo) {
+      return servePhoto ? new Response(identiconPng(new Uint8Array([1, 2, 3, 4]), 96), { headers: { 'content-type': 'image/png' } }) : new Response('', { status: 404 })
+    }
     if (url.includes('/users.lookupByEmail?')) return new Response(JSON.stringify(photo ? { ok: true, user: { id: 'U1', profile: { image_192: photo } } } : { ok: false, error: 'users_not_found' }))
     if (url.endsWith('auth.test')) return new Response(JSON.stringify({ ok: true }), { headers: { 'x-oauth-scopes': scopes } })
     const body = JSON.parse(String(init.body ?? '{}'))
@@ -347,6 +387,16 @@ describe('D1 and sinks', () => {
       counts: { assign: 3 }, pages: {}, trail: { n: 0, last: [] }, sids: [], rendered_ms: null, dirty: false,
     })
     expect((await eventsOf(db, 1)).map(e => e.line)).toEqual(['`gs://b/x/` → bob', '`gs://b/y/` → bob', '`gs://b/z/` → bob'])
+  })
+
+  it('a burst is one server\'s: the same person on another origin within the gap opens its own', async () => {
+    const { db, env, wait } = await setup()
+    const dev = { ...who, origin: 'https://dev.example.test' }
+    const a = await recordServer(env, who, [assign(S, 'gs://b/x/')], wait, NOW)
+    const b = await recordServer(env, dev, [assign(S + 60, 'gs://b/y/')], wait, NOW + 60_000)
+    const c = await recordServer(env, who, [assign(S + 120, 'gs://b/z/')], wait, NOW + 120_000)
+    expect([a, b, c]).toEqual([1, 2, 1])
+    expect([(await loadBurst(db, 1))!.origin, (await loadBurst(db, 2))!.origin]).toEqual([ORIGIN, 'https://dev.example.test'])
   })
 
   it('feeds client batches into the same burst; unrecorded kinds are not counted', async () => {
@@ -429,16 +479,68 @@ describe('D1 and sinks', () => {
     ])
   })
 
-  it('uses Slack photos on the parent and replies, keeping Discord on the site fallback', async () => {
+  it('posts as the person under their Slack photo badged `activity` on the parent and replies, keeping Discord on the site fallback', async () => {
     const photo = 'https://avatars.slack-edge.com/ann.png'
     const calls = stubFetch(false, 'chat:write,chat:write.customize', photo)
     const { env, wait } = await setup({ SLACK_BOT_TOKEN: 'xoxb', SLACK_ADMIN_CHANNEL: 'C1', DISCORD_ADMIN_WEBHOOK: 'https://discord.example.test/hook' })
     await feed(env, wait, 'sid-slack-photo', [{ t: NOW, k: 'start', u: '/' }] as SlogEvent[], NOW)
-    expect(calls.map(c => ({ url: c.url, username: c.body.username, icon: c.body.icon_url ?? c.body.avatar_url ?? null }))).toEqual([
-      { url: 'https://slack.com/api/chat.postMessage', username: 'ann', icon: photo },
-      { url: 'https://slack.com/api/chat.postMessage', username: 'ann', icon: photo },
+    // the badged face, published once (`badgedAvatarUrl` answers it again from its cache)
+    const badged = await badgedAvatarUrl(env, env.DB!, ORIGIN, { email: 'ann@example.test', image: photo }, 'activity')
+    expect([/^https:\/\/gcs\.example\.test\/a\/[0-9a-f]{64}\.png$/.test(badged ?? ''), calls.map(c => ({ url: c.url, username: c.body.username, icon: c.body.icon_url ?? c.body.avatar_url ?? null }))]).toEqual([true, [
+      { url: 'https://slack.com/api/chat.postMessage', username: 'ann', icon: badged },
+      { url: 'https://slack.com/api/chat.postMessage', username: 'ann', icon: badged },
       { url: 'https://discord.example.test/hook?wait=true', username: 'ann', icon: null },
+    ]])
+  })
+
+  it("an agent's tab is its own burst beside the person's, its writes too, posted under their photo badged `agent`", async () => {
+    const photo = 'https://avatars.slack-edge.com/ann.png'
+    const calls = stubFetch(false, 'chat:write,chat:write.customize', photo)
+    const { db, env, wait } = await setup({ SLACK_BOT_TOKEN: 'xoxb', SLACK_ADMIN_CHANNEL: 'C1' })
+    const agent = { ...who, via: 'agent' }
+    const page = [{ t: NOW, k: 'start', u: '/' }] as SlogEvent[]
+    const mine = await feed(env, wait, 'sid-person', page, NOW)
+    const batch = { sid: 'sid-agent1', pid: 'p1', seq: 0, build: '', events: page }
+    await ingest(db, { email: who.actor, via: 'agent' }, null, batch, S)
+    const theirs = await feedClient(env, agent, batch, wait, NOW)
+    const write = await recordServer(env, agent, [{ ...assign(S + 60, 'gs://b/x/'), via: 'agent' }], wait, NOW + 60_000)
+    const mineAgain = await recordServer(env, who, [assign(S + 120, 'gs://b/y/')], wait, NOW + 120_000)
+    const [activity, robot] = await Promise.all((['activity', 'agent'] as const).map(b => badgedAvatarUrl(env, db, ORIGIN, { email: who.actor, image: photo }, b)))
+    expect([mine, theirs, write, mineAgain, (await loadBurst(db, 1))!.via, (await loadBurst(db, 2))!.via]).toEqual([1, 2, 2, 1, 'session', 'agent'])
+    expect(calls.filter(c => c.url.endsWith('chat.postMessage') && !c.body.thread_ts).map(c => [String(c.body.text).split(' · ')[0], c.body.username, c.body.icon_url])).toEqual([
+      ['1 page load', 'ann', activity],
+      ['agent', 'ann', robot],
     ])
+  })
+
+  it("an agent's tab off production (the dev stack, a PR's preview) is kept but not posted; on production, or the person's own tab, it posts", async () => {
+    const calls = stubFetch(false, 'chat:write,chat:write.customize', 'https://avatars.slack-edge.com/ann.png')
+    const { db, env, wait } = await setup({ SLACK_BOT_TOKEN: 'xoxb', SLACK_ADMIN_CHANNEL: 'C1', DEV_HOST: 'dev.gcs.example.test', PAGES_SUBDOMAIN: 'oa-gcs.pages.dev' })
+    const page = [{ t: NOW, k: 'start', u: '/' }] as SlogEvent[]
+    const tab = async (sid: string, via: string, origin: string) => {
+      const batch = { sid, pid: 'p1', seq: 0, build: '', events: page }
+      await ingest(db, { email: who.actor, via }, null, batch, S)
+      return feedClient(env, { ...who, via, origin }, batch, wait, NOW)
+    }
+    const ids = [
+      await tab('sid-agent-dev', 'agent', 'https://dev.gcs.example.test'),
+      await tab('sid-agent-pr', 'agent', 'https://pr-8.oa-gcs.pages.dev'),
+      await tab('sid-agent-prod', 'agent', ORIGIN),
+      await tab('sid-person-dev', 'session', 'https://dev.gcs.example.test'),
+    ]
+    expect([ids, await rerender(env, [1, 2, 3, 4])]).toEqual([[1, 2, 3, 4], [3, 4]])
+    expect(calls.filter(c => c.url.endsWith('chat.postMessage') && !c.body.thread_ts).map(c => String(c.body.text).split(' · ').slice(0, 2))).toEqual([
+      ['agent', '1 page load'],
+      ['🚧 dev', '1 page load'],
+    ])
+  })
+
+  it('a face the badge can\'t be drawn over leaves the plain one', async () => {
+    const photo = 'https://avatars.slack-edge.com/ann.png'
+    const calls = stubFetch(false, 'chat:write,chat:write.customize', photo, false)
+    const { env, wait } = await setup({ SLACK_BOT_TOKEN: 'xoxb', SLACK_ADMIN_CHANNEL: 'C1' })
+    await feed(env, wait, 'sid-slack-photo', [{ t: NOW, k: 'start', u: '/' }] as SlogEvent[], NOW)
+    expect(calls.map(c => [c.body.username, c.body.icon_url])).toEqual([['ann', photo], ['ann', photo]])
   })
 
   it('an app installed without `chat:write.customize` posts as itself, and the line says who', async () => {
@@ -547,6 +649,19 @@ describe('D1 and sinks', () => {
     expect((await listBursts(db, { actor: 'DEE' })).map(b => b.counts)).toEqual([{ view: 2 }])
     await purgeActivity(db, S - 30 * 86400)
     expect((await listBursts(db, {})).map(b => b.actor)).toEqual(['dee@example.test', 'cy@example.test'])
+  })
+
+  it("a signed-in session's request is an agent's by its header, its `?via=agent` or a `disky-agent` user agent; a grant's never", () => {
+    const req = (url: string, headers: Record<string, string> = {}) => new Request(`${ORIGIN}${url}`, { headers })
+    expect([
+      viaOf(req('/api/actions'), 'session'),
+      viaOf(req('/api/actions', { 'x-disky-via': 'agent' }), 'session'),
+      viaOf(req('/api/session-log?via=agent'), 'session'),
+      viaOf(req('/api/subtree', { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/131.0.0.0 Safari/537.36 disky-agent/1' }), 'session'),
+      viaOf(req('/api/actions', { 'x-disky-via': 'person' }), 'session'),
+      viaOf(req('/api/subtree', { 'user-agent': 'not-disky-agentish/1' }), 'session'),
+      viaOf(req('/api/actions', { 'x-disky-via': 'agent' }), 'grant'),
+    ]).toEqual(['session', 'agent', 'agent', 'agent', 'session', 'session', 'grant'])
   })
 
   it('captureWrite: a route\'s noted details, else a generic line with the body summary', async () => {

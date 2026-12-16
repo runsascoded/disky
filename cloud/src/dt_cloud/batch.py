@@ -18,7 +18,7 @@ from typing import Callable, Mapping, Sequence
 
 from .cost_labels import check_spec, label_batch_spec
 from .deploy import batch_region, data_bucket as env_data_bucket, env, require, words
-from .gcp import batch_job, gcp_project, session
+from .gcp import RETRY_STATUS, batch_job, gcp_project, session, transient
 
 
 def fleet_buckets() -> list[str]:
@@ -223,8 +223,6 @@ def check_region(spec: Mapping, region: str, buckets: Sequence[str] = (), what: 
 #: Batch's rule for a job id (`jobs.create`'s `job_id`): at most 63 characters, a lowercase letter first, then lowercase
 #: letters, digits and `-`, never ending in `-`.
 JOB_ID_RE = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
-#: The statuses a retried submit (`submit_job`'s `retry_for`) tries again: rate limited, and the server's own failures.
-RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
 #: A retried submit's first wait and its cap (each wait doubles the last), and each attempt's (connect, read) timeout,
 #: in seconds.
 RETRY_FIRST_S, RETRY_CAP_S, ATTEMPT_TIMEOUT_S = 5.0, 300.0, (10, 60)
@@ -243,31 +241,81 @@ def check_job_id(job_id: str) -> str:
     return job_id
 
 
+def stable_job_id(raw: str) -> str:
+    """`raw` (e.g. `<component>-<deployment>-<gen>-<manifest>`) as a Batch id: lowercased, each run of other characters a
+    `-`; past 63 characters cut, with 8 hex of the whole of `raw`'s sha256, so two long ids still differ. One id per
+    thing a job makes: a resubmit (a resumed run, a retried step) meets the job already there (409, `exists_ok`)."""
+    import hashlib
+
+    raw = raw.lower()
+    jid = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", raw)).strip("-")
+    if len(jid) > 63:
+        jid = f"{jid[:54].rstrip('-')}-{hashlib.sha256(raw.encode()).hexdigest()[:8]}"
+    return check_job_id(jid)
+
+
 def job_id_at(template: str, when: datetime) -> str:
     """`template` as a `strftime` format over `when` in UTC, checked (`check_job_id`): e.g. `scan-%Y%m%d` names one job
     per UTC day, so every attempt to submit that day's job, a retry's or a repeated trigger's, names the same one."""
     return check_job_id(when.astimezone(timezone.utc).strftime(template))
 
 
-def _transient(e: BaseException) -> bool:
-    """A connection-level failure a retried submit tries again: refused, reset, timed out, or the token fetch failing."""
-    import requests
-    from google.auth.exceptions import TransportError
+def check_local_ssd(spec: Mapping, what: str = "Batch job") -> None:
+    """Refuse a spec whose instance policy asks for local SSD its machine can't take (`scan_profile.local_ssd_problem`:
+    not whole SSDs, or a count GCE refuses for that machine). GCE refuses one only when it schedules the job, after the
+    caller has waited on it (cw's drill: an n2-highmem-32 with 2 SSDs; `vm-pack`'s n2-highmem-16 with 1; 2026-11-26)."""
+    from .scan_profile import local_ssd_problem
 
-    return isinstance(e, (requests.ConnectionError, requests.Timeout, TransportError))
+    for inst in (spec.get("allocationPolicy") or {}).get("instances") or []:
+        policy = inst.get("policy") or {}
+        gb = sum(int(d["newDisk"]["sizeGb"]) for d in policy.get("disks") or [] if (d.get("newDisk") or {}).get("type") == "local-ssd")
+        if gb and (why := local_ssd_problem(policy.get("machineType", ""), gb)):
+            raise ValueError(f"{what}: {why}")
+
+
+#: A scan head's `component`: its end reaches `batch-events serve` as a scan's (`batch_events.scan_ended`: its run
+#: reconciled, its thread converged), so its Batch notification alone is how it alerts (`unalerted`).
+SCAN_COMPONENT = "scan"
+
+
+class Unalerted(ValueError):
+    """A Batch job nothing waits on (`submit_job`'s `waited=False`) whose failure would reach no one (`unalerted`)."""
+
+
+def unalerted(spec: Mapping) -> str | None:
+    """What keeps a job's failure from alerting anyone when nothing waits on its end, else None. Alerting takes both:
+    - a `notifications` entry publishing its `JOB_STATE_CHANGED` to a Pub/Sub topic (`pubsubTopic`): the deployment's
+      events topic, pushed to `dt-cloud batch-events serve` (infra `BatchEvents`), and
+    - an `events` label (`append_runner.EVENTS_LABEL`) of `alert` or `catch-up`, on whose failure `batch_events`
+      alerts (a compaction's own words, else its catch-all, `batch_events.catch_all`).
+    A scan head (component `scan`) needs only the first: `batch_events.scan_ended` records its end."""
+    from .append_runner import ALERT, CATCH_UP, EVENTS_LABEL
+
+    labels = spec.get("labels") or {}
+    missing = []
+    if not any(n.get("pubsubTopic") and (n.get("message") or {}).get("type") == "JOB_STATE_CHANGED" for n in spec.get("notifications") or []):
+        missing.append("Batch notifications (JOB_STATE_CHANGED to the events topic)")
+    if labels.get("component") != SCAN_COMPONENT and labels.get(EVENTS_LABEL) not in (ALERT, CATCH_UP):
+        missing.append(f"an `{EVENTS_LABEL}` label (`{ALERT}` or `{CATCH_UP}`)")
+    return " and ".join(missing) or None
 
 
 def submit_job(spec: dict, job_id: str | None = None, region: str | None = None, project: str | None = None, *,
-               buckets: Sequence[str] = (), cross_region: bool | None = None, exists_ok: bool = False,
+               waited: bool, buckets: Sequence[str] = (), cross_region: bool | None = None, exists_ok: bool = False,
                retry_for: float = 0, sleep: Callable[[float], None] = time.sleep,
                clock: Callable[[], float] = time.monotonic) -> str:
     """POST a Batch job (in `region`, default `$BATCH_REGION`; in `project`, default `gcp_project()`); returns its short
     name (server-generated if no id).
 
-    The one place dt-cloud creates a Batch job (`tests/test_cost_labels.py` greps for others), so the two refusals are
+    The one place dt-cloud creates a Batch job (`tests/test_cost_labels.py` greps for others), so the refusals are
     here, before the POST: a spec missing a required cost label on the job or its allocation policy
-    (`cost_labels.check_spec`), and a job outside the region of the buckets it mounts or `buckets` names (`check_region`;
+    (`cost_labels.check_spec`), local SSD its machine can't take (`check_local_ssd`), a job nothing waits on whose
+    failure would alert no one (`Unalerted`, below), and a job outside the region of the buckets it mounts or `buckets` names (`check_region`;
     its notes go to stderr) unless `cross_region` (default `$BATCH_CROSS_REGION`) says so.
+
+    `waited`, which every caller states: whether the caller (or the person running it) waits on the job's end, and so
+    fails or alerts itself when the job does. A job nothing waits on (detached) alerts only through its own Batch events
+    (`unalerted`), and one that can't is refused (cw's search coordinator failed seven times unseen, 2026-12-05).
 
     `exists_ok`: a job already named `job_id` (409) counts as submitted, and its name is returned. `retry_for` (seconds;
     needs a `job_id` and `exists_ok`): a 429 or 5xx (`RETRY_STATUS`) or a connection failure is tried again, after
@@ -279,6 +327,11 @@ def submit_job(spec: dict, job_id: str | None = None, region: str | None = None,
     if retry_for and not (job_id and exists_ok):
         raise ValueError(f"{what}: a retried submit needs a job id and exists_ok: without them, a retry after a lost answer starts a second job")
     check_spec(spec, what)
+    check_local_ssd(spec, what)
+    if not waited and (missing := unalerted(spec)):
+        raise Unalerted(f"{what}: detached, and its failure would alert no one: it lacks {missing}. Pass waited (`dt-cloud batch "
+                        "submit -w`) when a caller or a person waits on its end; else give it Batch notifications to the "
+                        "deployment's events topic and an `events: alert` label (`batch_events.catch_all` alerts on its failure)")
     region = batch_region(region)
     if cross_region is None:
         cross_region = env(CROSS_REGION_ENV) == "1"
@@ -294,7 +347,7 @@ def submit_job(spec: dict, job_id: str | None = None, region: str | None = None,
         try:
             r = session().post(url, json=spec, params=params, **bounded)
         except Exception as e:  # noqa: BLE001 — only a transient failure of a retried submit is caught
-            if not (retry_for and _transient(e)):
+            if not (retry_for and transient(e)):
                 raise
             failure = f"{type(e).__name__}: {e}"
         else:
@@ -314,20 +367,34 @@ def submit_job(spec: dict, job_id: str | None = None, region: str | None = None,
         wait = min(wait * 2, RETRY_CAP_S)
 
 
-def wait_jobs(jobs: Sequence[tuple[str, str]], interval: int = 60, log=None) -> dict[str, str]:
-    """Poll (name, region) Batch jobs to terminal states; returns name -> state."""
+def wait_jobs(jobs: Sequence[tuple[str, str]], interval: int = 60, log=None, clock: Callable[[], float] = time.monotonic) -> dict[str, str]:
+    """Poll (name, region) Batch jobs to terminal states; returns name -> state. Each poll's state line
+    (`job_watch.JobWatch`: state, time in it, tasks done) is logged and is the process's liveness detail while it
+    waits (`heartbeat.set_wait`)."""
+    from .heartbeat import set_wait
+    from .job_watch import JobWatch, task_counts
+
     states: dict[str, str] = {}
-    while len(states) < len(jobs):
-        for name, region in jobs:
-            if name in states:
-                continue
-            state = batch_job(name, region=region)["status"].get("state", "?")
-            if log:
-                log(f"{name} [{region}]: {state}")
-            if state in ("SUCCEEDED", "FAILED", "DELETION_IN_PROGRESS"):
-                states[name] = state
-        if len(states) < len(jobs):
-            time.sleep(interval)
+    watches = {name: JobWatch(name, clock=clock) for name, _ in jobs}
+    try:
+        while len(states) < len(jobs):
+            for name, region in jobs:
+                if name in states:
+                    continue
+                st = batch_job(name, region=region)["status"]
+                state = st.get("state", "?")
+                line = watches[name].observe(state, task_counts(st.get("taskGroups") or {}))
+                set_wait(name, line)
+                if log:
+                    log(f"[{region}] {line}")
+                if state in ("SUCCEEDED", "FAILED", "DELETION_IN_PROGRESS"):
+                    states[name] = state
+                    set_wait(name, None)
+            if len(states) < len(jobs):
+                time.sleep(interval)
+    finally:
+        for name, _ in jobs:
+            set_wait(name, None)
     return states
 
 
@@ -339,6 +406,13 @@ def live_labelled(jobs: Sequence[Mapping], labels: Mapping[str, str]) -> list[st
     return [j["name"].rsplit("/", 1)[-1] for j in jobs
             if j.get("status", {}).get("state") in LIVE_STATES
             and all(j.get("labels", {}).get(k) == v for k, v in labels.items())]
+
+
+def cancel_job(name: str, *, region: str | None = None, project: str | None = None) -> None:
+    """Delete (= cancel) the Batch job `name` in `region` (default `$BATCH_REGION`) / `project` (default `gcp_project()`)."""
+    region, project = batch_region(region), project or gcp_project()
+    r = session().delete(f"https://batch.googleapis.com/v1/projects/{project}/locations/{region}/jobs/{name}")
+    r.raise_for_status()
 
 
 def cancel_labelled(labels: Mapping[str, str], *, region: str | None = None, dry_run: bool = False, log=None) -> list[str]:
@@ -353,6 +427,5 @@ def cancel_labelled(labels: Mapping[str, str], *, region: str | None = None, dry
         if log:
             log(f"{'would cancel' if dry_run else 'cancelling'} {n}")
         if not dry_run:
-            r = session().delete(f"https://batch.googleapis.com/v1/projects/{project}/locations/{region}/jobs/{n}")
-            r.raise_for_status()
+            cancel_job(n, region=region, project=project)
     return names

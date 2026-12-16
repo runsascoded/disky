@@ -42,15 +42,14 @@ OPEN = {
 }
 CLOSED = {"version": "1.2", "incident": {**OPEN["incident"], "state": "closed", "ended_at": 1794382500}}
 
+#: Each post's text; its policy is its sender (`head`)
 OPEN_TEXT = [
-    "*⚠️ daily-submit failed*",
     "a failed execution · opened 2026-11-11 07:05 UTC",
     "A run of the Cloud Run job `daily-submit` failed, so this period's Batch job may not exist. Its logs say why; re-run it once "
     "fixed (a no-op if the job exists): `gcloud run jobs execute daily-submit --region &lt;region&gt; --project proj`",
     f"<{URL}|incident>",
 ]
 CLOSED_TEXT = [
-    "*✅ resolved: daily-submit failed*",
     "a failed execution · open 2026-11-11 07:05 → 07:35 UTC (30m)",
     f"<{URL}|incident>",
 ]
@@ -60,20 +59,32 @@ def text(payload: dict) -> list[str]:
     return push.slack_text(render(payload)).split("\n")
 
 
+def head(n: push.Notice) -> tuple[str, dict, int]:
+    """A notice's title (other channels'), its Slack sender, its priority."""
+    return n.title, push.slack_sender(n), n.priority
+
+
 def test_an_open_incident_renders_policy_condition_time_documentation_and_link():
     assert text(OPEN) == OPEN_TEXT
-    assert render(OPEN).priority == 1
+    assert head(render(OPEN)) == ("⚠️ daily-submit failed", {"username": "daily-submit failed", "icon_emoji": ":warning:"}, 1)
 
 
 def test_a_closed_incident_renders_one_resolved_line():
     assert text(CLOSED) == CLOSED_TEXT
-    assert render(CLOSED).priority == 0
+    assert head(render(CLOSED)) == ("✅ resolved: daily-submit failed", {"username": "resolved: daily-submit failed", "icon_emoji": ":white_check_mark:"}, 0)
+
+
+def test_a_policys_name_is_escaped_in_text_and_as_written_in_its_sender():
+    """Slack renders a sender's name literally, so an escaped one would show its `&lt;`."""
+    n = render({"incident": {**OPEN["incident"], "policy_name": "p99 > 2s & rising"}})
+    assert head(n) == ("⚠️ p99 &gt; 2s &amp; rising", {"username": "p99 > 2s & rising", "icon_emoji": ":warning:"}, 1)
 
 
 def test_a_renotified_incident_says_still_open_and_markdown_links_become_slack_links():
     inc = {**OPEN["incident"], "renotify": True, "documentation": {"content": "See [the runbook](https://example.test/r?a=1&b=2) & retry."}}
+    assert head(render({"incident": inc})) == (
+        "⚠️ daily-submit failed (still open)", {"username": "daily-submit failed (still open)", "icon_emoji": ":warning:"}, 1)
     assert text({"incident": inc}) == [
-        "*⚠️ daily-submit failed (still open)*",
         "a failed execution · opened 2026-11-11 07:05 UTC",
         "See <https://example.test/r?a=1&amp;b=2|the runbook> &amp; retry.",
         f"<{URL}|incident>",
@@ -82,7 +93,7 @@ def test_a_renotified_incident_says_still_open_and_markdown_links_become_slack_l
 
 def test_a_closed_incident_spanning_days_dates_its_end():
     inc = {**CLOSED["incident"], "ended_at": 1794380700 + 2 * 86400 + 3600}
-    assert text({"incident": inc})[1] == "a failed execution · open 2026-11-11 07:05 → 2026-11-13 08:05 UTC (2d1h)"
+    assert text({"incident": inc})[0] == "a failed execution · open 2026-11-11 07:05 → 2026-11-13 08:05 UTC (2d1h)"
 
 
 def test_durations():
@@ -90,10 +101,13 @@ def test_durations():
 
 
 def test_a_body_that_is_not_a_notification_is_posted_raw():
-    assert [push.slack_text(notice_for(b)).split("\n") for b in (b'{"incident": {"state": "open"}}', b"<html>", b"[1]")] == [
-        ["*⚠️ Monitoring notification (unrecognized)*", "incident without a policy name or a known state (state='open')", '```{"incident": {"state": "open"}}```'],
-        ["*⚠️ Monitoring notification (unrecognized)*", "not JSON: Expecting value: line 1 column 1 (char 0)", "```&lt;html&gt;```"],
-        ["*⚠️ Monitoring notification (unrecognized)*", "not a JSON object", "```[1]```"],
+    sent = [notice_for(b) for b in (b'{"incident": {"state": "open"}}', b"<html>", b"[1]")]
+    assert [head(n) for n in sent] == [
+        ("⚠️ Monitoring notification (unrecognized)", {"username": "Monitoring notification (unrecognized)", "icon_emoji": ":warning:"}, 1)] * 3
+    assert [push.slack_text(n).split("\n") for n in sent] == [
+        ["incident without a policy name or a known state (state='open')", '```{"incident": {"state": "open"}}```'],
+        ["not JSON: Expecting value: line 1 column 1 (char 0)", "```&lt;html&gt;```"],
+        ["not a JSON object", "```[1]```"],
     ]
 
 
@@ -152,4 +166,4 @@ def test_render_prints_the_slack_text(tmp_path):
     f = tmp_path / "closed.json"
     f.write_text(json.dumps(CLOSED))
     res = CliRunner().invoke(main, ["monitoring-relay", "render", str(f)], catch_exceptions=False)
-    assert (res.exit_code, res.output.split("\n")) == (0, [*CLOSED_TEXT, ""])
+    assert (res.exit_code, res.output.split("\n")) == (0, ["[:white_check_mark: resolved: daily-submit failed]", *CLOSED_TEXT, ""])

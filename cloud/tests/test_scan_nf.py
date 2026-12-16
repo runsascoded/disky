@@ -29,7 +29,7 @@ def _nextflow_works() -> bool:
 pytestmark = pytest.mark.skipif(not _nextflow_works(), reason="no working `nextflow` (set NXF_JAVA_HOME to a Java ≤ 25)")
 
 ALL = ["bucket-check", "list s3://a", "list s3://b", "list s3://c", "index", "static-names", "publish-r2", "index-rows",
-       "interval-store", "index-sync", "over-time", "index-gc", "warm-cache", "probe", "digest"]
+       "interval-store", "digest early", "index-sync", "over-time", "index-gc", "warm-cache", "probe", "digest late"]
 
 
 SOURCES = "[s3://a, s3://b, {uri: s3://c, machine: m1, disk: {request: 375, type: local-ssd}}]"
@@ -73,6 +73,8 @@ def test_dag_order_and_resume(tmp_path):
     # publish-r2 copies what index-rows wrote (its footers, cw 10-30), then the interval store reads it
     assert at["index-rows"] < at["publish-r2"] < at["interval-store"]
     assert max(at["static-names"], at["interval-store"], at["index-rows"]) < at["index-sync"]
+    # the digest's own task runs once the append lands, and post (its `digest late` the fallback) after it
+    assert at["interval-store"] < at["digest early"] < at["index-sync"]
     # post runs its steps in order; over-time is its own task beside it, once the stores are written
     assert [x for x in ran[at["index-sync"]:] if x != "over-time"] == ["index-sync", "index-gc", "warm-cache"]
     assert max(at["static-names"], at["interval-store"], at["index-rows"]) < at["over-time"]
@@ -80,13 +82,13 @@ def test_dag_order_and_resume(tmp_path):
     marks.unlink()
     r2 = head(tmp_path, marks)
     assert r2.returncode == 0, r2.stderr
-    # the resume ran only the post task (its steps skip their own done work); over-time's task was cached
-    assert marks.read_text().splitlines() == ["index-sync", "index-gc", "warm-cache", "probe", "digest"]
+    # the resume ran only the post task (its steps skip their own done work); over-time's and the digest's were cached
+    assert marks.read_text().splitlines() == ["index-sync", "index-gc", "warm-cache", "probe", "digest late"]
     assert r2.stdout.splitlines()[-1] == f"SCAN-JOB-DONE 2026-10-16T1200 -> {tmp_path}/data/snapshots/2026-10-16T1200"
     # each task exports its DAG node (`NF_PROCESS`, `NF_TAG`), which the steps' scan-run phases record (index-sync and
     # bucket-check are folded into post and the first list task by default)
     nodes = sorted({_nf_node(p) for p in (tmp_path / "nf/work").rglob(".command.sh")})
-    assert nodes == [("index", ""), ("index_rows", ""), ("interval_store", ""), ("list_source", "s3://a"),
+    assert nodes == [("digest", ""), ("index", ""), ("index_rows", ""), ("interval_store", ""), ("list_source", "s3://a"),
                      ("list_source", "s3://b"), ("list_source", "s3://c"), ("over_time", ""), ("post", ""), ("publish_r2", ""), ("static_names", "")]
     # the run's reports beside it in the work store (`scan head` → `<work>/runs/<scan>/`), the DAG as Mermaid
     runs = tmp_path / "nf/runs/2026-10-16T1200"
@@ -113,6 +115,33 @@ def test_preview_dag_is_the_runs(tmp_path):
     assert preview.to_json() == real.to_json()
 
 
+@pytest.mark.parametrize("args, extra, options", [
+    ((), "", OPTIONS),
+    ((), "fold: []\n", OPTIONS),
+    (("-R",), "", OPTIONS),
+    ((), "steps: [access-ingest, non-live]\n",
+     "{list: {import: true}, non-live: {classes: [soft-deleted]}, static-names: {profile: sn.json}, digest: {template: t, config: c.yml}}"),
+    ((), "", "{index: {mode: path-index, parts: {c: [m, t]}}, static-names: {profile: sn.json}, digest: {template: t, config: c.yml}}"),
+], ids=["folded", "unfolded", "reproc", "pre-and-side", "sharded"])
+def test_rendered_scan_nf_is_the_dag(tmp_path, args: tuple[str, ...], extra: str, options: str):
+    """specs/orchestrator-abstraction.md §2: the head's rendered `scan.nf`, as Nextflow builds it (`-preview`, nothing
+    run), reduces to exactly the DAG it was rendered from (`scan_dag.build(...).graph()`)."""
+    from dt_cloud import run_dag, scan_dag, scan_profile
+    from dt_cloud.scan_head import preview_argv
+
+    marks = tmp_path / "marks"
+    r = head(tmp_path, marks, "-n", *args, extra=extra, options=options,
+             layout="{layer2: 'l2/{scan}/', snapshots: '', listing: 'listing/{scan}/'}")
+    assert r.returncode == 0, r.stderr
+    launch = tmp_path / "nf"
+    env = {**os.environ, "NXF_OFFLINE": "true", "NXF_ANSI_LOG": "false", "DT_SCAN_STEP_FAKE": str(marks)}
+    p = subprocess.run(preview_argv(REPO / "job/nf", launch), cwd=launch, env=env, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stderr
+    assert marks.exists() is False
+    dag = scan_dag.build(scan_profile.load(tmp_path / "fixture.yml"), reproc="-R" in args)
+    assert run_dag.read("nextflow", (launch / "dag-preview.mmd").read_text()) == dag.graph()
+
+
 def test_reproc_unfolded(tmp_path):
     """`-R` runs from `index` (no list tasks, no bucket-check); `fold: []` gives index-sync its own task."""
     marks = tmp_path / "marks"
@@ -123,7 +152,10 @@ def test_reproc_unfolded(tmp_path):
     at = {s: ran.index(s) for s in ran}
     assert ran[0] == "index"
     assert max(at["static-names"], at["interval-store"], at["index-rows"]) < at["index-sync"]
-    assert [x for x in ran[at["index-sync"]:] if x != "over-time"] == ["index-sync", "index-gc", "warm-cache", "probe", "digest"]
+    # the digest's own task and index-sync's both wait on the append only, so they run in either order; post after both
+    assert at["interval-store"] < at["digest early"] < at["index-gc"]
+    assert [x for x in ran[at["index-sync"]:] if x not in ("over-time", "digest early")] == [
+        "index-sync", "index-gc", "warm-cache", "probe", "digest late"]
     assert at["index-sync"] < at["over-time"]
 
 
@@ -174,6 +206,31 @@ def test_per_call_secrets(tmp_path):
         "list s3://a| -s AWS_ACCESS_KEY_ID=a-key -s CLOUDFLARE_API_TOKEN=cf",
         "list s3://b| -s AWS_ACCESS_KEY_ID=list-key -s CLOUDFLARE_API_TOKEN=cf",
         *(f"{s} |{base}" for s in ("index", "static-names", "publish-r2", "index-rows", "interval-store", "index-sync",
-                                   "over-time", "warm-cache", "probe", "digest")),
+                                   "over-time", "warm-cache", "probe")),
+        f"digest early|{base}",
+        f"digest late|{base}",
         "index-gc | -s AWS_ACCESS_KEY_ID=base-key -s CLOUDFLARE_API_TOKEN=gc-cf",
     ])
+
+
+def test_a_failed_listing_reruns_once_then_the_run_fails(tmp_path):
+    marks = tmp_path / "marks"
+    r = head(tmp_path, marks, DT_SCAN_STEP_FAIL_ONCE="list s3://b")
+    assert r.returncode == 0, r.stderr
+    # s3://b's first attempt failed before its marker; its rerun listed it, and everything else ran once
+    assert sorted(marks.read_text().splitlines()) == sorted(ALL)
+    log = (tmp_path / "nf/.nextflow.log") if (tmp_path / "nf/.nextflow.log").exists() else next(tmp_path.rglob(".nextflow.log"))
+    assert [line.split("scan head: ", 1)[1] for line in log.read_text().splitlines() if "scan head: " in line] == [
+        "list_source (s3://b) failed (exit 1); rerunning it (1/1)",
+    ]
+
+    marks.unlink()
+    shutil.rmtree(tmp_path / "nf")
+    # One source: a second failure ends the run (`finish`), so another source's rerun may or may not have been submitted by then
+    r = head(tmp_path, marks, sources="[s3://a]", DT_SCAN_STEP_FAIL="list")
+    assert r.returncode != 0
+    with next((tmp_path / "nf/runs").rglob("trace.tsv")).open() as f:
+        import csv
+        rows = sorted((row["name"], row["status"], row["exit"]) for row in csv.DictReader(f, delimiter="\t"))
+    # the listing ran twice (the rerun), both failed; nothing after it started
+    assert rows == [("list_source (s3://a)", "FAILED", "1")] * 2

@@ -12,6 +12,7 @@ import { Loading } from './Busy'
 import { elideMid } from './CopyName'
 import { useRowSelection, useRowSelectionKeys } from './rowSelection'
 import { PrefixStageAction, tableCoverItem, useStagedIndex } from './StageAction'
+import { stageRefusal } from './stageRefuse'
 import { actionItem, rowTarget } from './objects'
 import { idleLabel, idleness, readThrough } from './readLens'
 import type { Meta, TreeNode } from './types'
@@ -23,6 +24,7 @@ import { rowLabel, type RowMatches, rowsCover } from './filterCover'
 import { ActStatus, RowActs, type RowSource, useActDeps, useKeepFocus, useMatchAct } from './MatchActions'
 import { RootSourceTag } from './UnionNotes'
 import { flatRows, LARGEST_MAX, LARGEST_STEP, useLargest } from './largest'
+import { StickyTable } from './stickyHead'
 
 // Sortable, paged listing of the treemap's current node's children — the
 // tabular twin of the map above it: every named row is a link, a directory
@@ -177,10 +179,13 @@ export function ChildrenTable({ node, segs, scheme, home, bucketSchemes, scan, f
   // Rows select (click / shift / ⌘, checkboxes, j/k) into one set keyed by
   // uri; the bar above the table stages the whole selection at once.
   // Under a filter a row stands for its matches (resolved on the click), never its whole prefix.
-  const acts = (k: TreeNode) => !k.name.startsWith('(')
+  // A path the deployment never stages (`STAGE_REFUSE`: hf's whole repos, `@history/@unlisted`) offers no trash,
+  // and (m3 assigns nothing) doesn't select either.
+  const refusal = (k: TreeNode) => (canTrash ? stageRefusal(segsOf(k), k.kind !== 'file') : null)
+  const acts = (k: TreeNode) => !k.name.startsWith('(') && !refusal(k)
   const selectable = useMemo(() => shown.filter(acts), [shown])
   const sel = useRowSelection(selectable, uriOfKid)
-  useRowSelectionKeys(sel, 'tbl', 'Children table')
+  const tblFocus = useRowSelectionKeys(sel, 'tbl', 'Children table')
   // Selection survives paging and sort by key, but not a drill: the rows
   // picked under one path (or mode) aren't candidates for a bulk action under another.
   const clearSel = sel.clear
@@ -223,7 +228,7 @@ export function ChildrenTable({ node, segs, scheme, home, bucketSchemes, scan, f
     const label = lab?.label ?? k.name
     const fullSegs = lab ? [...segs, ...lab.segs] : kidSegs
     const mark = staged && !synthetic ? staged.markOf(uri, k.kind !== 'file') : null
-    return { k, synthetic, kidSegs, fullSegs, label, count: lab?.count, atLeast: !!lab?.atLeast, uri, to, si: selectable.indexOf(k), mark }
+    return { k, synthetic, kidSegs, fullSegs, label, count: lab?.count, atLeast: !!lab?.atLeast, uri, to, si: selectable.indexOf(k), mark, refused: synthetic ? null : refusal(k) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [shown, path, scheme, bucketSchemes, selectable, filter, rowMatches, staged, flat])
   // Every hook above runs on every render: an empty page (a drill can leave
@@ -308,9 +313,9 @@ export function ChildrenTable({ node, segs, scheme, home, bucketSchemes, scan, f
   // Folders nest (one listed inside another), so their bytes don't add up: no total there.
   const showTotal = mode !== 'folders'
   return (
-    <section className="children-tbl" onClick={clearOnDeadClick}>
+    <section className="children-tbl" onClick={clearOnDeadClick} {...tblFocus}>
       <div className="pager top">{modes}{pager}</div>
-      {flatNote || <table className="worklist selectable">
+      {flatNote || <StickyTable className="worklist selectable">
         <thead>
           <tr>
             {showSel && <th className="col-sel" onClick={e => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('input')) sel.togglePage() }}><input type="checkbox" aria-label="select / deselect this page" title="select / deselect this page (⇧x)" checked={sel.pageAll} onChange={sel.togglePage} /></th>}
@@ -343,7 +348,7 @@ export function ChildrenTable({ node, segs, scheme, home, bucketSchemes, scan, f
           </tr>
         </thead>
         <tbody>
-          {rowData.map(({ k, synthetic, kidSegs, fullSegs, label, count, atLeast, uri, to, si, mark }) => {
+          {rowData.map(({ k, synthetic, kidSegs, fullSegs, label, count, atLeast, uri, to, si, mark, refused }) => {
             // A row's hover is intent to act on it (under a filter: its matches are fetched after a short dwell).
             // A flat row brushes the node's child it sits in.
             const child = flat ? k.name.split('/')[0] : k.name
@@ -394,9 +399,9 @@ export function ChildrenTable({ node, segs, scheme, home, bucketSchemes, scan, f
                       ? <Tooltip content={<code className="elide-full">{pathText(schemeOf(fullSegs), fullSegs, home)}</code>} placement="right">{name}</Tooltip>
                       : name
                     const inside = mark?.as === 'inside' && <Tooltip content={`${mark.n.toLocaleString('en-US')} staged ${mark.n === 1 ? 'item' : 'items'} inside: review them at /staged`}><a className="row-n staged-n" href="/staged"> · {mark.n.toLocaleString('en-US')} staged</a></Tooltip>
-                    // A union root's row: its store's mark, that store's scan in its tip (`store`/`scan`).
+                    // A union root's row: its store's mark before its name (so names stay aligned), that store's scan in its tip (`store`/`scan`).
                     const src = <RootSourceTag node={k} />
-                    return count ? <>{cell}{src}<span className="row-n"> · {count.toLocaleString('en-US')}{atLeast ? '+' : ''} {count === 1 && !atLeast ? 'match' : 'matches'}</span>{inside}</> : <>{cell}{src}{inside}</>
+                    return count ? <>{src}{cell}<span className="row-n"> · {count.toLocaleString('en-US')}{atLeast ? '+' : ''} {count === 1 && !atLeast ? 'match' : 'matches'}</span>{inside}</> : <>{src}{cell}{inside}</>
                   })()}
                 </td>
                 <td className="num">{fmtBytes(k.bytes)}</td>
@@ -429,8 +434,9 @@ export function ChildrenTable({ node, segs, scheme, home, bucketSchemes, scan, f
                       <RowActs key={filter.key} path={kidSegs.join('/')} src={filter} intent={hovered === k.name} scheme={schemeOf(kidSegs)}
                         canTrash={canTrash} fmtBytes={fmtBytes} />
                     )}
-                    {!synthetic && !filter && canTrash && (
-                      <PrefixStageAction item={tableCoverItem(k, kidSegs.join('/'))} scheme={scheme} fmtBytes={fmtBytes} mark={mark} />
+                    {!synthetic && !filter && canTrash && (refused
+                      ? <Tooltip placement="right" content={<>Can’t be staged here: {refused}</>}><span className="no-stage">not stageable</span></Tooltip>
+                      : <PrefixStageAction item={tableCoverItem(k, kidSegs.join('/'))} scheme={scheme} fmtBytes={fmtBytes} mark={mark} />
                     )}
                   </td>
                 )}
@@ -451,7 +457,7 @@ export function ChildrenTable({ node, segs, scheme, home, bucketSchemes, scan, f
             <td colSpan={createdCols + (hasRead ? 1 : 0) + (showSel ? 1 : 0)} />
           </tr>
         </tfoot>
-      </table>}
+      </StickyTable>}
       {pager && <div className="pager">{pager}</div>}
       {/* The selection bar docks BELOW the table (sticky), so making a
           selection never shifts the rows you're clicking. The dock is ALWAYS

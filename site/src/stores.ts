@@ -245,9 +245,16 @@ export function withHosts(stores: Store[], hosts: unknown): Store[] {
   return out
 }
 
+/** The build's `STAGING = "1"` (wrangler `[vars]` or the environment's vars) turns staging on for the primary store,
+ *  as it does the Functions' staging routes; unset keeps the store's own `staging`. */
+export function withStaging(stores: Store[], staging: string | undefined): Store[] {
+  return staging === '1' ? [{ ...stores[0], staging: true }, ...stores.slice(1)] : stores
+}
+
+// The served page's config (the macOS app's) applies last: its `staging: false` overrides the build's `STAGING`.
 export const STORES: Store[] = (([first, ...rest]) => [withPageConfig(first, (globalThis as { __DISKY__?: PageConfig }).__DISKY__), ...rest])(
   withHosts(
-    resolveStores(import.meta.env.VITE_STORE, import.meta.env.VITE_STORES_EXTRA),
+    withStaging(resolveStores(import.meta.env.VITE_STORE, import.meta.env.VITE_STORES_EXTRA), import.meta.env.VITE_STAGING),
     (globalThis as { __DISKY_HOSTS__?: unknown }).__DISKY_HOSTS__,
   ),
 )

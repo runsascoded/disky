@@ -1,14 +1,20 @@
 /**
- * Reflect cw plan-first sweep runs into D1 (moved from api/plan-sweep/jobs.ts
- * so `/slack/actions` shares it; specs/done/staged-slack.md). The Batch job writes
+ * Reflect plan-sweep (plan-first) runs into D1 (moved from api/plan-sweep/jobs.ts
+ * so the dispatch seam shares it; specs/done/staged-slack.md). The Batch job writes
  * only gs:// artifacts; a run's `<mode>-summary.json` fills in its
  * `deletion_runs` totals + `deletion_bands` (idempotent — only while
- * finished_ts IS NULL). Final reflection requires a terminal provider outcome
- * and checks deletion failures. A task's early exit-hook poll may precede that
- * outcome; the next job poll completes reflection.
+ * finished_ts IS NULL). A clean summary (no failed deletion) is reflected as
+ * soon as it exists, while Batch still reports the job RUNNING: `plan-sweep
+ * execute` writes it last and then exits 0, and the job never retries
+ * (`maxRetryCount: 0`). The job's exit trap pings the site in that moment, and
+ * nothing else may read this route for hours, so waiting for Batch's terminal
+ * state left a finished run open (and unannounced) until someone opened /staged.
+ * A summary with failed deletions waits for the terminal outcome (the job exits
+ * 1); a terminal job with no summary closes with the empty digest.
  */
 import type { D1Database } from "@cloudflare/workers-types"
 import type { BatchConfig } from "./batchConfig.js"
+import { opJobNameRe, runKey, runMode, sweepJobNameRe } from "./batchJobs.js"
 import { batchJobsUrl } from "./gcp.js"
 import type { FinishedRun } from "./plans.js"
 import { NO_EXPIRY_DAYS } from "../../src/softDelete.js"
@@ -42,7 +48,7 @@ export interface RunSummary {
 }
 
 export async function readRunJson<T>(cfg: BatchConfig, token: string, jobId: string, filename: string): Promise<T | null> {
-  const obj = encodeURIComponent(`sweep/cw/runs/${jobId}/${filename}`)
+  const obj = encodeURIComponent(`${runKey(cfg, jobId)}/${filename}`)
   const r = await fetch(`https://storage.googleapis.com/storage/v1/b/${cfg.dataBucket}/o/${obj}?alt=media`, {
     headers: { authorization: `Bearer ${token}` },
   })
@@ -54,6 +60,38 @@ export async function readRunJson<T>(cfg: BatchConfig, token: string, jobId: str
 async function readSummary(cfg: BatchConfig, token: string, jobId: string, mode: string): Promise<RunSummary | null> {
   const dir = mode === "real" ? "deleted" : "would-delete"
   return readRunJson<RunSummary>(cfg, token, jobId, `${dir}-summary.json`)
+}
+
+/** The part of `progress/<bucket>.json` (`sweep.execute_plan`, gcs's executor's snapshot) a sample keeps. */
+interface ProgressSnapshot {
+  decisions: Record<string, number>
+  delete_bytes: number
+  updated: string
+  done: boolean
+}
+
+const isSnapshot = (x: unknown): x is ProgressSnapshot => {
+  const p = x as Partial<ProgressSnapshot> | null
+  return !!p && typeof p.updated === 'string' && Number.isFinite(Date.parse(p.updated)) && typeof p.decisions === 'object' && p.decisions !== null && typeof p.delete_bytes === 'number'
+}
+
+/** A running run's newest progress, as one `deletion_progress` sample (the history `/api/plans/progress` serves): what
+ *  gcs's executor writes to D1 itself, from a job that has no D1 access. Each refresh adds at most one; a file unchanged
+ *  since the last adds nothing (its `updated` is the key). Progress is advisory: an unreadable file is skipped. */
+export async function mirrorProgress(cfg: BatchConfig, db: D1Database, token: string, jobId: string, bucket: string): Promise<void> {
+  let p: unknown
+  try {
+    p = await readRunJson<unknown>(cfg, token, jobId, `progress/${bucket}.json`)
+  } catch (e) {
+    console.error(`${jobId}: progress unreadable`, e)
+    return
+  }
+  if (!isSnapshot(p)) return
+  const d = p.decisions
+  await db.prepare(`
+    INSERT OR IGNORE INTO deletion_progress (run_id, bucket, ts, deletes, bytes, gone, overwritten, failed, done, bytes_exact)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+  `).bind(jobId, bucket, Date.parse(p.updated) / 1000, d.delete ?? 0, p.delete_bytes, d.skipped_gone ?? 0, d.skipped_overwritten ?? 0, d.delete_failed ?? 0, p.done ? 1 : 0).run()
 }
 
 /** `undo-summary.json`: the undo job rewrites it as it goes, so it says what a job that died had restored. */
@@ -77,7 +115,7 @@ async function settleUndo(cfg: BatchConfig, db: D1Database, token: string, j: Ba
   if (state) await db.prepare("UPDATE deletion_runs SET undo_state = ? WHERE run_id = ?").bind(state, target).run()
 }
 
-async function reflect(db: D1Database, jobId: string, mode: string, s: RunSummary, primary: string): Promise<void> {
+async function reflect(db: D1Database, jobId: string, mode: string, s: RunSummary, scheme: string, primary: string): Promise<void> {
   const real = mode === "real"
   // A bucket that retained nothing has no undo and nothing to purge; one that keeps deleted data until purged has no deadline.
   const days = real ? s.soft_delete_days ?? 0 : 0
@@ -98,12 +136,12 @@ async function reflect(db: D1Database, jobId: string, mode: string, s: RunSummar
       INSERT OR REPLACE INTO deletion_bands
         (run_id, prefix, bytes, objects, gone, overwritten, drift_new_objects, undone_objects)
       VALUES (?, ?, ?, ?, ?, ?, ?, 0)
-    `).bind(jobId, `s3://${s.bucket ?? primary}/${b.prefix}`, b.bytes, b.objects, b.gone, b.overwritten, b.drift_new).run()
+    `).bind(jobId, `${scheme}${s.bucket ?? primary}/${b.prefix}`, b.bytes, b.objects, b.gone, b.overwritten, b.drift_new).run()
   }
 }
 
 
-/** The recent cw sweep / undo / purge Batch jobs (newest first). */
+/** The deployment's recent Batch jobs (newest first): `reflectRuns` and `/api/plan-sweep/jobs` pick its sweeps and ops. */
 export async function listBatchJobs(cfg: BatchConfig, token: string): Promise<BatchJob[] | { error: string }> {
   const r = await fetch(`${batchJobsUrl(cfg, cfg.region)}?pageSize=100&orderBy=${encodeURIComponent("create_time desc")}`, {
     headers: { authorization: `Bearer ${token}` },
@@ -112,29 +150,33 @@ export async function listBatchJobs(cfg: BatchConfig, token: string): Promise<Ba
   return ((await r.json()) as { jobs?: BatchJob[] }).jobs ?? []
 }
 
-export const sweepJobs = (jobs: BatchJob[]): BatchJob[] => jobs.filter(j => /\/jobs\/cw-sweep-(dry|real)-/.test(j.name)).slice(0, 20)
+/** The deployment's recent plan-sweep runs among `jobs` (`sweepJobId`'s names). */
+export const sweepJobs = (jobs: BatchJob[], cfg: Pick<BatchConfig, "store">): BatchJob[] => jobs.filter(j => sweepJobNameRe(cfg).test(j.name)).slice(0, 20)
 export const jobIdOf = (j: BatchJob): string => j.name.slice(j.name.lastIndexOf("/") + 1)
 
-/** Reflect every in-progress run that has finished (summary present, or Batch
- * terminal without one) plus terminal undo/purge ops. Returns the runs this
+/** Reflect every in-progress run that has finished (a clean summary present, one
+ * with failed deletions once Batch is terminal, or Batch terminal without one)
+ * plus terminal undo/purge ops. Returns the runs this
  * call finished — the caller announces them. A run that ended without a
  * summary reviewed nothing: its `plan_digest` becomes the empty digest, so a
  * failed dry-run never opens the real gate. */
-export async function reflectRuns(cfg: BatchConfig, db: D1Database, token: string, jobs: BatchJob[], primary: string): Promise<FinishedRun[]> {
+export async function reflectRuns(cfg: BatchConfig, db: D1Database, token: string, jobs: BatchJob[], shape: { scheme: string; buckets: readonly string[] }): Promise<FinishedRun[]> {
+  const primary = shape.buckets[0]
   const done: FinishedRun[] = []
   const pending = new Set(
     (await db.prepare("SELECT run_id FROM deletion_runs WHERE finished_ts IS NULL").all<{ run_id: string }>())
       .results.map(x => x.run_id),
   )
-  for (const j of sweepJobs(jobs)) {
+  for (const j of sweepJobs(jobs, cfg)) {
     const jobId = jobIdOf(j)
     if (!pending.has(jobId)) continue
-    const mode = jobId.startsWith("cw-sweep-real-") ? "real" : "dry"
+    const mode = runMode(cfg, jobId)
     const terminal = TERMINAL.has(j.status?.state ?? "")
+    await mirrorProgress(cfg, db, token, jobId, j.taskGroups?.[0]?.taskSpec?.environment?.variables?.SWEEP_BUCKET ?? primary)
     const summary = await readSummary(cfg, token, jobId, mode)
-    if (summary && terminal) {
-      await reflect(db, jobId, mode, summary, primary)
-      const ok = j.status?.state === 'SUCCEEDED' && summary.delete_failed === 0
+    if (summary && (terminal || summary.delete_failed === 0)) {
+      await reflect(db, jobId, mode, summary, shape.scheme, primary)
+      const ok = (!terminal || j.status?.state === 'SUCCEEDED') && summary.delete_failed === 0
       if (!ok) await db.prepare("UPDATE deletion_runs SET plan_digest = '' WHERE run_id = ?").bind(jobId).run()
       done.push({ run_id: jobId, ok })
     } else if (terminal) {
@@ -148,7 +190,7 @@ export async function reflectRuns(cfg: BatchConfig, db: D1Database, token: strin
   // run's newest undo counts, since each rewrites the same summary.
   const undoSeen = new Set<string>()
   for (const j of jobs) {
-    if (!/\/jobs\/cw-(undo|purge)-/.test(j.name)) continue
+    if (!opJobNameRe(cfg).test(j.name)) continue
     const vars = j.taskGroups?.[0]?.taskSpec?.environment?.variables ?? {}
     const target = vars.TARGET_RUN
     if (!target) continue

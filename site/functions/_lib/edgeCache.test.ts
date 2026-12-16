@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { CACHE_V, cacheEnvTag, cacheKeyFor, cacheMatch, cacheStore, cutReason, keepFor, PARTIAL_TTL, resetUpgrades, upgradeLog, upgradePartial } from './edgeCache'
+import { CACHE_V, cacheEnvTag, cacheKeyFor, cacheMatch, cacheStore, cutReason, keepFor, memberTimings, PARTIAL_TTL, resetUpgrades, upgradeLog, upgradePartial } from './edgeCache'
 
 // `cacheStore` keeps an answer in the colo cache and KV; a budget-cut answer (a filter view whose phase 2 its
 // time budget cut short) in the colo cache only, for `PARTIAL_TTL` seconds; `false`: served, not kept.
@@ -264,6 +264,25 @@ describe('the deployment-environment tag', () => {
     expect([prodMiss, prodKvMiss, await devHit!.text(), await prodHit!.text(), [...kv.keys()].sort()]).toEqual([
       null, null, '{"dev":1}', '{"prod":1}',
       [await sha(`https://diff.cache/v${CACHE_V}/~dev.gcs.oa.dev/a/b/p?w=1`), await sha(`https://diff.cache/v${CACHE_V}/a/b/p?w=1`)].sort(),
+    ])
+  })
+})
+
+
+// A composite (a union's stores, a group's buckets) keeps each member's own entries, prefixed with the member; the
+// members' `be` entries are dropped (`stampBe` writes the composite's one), and a member without the header adds none.
+describe('memberTimings', () => {
+  it('prefixes each member\'s entries and drops its be', () => {
+    const res = (st?: string) => new Response('{}', st ? { headers: { 'server-timing': st } } : {})
+    expect(memberTimings([
+      { name: 'oa-r2', res: res('vm-status;dur=3, vmd-pass;dur=41, vmd-total;dur=58, total;dur=90, be;desc="vm"') },
+      { name: 'meta', res: res('ph-read;dur=12;desc="path", total;dur=20') },
+      { name: 'odd name', res: res('total;dur=5') },
+      { name: 'none', res: res() },
+    ])).toEqual([
+      'oa-r2.vm-status;dur=3', 'oa-r2.vmd-pass;dur=41', 'oa-r2.vmd-total;dur=58', 'oa-r2.total;dur=90',
+      'meta.ph-read;dur=12;desc="path"', 'meta.total;dur=20',
+      'odd_name.total;dur=5',
     ])
   })
 })

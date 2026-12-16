@@ -65,9 +65,13 @@ WRITER_ACTIVE = 4
 FOLD_GROUPS = WRITER_ACTIVE + (FOLD_WRITERS - 1) * WRITER_IDLE
 
 # ── A scan's append (`interval_append.append_range`, one range at a time) ──
-#: Range-file groups' worth of rows its one open writer holds: pending slices pinning ≤ 2 fetched batches (2 groups each:
-#: `static_names._batches`' default), the group's combined copy, and its encoding.
-APPEND_GROUPS = 6
+#: Writers it keeps open across a range's key sub-ranges: each table's (`pvl`, `sv`, `svt`, attribution) delta and next
+#: open state, and the sub-range's own delta file (its check reads it whole before it joins the range's).
+APPEND_WRITERS = 9
+#: Range-file groups' worth of rows its writers hold: the one fed, pending slices pinning ≤ 2 fetched batches (2 groups
+#: each: `static_names._batches`' default), the group's combined copy, and its encoding; each idle one, `WRITER_IDLE`
+#: (the open states are fed batches of one group; the deltas, read back from the sub-range's file a group at a time).
+APPEND_GROUPS = 6 + (APPEND_WRITERS - 1) * WRITER_IDLE
 
 # ── The served sorts' cut (`interval_store.write_served`) ──────────────────
 #: Batches a run's or a piece's sort holds in this process (`_sort_run`): the fetched batch, and the spool writer's
@@ -75,8 +79,10 @@ APPEND_GROUPS = 6
 SORT_COPIES = 2
 #: Spool groups' worth of rows a writing worker holds while it reads (`cut_part` → `_file_rows`): the group's compressed
 #: column chunks (pyarrow reads a chunk whole), their decompressed pages, the decoded group, the batch sliced from it.
-#: Measured: 2.9–3.9 × a spool group's `rb` bytes past the worker's imports (64Ki-row spool groups, 270–440 B rows).
-PART_SPOOL = 4
+#: Measured: 2.9–3.9 × a spool group's `rb` bytes past the worker's imports (64Ki-row spool groups, 270–440 B rows)
+#: under pyarrow 22; under 26 a little more (`test_a_cut_worker_holds_its_estimate` measured up to 2% past an estimate
+#: at 4 on CI, 2026-11-29), so one group of headroom.
+PART_SPOOL = 5
 #: Served groups a writing worker holds: pending rows (≤ a group + a spool batch), the group's combined copy, its encoding.
 PART_GROUPS = 3
 #: Bytes the parquet writer keeps per column chunk it has written until it closes (`pq.ParquetWriter`: the chunk's
@@ -160,10 +166,9 @@ def _spawned_private() -> int:
 def spawned_bytes() -> int:
     """A spawned cut worker's private bytes once its modules are imported (`worker_init`'d, as `write_served`'s pool
     spawns them), measured once per process in a worker of its own."""
-    from concurrent.futures import ProcessPoolExecutor
-    from multiprocessing import get_context
+    from disk_tree.spawned import spawn_pool
 
-    with ProcessPoolExecutor(1, mp_context=get_context("spawn"), initializer=worker_init) as ex:
+    with spawn_pool(1, worker_init) as ex:
         return ex.submit(_spawned_private).result()
 
 
@@ -241,8 +246,8 @@ class Budget:
         return a, self.duck(a, 0, f"{jobs} fold jobs")
 
     def append(self, rg_rows: int, rb: int) -> tuple[int, int]:
-        """A scan's append's `(arrow, duck)`: `APPEND_GROUPS` groups of `rg_rows` rows of `rb` bytes (the delta or state
-        file being written), DuckDB the rest (no workers; each run's cut re-splits it, `interval_store.plan_cut`)."""
+        """A scan's append's `(arrow, duck)`: `APPEND_GROUPS` groups of `rg_rows` rows of `rb` bytes (its open delta and
+        state writers), DuckDB the rest (no workers; each run's cut re-splits it, `interval_store.plan_cut`)."""
         a = APPEND_GROUPS * rg_rows * rb
         return a, self.duck(a, 0, "the append")
 

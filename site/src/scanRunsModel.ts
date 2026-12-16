@@ -5,7 +5,8 @@
 import { exactSlug, isScanId, scanTime } from './scanSlug'
 import STEP_FAILURES from './scanSteps.json'
 
-export type ScanRunStatus = 'running' | 'succeeded' | 'failed' | 'nop'
+/** `cancelled`: stopped on purpose (/scans' Cancel, a Batch cancel): terminal, never a failure (migration `scan-run-cancelled`). */
+export type ScanRunStatus = 'running' | 'succeeded' | 'failed' | 'nop' | 'cancelled'
 
 export interface ScanRun {
   run_id: string
@@ -31,6 +32,14 @@ export interface ScanRun {
   /** What started it: the deployment's cron, or a hand submit / resume. Absent before migration `scan-run-trigger`;
    * null for runs recorded before it, and backfills. */
   trigger?: 'schedule' | 'manual' | null
+  /** Who started a manual run (`$DT_TRIGGER_BY`: the site dispatcher's address, or what a hand submit names). Absent
+   * before migration `scan-run-trigger-by` and for public viewers; null when unknown or not manual. */
+  trigger_by?: string | null
+  /** The starter's Slack emoji (`:name:`), asked of the broker when the list is read with `emoji=1`; absent when none. */
+  trigger_emoji?: string
+  /** Its reply in the deployment's run thread (`#<deploy>-admin`), a Slack permalink the thread's reporter writes. Absent
+   * before migration `scan-run-thread-url` and for public viewers; null when not reported in a thread. */
+  thread_url?: string | null
 }
 
 export interface ScanRunPhase {
@@ -82,6 +91,24 @@ export const isScanProducer = (kind: string): boolean => !isMaintenance(kind) &&
 /** A maintenance run's store (`interval-store`, `static-names`): its `gen`'s first segment; null for a scan's run. */
 export const maintStore = (run: Pick<ScanRun, 'kind' | 'gen'>): string | null =>
   isMaintenance(run.kind) && run.gen?.includes('/') ? run.gen.split('/')[0] : null
+
+/** GiB of memory per vCPU by a GCE machine type's family and shape (N2 and N2D alike; specs/store-upkeep-monitoring.md
+ * §2.1). */
+const MEM_PER_CPU_GIB: Record<string, number> = { highmem: 8, standard: 4, highcpu: 1 }
+
+/** A machine type's memory in bytes (`n2-highmem-48` → 384 GiB), null for a type the table doesn't know. */
+export function machineMemBytes(machine: string | null | undefined): number | null {
+  const m = /^(?:n2|n2d)-(highmem|standard|highcpu)-(\d+)$/.exec(machine ?? '')
+  return m ? MEM_PER_CPU_GIB[m[1]] * Number(m[2]) * 2 ** 30 : null
+}
+
+/** The highest `RSS peak N GiB` a run's phase notes name (a fold's progress and end notes,
+ * `append_runner.compact_store`), in bytes; null when none does. */
+export function notedPeakBytes(notes: readonly (string | null)[]): number | null {
+  let peak: number | null = null
+  for (const n of notes) for (const m of (n ?? '').matchAll(/RSS peak (\d+(?:\.\d+)?) GiB/g)) peak = Math.max(peak ?? 0, Math.round(Number(m[1]) * 2 ** 30))
+  return peak
+}
 
 /** Seconds without a write after which a running run reads as quiet: five missed heartbeats. A running run's record
  * is touched every 60 s (its job's `scan-run supervise -H`; each running phase's process, `$DT_HEARTBEAT_S`, with the
@@ -173,7 +200,11 @@ export function withDeltas(run: ScanRun, outputs: readonly ScanRunOutput[], inde
 }
 
 /** A phase on the run's clock: seconds from the run's start. */
-export interface PhaseSpan { phase: string; start: number; end: number; status: ScanRunPhase['status']; note: string | null; lane: number; machine?: string | null; task?: string | null }
+/** A phase's shown state: its recorded status (a closed one's note can make it `failed`), or `cancelled` for a step a
+ * cancel stopped (`phaseStatus`). */
+export type PhaseState = ScanRunPhase['status'] | 'cancelled'
+
+export interface PhaseSpan { phase: string; start: number; end: number; status: PhaseState; note: string | null; lane: number; machine?: string | null; task?: string | null }
 
 /** Processing starts after a completed queue phase. A retry may wait days after capture before its job starts. */
 export function processingSecs(total: number | null, spans: readonly PhaseSpan[]): number | null {
@@ -182,17 +213,94 @@ export function processingSecs(total: number | null, spans: readonly PhaseSpan[]
 }
 
 /** A phase's status, a closed one's note naming a nonfatal failure (`failed (exit N)`, legacy `wall, failed …`) over
- * its recorded `done`. A running phase stays running: its note is a heartbeat's live output line, whatever it says. */
-export function phaseStatus(p: Pick<ScanRunPhase, 'status' | 'note'>): ScanRunPhase['status'] {
-  return p.status !== 'running' && /(?:^|,\s*)failed\b/i.test(p.note ?? '') ? 'failed' : p.status
+ * its recorded `done`. A running phase stays running: its note is a heartbeat's live output line, whatever it says.
+ * In a `cancelled` run (`run`) a failed phase is `cancelled`: the run is recorded cancelled only when none of its steps
+ * had failed on its own before the cancel (migration `scan-run-cancelled`'s rule), so its failed steps are the ones
+ * the cancel stopped (`failed (lost)` once `reconcile` closes them); one still `running` (the cancel marks the run, not
+ * its steps, and `reconcile` hasn't closed them yet: gcs's 2026-11-22T1959) is `cancelled` too. */
+export function phaseStatus(p: { status: PhaseState; note: string | null }, run?: Partial<Pick<ScanRun, 'status'>>): PhaseState {
+  if (p.status === 'running') return run?.status === 'cancelled' ? 'cancelled' : 'running'
+  if (p.status === 'cancelled') return p.status
+  const failed = p.status === 'failed' || /(?:^|,\s*)failed\b/i.test(p.note ?? '')
+  return failed ? (run?.status === 'cancelled' ? 'cancelled' : 'failed') : p.status
 }
 
-export function phaseOutcome(p: Pick<ScanRunPhase, 'status' | 'note'>): string {
+/** When a phase ended: its own `finished_ts`, or, still open in a cancelled run, the cancel (the run's end). */
+export const phaseEnd = (p: Pick<ScanRunPhase, 'status' | 'finished_ts'>, run?: Partial<Pick<ScanRun, 'status' | 'finished_ts'>>): number | null =>
+  p.finished_ts ?? (p.status === 'running' && run?.status === 'cancelled' ? run.finished_ts ?? null : null)
+
+export function phaseOutcome(p: { status: PhaseState; note: string | null }): string {
   return phaseStatus(p) === 'failed' && /\bexit\s+124\b|\btimed?\s*out\b/i.test(p.note ?? '') ? 'timed out' : phaseStatus(p)
 }
 
+/** A phase's bar: its family's hue, red when failed, grey when a cancel stopped it. */
 export const phaseFill = (p: Pick<PhaseSpan, 'phase' | 'status' | 'note'>, color: (phase: string) => string): string =>
-  phaseStatus(p) === 'failed' ? 'var(--danger)' : color(p.phase)
+  phaseStatus(p) === 'failed' ? 'var(--danger)' : phaseStatus(p) === 'cancelled' ? 'var(--ink-3)' : color(p.phase)
+
+/** A phase's family: the per-source phases a scan runs in parallel (`list <bucket>`, `import <bucket>`) are one family,
+ *  named for the step; any other phase is its own. One legend item and one hue per family. */
+export const phaseFamily = (phase: string): string => /^(list|import) \S/.exec(phase)?.[1] ?? phase
+
+/** `order`'s phases by family, families in the order of their first member, members in `order`'s. */
+export function phaseFamilies(order: readonly string[]): { family: string; members: string[] }[] {
+  const by = new Map<string, string[]>()
+  for (const p of order) {
+    const f = phaseFamily(p)
+    by.set(f, [...(by.get(f) ?? []), p])
+  }
+  return [...by].map(([family, members]) => ({ family, members }))
+}
+
+/** Whether a phase passes the page's phase filter (`?ph=`): a case-insensitive substring of its name or its family's;
+ *  an empty filter passes every phase. */
+export const phaseMatches = (filter: string | null | undefined, phase: string): boolean => {
+  const f = filter?.trim().toLowerCase()
+  return !f || phase.toLowerCase().includes(f) || phaseFamily(phase).toLowerCase().includes(f)
+}
+
+/** Whether a phase is a legend key's (a family's member, or the phase itself). */
+export const phaseOf = (key: string, phase: string): boolean => phase === key || phaseFamily(phase) === key
+
+/** A compact chart's spans (the duration strip's bars, the table's phase bars): the main lane, and where no main-lane
+ *  phase covers a stretch, the overlapped phase that does (the lowest lane first), cut to that stretch (`filled`). So
+ *  time spent only in an overlapped phase (static-names running on after the main sequence finished) draws as that
+ *  phase, not as unrecorded work. */
+export function compactSpans(spans: readonly PhaseSpan[]): (PhaseSpan & { filled?: true })[] {
+  const covered: [number, number][] = spans.filter(s => s.lane === 0).map(s => [s.start, s.end])
+  const out: (PhaseSpan & { filled?: true })[] = spans.filter(s => s.lane === 0)
+  for (const s of [...spans].filter(s => s.lane !== 0).sort((a, b) => a.lane - b.lane || a.start - b.start)) {
+    for (const [a, b] of uncovered(s.start, s.end, covered)) {
+      out.push({ ...s, start: a, end: b, filled: true })
+      covered.push([a, b])
+    }
+  }
+  return out.sort((a, b) => a.start - b.start)
+}
+
+/** The pieces of `[start, end)` none of `covered` overlaps. */
+function uncovered(start: number, end: number, covered: readonly [number, number][]): [number, number][] {
+  const out: [number, number][] = []
+  let at = start
+  for (const [a, b] of [...covered].sort((x, y) => x[0] - y[0])) {
+    if (b <= at || a >= end) continue
+    if (a > at) out.push([at, a])
+    at = Math.max(at, b)
+    if (at >= end) break
+  }
+  if (at < end) out.push([at, end])
+  return out
+}
+
+/** The wall time `spans` cover (overlaps counted once). */
+export function coveredSecs(spans: readonly Pick<PhaseSpan, 'start' | 'end'>[]): number {
+  let t = 0, at = -Infinity
+  for (const s of [...spans].sort((a, b) => a.start - b.start)) {
+    if (s.end <= at) continue
+    t += s.end - Math.max(s.start, at)
+    at = s.end
+  }
+  return t
+}
 
 /** Compact charts show the main lane, plus a failure stripe for otherwise hidden overlapping attempts. */
 export const overlappingFailures = (spans: readonly PhaseSpan[]): PhaseSpan[] =>
@@ -223,33 +331,36 @@ export interface PhaseIssue { phase: string; outcome: string; recovery: ScanRun 
  * doesn't). */
 export interface StepFailure { leaves: string; side: boolean; converges: boolean; checks: boolean }
 
-/** The failure fields of the step a phase is named for; undefined for a phase no soft step names (a core stage's
- * nonfatal command), which reads as leaving the scan short. The table is the registry's own: `scanSteps.json` is
- * `dt-cloud scan steps`' output, and `cloud/tests/test_scan_steps.py` fails when they differ. */
+/** The failure fields of the step a phase is named for, or of a core step's soft phase (`SOFT_PHASES`: publish's
+ * `lifecycle` and `rules`); undefined for any other phase (a core stage's nonfatal command), which reads as leaving the
+ * scan short. The table is the registry's own: `scanSteps.json` is `dt-cloud scan steps`' output, and
+ * `cloud/tests/test_scan_steps.py` fails when they differ. */
 export const stepFailure = (phase: string): StepFailure | undefined =>
   (Object.hasOwn(STEP_FAILURES, phase) ? (STEP_FAILURES as Record<string, StepFailure>)[phase] : undefined)
 
 /** Where an issue stands: `recovered` (a later attempt or run did its work), `passing` (a check failed, and the same
  * check has passed in a later run: the site passes since, which doesn't show this scan did), `behind` (only search lags
- * the scan), `side` (a side step failed and stays failed: the scan's data and serving are whole), or `incomplete` (the
- * scan's data or serving is short; a failed check no later run has passed). */
-export type IssueState = 'recovered' | 'passing' | 'behind' | 'side' | 'incomplete'
+ * the scan), `deferred` (a compaction held the store append; a later run's takes the scan), `side` (a side step failed
+ * and stays failed: the scan's data and serving are whole), or `incomplete` (the scan's data or serving is short; a
+ * failed check no later run has passed). */
+export type IssueState = 'recovered' | 'passing' | 'behind' | 'deferred' | 'side' | 'incomplete'
 export function issueState(i: Pick<PhaseIssue, 'phase' | 'outcome' | 'recovery' | 'passing'>): IssueState {
-  return i.recovery ? 'recovered' : i.passing ? 'passing' : i.outcome === BEHIND ? 'behind' : stepFailure(i.phase)?.side ? 'side' : 'incomplete'
+  return i.recovery ? 'recovered' : i.passing ? 'passing' : i.outcome === BEHIND ? 'behind' : i.outcome === DEFERRED ? 'deferred'
+    : stepFailure(i.phase)?.side ? 'side' : 'incomplete'
 }
 
 /** What happened to an issue's phase, in a few words: `failed`, `failed 2x`, `timed out`, `skipped: <reason>` (the
- * recorded reason, without its `skipped (kind):` head), `search behind`. */
+ * recorded reason, without its `skipped (kind):` head), `search behind`, `deferred`. */
 export function issueWhat(i: Pick<PhaseIssue, 'outcome' | 'reason' | 'attempts'>): string {
-  if (i.outcome === BEHIND) return BEHIND
+  if (i.outcome === BEHIND || i.outcome === DEFERRED) return i.outcome
   if (i.reason) return `skipped: ${i.reason.replace(/^skipped(?: \([^)]*\))?: /, '')}`
   return (i.attempts ?? 1) > 1 ? `${i.outcome} ${i.attempts}x` : i.outcome
 }
 
 /** What an open issue leaves short, as its step declares it; undefined once its work is done or its check has passed
- * since, for search behind (its reason says it) and for a phase no soft step names. */
+ * since, for search behind and a deferred append (their reasons say it) and for a phase no soft step names. */
 export function issueLeaves(i: Pick<PhaseIssue, 'phase' | 'outcome' | 'recovery' | 'passing'>): string | undefined {
-  return i.recovery || i.passing || i.outcome === BEHIND ? undefined : stepFailure(i.phase)?.leaves
+  return i.recovery || i.passing || i.outcome === BEHIND || i.outcome === DEFERRED ? undefined : stepFailure(i.phase)?.leaves
 }
 
 /** Where an open issue goes from here: search catches up with the index; a converging step's work comes with a later
@@ -257,6 +368,7 @@ export function issueLeaves(i: Pick<PhaseIssue, 'phase' | 'outcome' | 'recovery'
  * `passing since` once a later run's passes; any other is not retried. */
 export function issueNext(i: Pick<PhaseIssue, 'phase' | 'outcome' | 'detail'>): string {
   if (i.outcome === BEHIND) return 'Search catches up when the static name index appends this scan.'
+  if (i.outcome === DEFERRED) return `A later run's ${i.phase} step appends this scan once the compaction has published.`
   if (PASSED_OVER.test(i.detail ?? '')) return 'Not retried: the store appends in scan order and is past this scan. A rebuild or backfill of the store adds it.'
   const step = stepFailure(i.phase)
   if (step?.converges) return `A later run's ${i.phase} step does this run's work too; none has yet.`
@@ -277,17 +389,26 @@ export function phaseBehind(p: Pick<ScanRunPhase, 'status' | 'note'>): string | 
 }
 
 export const BEHIND = 'search behind'
+
+/** A done phase's `deferred: …` clause (`dt_cloud.scan_steps.deferred_note`: a live compaction held the interval store's
+ * generation, so the append waits for a later run's), else null. Neither a skip nor a failure: the scan is published,
+ * its store append comes later, and a later run's append marks it recovered (`convergedBy`). */
+export function phaseDeferred(p: Pick<ScanRunPhase, 'status' | 'note'>): string | null {
+  return p.status === 'done' ? /^deferred: (.+)$/.exec(p.note ?? '')?.[1] ?? null : null
+}
+
+export const DEFERRED = 'deferred'
 /** A run's outcome when its worst issue is a failed check that has passed since (`issueState`'s `passing`). */
 export const PASSING = 'passing since'
 
 /** What a run came to. A succeeded run with issues reads as its worst open one (`issueState`): `incomplete` (the scan's
  * data or serving is short, or a check failed and hasn't passed since: the one to look at), else `search behind`, else
- * `passing since` (a check failed; the same check has passed in a later run), else `partial` (only side steps failed),
+ * `deferred` (a compaction held its store append), else `passing since` (a check failed; the same check has passed in a later run), else `partial` (only side steps failed),
  * else `recovered` (every issue's work was done since). Otherwise its status (`nop` as `no-op`). */
 export function runOutcome(run: Pick<ScanRun, 'status'>, issues: readonly PhaseIssue[] = []): string {
   if (run.status === 'succeeded' && issues.length) {
     const states = new Set(issues.map(issueState))
-    return states.has('incomplete') ? 'incomplete' : states.has('behind') ? BEHIND : states.has('passing') ? PASSING : states.has('side') ? 'partial' : 'recovered'
+    return states.has('incomplete') ? 'incomplete' : states.has('behind') ? BEHIND : states.has('deferred') ? DEFERRED : states.has('passing') ? PASSING : states.has('side') ? 'partial' : 'recovered'
   }
   return run.status === 'nop' ? 'no-op' : run.status
 }
@@ -334,12 +455,12 @@ export function partialReasons(issues: readonly PhaseIssue[]): string[] {
 export function runOutcomeLine(run: Pick<ScanRun, 'status'>, issues: readonly PhaseIssue[] = []): string {
   const outcome = runOutcome(run, issues)
   if (outcome === PASSING) return runOutcomeLabel(run, issues)
-  return outcome === 'partial' || outcome === 'incomplete' || outcome === BEHIND ? `${outcome}: ${partialReasons(issues).join('; ')}` : outcome
+  return outcome === 'partial' || outcome === 'incomplete' || outcome === BEHIND || outcome === DEFERRED ? `${outcome}: ${partialReasons(issues).join('; ')}` : outcome
 }
 
 /** /scans' status filter (`?st=<key>`): each choice's label and the outcomes it keeps. `attention` is the runs to look
  * at (failed, or published short), apart from a `partial` run, whose scan is whole, and a `passing since` one, whose
- * failed check has passed in a later run. */
+ * failed check has passed in a later run; a `cancelled` run (stopped on purpose) is never one to look at. */
 export const STATUS_FILTERS: readonly { key: string; label: string; outcomes: readonly string[] }[] = [
   { key: 'attention', label: 'needs attention (failed, incomplete)', outcomes: ['failed', 'incomplete'] },
   { key: 'succeeded', label: 'succeeded', outcomes: ['succeeded'] },
@@ -347,10 +468,12 @@ export const STATUS_FILTERS: readonly { key: string; label: string; outcomes: re
   { key: 'passing', label: 'passing since (a check failed, and has passed since)', outcomes: [PASSING] },
   { key: 'incomplete', label: 'incomplete', outcomes: ['incomplete'] },
   { key: 'behind', label: BEHIND, outcomes: [BEHIND] },
+  { key: 'deferred', label: 'deferred (a compaction held the append)', outcomes: [DEFERRED] },
   { key: 'recovered', label: 'recovered', outcomes: ['recovered'] },
   { key: 'failed', label: 'failed', outcomes: ['failed'] },
   { key: 'running', label: 'running', outcomes: ['running'] },
   { key: 'nop', label: 'no-op', outcomes: ['no-op'] },
+  { key: 'cancelled', label: 'cancelled', outcomes: ['cancelled'] },
 ]
 
 /** Whether a run of `outcome` passes the status filter `key` (`''`: every run; an unknown key: none). */
@@ -369,9 +492,9 @@ function failureDetail(note: string | null): string | undefined {
   return rest || undefined
 }
 
-/** A phase that did its work: closed, not failed, skipped or behind. */
+/** A phase that did its work: closed, not failed, skipped, behind or deferred. */
 const phaseDid = (p: ScanRunPhase): boolean =>
-  p.finished_ts != null && phaseStatus(p) === 'done' && phaseSkip(p) == null && phaseBehind(p) == null
+  p.finished_ts != null && phaseStatus(p) === 'done' && phaseSkip(p) == null && phaseBehind(p) == null && phaseDeferred(p) == null
 
 /** A check that passed in full: it did its work, and its verdict (`n passed, n skipped (reason), n failed`: the
  * probe's) skipped nothing. A pass that skipped requests (the search's, beside a skipped static-names) is no pass of
@@ -402,7 +525,7 @@ const passingBy = (run: ScanRun, p: ScanRunPhase, runs: readonly ScanRun[], phas
 
 /** The run's issues, one per phase (its last attempt's; `attempts` counts a phase's failed ones). */
 export function phaseIssues(run: ScanRun, runs: readonly ScanRun[], phases: readonly ScanRunPhase[]): PhaseIssue[] {
-  const own = phases.filter(p => p.run_id === run.run_id && (phaseStatus(p) === 'failed' || phaseSkip(p) != null || phaseBehind(p) != null))
+  const own = phases.filter(p => p.run_id === run.run_id && (phaseStatus(p, run) === 'failed' || phaseSkip(p) != null || phaseBehind(p) != null || phaseDeferred(p) != null))
   const last = new Map<string, ScanRunPhase>()
   for (const p of own) last.set(p.phase, p)
   return [...last.values()].map(p => {
@@ -411,8 +534,10 @@ export function phaseIssues(run: ScanRun, runs: readonly ScanRun[], phases: read
     const recovery = retries.at(-1)?.run ?? convergedBy(run, p, runs, phases)
     const passing = passingBy(run, p, runs, phases, recovery)
     if (phaseStatus(p) !== 'failed') {
-      const skip = phaseSkip(p)
-      return skip != null ? { phase: p.phase, outcome: 'skipped', recovery, ...passing, reason: skip } : { phase: p.phase, outcome: BEHIND, recovery, ...passing, reason: phaseBehind(p)! }
+      const skip = phaseSkip(p), deferred = phaseDeferred(p)
+      return skip != null ? { phase: p.phase, outcome: 'skipped', recovery, ...passing, reason: skip }
+        : deferred != null ? { phase: p.phase, outcome: DEFERRED, recovery, ...passing, reason: deferred }
+          : { phase: p.phase, outcome: BEHIND, recovery, ...passing, reason: phaseBehind(p)! }
     }
     const attempts = own.filter(a => a.phase === p.phase && phaseStatus(a) === 'failed').length
     const detail = failureDetail(p.note)
@@ -424,35 +549,38 @@ export function phaseIssues(run: ScanRun, runs: readonly ScanRun[], phases: read
  * one before it (an overlapped phase, `access-ingest` beside the listing)
  * takes the next free lane. */
 /** A run's step tasks (its phases' own Batch jobs, a Nextflow run's): one per job, in start order. */
-export interface RunTask { job_name: string; machine: string | null; phases: string[]; start: number | null; end: number | null; status: ScanRunPhase['status'] }
+export interface RunTask { job_name: string; machine: string | null; phases: string[]; start: number | null; end: number | null; status: PhaseState }
 
-export function runTasks(phases: readonly ScanRunPhase[]): RunTask[] {
+export function runTasks(phases: readonly ScanRunPhase[], run?: Pick<ScanRun, 'status'> & Partial<Pick<ScanRun, 'finished_ts'>>): RunTask[] {
   const by = new Map<string, RunTask>()
   for (const p of [...phases].sort((a, b) => (a.started_ts ?? Infinity) - (b.started_ts ?? Infinity) || a.seq - b.seq)) {
     if (!p.job_name) continue
-    const t = by.get(p.job_name) ?? { job_name: p.job_name, machine: null, phases: [], start: null, end: null, status: 'done' as const }
+    const t: RunTask = by.get(p.job_name) ?? { job_name: p.job_name, machine: null, phases: [], start: null, end: null, status: 'done' }
     t.machine ??= p.machine ?? null
     t.phases.push(p.phase)
     if (p.started_ts != null) t.start = t.start == null ? p.started_ts : Math.min(t.start, p.started_ts)
-    if (p.finished_ts != null) t.end = t.end == null ? p.finished_ts : Math.max(t.end, p.finished_ts)
-    const st = phaseStatus(p)
-    if (st === 'failed' || (st === 'running' && t.status === 'done')) t.status = st
+    const end = phaseEnd(p, run)
+    if (end != null) t.end = t.end == null ? end : Math.max(t.end, end)
+    const st = phaseStatus(p, run)
+    if (st === 'failed' || (st === 'running' && t.status !== 'failed') || (st === 'cancelled' && t.status === 'done')) t.status = st
     by.set(p.job_name, t)
   }
   return [...by.values()]
 }
 
-export function phaseSpans(run: Pick<ScanRun, 'started_ts'> & Partial<Pick<ScanRun, 'status'>>, phases: readonly ScanRunPhase[], now?: number): PhaseSpan[] {
+export function phaseSpans(run: Pick<ScanRun, 'started_ts'> & Partial<Pick<ScanRun, 'status' | 'finished_ts'>>, phases: readonly ScanRunPhase[], now?: number): PhaseSpan[] {
   const t0 = run.started_ts
   if (t0 == null) return []
   const laneEnds: number[] = []
   return [...phases].sort((a, b) => a.seq - b.seq).flatMap(p => {
-    const until = p.finished_ts ?? (p.status === 'running' && run.status === 'running' ? now : undefined)
+    // A step still open in a cancelled run ran until the cancel (the run's end); in a running run, until now
+    const until = p.finished_ts ?? (p.status !== 'running' ? undefined : run.status === 'running' ? now
+      : run.status === 'cancelled' ? run.finished_ts ?? undefined : undefined)
     if (p.started_ts == null || until == null) return []
     const start = Math.max(0, p.started_ts - t0), end = Math.max(start, until - t0)
     let lane = laneEnds.findIndex(e => e <= start)
     if (lane < 0) { lane = laneEnds.length; laneEnds.push(end) } else laneEnds[lane] = end
-    return [{ phase: p.phase, start, end, status: phaseStatus(p), note: p.note, lane, ...(p.machine ? { machine: p.machine } : {}), ...(p.task ? { task: p.task } : {}) }]
+    return [{ phase: p.phase, start, end, status: phaseStatus(p, run), note: p.note, lane, ...(p.machine ? { machine: p.machine } : {}), ...(p.task ? { task: p.task } : {}) }]
   })
 }
 
@@ -563,6 +691,25 @@ export const mapHref = (scan: string, storePath = '/', slug: (id: string) => str
 
 export const batchHref = (project: string, region: string, job: string, tab: 'details' | 'logs' = 'details'): string =>
   `https://console.cloud.google.com/batch/jobsDetail/regions/${region}/jobs/${job}/${tab}?project=${encodeURIComponent(project)}`
+
+/** The Batch job a busy skip's reason names (`dt_cloud.scan_steps.busy_reason`: `compaction g.c003 → c004 (job <name> in
+ * <region>, since 21:58Z) holds …`): its name, its region when said, and where the name sits in `text`; else null. */
+export interface ReasonJob { job: string; region: string | null; start: number; end: number }
+export function reasonJob(text: string): ReasonJob | null {
+  const m = /\(job ([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)(?: in ([a-z]+-[a-z]+\d+))?[,)]/.exec(text)
+  if (!m) return null
+  const start = m.index + '(job '.length
+  return { job: m[1], region: m[2] ?? null, start, end: start + m[1].length }
+}
+
+/** Where a job a reason names goes: the run it recorded on /scans (`run`: a compaction's or a merge's, `dt_cloud.maint_runs`;
+ * the newest by that job name), else its Batch console page (`href`: with the project and its region), else null. */
+export function jobTarget(job: string, region: string | null, runs: readonly Pick<ScanRun, 'run_id' | 'job_name' | 'started_ts'>[],
+  project: string | null): { run: string } | { href: string } | null {
+  const run = runs.filter(r => r.job_name === job).sort((a, b) => (b.started_ts ?? 0) - (a.started_ts ?? 0))[0]
+  if (run) return { run: run.run_id }
+  return project && region ? { href: batchHref(project, region, job) } : null
+}
 
 /** Logs Explorer's `;query=` is parsed as URL params: `(`/`)` must be escaped
  * too (`encodeURIComponent` leaves them), or the query is cut at the first `(`. */

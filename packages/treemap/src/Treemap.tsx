@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { candidates, type CellText, fitCandidate, inlineRoom } from './cellText'
 import { CONTAINER_BG, contrastEdge, DEFAULT_PALETTE, slotColor } from './colors'
 import { DustHatch } from './DustHatch'
+import { cellDustCount } from './dust'
 import { bandRects, stripeBackground } from './cellPaint'
 import type { FoldedNode, LayoutConfig } from './layout'
 import { cellStroke, flattenPlaced, isFolded, layoutCells, layoutChildren } from './layout'
@@ -16,6 +17,7 @@ import { canvasToPngBlob, composeExport, copyPng, defaultExportFilename, downloa
 import type { ExportKind, ExportOptions } from './exportImage'
 import { CheckIcon, CopyIcon, DownloadIcon, FullscreenIcon } from './chromeIcons'
 import { useHoverPin } from './useHoverPin'
+import { isNewTabClick, openLikeLink } from './link'
 import type { CellStyle, Tiling } from './cellTypes'
 
 export type { CellStyle, Tiling } from './cellTypes'
@@ -167,6 +169,13 @@ export interface TreemapProps<T> {
    */
   mapOverlay?: ReactNode
   /**
+   * The top-level cell in the spotlight (e.g. a linked table's hovered row): its ring drawn above every cell, so a
+   * branch whose children cover it, or a cell at the map's edge, still shows it, and the rest of the map dimmed toward
+   * the backdrop. The first top-level cell it accepts is lit. Theme: `--dt-treemap-spotlight-ring` (default
+   * `currentColor`), `--dt-treemap-spotlight-dim` (default `rgba(0, 0, 0, 0.35)`). DOM and canvas renderers alike.
+   */
+  spotlight?: (n: T) => boolean
+  /**
    * Right side of the cell size line — e.g. "$1.2/mo". Rendered inline with
    * the size when the cell is big enough to fit a subtitle; `dims` is the
    * cell's box (plus `hasKids`/`fade`) so the consumer can size its content
@@ -182,13 +191,16 @@ export interface TreemapProps<T> {
    */
   onCellClick?: (n: T, path: T[], event: React.MouseEvent) => boolean | void
   /**
-   * Make leaf-rendered cells real anchors (`<a href>`): native cursor,
-   * middle/cmd-click, link hints (Vimium), crawlability. Return `undefined`
-   * for cells that shouldn't be links. Cells that render nested tiles stay
-   * `<div>`s (anchors can't nest), so this suits shallow maps best. Plain
-   * clicks are `preventDefault`ed and flow through `onCellClick`/drill/pin
-   * as usual — an SPA router intercepts while the href keeps its native
-   * affordances.
+   * Each cell's link: where opening it in a new tab should go. Return
+   * `undefined` for cells that shouldn't be links. DOM renderer: leaf-rendered
+   * cells are real anchors (`<a href>`: native cursor, middle/⌘-click, context
+   * menu, link hints (Vimium), crawlability); a cell that renders nested tiles
+   * stays a `<div>` (anchors can't nest) and its title strip is the anchor.
+   * Anywhere else a link can't be an element (a branch's body, every canvas
+   * cell), ⌘/Ctrl-click and middle-click open it in a new tab and ⇧-click in a
+   * new window, as a link would. Plain clicks (and ⌥-click, which pins) are
+   * `preventDefault`ed and flow through `onCellClick`/drill/pin as usual — an
+   * SPA router intercepts while the href keeps its native affordances.
    */
   cellHref?: (n: T, path: T[]) => string | undefined
   /** Called whenever the drill path changes (drill in, drill back). */
@@ -388,8 +400,13 @@ export interface TreemapProps<T> {
    * per cell, for the 1e3–1e6-cell maps the DOM renderer bogs down on — and
    * hit-tests the retained layout, routing hits into the *same* drill/tooltip
    * handlers. Every surrounding affordance (crumbs, fold slider, drill, pinned
-   * tips, lazy-load) is shared. Canvas parity is still filling in: segments
-   * (makeup stripes), chain-label text, `cellHref` anchors, and the in-map
+   * tips, lazy-load) is shared. The cells under the pointer are ringed as a DOM
+   * consumer's `:hover` rules would: the innermost 2px
+   * (`--dt-treemap-hover-ring`, default `currentColor`; `--dt-treemap-hover-filter`,
+   * default `brightness(1.07)`), each ancestor 1px (`--dt-treemap-hover-trail`,
+   * default 45% `currentColor`). Canvas parity is still filling in: segments
+   * (makeup stripes), chain-label text, `cellHref` anchors (its modified and
+   * middle clicks still open the link: `cellHref`), and the in-map
    * loading/error overlay are DOM-only for now (the overlay still renders atop
    * the canvas). Default: `'dom'`.
    */
@@ -531,6 +548,7 @@ export function Treemap<T>({
   renderCrumbSuffix,
   renderFooter,
   mapOverlay,
+  spotlight,
   renderCellSubtitle,
   onCellClick,
   cellHref,
@@ -964,6 +982,7 @@ export function Treemap<T>({
     depth: number,
     mode: Tiling,
     parentBw: number,
+    alone: boolean,
   ): ReactNode => {
     const folded = isFolded(kid0)
     // Single-child wrapper chains render as ONE cell labeled `a/…/z`: each
@@ -1071,6 +1090,9 @@ export function Treemap<T>({
     // folded item. Guarded by item count so a very long tail doesn't re-lay on
     // every render; larger tails stay drawn but non-interrogable.
     const foldedNode = folded ? (kid as FoldedNode<T>) : null
+    // The hatch's count, or none: an aggregate that is all its parent shows (its only drawn child, or a collapsed
+    // chain's end) is the parent's whole content and draws plain (`cellDustCount`, as `layoutCells`' `onlyChild`).
+    const dustCount = cellDustCount(foldedNode?.count, style.dustCount, alone || chainLabels !== null)
     const dustHits = foldedNode && dustTexture && foldedNode.children.length > 1
       && Math.min(r.w, r.h) >= 10 && foldedNode.children.length <= 4000
       ? squarify<T>(foldedNode.children, 0, 0, boxW, boxH, getSize)
@@ -1102,11 +1124,18 @@ export function Treemap<T>({
       }
       activateHover(kid as T, kidPath, cellKey, b.left, b.top)
     }
-    // Real-anchor cells (`cellHref`): only leaf-rendered ones — a cell with
-    // nested tiles would nest <a>s, which HTML forbids. Modified/middle
-    // clicks keep native behavior (new tab); plain clicks preventDefault and
-    // flow through the normal handler so SPA routers can intercept.
-    const href = cellHref && !folded && kids.length === 0 ? cellHref(kid as T, kidPath) : undefined
+    // `cellHref` links. A leaf-rendered cell is a real <a>; a cell with nested
+    // tiles can't be one (HTML forbids nested <a>s), so its title strip is the
+    // anchor instead, and the rest of its body fakes one: a ⌘/Ctrl/⇧ or middle
+    // click opens the link as a real anchor would (`openLikeLink`). On a real
+    // anchor those clicks stay native; plain clicks (and ⌥, which pins) are
+    // preventDefault'ed and flow through the normal handler, so an SPA router
+    // intercepts while the href keeps its native affordances.
+    const link = cellHref && !folded ? cellHref(kid as T, kidPath) : undefined
+    const href = kids.length === 0 ? link : undefined
+    const headerHref = kids.length > 0 ? link : undefined
+    /** The click landed on a real anchor (this leaf cell, or this branch's title strip): the browser handles it. */
+    const onAnchor = (e: React.MouseEvent) => !!(e.target as Element).closest?.('a')
     const onClick = (e: React.MouseEvent) => {
       e.stopPropagation()
       if (folded) {
@@ -1115,12 +1144,27 @@ export function Treemap<T>({
         activatePin(hit.it, hit.path, hit.key, e.clientX, e.clientY)
         return
       }
-      if (href) {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return
+      if (link && isNewTabClick(e)) {
+        if (onAnchor(e)) return
         e.preventDefault()
+        openLikeLink(link, e)
+        return
       }
+      if (link) e.preventDefault()
       activateClick(kid as T, kidPath, cellKey, kidDrillable, e.clientX, e.clientY, e)
     }
+    // Middle clicks fire `auxclick`, not `click`.
+    const onAuxClick = link ? (e: React.MouseEvent) => {
+      if (e.button !== 1) return
+      e.stopPropagation()
+      if (onAnchor(e)) return
+      e.preventDefault()
+      openLikeLink(link, e)
+    } : undefined
+    // A middle press off an anchor would start autoscroll (Windows, Linux).
+    const onMouseDown = link ? (e: React.MouseEvent) => {
+      if (e.button === 1 && !onAnchor(e)) e.preventDefault()
+    } : undefined
     // `branch` / `chain` chrome (consumers hang inset rings / doubled edges
     // off these) only when the cell is big enough for that treatment to read
     // — a dense field of small drillable or chain-collapsed tiles must not
@@ -1129,6 +1173,7 @@ export function Treemap<T>({
     const chromeOk = Math.min(r.w, r.h) >= 28
 
     const CellTag: 'a' | 'div' = href ? 'a' : 'div'
+    const LabelTag: 'a' | 'div' = headerHref ? 'a' : 'div'
     return (
       <CellTag
         key={cellKey}
@@ -1181,6 +1226,8 @@ export function Treemap<T>({
         // blinking off).
         onMouseMove={kids.length > 0 ? undefined : showTip}
         onClick={onClick}
+        onAuxClick={onAuxClick}
+        onMouseDown={onMouseDown}
         onKeyDown={e => e.key === 'Enter' && onClick(e as unknown as React.MouseEvent)}
       >
         {/* All paint (bg, hatch, makeup stripes) lives on this layer so the
@@ -1235,7 +1282,7 @@ export function Treemap<T>({
             cells. Its own layer over the paint (fill, bands, makeup stripes), outside the depth fade (only the
             cell's `opacity` dims it), inked black or white against that paint so it reads at any depth.
             Hit-detection (above) maps a hover back to a specific folded item. */}
-        {(foldedNode || style.dustCount !== undefined) && dustTexture && Math.min(r.w, r.h) >= 6 && (
+        {dustCount !== undefined && dustTexture && Math.min(r.w, r.h) >= 6 && (
           <div
             className="dt-treemap-dust"
             style={{ position: 'absolute', inset: paintInset, opacity: style.opacity ?? 1, pointerEvents: 'none' }}
@@ -1243,7 +1290,7 @@ export function Treemap<T>({
             <DustHatch
               w={Math.max(0, boxW - 2 * paintInset)}
               h={Math.max(0, boxH - 2 * paintInset)}
-              count={foldedNode?.count ?? style.dustCount!}
+              count={dustCount}
               ground={style.segments && style.segments.length > 1 && kids.length === 0 && !dust && Math.min(r.w, r.h) >= 18 ? style : { ...style, segments: undefined }}
               alpha={fadeAt(depth) * (style.opacity ?? 1)}
               frame={!!foldedNode && Math.min(r.w, r.h) >= 8}
@@ -1252,9 +1299,13 @@ export function Treemap<T>({
           </div>
         )}
         {showLbl && (
-          <div
+          // A branch's title strip is its link (`headerHref`): a sibling of the nested tiles, never around them.
+          // Out of the tab order: the cell itself is the focus stop.
+          <LabelTag
             className={'dt-treemap-lbl' + (r.w < 64 ? ' sm' : '')}
+            {...(headerHref && { href: headerHref, tabIndex: -1 })}
             style={{
+              ...(headerHref && { color: 'inherit', textDecoration: 'none', cursor: 'pointer' }),
               position: 'relative',
               width: titleWidth ?? undefined,
               boxSizing: 'border-box',
@@ -1288,7 +1339,7 @@ export function Treemap<T>({
                 )}
               </span>
             )}
-          </div>
+          </LabelTag>
         )}
         {/* Size on a second line for any leaf tall enough to hold one — the
             first line then belongs entirely to the (possibly long) name. */}
@@ -1326,7 +1377,7 @@ export function Treemap<T>({
           >
             {kids
               .filter(s => s.w >= 3 && s.h >= 3)
-              .map(s => cell(s.it, isFolded(s.it) ? kidPath : [...kidPath, s.it as T], s, depth + 1, kidsMode, shared ? bw : Infinity))}
+              .map((s, _i, drawn) => cell(s.it, isFolded(s.it) ? kidPath : [...kidPath, s.it as T], s, depth + 1, kidsMode, shared ? bw : Infinity, drawn.length === 1))}
           </div>
         )}
       </CellTag>
@@ -1602,10 +1653,22 @@ export function Treemap<T>({
                 }}
               />
             ))
-          : rects.filter(r => r.w >= 3 && r.h >= 3).map(r => cell(r.it, isFolded(r.it) ? path : [...path, r.it as T], r, 0, rootMode, Infinity))}
+          : rects.filter(r => r.w >= 3 && r.h >= 3).map((r, _i, drawn) => cell(r.it, isFolded(r.it) ? path : [...path, r.it as T], r, 0, rootMode, Infinity, drawn.length === 1))}
         {outlineGroups && size.w > 0 && size.h > 0 && (
           <OutlineOverlay<T> cells={placedCells} width={size.w} height={size.h} groups={outlineGroups} />
         )}
+        {spotlight && (() => {
+          const lit = rects.find(r => !isFolded(r.it) && spotlight(r.it as T))
+          return lit ? (
+            <div className="dt-treemap-spotlight" aria-hidden style={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: 3 }}>
+              <div style={{
+                position: 'absolute', left: lit.x, top: lit.y, width: lit.w, height: lit.h, boxSizing: 'border-box',
+                border: '2px solid var(--dt-treemap-spotlight-ring, currentColor)',
+                boxShadow: '0 0 0 9999px var(--dt-treemap-spotlight-dim, rgba(0, 0, 0, 0.35))',
+              }} />
+            </div>
+          ) : null
+        })()}
         {branchOutline && <svg className="dt-treemap-branch-frames" width={size.w} height={size.h} aria-hidden style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1 }}>
           {flattenPlaced(placedCells).filter(c => c.hasKids).map((c, i) => <rect key={i} x={c.x + 0.5} y={c.y + 0.5} width={Math.max(0, c.boxW - 1)} height={Math.max(0, c.boxH - 1)} fill="none" stroke={branchOutline} strokeWidth={1} />)}
         </svg>}

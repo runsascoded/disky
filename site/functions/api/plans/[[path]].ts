@@ -8,7 +8,7 @@
 //   DELETE /api/plans/:id/items    { prefixes: [...] }                     admin
 //   POST   /api/plans/:id/batches/merge { into, ids: [...], note? } -> { into, merged, items }
 //                                                                          admin, or the batches' stager
-//   POST   /api/plans/stage        { prefixes: [...], objects?: [...], note?, as_of? } -> { plan_id, batch_id, staged, staged_objects, covered, absorbed, gone, as_of }
+//   POST   /api/plans/stage        { prefixes: [...], objects?: [...], note?, as_of? } -> { plan_id, batch_id, staged, staged_objects, covered, absorbed, gone, refused, as_of }
 //                                                                          stager (`STAGING` deployments)
 //   GET    /api/plans/staged       the shared open plan (+ items, batches, emptied batches, runs), or { plan: null }   viewer
 //   GET    /api/plans/run?id=<run> one run's record + its per-band rows      viewer
@@ -23,10 +23,12 @@ import { type Ctx, type Env as AuthEnv, json, requireAdmin, requireStager, requi
 import { audit, canonicalPrefix, mergeBatches, NO_SHAPE, openPlanId, planDetail, type PlanRow, type PrefixShape, prefixShape, runDetail, stageItems } from "../../_lib/plans.js"
 import { pathScans, storeReady, withPathStore } from "../../_lib/index.js"
 import { MAX_PREFIXES, prefixesAt } from "../../_lib/prefixes.js"
-import { notifyPlan, refreshStagedCard, refreshThread, type NotifyEnv } from "../../_lib/stagedSlack.js"
+import { parseStageRefuse } from "../../_lib/stageRefuse.js"
+import { itemsEvent, notifyPlan, refreshClosed, refreshStagedCard, refreshThread, type NotifyEnv } from "../../_lib/stagedSlack.js"
 import { batchConfig, type BatchEnv } from "../../_lib/batchConfig.js"
 import { gcpToken } from "../../_lib/gcp.js"
 import { readRunJson } from "../../_lib/runReflect.js"
+import { sweepRunRe } from "../../_lib/batchJobs.js"
 
 type Env = AuthEnv & NotifyEnv & BatchEnv & {
   DB?: D1Database
@@ -200,7 +202,7 @@ export const onRequest = async (ctx0: Ctx & { env: Env; waitUntil?: Bg }): Promi
       }
       return held
     } : undefined
-    const res = await stageItems(db, { prefixes, objects }, by, note, shape, asOf, present)
+    const res = await stageItems(db, { prefixes, objects }, by, note, shape, asOf, present, parseStageRefuse(ctx.env.STAGE_REFUSE))
     if ("error" in res) return json(res, 400)
     // Announce the batch in the plan's Slack thread (specs/done/staged-slack.md),
     // after the response — a Slack hiccup never fails the gesture.
@@ -222,8 +224,8 @@ export const onRequest = async (ctx0: Ctx & { env: Env; waitUntil?: Bg }): Promi
     const d = await runDetail(db, runId)
     if (!d) return json({ error: "no such run" }, 404)
     if (segs[0] === 'run') return json(d)
-    const cfg = batchConfig(ctx.env, ["GCP_PROJECT", "DATA_BUCKET"])
-    if (ctx.env.GCP_SA_KEY && !("missing" in cfg) && /^cw-sweep-(real|dry)-[a-z0-9-]+$/.test(runId)) {
+    const cfg = batchConfig(ctx.env, ["GCP_PROJECT", "DATA_BUCKET", "STORE"])
+    if (ctx.env.GCP_SA_KEY && !("missing" in cfg) && sweepRunRe(cfg).test(runId)) {
       const token = await gcpToken(ctx.env.GCP_SA_KEY)
       const [review, result, analysis] = await Promise.all([
         readRunJson(cfg, token, runId, 'plan-summary.json'),
@@ -253,7 +255,8 @@ export const onRequest = async (ctx0: Ctx & { env: Env; waitUntil?: Bg }): Promi
 
   // /api/plans/:id/slack — admin: re-render the plan's Slack thread (parent,
   // every coalesced stage reply, and the pre-coalescing stage-batch replies
-  // named by `{ replies: { <batch_id>: <ts> } }`),
+  // named by `{ replies: { <batch_id>: <ts> } }`), and the closed threads named by
+  // `{ closed: [{ ts, until, channel? }] }` (each a done thread's parent and the next thread's, `refreshClosed`),
   // e.g. after the message format changes. Edits don't notify anyone.
   if (segs.length === 2 && segs[1] === "slack" && method === "POST") {
     const gated = await requireAdmin(ctx)
@@ -261,7 +264,14 @@ export const onRequest = async (ctx0: Ctx & { env: Env; waitUntil?: Bg }): Promi
     const body = await readBody(ctx.request)
     const replies = (body.replies && typeof body.replies === "object" ? body.replies : {}) as Record<string, unknown>
     const ok = Object.entries(replies).filter((e): e is [string, string] => /^\d+$/.test(e[0]) && typeof e[1] === "string" && /^\d+\.\d+$/.test(e[1]))
-    return json(await refreshThread(ctx.env as NotifyEnv, db, id, new URL(ctx.request.url).origin, Object.fromEntries(ok.map(([b, t]) => [Number(b), t]))))
+    const origin = new URL(ctx.request.url).origin
+    const TS = /^\d+\.\d+$/
+    const closed = (Array.isArray(body.closed) ? body.closed : []).filter((c): c is { ts: string; until: string; channel?: string } =>
+      !!c && typeof c === "object" && TS.test(String((c as { ts?: unknown }).ts)) && TS.test(String((c as { until?: unknown }).until))
+      && ((c as { channel?: unknown }).channel === undefined || /^[A-Z0-9]{8,12}$/.test(String((c as { channel?: unknown }).channel))))
+    const closedOut: Record<string, boolean> = {}
+    for (const c of closed) closedOut[c.ts] = await refreshClosed(ctx.env as NotifyEnv, db, id, origin, c.ts, c.until, c.channel)
+    return json({ ...await refreshThread(ctx.env as NotifyEnv, db, id, origin, Object.fromEntries(ok.map(([b, t]) => [Number(b), t]))), closed: closedOut })
   }
 
   // /api/plans/:id/items — admins curate; on a staging deployment a stager
@@ -274,10 +284,10 @@ export const onRequest = async (ctx0: Ctx & { env: Env; waitUntil?: Bg }): Promi
     const res = await editItems(db, who, id, method === "POST", await readBody(ctx.request), shape, !gated.admin)
     if (res.ok) {
       const body = (await res.clone().json()) as { added?: string[]; removed?: string[] }
-      const n = (body.added ?? body.removed ?? []).length
+      const prefixes = body.added ?? body.removed ?? []
       const verb = body.added ? "added" : "unstaged"
-      background(ctx, notifyPlan(ctx.env, db, id, new URL(ctx.request.url).origin,
-        { text: (name: string) => `:leftwards_arrow_with_hook: ${name} ${verb} ${n} ${n === 1 ? "prefix" : "prefixes"}`, by: { email: who, verb } }))
+      const siteUrl = new URL(ctx.request.url).origin
+      if (prefixes.length) background(ctx, notifyPlan(ctx.env, db, id, siteUrl, { text: (name: string) => itemsEvent(name, verb, prefixes, siteUrl), by: { email: who, verb } }))
     }
     return res
   }

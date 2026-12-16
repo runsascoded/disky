@@ -6,6 +6,7 @@ leaves the store after the grace, but for its forwarding record."""
 from __future__ import annotations
 
 import json
+import shlex
 from bisect import bisect_left
 import random
 import shutil
@@ -17,8 +18,10 @@ from click.testing import CliRunner
 from test_interval_append import _rows
 from test_interval_store import V2_FROM, _scan_rows, _universe, _write
 
+from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import interval_compact as ic
+from dt_cloud import interval_compact_job as icj
 from dt_cloud import interval_local as il
 from dt_cloud import interval_store as ist
 from dt_cloud import static_local as sl
@@ -56,7 +59,7 @@ def make_world(root: Path, owned: bool) -> dict:
 
 
 def build(world, store: Path, work: Path, gen: str, through: str) -> dict:
-    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-g", gen, "-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", tree_mem(),
             "-t", through]
     res = CliRunner().invoke(il.build_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
@@ -64,7 +67,7 @@ def build(world, store: Path, work: Path, gen: str, through: str) -> dict:
 
 
 def add(world, store: Path, work: Path, *extra: str) -> dict:
-    args = ["-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", "1GB", "-C", str(LEVEL), *extra]
+    args = ["-L", LAYOUT, "-s", str(world["root"]), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", tree_mem(), "-C", str(LEVEL), *extra]
     res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
     return json.loads(res.stdout)
@@ -314,7 +317,7 @@ def test_sub_ranges_fold_the_whole_ranges_bytes(run, tmp_path):
     assert straddled & cuts
 
     def fold(out: str, budget: int) -> dict[str, bytes]:
-        ic.fold_gen(gen_dir, tmp_path / out, tmp_path / f"work-{out}", gen="g", runs=runs, rg_rows=RG, threads=2, mem="1GB", budget=budget)
+        ic.fold_gen(gen_dir, tmp_path / out, tmp_path / f"work-{out}", gen="g", runs=runs, rg_rows=RG, threads=2, mem=tree_mem(), budget=budget)
         return _timeless(tmp_path / out)
 
     whole, split = fold("whole", 1 << 62), fold("split", 1)
@@ -412,7 +415,7 @@ def test_a_url_store_compacts_as_a_local_one(run, tmp_path, monkeypatch):
     name = f"{tmp_path.name}-{run['owned']}"
     url = f"memory://{name}/store"
     world = run["world"]
-    args = ["-g", "g", "-L", LAYOUT, "-s", str(world["root"]), "-o", url, "-w", str(tmp_path / "wb"), "-k", "3", "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-g", "g", "-L", LAYOUT, "-s", str(world["root"]), "-o", url, "-w", str(tmp_path / "wb"), "-k", "3", "-r", str(RG), "-p", "2", "-M", tree_mem(),
             "-t", DATES[BASE - 1]]
     assert CliRunner().invoke(il.build_cmd, args, catch_exceptions=False).exit_code == 0
     out = add(world, url, tmp_path / "work", "-t", DATES[5])
@@ -440,3 +443,174 @@ def test_compaction_due():
     assert [ar.compaction_due(l0[:n], 2) for n in range(1, 5)] == [False, False, False, True]
     assert [ar.compaction_due(l0, lv) for lv in (1, 2, 3, None)] == [True, True, False, False]
     assert [ar.compaction_due([run("2026-08-01", 1), run("2026-08-03", 1)], lv) for lv in (2, 3)] == [True, False]
+
+
+# ── A due compaction as its own job (`add -J`, `interval_compact_job`) ─────────
+
+#: The compaction job's profile (`icj.load`): the stage's machine and disk over the profile's own.
+JOB = {"name": "t", "project": "p", "region": "us-east1", "image": "reg/scan:latest", "sa": "job@p.iam.gserviceaccount.com", "bucket": "b-data",
+       "scratch": "b-scratch", "machine": "n2-highmem-8", "machines": {"compact": "n2-highmem-16"}, "ssd_gbs": {"compact": 750}, "compact_jobs": 2,
+       "record_secrets": {"CLOUDFLARE_API_TOKEN": "d1-token"}, "events_topic": "projects/p/topics/t-events"}
+JID = f"iv-compact-t-g-{DATES[5]}-m001"
+
+
+class FakeJobs:
+    """`job_backend.resolve`'s backend: the jobs submitted, nothing run; `refuse` the next submit's error."""
+
+    def __init__(self):
+        self.submitted, self.refuse = [], None
+
+    def submit(self, spec, job_id, **kw):
+        if (e := self.refuse) is not None:
+            self.refuse = None
+            raise e
+        self.submitted.append((job_id, spec, kw))
+        return job_id
+
+
+def job_spec(store: Path) -> dict:
+    """The compaction job `add -J` submits for `store`'s generation `g` (JOB's profile, this test's env)."""
+    cmd = ["dt-cloud", "interval-store", "compact", "-o", str(store), "-g", "g", "-C", f"level:{LEVEL}", "-G", "3600", "-j", "2", "-r", str(RG),
+           "-w", "/stage/iv", "-M", "90GB", "-p", "16"]
+    cost = {"app": "disky", "deployment": "t", "component": "interval-store", "upkeep": "fold"}
+    return {
+        "taskGroups": [{"taskCount": 1, "parallelism": 1, "taskSpec": {
+            "runnables": [{"container": {
+                "imageUri": "reg/scan@sha256:abc", "entrypoint": "bash",
+                "commands": ["-c", f"set -euo pipefail; mkdir -p /stage/iv && dt-cloud image-sha >&2 && exec {shlex.join(cmd)}"],
+                "volumes": ["/mnt/disks/gcs/b-data:/gcs/b-data:ro", "/mnt/disks/gcs/b-scratch:/gcs/b-scratch:ro", "/mnt/disks/stage:/stage:rw"]}}],
+            "environment": {
+                "variables": {"STATIC_NAMES_BUCKET": "b-data", "STATIC_NAMES_SCRATCH": "b-scratch", "DISKY_LABELS": "app=disky,deployment=t",
+                              "DT_JOB_NAME": JID, "DT_JOB_REGION": "us-east1", "DT_JOB_MACHINE": "n2-highmem-16", "DT_JOB_SPOT": "0",
+                              "DT_JOB_IMAGE": "scan@sha256:abc", "D1_DB_ID": "d1", "CLOUDFLARE_ACCOUNT_ID": "acct"},
+                "secretVariables": {"CLOUDFLARE_API_TOKEN": "projects/p/secrets/d1-token/versions/latest"}},
+            "computeResource": {"cpuMilli": 16000, "memoryMib": 123200},
+            "maxRetryCount": 0,
+            "maxRunDuration": "57600s",
+            "volumes": [{"gcs": {"remotePath": "b-data"}, "mountPath": "/mnt/disks/gcs/b-data", "mountOptions": ["--implicit-dirs"]},
+                        {"gcs": {"remotePath": "b-scratch"}, "mountPath": "/mnt/disks/gcs/b-scratch", "mountOptions": ["--implicit-dirs"]},
+                        {"deviceName": "stage", "mountPath": "/mnt/disks/stage"}],
+        }}],
+        "allocationPolicy": {
+            "instances": [{"policy": {"machineType": "n2-highmem-16", "provisioningModel": "STANDARD", "bootDisk": {"type": "pd-balanced", "sizeGb": "100"},
+                                      "disks": [{"newDisk": {"type": "local-ssd", "sizeGb": "750"}, "deviceName": "stage"}]}}],
+            "serviceAccount": {"email": "job@p.iam.gserviceaccount.com"},
+            "location": {"allowedLocations": ["regions/us-east1"]},
+            "labels": cost,
+        },
+        "labels": {"purpose": "interval-store", "stage": "compact", "gen": "g", **cost, "events": "alert"},
+        "logsPolicy": {"destination": "CLOUD_LOGGING"},
+        "notifications": [{"pubsubTopic": "projects/p/topics/t-events", "message": {"type": "JOB_STATE_CHANGED"}}],
+    }
+
+
+@pytest.fixture
+def job_env(tmp_path, monkeypatch):
+    """The submitter's env: cost labels, this task's image, the D1 ids a recorded job is passed; `resolve` faked."""
+    for k in ("SCAN_ID", "SCAN_RUN_ID", "DT_TASK_LOG_VIEW", "SCAN_RUNS_PROFILE", "DT_JOB_NAME"):
+        monkeypatch.delenv(k, raising=False)
+    env = {"DISKY_LABELS": "app=disky,deployment=t", icj.IMAGE_ENV: "reg/scan@sha256:abc", "D1_DB_ID": "d1", "CLOUDFLARE_ACCOUNT_ID": "acct",
+           icj.OUT_ENV: str(tmp_path / "compact.json"), ar.BUSY_OUT_VAR: str(tmp_path / "busy.json")}
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    jobs = FakeJobs()
+    from dt_cloud import job_backend
+
+    monkeypatch.setattr(job_backend, "resolve", lambda region=None, project=None: jobs)
+    profile = tmp_path / "job.json"
+    profile.write_text(json.dumps(JOB))
+    return {"jobs": jobs, "profile": str(profile), "out": tmp_path / "compact.json", "busy": tmp_path / "busy.json"}
+
+
+def lease_record(store: Path) -> dict:
+    """The compaction lease beside the store, but its times and owner token."""
+    rec = json.loads((store / ist.PREFIX / ar.COMPACT_LEASE).read_text())
+    return {k: v for k, v in rec.items() if k not in ("owner", "at", "since")}
+
+
+def test_a_due_compaction_is_a_job_of_its_own(run, tmp_path, job_env):
+    """`add -J`: the due compaction is submitted (the staged path's job: `compact` stage, `upkeep: fold`, its run's record,
+    its end an alert), its lease written for it, nothing compacted in place; the next `add` defers, appending nothing and
+    submitting nothing; the job's task (`compact`) publishes what `add` compacting in place would have."""
+    store = tmp_path / "store"
+    shutil.copytree(run["tmp"] / "before-c001", store)
+    root = store / ist.PREFIX
+    out = add(run["world"], store, tmp_path / "work", "-t", DATES[5], "-J", job_env["profile"])
+    why = ar.due_in(root / "g", LEVEL)
+    sub = {"job": JID, "region": "us-east1", "gen": "g", "manifest": f"manifests/{DATES[5]}.m001.json", "why": why, "submitted": True}
+    assert ([a["scan"] for a in out["added"]], out["gen"], out["compact"]) == ([DATES[5]], "g", sub)
+    assert why is not None
+    assert json.loads(job_env["out"].read_text()) == sub
+    assert job_env["jobs"].submitted == [(JID, job_spec(store), {"waited": False, "buckets": ["b-data", "b-scratch"], "exists_ok": True, "retry_for": 300})]
+    assert lease_record(store) == {"holder": JID, "ttl_s": ar.COMPACT_START_S, "region": "us-east1", "gen": "g"}
+    # nothing compacted here: no successor, the pointer where it was
+    assert (sorted(p.name for p in root.iterdir() if p.is_dir()), json.loads((root / "CURRENT.json").read_text())) == (["g"], {"gen": "g"})
+
+    # the next scan's append, while the job holds the generation: deferred, nothing appended, nothing submitted
+    before = files(root)
+    args = ["-L", LAYOUT, "-s", str(run["world"]["root"]), "-o", str(store), "-w", str(tmp_path / "work"), "-r", str(RG), "-p", "2", "-M", tree_mem(),
+            "-C", str(LEVEL), "-t", DATES[6], "-J", job_env["profile"]]
+    res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
+    since = json.loads((root / ar.COMPACT_LEASE).read_text())["since"]
+    assert res.exit_code == ar.COMPACTING
+    assert json.loads(job_env["busy"].read_text()) == {"lease": "compaction", "holder": JID, "since": since, "gen": "g", "to": "g.c001",
+                                                      "region": "us-east1", "project": "p"}
+    assert files(root) == before
+    assert len(job_env["jobs"].submitted) == 1
+
+    # the job's task, adopting the lease written for it: what `add` compacting in place publishes, the lease released
+    res = CliRunner(env={"DT_JOB_NAME": JID}).invoke(il.compact_cmd, ["-o", str(store), "-g", "g", "-C", str(LEVEL), "-j", "2", "-r", str(RG),
+                                                                       "-w", str(tmp_path / "job"), "-M", tree_mem(), "-p", "2"], catch_exceptions=False)
+    assert res.exit_code == 0, res.output
+    doc = json.loads(res.stdout)
+    assert (doc["gen"], doc["why"], doc["compact"]["gen"], doc["compact"]["current"]) == ("g", why, "g.c001", True)
+    assert served(root / "g.c001") == served(run["store"] / ist.PREFIX / "g.c001")
+    assert (json.loads((root / "CURRENT.json").read_text()), (root / ar.COMPACT_LEASE).exists()) == ({"gen": "g.c001"}, False)
+
+    # appends follow it, the deferred scan with them; no compaction due there
+    out = add(run["world"], store, tmp_path / "work", "-t", DATES[6], "-J", job_env["profile"])
+    assert ([a["scan"] for a in out["added"]], out["gen"], out["compact"], len(job_env["jobs"].submitted)) == ([DATES[6]], "g.c001", None, 1)
+
+
+def test_mirror_copies_what_add_reads_of_the_current_generation(run, tmp_path):
+    """`interval-store mirror`: `add`'s read on its own (a race of the copy path, a warmed work dir): the store's current
+    generation, but what `add` never reads (`UNREAD`), under `-w`'s `store/`, and the read's record on stdout."""
+    root = run["store"] / ist.PREFIX
+    gen = json.loads((root / "CURRENT.json").read_text())["gen"]
+    want = {k: v for k, v in files(root / gen).items() if il.reads(k)}
+    res = CliRunner().invoke(il.mirror_cmd, ["-o", str(run["store"]), "-w", str(tmp_path / "w")], catch_exceptions=False)
+    assert res.exit_code == 0, res.output
+    assert ({**json.loads(res.stdout), "s": None}, files(tmp_path / "w" / "store" / ist.PREFIX / gen)) == (
+        {"gen": gen, "source": str(run["store"]), "files": len(want), "bytes": sum(map(len, want.values())), "fetched": None, "s": None}, want)
+    assert len(want) < len(files(root / gen))
+
+
+def test_a_compaction_job_not_submitted_leaves_the_scan_appended(run, tmp_path, job_env):
+    """The backend refuses the job (past its retries): `add -J` exits 7 (`NOT_SUBMITTED`), the scan appended and
+    published all the same, the lease released (no job will adopt it), `$DT_COMPACT_OUT` naming the error; the next
+    `add -J` that finds the compaction due submits it."""
+    store = tmp_path / "store"
+    shutil.copytree(run["tmp"] / "before-c001", store)
+    root = store / ist.PREFIX
+    job_env["jobs"].refuse = RuntimeError("Batch job iv-compact: 503 Service Unavailable")
+    args = ["-L", LAYOUT, "-s", str(run["world"]["root"]), "-o", str(store), "-w", str(tmp_path / "work"), "-r", str(RG), "-p", "2", "-M", tree_mem(),
+            "-C", str(LEVEL), "-t", DATES[5], "-J", job_env["profile"]]
+    res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
+    why = ar.due_in(root / "g", LEVEL)
+    rec = {"job": JID, "region": "us-east1", "gen": "g", "manifest": f"manifests/{DATES[5]}.m001.json", "why": why, "submitted": False,
+           "error": "RuntimeError: Batch job iv-compact: 503 Service Unavailable"}
+    out = json.loads(res.stdout)
+    assert (res.exit_code, [a["scan"] for a in out["added"]], out["compact"], json.loads(job_env["out"].read_text())) == (
+        icj.NOT_SUBMITTED, [DATES[5]], rec, rec)
+    assert (job_env["jobs"].submitted, (root / ar.COMPACT_LEASE).exists()) == ([], False)
+    # the next append (nothing pending) finds it due and submits it
+    out = add(run["world"], store, tmp_path / "work", "-t", DATES[5], "-J", job_env["profile"])
+    sub = {**{k: v for k, v in rec.items() if k != "error"}, "submitted": True}
+    assert (out["added"], out["compact"], [j for j, _, _ in job_env["jobs"].submitted]) == ([], sub, [JID])
+
+
+def test_a_compaction_jobs_id_is_one_per_generation_and_manifest():
+    assert icj.job_id("cw", "2026-10-14cw.c003h.c004", "manifests/2026-12-11T1803.m001.json") == "iv-compact-cw-2026-10-14cw-c003h-c004-2026-12-11t1803-m001"
+    long = icj.job_id("cw", "2026-10-14cw.c003h.c004.c001.c002", "manifests/2026-12-11T1803.m001.json")
+    assert long == "iv-compact-cw-2026-10-14cw-c003h-c004-c001-c002-2026-1-8f458367"
+

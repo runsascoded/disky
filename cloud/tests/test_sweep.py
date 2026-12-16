@@ -160,13 +160,19 @@ class _FakeStore:
     """A minimal in-memory S3 for the executor: versioning, paginated list, batch delete."""
 
     def __init__(self, objects: dict[str, tuple[int, int]], versioning: str | None = "Enabled",
-                 page: int = 2, fail_keys: set[str] | None = None) -> None:
-        # objects: key -> (size, mtime_epoch)
+                 page: int = 2, fail_keys: set[str] | None = None, raced: set[str] | None = None,
+                 fail_requests: bool = False, slow: dict[str, int] | None = None) -> None:
+        # objects: key -> (size, mtime_epoch); `raced`: keys rewritten between the listing and the delete
         self.objects = dict(objects)
         self._versioning = versioning
         self._page = page
         self._fail = fail_keys or set()
+        self._raced = raced or set()
+        self._fail_requests = fail_requests
+        # `slow`: key -> how many delete attempts the store refuses with `SlowDown` (inside a 200 reply) before taking it
+        self._slow = dict(slow or {})
         self.delete_calls = 0
+        self.batches: list[list[str]] = []
 
     def get_bucket_versioning(self, Bucket: str) -> dict:  # noqa: N803
         return {"Status": self._versioning} if self._versioning else {}
@@ -192,26 +198,26 @@ class _FakeStore:
                 **({"NextContinuationToken": str(nxt)} if truncated else {})}
 
     def delete_objects(self, Bucket: str, Delete: dict) -> dict:  # noqa: N803
+        from botocore.exceptions import ClientError
+
         self.delete_calls += 1
+        self.batches.append([o["Key"] for o in Delete["Objects"]])
+        if self._fail_requests:
+            raise ClientError({"Error": {"Code": "InternalError"}}, "DeleteObjects")
         deleted, errors = [], []
         for o in Delete["Objects"]:
             k = o["Key"]
-            if k in self._fail:
+            if self._slow.get(k, 0) > 0:
+                self._slow[k] -= 1
+                errors.append({"Key": k, "Code": "SlowDown"})
+            elif k in self._fail:
                 errors.append({"Key": k, "Code": "AccessDenied"})
+            elif k in self._raced or o["ETag"] != f'"{k}"':
+                errors.append({"Key": k, "Code": "PreconditionFailed"})
             else:
                 self.objects.pop(k, None)
                 deleted.append({"Key": k})
         return {"Deleted": deleted, "Errors": errors}
-
-    def delete_object(self, Bucket: str, Key: str, IfMatch: str) -> dict:  # noqa: N803
-        from botocore.exceptions import ClientError
-
-        assert IfMatch == f'"{Key}"'
-        self.delete_calls += 1
-        if Key in self._fail:
-            raise ClientError({"Error": {"Code": "AccessDenied"}}, "DeleteObject")
-        self.objects.pop(Key, None)
-        return {}
 
 
 def _run_with_manifest(tmp_path: Path) -> Path:
@@ -273,6 +279,20 @@ def test_execute_for_real_deletes_matched(tmp_path: Path) -> None:
                            "gone": 1, "overwritten": 1, "drift_new": 1}]
 
 
+@pytest.mark.parametrize("for_real,mode", [(True, "deleted"), (False, "would-delete")])
+def test_execute_writes_final_progress(tmp_path: Path, for_real: bool, mode: str) -> None:
+    """`progress/<bucket>.json` ends as gcs's executor's snapshot of the same decisions, `done`."""
+    run = _run_with_manifest(tmp_path)
+    execute_plan(str(run), for_real=for_real, client=_FakeStore(_LIVE, versioning="Enabled"))
+    snap = json.loads((run / "progress" / f"{BUCKET}.json").read_text())
+    assert dt.datetime.fromisoformat(snap.pop("started")) <= dt.datetime.fromisoformat(snap.pop("updated"))
+    assert snap == {
+        "bucket": BUCKET, "mode": mode, "roots": 1, "roots_done": 1,
+        "decisions": {"skipped_gone": 1, "skipped_overwritten": 1, "delete": 1},
+        "delete_bytes": 100, "done": True,
+    }
+
+
 @pytest.mark.parametrize("versioning", ["Enabled", "Suspended", None])
 def test_execute_for_real_needs_no_versioning(
     tmp_path: Path,
@@ -301,6 +321,46 @@ def test_execute_records_delete_failure(tmp_path: Path) -> None:
         ("marin/ckpt/gone", "skipped_gone"),
         ("marin/ckpt/sub/d", "skipped_overwritten"),
     ]
+
+
+def test_execute_deletes_in_batches_with_each_reviewed_etag(tmp_path: Path, monkeypatch) -> None:
+    """`DELETE_BATCH` keys a call; a key rewritten after the listing is refused on its ETag and left, as overwritten."""
+    monkeypatch.setattr("dt_cloud.sweep.DELETE_BATCH", 2)
+    l2 = tmp_path / "l2.parquet"
+    _write_l2(l2, [(f"marin/ckpt/k{i}", 10, 111, "file") for i in range(5)])
+    run = tmp_path / "run"
+    build_manifest(str(l2), Plan(name="p", bucket=BUCKET, sweep=["marin/ckpt/"], plan_id=3), str(run))
+    store = _FakeStore({f"marin/ckpt/k{i}": (10, 111) for i in range(5)}, raced={"marin/ckpt/k3"})
+    s = execute_plan(str(run), for_real=True, client=store)
+    assert sorted(store.batches) == [["marin/ckpt/k0", "marin/ckpt/k1"], ["marin/ckpt/k2", "marin/ckpt/k3"], ["marin/ckpt/k4"]]
+    assert store.objects == {"marin/ckpt/k3": (10, 111)}
+    assert (s["deleted_objects"], s["deleted_bytes"], s["skipped_overwritten"], s["delete_failed"]) == (4, 40, 1, 0)
+    assert duckdb.connect().execute(
+        f"SELECT name, decision FROM read_parquet('{s['log_dir']}/part-00000.parquet') ORDER BY name"
+    ).fetchall() == [(f"marin/ckpt/k{i}", "skipped_overwritten" if i == 3 else "delete") for i in range(5)]
+
+
+def test_a_throttled_item_is_sent_again_alone_until_taken_or_out_of_tries(tmp_path: Path, monkeypatch) -> None:
+    """An item a `DeleteObjects` reply refuses with `SlowDown` (in a 200 reply, no exception) is sent again with only
+    the other refused ones, its ETag still on it, up to `ITEM_RETRIES` more times; past that it is `delete_failed`."""
+    monkeypatch.setattr("dt_cloud.sweep.ITEM_BACKOFF_S", 0)
+    l2 = tmp_path / "l2.parquet"
+    _write_l2(l2, [(f"marin/ckpt/k{i}", 10, 111, "file") for i in range(3)])
+    run = tmp_path / "run"
+    build_manifest(str(l2), Plan(name="p", bucket=BUCKET, sweep=["marin/ckpt/"], plan_id=3), str(run))
+    store = _FakeStore({f"marin/ckpt/k{i}": (10, 111) for i in range(3)}, slow={"marin/ckpt/k1": 2, "marin/ckpt/k2": 9})
+    s = execute_plan(str(run), for_real=True, client=store)
+    assert store.batches == [["marin/ckpt/k0", "marin/ckpt/k1", "marin/ckpt/k2"], ["marin/ckpt/k1", "marin/ckpt/k2"],
+                             ["marin/ckpt/k1", "marin/ckpt/k2"], ["marin/ckpt/k2"]]
+    assert (store.objects, s["deleted_objects"], s["delete_failed"]) == ({"marin/ckpt/k2": (10, 111)}, 2, 1)
+
+
+def test_execute_counts_a_failed_batch_call_as_failed(tmp_path: Path) -> None:
+    run = _run_with_manifest(tmp_path)
+    store = _FakeStore(_LIVE, fail_requests=True)
+    s = execute_plan(str(run), for_real=True, client=store)
+    assert (s["deleted_objects"], s["delete_failed"], store.delete_calls) == (0, 1, 1)
+    assert store.objects == _LIVE
 
 
 @pytest.mark.parametrize("has_preservation_sidecar", [True, False])
@@ -372,10 +432,6 @@ class _FakeVersionedStore:
         ]
         return {"Contents": contents, "IsTruncated": False}
 
-    def delete_object(self, Bucket: str, Key: str, IfMatch: str) -> dict:  # noqa: N803
-        assert IfMatch == f'"{Key}"'
-        return self.delete_objects(Bucket=Bucket, Delete={"Objects": [{"Key": Key}]})
-
     def list_object_versions(self, Bucket: str, Prefix: str = "",  # noqa: N803
                              KeyMarker: str | None = None, VersionIdMarker: str | None = None) -> dict:
         versions, markers = [], []
@@ -396,6 +452,7 @@ class _FakeVersionedStore:
         deleted = []
         for o in Delete["Objects"]:
             k, vid = o["Key"], o.get("VersionId")
+            assert o.get("ETag", f'"{k}"') == f'"{k}"'
             vs = self.versions.get(k)
             if vs is None:
                 continue
@@ -574,7 +631,7 @@ def test_execute_cli_needs_no_versioning_permission(tmp_path: Path, monkeypatch)
 
     run = _run_with_manifest(tmp_path)
     store = _NoVersioningPermission(_LIVE)
-    monkeypatch.setattr("dt_cloud.sweep.s3_client", lambda: store)
+    monkeypatch.setattr("dt_cloud.sweep.s3_client", lambda **_: store)
     result = CliRunner().invoke(main, ["plan-sweep", "execute", "--for-real", str(run)])
     assert result.exit_code == 0, result.output
     summary = json.loads(result.stdout)
@@ -591,7 +648,7 @@ def test_execute_cli_fails_on_per_object_delete_errors(tmp_path: Path, monkeypat
 
     run = _run_with_manifest(tmp_path)
     store = _FakeStore(_LIVE, fail_keys={"marin/ckpt/a"})
-    monkeypatch.setattr("dt_cloud.sweep.s3_client", lambda: store)
+    monkeypatch.setattr("dt_cloud.sweep.s3_client", lambda **_: store)
     result = CliRunner().invoke(main, ["plan-sweep", "execute", "--for-real", str(run)])
     assert result.exit_code == 1, result.output
     summary = json.loads(result.stdout)
@@ -600,3 +657,16 @@ def test_execute_cli_fails_on_per_object_delete_errors(tmp_path: Path, monkeypat
     }
     assert json.loads((run / "deleted-summary.json").read_text()) == summary
     assert store.objects == _LIVE
+
+
+def test_deletes_run_many_small_calls_at_once() -> None:
+    """CAIOS checks a `DeleteObjects` call's ETags one after another (cw's 2026-11-26 run: 1000-key calls, 4 at once, 95
+    objects/s): calls carry `DELETE_BATCH` keys, `DELETE_WORKERS` in flight, and the client's pool holds a connection for
+    each (botocore's default 10 would queue the rest) with a read timeout a slow call stays under."""
+    import inspect
+
+    from dt_cloud import sweep
+
+    cfg = sweep.s3_client("https://example.invalid", pool=sweep.DELETE_WORKERS + 4).meta.config
+    assert (sweep.DELETE_BATCH, sweep.DELETE_WORKERS, inspect.signature(sweep.execute_plan).parameters["delete_workers"].default,
+            cfg.max_pool_connections, cfg.read_timeout) == (250, 32, 32, 36, 120)

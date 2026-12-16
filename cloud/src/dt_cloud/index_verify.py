@@ -48,12 +48,13 @@ def check_age_pyramid(con: duckdb.DuckDBPyConnection, path_sort: Path, out: Path
             raise Mismatch(f"age pyramid {b}: depth-1 {actual} / root {fleet}; the path sort's dated files give {expected} / {root}")
 
 
-def build_age_pyramid(path_sort: Path, out: Path, *, mem: str | None = None, threads: int | None = None, check: bool = False) -> dict:
+def build_age_pyramid(path_sort: Path, out: Path, *, mem: str | None = None, threads: int | None = None, check: bool = False,
+                      floor: int | None = None) -> dict:
     """`age-pyramid-<bin>.parquet` per bin under `out` from the `path` sort's file rows (`index.write_age_pyramid`), then
     (`check`) `check_age_pyramid`. Returns the writer's summary."""
     con = connect(mem, threads)
     try:
-        summary = write_age_pyramid(con, str(path_sort), out)
+        summary = write_age_pyramid(con, str(path_sort), out, floor=floor)
         if check:
             check_age_pyramid(con, path_sort, out)
         return summary

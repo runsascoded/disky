@@ -1,49 +1,209 @@
 import { useQuery } from '@tanstack/react-query'
-import { fmtSI } from '@disk-tree/pages-kit/og/text'
-import { fmtHours, fmtUsd } from '../functions/_lib/card'
-import type { FleetDeployment, FleetResponse, FleetRun } from '../functions/_lib/fleetTypes'
+import type { FleetDeployment, FleetDoc, FleetResponse, FleetRun } from '../functions/_lib/fleetTypes'
+import { type Cron, cronOf, cronWords, type Freshness, freshness, freshWords, STALE, usualWords } from '../functions/_lib/freshness'
+import { runOutcome } from '../functions/_lib/runOutcome'
+import { runWords } from '../functions/_lib/words'
 import { useWhoami } from './App'
+import { Charts } from './charts'
+import { useNewBuild } from './newBuild'
+import { age, bytes, DAY, Delta, Faces, hours, MARK, RunInfo, runHref, Trigger, usd, when } from './runs'
+import { Tip } from './Tip'
 
 class Unauthenticated extends Error {}
 
-const when = (t: number | null) => (t === null ? '—' : new Date(t * 1000).toISOString().slice(5, 16).replace('T', ' '))
-const age = (s: number | null) => (s === null ? '—' : s < 3600 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`)
-const bytes = (b: number | null | undefined) => (b == null ? '—' : fmtSI(b))
-const delta = (now: number | null | undefined, then: number | null | undefined) =>
-  now == null || then == null ? '' : ` (${now >= then ? '+' : '−'}${fmtSI(Math.abs(now - then))})`
+/** Runs in a deployment's strip: the Slack post's (`slack.ts` `STRIP_RUNS`). */
+const STRIP_RUNS = 10
+/** Rows in a deployment's run table; the rest are on its own `/scans`. */
+const RUNS_SHOWN = 30
 
-function runState(r: FleetRun): { label: string; cls: string } {
-  if (r.status === 'running') return { label: 'running', cls: 'running' }
-  if (r.status === 'failed') return { label: r.failed_at ? `failed at ${r.failed_at}` : 'failed', cls: 'bad' }
-  if (r.open_issues.length) return { label: `open: ${r.open_issues.join(', ')}`, cls: 'warn' }
-  return { label: r.status === 'succeeded' ? 'ok' : r.status, cls: 'ok' }
+const host = (d: FleetDeployment) => new URL(d.url).host
+
+/** The newest `STRIP_RUNS` runs as marks, newest first (left), as the Slack post's line reads (Ryan, 12-08: "rev-cron l→r
+ *  is more intuitive"), each linked to its run page with its summary on hover; padded on the right, so every deployment's
+ *  newest mark lines up at the left edge. */
+function Strip({ d }: { d: FleetDeployment }) {
+  const runs = d.runs.slice(0, STRIP_RUNS)
+  return (
+    <span className="strip">
+      {runs.map(r => (
+        <Tip key={r.run_id} content={<RunInfo d={d} r={r} />}>
+          <a className="mark" href={runHref(d, r)} aria-label={`${r.scan}: ${runWords(r)}`}>{MARK[runOutcome(r)]}</a>
+        </Tip>
+      ))}
+      {Array.from({ length: STRIP_RUNS - runs.length }, (_, i) => <span key={`pad${i}`} className="mark pad" aria-hidden>·</span>)}
+    </span>
+  )
 }
 
-function Deployment({ d }: { d: FleetDeployment }) {
-  const errors = Object.entries(d.errors)
+/** The runs' summed cost over the 7 days to `now`: scheduled and hand-started, and how many runs recorded none. */
+function weekCost(runs: FleetRun[], now: number) {
+  const week = runs.filter(r => r.started !== null && r.started >= now - 7 * DAY && runOutcome(r) !== 'running')
+  const sum = (rs: FleetRun[]) => rs.reduce((s, r) => s + (r.cost_usd ?? 0), 0)
+  const priced = week.filter(r => r.cost_usd !== null)
+  return {
+    total: priced.length ? sum(priced) : null,
+    manual: sum(priced.filter(r => r.trigger === 'manual')),
+    runs: week.length,
+    unpriced: week.length - priced.length,
+  }
+}
+
+/** The newest run in words, what it took, and, when it didn't finish, the newest scan that did. */
+function Newest({ d, fresh, now }: { d: FleetDeployment; fresh: Freshness; now: number }) {
+  const r = d.last
+  if (!r) return <span className="muted">{d.errors.runs ? 'unreachable' : 'no scans'}</span>
+  const o = runOutcome(r)
+  const ago = r.started === null ? null : `${age(now - r.started)} ago`
   return (
-    <section className="deployment" style={{ '--c': d.color } as React.CSSProperties}>
-      <h2><span className="dot" /> <a href={d.url}>{d.name}</a> <span className="host">{new URL(d.url).host}</span></h2>
+    <>
+      <div className="what">
+        {r.trigger && <Tip content={<RunInfo d={d} r={r} />}><span tabIndex={0}><Trigger r={r} /></span></Tip>}
+        <a href={runHref(d, r)}>{r.scan}</a>{' '}
+        <span className={`words o-${o}`}>{runWords(r)}</span>
+      </div>
+      <div className="muted">
+        {o === 'running' ? `started ${ago ?? '—'}` : [ago, r.secs !== null && hours(r.secs), r.cost_usd !== null && usd(r.cost_usd)].filter(Boolean).join(' · ')}
+      </div>
+      {fresh.run?.run_id !== r.run_id && fresh.scan && (
+        <div>last finished: {fresh.run
+          ? <Tip content={<RunInfo d={d} r={fresh.run} />}><a href={runHref(d, fresh.run)}>{fresh.scan}</a></Tip>
+          : fresh.scan}</div>
+      )}
+    </>
+  )
+}
+
+/** Each freshness state's class (its colour; the words say it too). */
+const FRESH_CLASS: Record<Freshness['state'], string> = { normal: 'o-ok', late: 'o-issues', stale: 'o-failed', unknown: 'muted' }
+
+/** How old the newest finished scan is, whether that's normal for this deployment, and an overdue cron. */
+function Fresh({ d, fresh, cron, now, days }: { d: FleetDeployment; fresh: Freshness; cron: Cron | null; now: number; days: number }) {
+  const overdue = cronWords(cron, now)
+  return (
+    <>
+      <Tip content={<div className="run-info wrap">
+        <div><b>{fresh.scan ?? 'none finished'}</b>{fresh.age !== null ? `, ${age(fresh.age)} old counting from its start` : ''}</div>
+        {fresh.usual !== null && <div>{usualWords(fresh.usual)} (its usual gap + a scan’s duration); past that it’s late</div>}
+        <div>past {age(STALE)} it’s stale, whatever’s usual</div>
+        {cron
+          ? <div>last scheduled run {when(cron.last)} UTC{cron.gap !== null ? `, usually every ${age(cron.gap)}` : ''}</div>
+          : <div className="muted">no scheduled run on record</div>}
+      </div>}>
+        <span tabIndex={0}>
+          <b className={FRESH_CLASS[fresh.state]}>{freshWords(fresh, days) ?? (d.errors.runs ? 'unknown' : '—')}</b>
+          {fresh.usual !== null && <span className="muted usual">{usualWords(fresh.usual)}</span>}
+        </span>
+      </Tip>
+      {overdue && <div className="o-issues">{overdue}</div>}
+    </>
+  )
+}
+
+function SummaryRow({ d, now, days }: { d: FleetDeployment; now: number; days: number }) {
+  const r = d.last
+  const fresh = freshness(d, now)
+  const cost = weekCost(d.runs, now)
+  const errors = Object.entries(d.errors)
+  const m = d.meta
+  return (
+    <>
+      <tr className="sum">
+        <td className="dep">
+          <Tip content={<div className="run-info">
+            <div><b>{host(d)}</b></div>
+            <div>newest scan {d.health?.newest_scan ?? '—'}</div>
+            <div>coverage gaps: {d.health ? d.health.gaps : '—'}</div>
+          </div>}>
+            <a href={d.url}><i className="dot" style={{ background: d.color }} />{d.name}</a>
+          </Tip>
+        </td>
+        <td className="runs"><Strip d={d} /></td>
+        <td className="newest"><Newest d={d} fresh={fresh} now={now} /></td>
+        <td className="fresh" data-label="scan"><Fresh d={d} fresh={fresh} cron={cronOf(d, now)} now={now} days={days} /></td>
+        <td className="num cost" data-label="7d">
+          <Tip content={<div className="run-info">
+            <div>{cost.runs} run{cost.runs === 1 ? '' : 's'} in the last 7 days{cost.unpriced ? `, ${cost.unpriced} with no cost recorded` : ''}</div>
+            {cost.total !== null && <div>scheduled {usd(cost.total - cost.manual)} · by hand {usd(cost.manual)}</div>}
+          </div>}>
+            <span tabIndex={0}>{usd(cost.total)}</span>
+          </Tip>
+        </td>
+        <td className="num meta" data-label="/meta">
+          <Tip content={<div className="run-info">
+            <div>/meta store {bytes(m?.now)}</div>
+            {m ? <div>1d <Delta now={m.now} then={m.d1} /> · 7d <Delta now={m.now} then={m.d7} /></div> : <div className="muted">{d.errors.meta ?? 'n/a'}</div>}
+          </div>}>
+            <span tabIndex={0}>{bytes(m?.now)} <Delta now={m?.now} then={m?.d7} /></span>
+          </Tip>
+        </td>
+        <td className="links">
+          <a href={`${d.url}/scans`}>scans</a>
+          <a href={d.url}>map</a>
+          {r?.thread_url && <a href={r.thread_url}>thread</a>}
+        </td>
+      </tr>
+      {errors.length > 0 && (
+        <tr className="sum-err"><td colSpan={7}>{d.name}: {errors.map(([k, v]) => `${k} ${v}`).join(' · ')}</td></tr>
+      )}
+    </>
+  )
+}
+
+function Summary({ doc }: { doc: FleetDoc }) {
+  return (
+    <table className="summary">
+      <thead>
+        <tr>
+          <th>deployment</th>
+          <th>last {STRIP_RUNS} runs</th>
+          <th>newest run</th>
+          <th>newest finished scan</th>
+          <th className="num">7d cost</th>
+          <th className="num">/meta · 7d</th>
+          <th />
+        </tr>
+      </thead>
+      <tbody>{doc.deployments.map(d => <SummaryRow key={d.name} d={d} now={doc.now} days={doc.days} />)}</tbody>
+    </table>
+  )
+}
+
+/** A deployment's runs, collapsed: its health and its newest runs, each linked to its run page and its thread. */
+function Runs({ d, now, days }: { d: FleetDeployment; now: number; days: number }) {
+  const errors = Object.entries(d.errors)
+  const fresh = freshness(d, now)
+  const cron = cronOf(d, now)
+  return (
+    <details className="deployment">
+      <summary>
+        <i className="dot" style={{ background: d.color }} /> <b>{d.name}</b> <span className="host">{host(d)}</span>
+        <span className="muted"> {d.runs.length} run{d.runs.length === 1 ? '' : 's'} over {days}d</span>
+      </summary>
       <dl>
-        <dt>newest scan</dt><dd>{d.health?.newest_scan ?? '—'} <span className="muted">{d.health ? `${age(d.health.newest_scan_age)} old` : ''}</span></dd>
+        <dt>newest finished scan</dt><dd>{fresh.scan ?? '—'} <span className={FRESH_CLASS[fresh.state]}>{freshWords(fresh, days)}</span> <span className="muted">{usualWords(fresh.usual)}</span></dd>
+        <dt>last scheduled run</dt><dd>{cron ? <>{when(cron.last)} UTC <span className="muted">{cron.gap !== null ? `usually every ${age(cron.gap)}` : ''}</span> {cron.overdue && <span className="o-issues">overdue</span>}</> : '—'}</dd>
         <dt>coverage gaps</dt><dd>{d.health ? d.health.gaps : '—'}</dd>
-        <dt>/meta size</dt><dd>{bytes(d.meta?.now)}<span className="muted">{delta(d.meta?.now, d.meta?.d1)} 1d{delta(d.meta?.now, d.meta?.d7)} 7d</span></dd>
+        <dt>/meta size</dt><dd>{bytes(d.meta?.now)} <span className="muted">1d</span> <Delta now={d.meta?.now} then={d.meta?.d1} /> <span className="muted">7d</span> <Delta now={d.meta?.now} then={d.meta?.d7} /></dd>
       </dl>
       {errors.length > 0 && <p className="error">{errors.map(([k, v]) => `${k}: ${v}`).join(' · ')}</p>}
       {d.runs.length > 0 && (
         <div className="scroll">
-          <table>
-            <thead><tr><th>scan</th><th>status</th><th>started (UTC)</th><th className="num">duration</th><th className="num">cost</th></tr></thead>
+          <table className="runs-table">
+            <thead><tr><th>scan</th><th>status</th><th>started (UTC)</th><th className="num">duration</th><th className="num">cost</th><th>thread</th></tr></thead>
             <tbody>
-              {d.runs.map(r => {
-                const s = runState(r)
+              {d.runs.slice(0, RUNS_SHOWN).map(r => {
+                const o = runOutcome(r)
                 return (
                   <tr key={r.run_id}>
-                    <td><a href={`${d.url}/scans/${encodeURIComponent(r.run_id)}`}>{r.scan}</a></td>
-                    <td className={s.cls}>{s.label}</td>
+                    <td>
+                      <Trigger r={r} />
+                      <a href={runHref(d, r)}>{r.scan}</a>
+                    </td>
+                    <td className={`o-${o}`}>{MARK[o]} {runWords(r)}</td>
                     <td>{when(r.started)}</td>
-                    <td className="num">{r.secs === null ? '—' : fmtHours(r.secs)}</td>
-                    <td className="num">{r.cost_usd === null ? '—' : fmtUsd(r.cost_usd)}</td>
+                    <td className="num">{hours(r.secs)}</td>
+                    <td className="num">{usd(r.cost_usd)}</td>
+                    <td>{r.thread_url ? <a href={r.thread_url}>thread</a> : <span className="muted">—</span>}</td>
                   </tr>
                 )
               })}
@@ -51,7 +211,8 @@ function Deployment({ d }: { d: FleetDeployment }) {
           </table>
         </div>
       )}
-    </section>
+      <p className="more"><a href={`${d.url}/scans`}>All scans on {host(d)} →</a></p>
+    </details>
   )
 }
 
@@ -67,6 +228,7 @@ function Wall({ signIn }: { signIn: boolean }) {
 
 export function Fleet() {
   const who = useWhoami()
+  const newBuild = useNewBuild()
   const q = useQuery({
     queryKey: ['fleet'],
     queryFn: async (): Promise<FleetResponse> => {
@@ -82,15 +244,18 @@ export function Fleet() {
   if (!q.data) return <main><h1>Fleet</h1><p className="muted">Reading each deployment…</p></main>
   const doc = q.data
   return (
-    <main className="fleet">
-      <h1>Fleet <span className="muted">read {when(doc.now)} UTC</span></h1>
-      {doc.card && (
-        <picture className="card">
-          <source media="(prefers-color-scheme: light)" srcSet={doc.card.light} />
-          <img src={doc.card.dark} alt="The fleet card: /meta store size, scan duration and cost per scan, per deployment, over the last week" />
-        </picture>
-      )}
-      {doc.deployments.map(d => <Deployment key={d.name} d={d} />)}
-    </main>
+    <Faces.Provider value={doc.faces}>
+      <main className="fleet">
+        <h1>
+          Fleet <span className="muted">read {when(doc.now)} UTC</span>
+          {doc.card && <a className="card-link" href={doc.card.dark}>Slack card</a>}
+          {newBuild && <button type="button" className="link card-link" onClick={() => location.reload()}>new version of this page: reload</button>}
+        </h1>
+        <div className="scroll"><Summary doc={doc} /></div>
+        <Charts doc={doc} />
+        <h2 className="runs-head">Runs</h2>
+        {doc.deployments.map(d => <Runs key={d.name} d={d} now={doc.now} days={doc.days} />)}
+      </main>
+    </Faces.Provider>
   )
 }

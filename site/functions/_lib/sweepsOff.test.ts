@@ -9,6 +9,7 @@ import { onRequestPost as purge } from '../api/plan-sweep/purge'
 import { onRequestPost as planSweepStop } from '../api/plan-sweep/stop'
 import { onRequestPost as sweepStop } from '../api/sweep/stop'
 import { onRequestPost as digestReapply } from '../api/digest-reapply'
+import { onRequest as digestRewrite } from '../api/digest-reapply/[job]/[op]'
 import { onRequestGet as planSweepJobs } from '../api/plan-sweep/jobs'
 import { onRequestGet as sweepJobs } from '../api/sweep/jobs'
 import { announceFinished } from './stagedSlack'
@@ -19,7 +20,8 @@ vi.mock('./stagedSlack.js', async original => ({ ...await original<typeof import
 
 const CW_RUN = 'cw-sweep-real-20261106-000000z'
 const GCS_RUN = 'gcs-sweep-real-20261106-000000z'
-const DIGEST_REAPPLY = JSON.stringify({ template: 't', config: 'job/digest.yml', root: 'snapshots/s', env_script: 'job/env.sh', r2_bucket: 'r2b', secrets: { SITE_TOKEN: 'site-token' } })
+const DIGEST_RUN = 'quota-digest-20261122-120000z'
+const DIGEST_REAPPLY = JSON.stringify({ template: 'quota', config: 'job/digest.yml', root: 'snapshots/s', env_script: 'job/env.sh', r2_bucket: 'r2b', secrets: { SITE_TOKEN: 'site-token' } })
 
 let env: Record<string, unknown>
 let token: string
@@ -37,7 +39,7 @@ beforeEach(async () => {
     VALUES (?, 1, 'm', 'scan', 0, 0, 'actor', 'real', 100, 200, 'logs', 300, 'pending')`).run(CW_RUN)
   env = {
     DB: db, SESSION_SECRET: 's'.repeat(32), BASE_SCOPE: 'cw', GCP_SA_KEY: 'key', JOB_SA: 'job@example.test', GCP_PROJECT: 'p', BATCH_REGION: 'r', DATA_BUCKET: 'data',
-    SWEEP_IMAGE: 'image', SWEEP_S3_ENDPOINT: 'https://s3.example.test', STORE_SCHEME: 's3://', STORE_BUCKETS: 'b', DIGEST_REAPPLY, STATIC_GEN: 'g',
+    SWEEP_IMAGE: 'image', SWEEP_SITE_TOKEN_SECRET: 'site-token', SWEEP_S3_ENDPOINT: 'https://s3.example.test', SWEEP_S3_SECRETS: '{"AWS_ACCESS_KEY_ID":"cw-s3-access-key-id","AWS_SECRET_ACCESS_KEY":"cw-s3-secret-access-key"}', STORE: 'cw', STORE_SCHEME: 's3://', STORE_BUCKETS: 'b', DIGEST_REAPPLY, STATIC_GEN: 'g',
   }
   token = (await gateFor(env as never)!.mint({ email: 'ops@example.test', scopes: ['cw', 'admin'], name: 'ops', createdBy: 'test', expiresAt: null, maxRedeems: null })).token
 })
@@ -63,6 +65,7 @@ const ROUTES: [string, Route, string, unknown][] = [
   ['plan-sweep stop', planSweepStop as Route, '/api/plan-sweep/stop', { job_id: CW_RUN }],
   ['sweep stop', sweepStop as Route, '/api/sweep/stop', { job_id: GCS_RUN }],
   ['digest re-apply', digestReapply as Route, '/api/digest-reapply', { month: '2026-11', channel: 'C01234567', target: 'thread', dry_run: true }],
+  ['digest re-apply review: apply', digestRewrite as Route, `/api/digest-reapply/${DIGEST_RUN}/apply`, { ids: ['1795000000.000100'] }],
 ]
 
 describe('`SWEEP_DISPATCH = "0"`', () => {
@@ -91,10 +94,19 @@ describe('`SWEEP_DISPATCH` unset: past the guard, to the GCP call', () => {
       ['https://storage.googleapis.com/upload/storage/v1/b/data/o?uploadType=media&name=sweep%2Fruns%2Fgcs-sweep-real-<stamp>z%2FSTOP'],
     ])
   })
+  it('digest re-apply review: an apply reads the run’s plan', async () => {
+    raw.prepare(`INSERT INTO digest_reapply (job_id, month, channel, target, dry_run, actor, ts, out)
+      VALUES (?, '2026-11', 'C01234567', 'op', 1, 'actor', 1, 'gs://data/digest/reapply/x.txt')`).run(DIGEST_RUN)
+    env.SLACK_BOT_TOKEN = 'xoxb-test'
+    expect(await post(digestRewrite as Route, `/api/digest-reapply/${DIGEST_RUN}/apply`, { ids: ['1795000000.000100'] })).toEqual([
+      502, { error: 'plan read failed (500)' },
+      [`https://storage.googleapis.com/storage/v1/b/data/o/${encodeURIComponent('digest/reapply/quota-digest-')}<stamp>z.plan.json?alt=media`],
+    ])
+  })
   it('digest re-apply submits its Batch job', async () => {
     expect(await post(digestReapply as Route, '/api/digest-reapply', { month: '2026-11', channel: 'C01234567', target: 'thread', dry_run: true })).toEqual([
       500, { error: 'batch submit failed (500)', detail: '{}' },
-      ['https://batch.googleapis.com/v1/projects/p/locations/r/jobs?job_id=t-digest-<stamp>z'],
+      ['https://batch.googleapis.com/v1/projects/p/locations/r/jobs?job_id=quota-digest-<stamp>z'],
     ])
   })
 })
@@ -103,6 +115,7 @@ const LIST = 'https://batch.googleapis.com/v1/projects/p/locations/r/jobs?pageSi
 const CW_DRY = 'cw-sweep-dry-20261106-000000z'
 const GCS_DRY = 'gcs-sweep-dry-20261106-000000z'
 const CW_SUMMARY = `https://storage.googleapis.com/storage/v1/b/data/o/${encodeURIComponent(`sweep/cw/runs/${CW_DRY}/would-delete-summary.json`)}?alt=media`
+const CW_PROGRESS = `https://storage.googleapis.com/storage/v1/b/data/o/${encodeURIComponent(`sweep/cw/runs/${CW_DRY}/progress/b.json`)}?alt=media`
 
 /** A dry run still open in D1 whose Batch job has failed: what a jobs read records (closes it) and announces. */
 function openRun(runId: string, logDir: string): void {
@@ -149,7 +162,7 @@ describe('the job lists', () => {
     ])
   })
   it('unset: the run is closed in D1 and announced', async () => {
-    expect(await planSweep()).toEqual([200, [[CW_DRY, 'FAILED']], [LIST, CW_SUMMARY], [[1, '']], [[{ run_id: CW_DRY, ok: false }]]])
+    expect(await planSweep()).toEqual([200, [[CW_DRY, 'FAILED']], [LIST, CW_PROGRESS, CW_SUMMARY], [[1, '']], [[{ run_id: CW_DRY, ok: false }]]])
   })
   it('unset (gcs): the run is closed in D1 and announced', async () => {
     expect(await sweep()).toEqual([200, [[GCS_DRY, 'FAILED']], [LIST], [[1, '']], [[{ run_id: GCS_DRY, ok: false }]]])

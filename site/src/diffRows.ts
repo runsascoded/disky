@@ -1,10 +1,11 @@
-// The diff table's row model: the diff map's cells (one drilled node's
-// children, as `buildTree` laid them out — named dirs, the `(other)` fold and
-// any `(unchanged)` filler) → one flat row each, with the before/after/Δ
+// The diff table's row model: one drilled node's children (`buildTree`'s
+// `table`: the map's cells — named dirs, the `(other)` fold and any
+// `(unchanged)` filler — then the children the map leaves undrawn, an
+// unchanged one in Δ mode) → one flat row each, with the before/after/Δ
 // numbers the map's tooltip shows, plus the column sorts. Pure, so the
 // derivation and every sort order are unit-tested (`diffRows.test.ts`).
 import { isSynthetic, type DiffNode } from './diffModel'
-import type { CellAction } from './objects'
+import type { CellAction, CellHrefs } from './objects'
 
 export { isSynthetic } from './diffModel'
 
@@ -68,6 +69,16 @@ export function followDiffCell(
   if (!go) return false
   go(parent ?? n.key.split('/'))
   return true
+}
+
+/** A diff cell's link: where a plain click on it goes (`followDiffCell`), as an href. The root, and a remainder
+ *  at the scope itself (it shows the folder listing, not a page), have none. */
+export function diffCellHref(n: Pick<DiffNode, 'key' | 'k' | 'status' | 'label'>, hrefs: CellHrefs): string | undefined {
+  const action = diffCellAction(n)
+  if (action === 'pin') return undefined
+  const parent = action === 'remainder' ? diffRemainderParent(n)! : null
+  if (parent?.length === 0) return undefined
+  return (action === 'open' ? hrefs.open : hrefs.drill)(parent ?? n.key.split('/'))
 }
 
 export function diffTableRows(cells: DiffNode[]): DiffTableRow[] {

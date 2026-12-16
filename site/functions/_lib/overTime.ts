@@ -11,7 +11,7 @@
 // is the load-bearing part). So a line is ⌈N/K⌉ pruned reads, not one giant
 // file; the unsealed ≤K-scan tip is served by `/api/series`'s per-scan fallback.
 import type { Env } from './auth.js'
-import { openIndex, perScan, readPoint } from './index.js'
+import { openIndex, perScan, readDepth, readPoint } from './index.js'
 import { type Dim, type Metric, type MultiScan, type MultiScanIndexEntry, type Pyramid, seriesAcrossGroups } from 'pyrmts'
 import { MultiScanD1Index } from 'pyrmts-cfw'
 import { PRIMARY_STORE, storeKey } from './stores.js'
@@ -96,6 +96,48 @@ export async function readOverTime(env: Env, path: string): Promise<OverTime | n
     if (b !== 0 || o !== 0) points.set(p.scan, { b, o })
   }
   return { points, covered: new Set(entries.flatMap(e => e.scans)) }
+}
+
+/** Every store root's line (`split=roots`: one per bucket) from the over-time groups, keyed by root: each group's
+ * depth-1 rows in one pruned read (`readDepth`), then each root's line stitched across the groups as `readOverTime`'s,
+ * all sharing the groups' `covered`. The per-scan alternative read every scan's roots, 12 at a time: 294 scans took
+ * 20–44 s cold on cw (2026-11-30, a 503 at 44 s). null = no groups synced / unreadable → per-scan reads. */
+export async function readOverTimeRoots(env: Env): Promise<Map<string, OverTime> | null> {
+  if (!env.DB) return null
+  let entries: MultiScanIndexEntry[]
+  try {
+    entries = await new MultiScanD1Index(env.DB).listMultiScans(overTimeDataset(env))
+  } catch {
+    return null
+  }
+  if (!entries.length) return null
+  const covered = new Set(entries.flatMap(e => e.scans))
+  const out = new Map<string, OverTime>()
+  try {
+    const groups = await Promise.all(entries.map(async e => {
+      const rows = (await readDepth(await openIndex(perScan(env), e.key, 'over-time'), 1, COLS)).map(plainRow)
+      return [e.key, { rows, scans: e.scans }] as const
+    }))
+    const byKey = new Map(groups)
+    const roots = [...new Set(groups.flatMap(([, g]) => g.rows.map(r => String(r.path))))].sort()
+    for (const root of roots) {
+      const load = async (key: string): Promise<MultiScan> => {
+        const g = byKey.get(key)
+        return { rows: (g?.rows.filter(r => r.path === root) ?? []) as MultiScan['rows'], scans: g?.scans ?? [], encoder: 'interval' }
+      }
+      const points = new Map<string, { b: number; o: number }>()
+      for (const p of await seriesAcrossGroups(entries, SCHEMA, { depth: 1, path: root }, load)) {
+        const b = num(p.state.b)
+        const o = num(p.state.o)
+        if (b !== 0 || o !== 0) points.set(p.scan, { b, o })
+      }
+      out.set(root, { points, covered })
+    }
+  } catch (e) {
+    console.log(`over-time: falling back to per-scan reads for the roots: ${(e as Error).message}`)
+    return null
+  }
+  return out
 }
 
 /** One scan's point summed over `lines` (one per match root; a plain path is a

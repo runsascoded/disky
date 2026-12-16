@@ -33,7 +33,7 @@ from . import static_roots as sr
 from .checkpoint import Checkpoint, code_version, Parts
 from .static_names import CODEC, OPEN, PREFIX, U64, Progress, _batches, err, q
 from .static_profile import data_bucket
-from .resource_monitor import monitor_resources, resource_stage
+from .resource_monitor import heap_snapshot, memory_snapshot, monitor_resources, outside_bytes, resource_stage
 
 KIND_FULL, KIND_KEPT, KIND_REST, KIND_DELTA = 0, 1, 2, -1  # the delta header sorts first, as a full one
 KINDS = ("long", "short")
@@ -49,6 +49,17 @@ STATE_BATCH_ROWS = 1_000_000
 GROUP_CACHE = 2048
 #: Index spans (`CachedGroupFile._span`: a run of index row groups' entries and key tuples) kept per group file.
 SPAN_CACHE = 512
+#: Index row groups (`CachedGroupFile._entries` / `_peeked`: ~1K entry dicts each) kept per group file, least recently used
+#: evicted (and read again when needed). cw's 11-26T1203 long drill held 1,430 across its 9 tiers.
+INDEX_CACHE = 1024
+#: Data files' footers, as tail bytes and parsed `FileMetaData`, held per drill's reads at most (`FooterCache`): the smaller
+#: of these bytes and `FOOTER_RAM_FRACTION` of the machine's RAM. Unbounded, cw's 11-26T1203 long drill held ~44 GiB of them
+#: (407 `roots` files across 9 tiers; a run file's footer 20–25 MB, parsed ~6×; specs/static-catch-up.md C).
+FOOTER_CACHE_BYTES = 8 << 30
+FOOTER_RAM_FRACTION = 1 / 16
+#: A parsed `FileMetaData`'s resident bytes per serialized byte, what `FooterCache` charges for it (6.3 measured on macOS;
+#: the drill logs the first parse's glibc growth as `meta_parse_factor` where `mallinfo2` reads it).
+META_PARSE_FACTOR = 7
 #: `dr` rows (at depth ≥ 2) per part of the aggregations over their ancestors (`_by_parts`).
 EXPLODE_PART_ROWS = 1 << 23
 #: Touched directories per part of the newly-heavy sums' join to a prior tier's `dcount` (by `hash(dir)`): the join's
@@ -181,18 +192,93 @@ class ByteCache:
             self.evicted += 1
 
 
+class FooterCache:
+    """Data files' footers, keyed `(group file, file)`: each one's tail bytes and, once read through, its parsed
+    `FileMetaData`, least recently used evicted past `cap` bytes; shared by a drill's group files (`TierReads`), touched by
+    the calling thread only (prefetch threads return footers, `put` stores them). A footer is charged its bytes, a parsed one
+    `META_PARSE_FACTOR` × its serialized size more. An evicted file's footer is fetched and parsed again when next read,
+    counted in `stats` (`footer_refetches` / `_bytes`, `meta_reparses`): what bounding it costs."""
+
+    def __init__(self, cap: int):
+        self.cap, self.size = cap, 0
+        self._d: OrderedDict[tuple, list] = OrderedDict()
+        self._seen: set[tuple] = set()
+        self._parsed: set[tuple] = set()
+        self.stats: Counter = Counter()
+        self.parse_factor: float | None = None
+
+    def __contains__(self, key) -> bool:
+        return key in self._d
+
+    def __len__(self) -> int:
+        return len(self._d)
+
+    def put(self, key, foot: tuple[int, bytes]) -> None:
+        if key in self._d:
+            self._d.move_to_end(key)
+            return
+        if key in self._seen:
+            self.stats["footer_refetches"] += 1
+            self.stats["footer_refetch_bytes"] += len(foot[1])
+        self._seen.add(key)
+        self._d[key] = [foot, None, len(foot[1])]
+        self.size += len(foot[1])
+        self._evict()
+
+    def footer(self, key, fetch) -> tuple[int, bytes]:
+        e = self._d.get(key)
+        if e is None:
+            self.put(key, fetch())
+            e = self._d[key]
+        else:
+            self._d.move_to_end(key)
+        return e[0]
+
+    def meta(self, key, fetch, parse) -> pq.FileMetaData:
+        """`key`'s parsed footer (`parse(footer)`), its footer fetched first if not held."""
+        foot = self.footer(key, fetch)
+        e = self._d[key]
+        if e[1] is None:
+            if key in self._parsed:
+                self.stats["meta_reparses"] += 1
+            self._parsed.add(key)
+            before = heap_snapshot().get("glibc_used_bytes") if self.parse_factor is None else None
+            md = e[1] = parse(foot)
+            if before is not None and md.serialized_size:
+                self.parse_factor = round((heap_snapshot()["glibc_used_bytes"] - before) / md.serialized_size, 2)
+            charge = META_PARSE_FACTOR * md.serialized_size
+            e[2] += charge
+            self.size += charge
+            self._evict()
+        return e[1]
+
+    def _evict(self) -> None:
+        while self.size > self.cap and len(self._d) > 1:
+            _, (_, _, charged) = self._d.popitem(last=False)
+            self.size -= charged
+            self.stats["footer_evictions"] += 1
+
+    def clear(self) -> None:
+        self._d.clear()
+        self.size = 0
+
+
 class CachedGroupFile(sr.GroupFile):
     """`static_roots.GroupFile` (two-level) with its index row groups, parsed footers and decoded data groups cached, and
     `rows_in` reading group by group: the builder probes many small ranges of the same files. With a `ByteCache` (`raw`),
     a fetch is first looked up there (`TierReads.prefetch` fills it); `io` counts the reads as without it (a decode of a
-    group not decoded, a load of index row groups), `fetch_io` the requests actually made."""
+    group not decoded, a load of index row groups), `fetch_io` the requests actually made. Footers go through `footers`
+    (a `FooterCache`, bounded when `TierReads` shares one), index row groups are kept up to `cache_index` (least recently
+    used evicted; `fetch_io` `index_reloads` counts those read again)."""
 
-    def __init__(self, *args, key: str, cache_groups: int = GROUP_CACHE, **kw):
+    def __init__(self, *args, key: str, cache_groups: int = GROUP_CACHE, cache_index: int | None = None, **kw):
         super().__init__(*args, **kw)
         self.key = key
-        self._entries: dict[int, list[dict]] = {}
-        self._peeked: dict[int, list[dict]] = {}
-        self._md: dict[str, pq.FileMetaData] = {}
+        self._entries: OrderedDict[int, list[dict]] = OrderedDict()
+        self._peeked: OrderedDict[int, list[dict]] = OrderedDict()
+        self._index_seen: set[int] = set()
+        self.cap_index = INDEX_CACHE if cache_index is None else cache_index
+        self.footers = FooterCache(1 << 62)
         self._groups: OrderedDict[tuple[str, int], tuple[pa.Table, list[tuple]]] = OrderedDict()
         self._spans: OrderedDict[tuple[int, int], tuple[list[dict], list[tuple], list[tuple]]] = OrderedDict()
         self.cap_groups = cache_groups
@@ -214,17 +300,40 @@ class CachedGroupFile(sr.GroupFile):
         self.fetch_io["miss_bytes"] += hi - lo
         return self.fetch(file, lo, hi)
 
+    def footer(self, file: str) -> tuple[int, bytes]:
+        return self.footers.footer((self, file), lambda: self._fetch_footer(file))
+
+    def has_footer(self, file: str) -> bool:
+        return (self, file) in self.footers
+
+    def put_footer(self, file: str, foot: tuple[int, bytes]) -> None:
+        self.footers.put((self, file), foot)
+
     def _meta(self, file: str) -> pq.FileMetaData:
-        if file not in self._md:
-            self._md[file] = pq.ParquetFile(self.Spans(self.size_of(file), [self.footer(file)])).metadata
-        return self._md[file]
+        return self.footers.meta((self, file), lambda: self._fetch_footer(file),
+                                 lambda foot: pq.ParquetFile(self.Spans(self.size_of(file), [foot])).metadata)
+
+    def _file(self, file: str, start: int, data: bytes) -> pq.ParquetFile:
+        md = self._meta(file)  # first: it leaves the file's footer the newest held, so `footer` finds it
+        return pq.ParquetFile(self.Spans(self.size_of(file), [self.footer(file), (start, data)]), metadata=md)
 
     def _read_rgs(self, file: str, start: int, data: bytes, rgs: list[int]) -> dict[int, list[dict]]:
-        pf = pq.ParquetFile(self.Spans(self.size_of(file), [self.footer(file), (start, data)]), metadata=self._meta(file))
+        pf = self._file(file, start, data)
         return {g: pf.read_row_group(g).to_pylist() for g in rgs}
 
     def _read_table(self, file: str, start: int, data: bytes, rg: int) -> pa.Table:
-        return pq.ParquetFile(self.Spans(self.size_of(file), [self.footer(file), (start, data)]), metadata=self._meta(file)).read_row_group(rg)
+        return self._file(file, start, data).read_row_group(rg)
+
+    def _keep_index(self, rgs) -> None:
+        """Index row groups `rgs` were just read: count the ones read before (evicted since), and evict the least recently
+        used past `cap_index`."""
+        for rg in rgs:
+            if rg in self._index_seen:
+                self.fetch_io["index_reloads"] += 1
+            self._index_seen.add(rg)
+        while len(self._entries) + len(self._peeked) > self.cap_index:
+            (self._peeked if self._peeked else self._entries).popitem(last=False)
+            self.fetch_io["index_evictions"] += 1
 
     def _load(self, tops: list[dict]) -> None:
         missing = [t for t in tops if t["rg"] not in self._entries]
@@ -237,11 +346,14 @@ class CachedGroupFile(sr.GroupFile):
             for t in missing:
                 self._entries[t["rg"]] = self._peek_top(t)
                 self._peeked.pop(t["rg"], None)
+            self._keep_index([])
             return
         self.fetch_io["miss_fetches"] += 1
         self.fetch_io["miss_bytes"] += end - start
         data = self.fetch(self.index_file, start, end)
-        self._entries.update(self._read_rgs(self.index_file, start, data, [t["rg"] for t in missing]))
+        got = self._read_rgs(self.index_file, start, data, [t["rg"] for t in missing])
+        self._entries.update(got)
+        self._keep_index(got)
 
     def tops(self, lo, hi) -> list[dict]:
         """The index row groups `select(lo, hi)` loads (no cap)."""
@@ -255,12 +367,15 @@ class CachedGroupFile(sr.GroupFile):
         return [t for t in self.tops(lo, hi) if t["rg"] not in self._entries and t["rg"] not in self._peeked]
 
     def _peek_top(self, t: dict) -> list[dict]:
-        if t["rg"] in self._entries:
-            return self._entries[t["rg"]]
-        if t["rg"] not in self._peeked:
-            data = self._get(self.index_file, t["offset"], t["offset"] + t["length"])
-            self._peeked[t["rg"]] = self._read_rgs(self.index_file, t["offset"], data, [t["rg"]])[t["rg"]]
-        return self._peeked[t["rg"]]
+        rg = t["rg"]
+        for held in (self._entries, self._peeked):
+            if rg in held:
+                held.move_to_end(rg)
+                return held[rg]
+        data = self._get(self.index_file, t["offset"], t["offset"] + t["length"])
+        entries = self._peeked[rg] = self._read_rgs(self.index_file, t["offset"], data, [rg])[rg]
+        self._keep_index([rg])
+        return entries
 
     def _span(self, a: int, b: int) -> tuple[list[dict], list[tuple], list[tuple]]:
         """The entries of index row groups `top[a:b]` and their last / first keys, built once per span (a per-call build
@@ -519,19 +634,23 @@ class TierReads:
     """A kind's roots across tiers, combined (smallest `vt` per `(path, usr, vf)`), through each tier's two-level index
     and its own canonical for the member."""
 
-    def __init__(self, tiers: list[Tier], kind: str, threads: int = 0, cache_bytes: int | None = None):
+    def __init__(self, tiers: list[Tier], kind: str, threads: int = 0, cache_bytes: int | None = None, footer_bytes: int | None = None):
         """`threads` > 1: `windows` prefetches the groups a loop will read, that many requests at once, into a byte cache of
-        `cache_bytes` (default: min(2 GiB, `CACHE_RAM_FRACTION` of the RAM)); else the loops fetch each miss in turn."""
+        `cache_bytes` (default: min(2 GiB, `CACHE_RAM_FRACTION` of the RAM)); else the loops fetch each miss in turn. The
+        tiers' data files' footers share one `FooterCache` of `footer_bytes` (default: min(`FOOTER_CACHE_BYTES`,
+        `FOOTER_RAM_FRACTION` of the RAM))."""
         self.kind = kind
         self.items = [(t, t.group_file(kind, "roots")) for t in tiers]
         self.stats: Counter = Counter()
         self.threads = threads
         self.fetch_io: Counter = Counter()
         self.raw = ByteCache(cache_bytes or min(MAX_CACHE_BYTES, int(ram_bytes() * CACHE_RAM_FRACTION))) if threads > 1 else None
+        self.footers = FooterCache(footer_bytes or min(FOOTER_CACHE_BYTES, int(ram_bytes() * FOOTER_RAM_FRACTION)))
         self.held = False
         for _, gf in self.items:
             if gf is not None:
                 gf.raw = self.raw
+                gf.footers = self.footers
 
     def rows(self, c: str, lo: str, hi: str, only: int | None = None) -> list[dict]:
         """Combined roots of member `c` with `lo ≤ path < hi` (`only`: one tier's)."""
@@ -596,12 +715,19 @@ class TierReads:
                                     yield matched
 
     def cache_stats(self) -> dict:
-        """What the reads' caches hold now: decoded groups (and their Arrow bytes), parsed index row groups, raw bytes."""
+        """What the reads' caches hold now: decoded groups (and their Arrow bytes), parsed index row groups, raw bytes, the
+        data files' footers (files held and their charged bytes); and what bounding them has cost so far (`FooterCache`'s
+        refetches and reparses, index row groups read again), with the first parse's measured `meta_parse_factor`."""
         groups = [v for _, gf in self.items if gf is not None for v in gf._groups.values()]
+        f = self.footers
         return {"decoded_groups": len(groups), "decoded_bytes": sum(t.nbytes for t, _ in groups),
                 "index_groups": sum(len(gf._entries) + len(gf._peeked) for _, gf in self.items if gf is not None),
                 "index_spans": sum(len(gf._spans) for _, gf in self.items if gf is not None),
-                "raw_bytes": self.raw.size if self.raw is not None else 0}
+                "raw_bytes": self.raw.size if self.raw is not None else 0,
+                "footer_files": len(f), "footer_bytes": f.size,
+                **{k: f.stats[k] for k in ("footer_refetches", "footer_refetch_bytes", "meta_reparses", "footer_evictions")},
+                "index_reloads": sum(gf.fetch_io["index_reloads"] for _, gf in self.items if gf is not None),
+                "meta_parse_factor": f.parse_factor}
 
     def hold(self, queries: list[tuple]):
         """Prefetch `(c, lo, hi)` `rows` plans in windows (`plan` / `windows`), yielding `(a, b)`, with `tables` under `held`;
@@ -630,6 +756,7 @@ class TierReads:
         if self.raw is not None:
             self.raw._d.clear()
             self.raw.size = 0
+        self.footers.clear()
         for _, gf in self.items:
             if gf is not None:
                 gf.raw = None
@@ -652,6 +779,7 @@ class TierReads:
         for _, gf in self.items:
             if gf is not None:
                 out.update(gf.fetch_io)
+        out.update(self.footers.stats)
         if self.raw is not None:
             out["evicted"] = self.raw.evicted
         return dict(out)
@@ -700,7 +828,7 @@ class TierReads:
         by_file: dict[tuple, list[tuple[int, int]]] = {}
         for gf, f, off, n in need:
             by_file.setdefault((gf, f), []).append((off, n))
-        feet = [(gf, f) for gf, f in by_file if f not in gf.foot]
+        feet = [(gf, f) for gf, f in by_file if not gf.has_footer(f)]
         runs = []
         for (gf, f), spans in by_file.items():
             spans = sorted(set(spans))
@@ -720,8 +848,8 @@ class TierReads:
             return run, lo, gf.fetch(f, lo, hi)
 
         with self._pool() as pool:
-            for (gf, f), foot in zip(feet, pool.map(lambda x: x[0].footer(x[1]), feet)):
-                gf.foot[f] = foot
+            for (gf, f), foot in zip(feet, pool.map(lambda x: x[0]._fetch_footer(x[1]), feet)):
+                gf.put_footer(f, foot)
             for (gf, f, spans), lo, data in pool.map(get, runs):
                 self.fetch_io["prefetch_fetches"] += 1
                 self.fetch_io["prefetch_bytes"] += len(data)
@@ -1104,6 +1232,7 @@ def day_rollups(con, prior: list[Tier], kind: str, D: int, *, R: int, K: int, fl
         FROM tdir""")
     tdir_rows = con.execute("SELECT count(*) FROM tdir").fetchone()[0]
     log(f"drill {kind}: {tdir_rows:,} touched directories in {monotonic() - t0:.0f}s")
+    resource_stage(f"{kind}: touched", directories=tdir_rows, **memory_breakdown(con, reads))
     # the prior state of the touched directories: each tier's rows for the member's canonical there, from the newest full header on
     con.execute(f"CREATE OR REPLACE TABLE ru (tier INTEGER, {ROLLUP_COLS})")
     for i, t in enumerate(prior):
@@ -1188,6 +1317,7 @@ def day_rollups(con, prior: list[Tier], kind: str, D: int, *, R: int, K: int, fl
     doc["restated"] = _settle(con, D, K, reads, kind, log, ck)
     reads.drop_decoded()
     release_heap()
+    resource_stage(f"{kind}: settled", **memory_breakdown(con, reads))
     if doc["affected"]:
         log(f"drill {kind}: {doc['affected']:,} directories settled one by one, {doc['restated']:,} restated in {monotonic() - t1:.0f}s")
     # directories that become heavy: S = base rows (measured, else counted) + the prior runs' + today's. The prior runs'
@@ -1235,6 +1365,7 @@ def day_rollups(con, prior: list[Tier], kind: str, D: int, *, R: int, K: int, fl
     for tb in ("nh_t", "nh_m"):
         con.execute(f"DROP TABLE {tb}")
     log(f"drill {kind}: newly heavy: the sums in {monotonic() - t2:.0f}s")
+    resource_stage(f"{kind}: newly-heavy sums", **memory_breakdown(con, reads))
     unknown = con.execute(f"SELECT q, dir FROM nh WHERE base IS NULL AND {floor - 1} + runs + today > {R} ORDER BY q, dir").fetchall()
     if ck and ck.done("counts"):
         ck.load(con, "counts")
@@ -1251,7 +1382,7 @@ def day_rollups(con, prior: list[Tier], kind: str, D: int, *, R: int, K: int, fl
     if doc["heavy_new"]:
         reads.drop_decoded()
         release_heap()
-        resource_stage(f"{kind}: newly-heavy start", directories=doc["heavy_new"], **duckdb_resources(con), **reads.cache_stats())
+        resource_stage(f"{kind}: newly-heavy start", directories=doc["heavy_new"], **memory_breakdown(con, reads))
         count = newly_heavy_rollups(con, reads, kind, K, log=log, ck=ck)
         log(f"drill {kind}: {doc['heavy_new']:,} newly heavy, {count:,} earlier tier roots inserted in {monotonic() - t0:.0f}s ({reads.io()})")
     step(f"drill/newly-heavy/{kind}", t2, directories=doc["heavy_new"], prior_roots=count)
@@ -1381,8 +1512,16 @@ def newly_heavy_rollups(
         if ck:
             parts.add(con.execute("SELECT * FROM nhr").to_arrow_table(), b)
         con.execute("INSERT INTO rup SELECT * FROM nhr; DELETE FROM nhr")
+        mem = chunk_memory(con, parts, reads)
+        resource_stage(f"{kind}: newly-heavy chunk", **progress, **mem)
+        gib = lambda k: "?" if mem.get(k) is None else f"{mem[k] / 2**30:.1f}"  # noqa: E731
         log(f"drill {kind}: newly-heavy directories {b}/{len(directories)} (chunk {n + 1}/{len(chunks)}: {b - a} directories, "
-            f"{len(old)} ranges read), {total:,} prior roots, {monotonic() - t0:.0f}s")
+            f"{len(old)} ranges read), {total:,} prior roots, {monotonic() - t0:.0f}s; RSS {gib('rss_anon_bytes')} GiB (DuckDB "
+            f"{gib('duckdb_bytes')} {mem['duckdb_allocator']}, spill {gib('duckdb_spill_bytes')}, arrow {gib('arrow_bytes')} / peak "
+            f"{gib('arrow_peak_bytes')}, glibc {gib('glibc_used_bytes')} used / {gib('glibc_free_bytes')} free, unattributed "
+            f"{gib('unattributed_bytes')}, {mem['py_blocks']:,} Python blocks, checkpoint {gib('parts_pending_bytes')}, footers "
+            f"{gib('footer_bytes')} in {mem.get('footer_files', 0):,} files ({mem.get('footer_refetches', 0):,} refetched); freed: arrow "
+            f"pool {gib('freed_arrow_bytes')}, C heap {gib('freed_trim_bytes')})")
     parts.flush(len(directories))
     con.execute("DROP TABLE newh_today; DROP TABLE nhr")
     return total
@@ -1408,6 +1547,53 @@ def duckdb_resources(con) -> dict:
     """Buffer-managed allocations and spill, sampled on the owning thread, never concurrently with SQL."""
     memory, spill = con.execute("SELECT coalesce(sum(memory_usage_bytes), 0), coalesce(sum(temporary_storage_bytes), 0) FROM duckdb_memory()").fetchone()
     return {"duckdb_bytes": int(memory), "duckdb_spill_bytes": int(spill)}
+
+
+def _anon() -> int:
+    snap = memory_snapshot()
+    return snap.get("rss_anon_bytes") or snap.get("rss_bytes") or 0
+
+
+def duckdb_jemalloc(con) -> bool:
+    """Whether DuckDB allocates through its own jemalloc, outside glibc's heap: its extension loaded, or linked into the
+    build (Linux wheels: `install_mode` `STATICALLY_LINKED`, where `loaded` may read false)."""
+    row = con.execute("SELECT loaded OR coalesce(install_mode = 'STATICALLY_LINKED', false) FROM duckdb_extensions() "
+                      "WHERE extension_name = 'jemalloc'").fetchone()
+    return bool(row and row[0])
+
+
+def memory_breakdown(con, reads: TierReads | None = None) -> dict:
+    """The process's anonymous RSS by holder, on the owning thread (specs/static-catch-up.md C: cw's long drill holds
+    ~56–70 GiB outside DuckDB's buffer manager from before the newly-heavy loop to the end of the drill). DuckDB's
+    buffer-managed bytes and spill, its limit and allocator; the heap's holders (`heap_snapshot`: pyarrow, glibc in use and
+    free, CPython's block count); `reads`' caches (`cache_stats`: decoded groups, which are pyarrow's, and raw bytes, which
+    are glibc's, so neither is subtracted again); and `unattributed_bytes`, what none of them accounts for (`outside_bytes`:
+    jemalloc's retained pages, DuckDB's allocations outside its buffer manager, pymalloc's arenas)."""
+    duck = duckdb_resources(con)
+    limit = con.execute("SELECT current_setting('memory_limit')").fetchone()[0]
+    anon, heap = _anon(), heap_snapshot()
+    # DuckDB's bytes are outside glibc's when it says so, or when glibc's in-use bytes couldn't hold them (cw 11-26T1203:
+    # 95 GiB of DuckDB's against 61 of glibc's in use, `duckdb_extensions()` reading jemalloc not loaded).
+    allocator = ("jemalloc" if duckdb_jemalloc(con) else
+                 "outside glibc" if duck["duckdb_bytes"] > heap.get("glibc_used_bytes", duck["duckdb_bytes"]) else "glibc")
+    return {"rss_anon_bytes": anon, **duck, "duckdb_allocator": allocator, "duckdb_limit": limit, **heap,
+            **(reads.cache_stats() if reads is not None else {}),
+            "unattributed_bytes": outside_bytes(anon, heap, duck["duckdb_bytes"] if allocator != "glibc" else 0)}
+
+
+def chunk_memory(con, parts: Parts | None = None, reads: TierReads | None = None) -> dict:
+    """What a newly-heavy chunk leaves held, by holder (specs/static-catch-up.md C): `memory_breakdown`, pyarrow's pool's
+    backend and peak, the checkpoint's pending rows; then what RSS pyarrow's pool (`release_unused`) and the C heap
+    (`release_heap`) give back, asked in turn. Linux only for RSS (0 elsewhere)."""
+    pool = pa.default_memory_pool()
+    out = {**memory_breakdown(con, reads), "arrow_pool": pool.backend_name, "arrow_peak_bytes": pool.max_memory() or 0,
+           "parts_pending_bytes": sum(t.nbytes for t in parts.pending) if parts is not None else 0}
+    pool.release_unused()
+    after_arrow = _anon()
+    release_heap()
+    out["freed_arrow_bytes"] = out["rss_anon_bytes"] - after_arrow
+    out["freed_trim_bytes"] = after_arrow - _anon()
+    return out
 
 
 def release_heap() -> None:
@@ -1549,7 +1735,7 @@ def _settle(con, D: int, K: int, reads: TierReads, kind: str = "", log=err, ck: 
         restated += _settled(con, out)
         del out, kept, others, cands, hdr, opens, rest, heavy_tot, ctx, plans
         release_heap()
-        resource_stage(f"{kind}: settle", chunk=j + 1, chunks=len(chunks), settled=start + done, **duckdb_resources(con), **reads.cache_stats())
+        resource_stage(f"{kind}: settle", chunk=j + 1, chunks=len(chunks), settled=start + done, **memory_breakdown(con, reads))
     io = Counter(reads.io())
     io.subtract(io0)
     rq = Counter(reads.requests())
@@ -1852,8 +2038,7 @@ def write_kind(con, out: Path, kind: str, roots: str = "dr", rollups: str = "rup
     same bytes (the row-group size is resolved here: a process sees the modules' defaults). `fanout`
     (`static_fanout.WriteFanout`): the roots' files dealt by rows, those dealt away written by its helpers from the
     chunks' checkpoint copies and collected here; the same bytes."""
-    from concurrent.futures import ProcessPoolExecutor
-    from multiprocessing import get_context
+    from disk_tree.spawned import spawn_pool
 
     from .static_append import _Inline
 
@@ -1883,7 +2068,7 @@ def write_kind(con, out: Path, kind: str, roots: str = "dr", rollups: str = "rup
             here = [i for i in range(len(cuts)) if i not in away]
             got: dict[int, tuple] = {}
             procs = max(1, min(jobs, len(here)))
-            pool = _Inline() if procs == 1 else ProcessPoolExecutor(procs, mp_context=get_context("spawn"), initializer=_writer_init)
+            pool = _Inline() if procs == 1 else spawn_pool(procs, _writer_init)
             with pool:
                 futs = {i: pool.submit(_write_chunk_file, _overlapping(spans, *cuts[i]), schema, *cuts[i], out, names[i], key, dic, rg) for i in here}
                 for i, f in futs.items():
@@ -2082,7 +2267,7 @@ def build_day(con, prior: list[Tier], out: Path, *, D: int, R: int, K: int, floo
             meta.update(ck.load_files("written", out))
             continue
         km: dict = {}
-        resource_stage(f"{kind}: delta roots")
+        resource_stage(f"{kind}: delta roots", **memory_breakdown(con))
         if ck and ck.done("roots"):
             km.update(ck.load(con, "roots"))
         else:
@@ -2105,7 +2290,7 @@ def build_day(con, prior: list[Tier], out: Path, *, D: int, R: int, K: int, floo
         t = step(f"drill/roots/{kind}", t1, roots=con.execute("SELECT count(*) FROM dr").fetchone()[0])
         con.execute(f"CREATE OR REPLACE TABLE meas AS {meas[kind]}")
         reads = TierReads(prior, kind, threads, cache_bytes)
-        resource_stage(f"{kind}: rollups")
+        resource_stage(f"{kind}: rollups", **memory_breakdown(con, reads))
         km[f"{kind}_day"] = day_rollups(con, prior, kind, D, R=R, K=K, floor=floor, reads=reads, log=log, ck=ck, step=step)
         km[f"{kind}_day"]["reads"] = reads.io()
         log(f"drill {kind}: requests {reads.requests()}")
@@ -2114,7 +2299,7 @@ def build_day(con, prior: list[Tier], out: Path, *, D: int, R: int, K: int, floo
         for tr in prior:
             tr.release(kind)
         t = monotonic()
-        resource_stage(f"{kind}: write")
+        resource_stage(f"{kind}: write", **memory_breakdown(con))
         km.update(write_kind(con, out, kind, file_rows=file_rows, rg=meta["rg"]))
         write_state(con, out, kind)
         step(f"drill/write/{kind}", t, roots=km[f"{kind}_roots"]["rows"], rup=km[f"{kind}_rollups"]["rows"])
@@ -2430,7 +2615,7 @@ def _new_members(mount: str, prefix: str, run: str, prev: pa.Table) -> list[str]
 @option("-g", "--gen", required=True, help="Base generation")
 @option("-j", "--fetch-threads", default=FETCH_THREADS, type=int, help="Concurrent group reads of the prior tiers (≤ 1: no prefetch)")
 @option("-k", "--kind", default="both", type=Choice(["both", "long", "short", "task"]),
-        help="Build one kind (`task`: long for Batch task 0, short for task 1): the two run as parallel tasks, the second to finish writes `meta.json`")
+        help="Build one kind (`task`: long for Batch task 0, short for task 1): the two run as parallel tasks or jobs, the second to finish writes `meta.json`")
 @option("-K", "--keep", "K", type=int, help="Children kept by name per heavy directory (default and only allowed value: the base's)")
 @option("-m", "--mount", required=True, help="Local mount of the bucket")
 @option("-M", "--mem", default="100GB", help="DuckDB memory limit")
@@ -2462,8 +2647,9 @@ def build_cmd(bucket, chunk_rows, cache_gb, date, floor_rows, fuse_reads, gen, f
     dst = dst.rstrip("/")
     db = _gcs().bucket(dst_bucket)
     ck = drill_checkpoint(ckpt_url, gen, date, kinds, work=tmp) if ckpt_url else None
-    if not dry_run and kind == "task" and (db.blob(f"{dst}/meta.json").exists() or db.blob(f"{dst}/meta.{kinds[0]}.json").exists()):
-        # a rerun task (its part done, the other's maybe not): nothing to build; join if both parts are there
+    if not dry_run and len(kinds) == 1 and (db.blob(f"{dst}/meta.json").exists() or db.blob(f"{dst}/meta.{kinds[0]}.json").exists()):
+        # a rerun of one kind's build (a Batch task's, or a kind's own job: its part done, the other's maybe not):
+        # nothing to build; join if both parts are there
         joined = db.blob(f"{dst}/meta.json").exists() or _join_parts(db, dst)
         err(f"gs://{dst_bucket}/{dst}/: {kinds[0]} already built{'' if joined else ' (the other kind not yet)'}")
         if ck:  # reclaimed after its upload, before the clear

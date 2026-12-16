@@ -1,4 +1,5 @@
 import { ReaderStopped, readerExecution, readerServices, type ReaderObjects } from './readerRuntime.js'
+import { decodeBin, encodeBin, type BinDoc } from './groupBin.js'
 import { readerMetadata, readerObjects } from './readerWorker.js'
 /**
  * A scan's index tiers (`<dir>/path-index[-coarse<E>][-by-user].parquet`) as
@@ -40,7 +41,7 @@ import type { Env } from './auth.js'
 import { assertHistoryScan, historyVersion, withHistoryVersion } from './historyVersion.js'
 import { FILL_MAX_ROWS, type FooterRow, noteAccess, probe, queueFill, trusted, wantsFill } from './footerCache.js'
 import { newestManifest } from './manifests.js'
-import { colo, inFlight, IsoMap, IsoSet, join, JOIN, type Join, Memo, registerIsolate, reqOf, scopeOf, shared, STALLED, track } from './shared.js'
+import { colo, endedRequest, inFlight, IsoMap, IsoSet, join, JOIN, type Join, Memo, registerIsolate, reqOf, scopeOf, shared, STALLED, track } from './shared.js'
 import { d1Variant, isPrimary, PRIMARY_STORE, storeKey } from './stores.js'
 import { compressors } from './zstd.js'
 import { currentMeter } from './usage.js'
@@ -455,10 +456,10 @@ export async function pathScans(env: Env, order: boolean): Promise<{ results: { 
  *  store with its own (its vars' `PATH_STORE`, `INTERVAL_STORE_PREFIX`), under `PATH_STORE=intervals`, at its pinned
  *  or current generation (`ivGen`). None under `opt-in` (a default request reads per-scan stores), or with no
  *  generation yet. */
-export async function storeHeldScans(env: Env): Promise<string[]> {
+export async function storeHeldScans(env: Env, fresh = false): Promise<string[]> {
   if (env.PATH_STORE !== 'intervals') return []
   const gen = await ivGen(env)
-  return gen ? [...(await ivScans({ ...env, INTERVAL_STORE_GEN: gen })).keys()] : []
+  return gen ? [...(await ivState({ ...env, INTERVAL_STORE_GEN: gen }, fresh)).scans.keys()] : []
 }
 
 /** The env's store's date-only scans whose start is known: each `path`
@@ -876,7 +877,8 @@ export async function ivHolder(env: Env, date: string): Promise<string | null> {
 
 /** Cut run `key` out of the env's store for `IV_BROKEN_TTL` (logged once per window), and drop the held state. */
 export function ivMarkBroken(env: Env, key: string, error: unknown): IvTierBroken {
-  if (error instanceof ReaderStopped) throw error
+  // Another request's work failed (it ended), not the run's files: this request fails alone, nothing is cut.
+  if (error instanceof ReaderStopped || endedRequest(error)) throw error
   const e = error instanceof IvTierBroken ? error : new IvTierBroken(key, error)
   const k = `${ivGenKey(env)}|${key}`
   const was = ivBroken.get(k)
@@ -931,10 +933,10 @@ interface IvStateDoc { scans: { id: string; ts: number }[]; slices: boolean; man
 /** `IvStateDoc` through the colo cache for `IV_STATE_TTL`: a new isolate's first read starts from it instead of
  *  three R2 operations in series (`scans.json`, the manifests' `list`, the newest's `get`). A new scan's run
  *  shows up within the colo's TTL plus the isolate's. */
-async function ivStateDoc(env: Env): Promise<IvStateDoc> {
+async function ivStateDoc(env: Env, fresh = false): Promise<IvStateDoc> {
   const gen = env.INTERVAL_STORE_GEN!
   const ck = coloKey(env, ivKey(env, `${ivPrefix(env)}/${gen}/scans.json`), 'state=4')
-  const hit = await colo().match(ck)
+  const hit = fresh ? undefined : await colo().match(ck)
   if (hit) return hit.json<IvStateDoc>()
   const [o, manifest] = await Promise.all([readerObjects(env)!.get(`${ivPrefix(env)}/${gen}/scans.json`), ivManifest(env)])
   if (!o) throw new Error(`interval store ${gen}: no scans.json`)
@@ -959,8 +961,8 @@ export async function ivChurnFrom(env: Env): Promise<number | null> {
   return intervalsOn(env) ? (await ivState(env)).churn : null
 }
 
-async function loadIvState(env: Env): Promise<IvState> {
-  const doc = await ivStateDoc(env)
+async function loadIvState(env: Env, fresh = false): Promise<IvState> {
+  const doc = await ivStateDoc(env, fresh)
   const scans = new Map(doc.scans.map(x => [x.id, x.ts]))
   const base = new Set(scans.keys())
   const m = doc.manifest
@@ -985,13 +987,21 @@ async function loadIvState(env: Env): Promise<IvState> {
   return { scans, base, runs, cut: cutAt != null, refused, slices: doc.slices !== false, atBase: !!doc.attribution?.base, attribution, churn: doc.churn ?? null }
 }
 
+/** How old a held state must be before a miss may re-read it past both caches (`ivState`'s `fresh`): at most one
+ *  such read per isolate and generation in this window, so a stream of unknown scan ids costs no more. */
+export const IV_MISS_REREAD = 5_000
+
 /** The store's state, re-read once it is `IV_STATE_TTL` old (`IV_BROKEN_TTL` when cut); a failed re-read keeps
- *  serving the last good one, and a failed read with none held is an `IvStoreUnavailable`. */
-async function ivState(env: Env): Promise<IvState> {
+ *  serving the last good one, and a failed read with none held is an `IvStoreUnavailable`. `fresh` (a scan id the
+ *  held state doesn't list, `scanArg`): re-read past the isolate's and the colo's copies once the held one is
+ *  `IV_MISS_REREAD` old. Each copy lives `IV_STATE_TTL`, so without it a scan whose run was just published 404'd on
+ *  an isolate still holding the state before it for up to two TTLs, while another isolate (the one that listed the
+ *  scan) served it: dev.cw.oa.dev, 2026-11-17T1202. */
+async function ivState(env: Env, fresh = false): Promise<IvState> {
   const k = ivGenKey(env)
   const cur = ivStates.get(k)
   const age = cur ? Date.now() - cur.at : Infinity
-  if (cur && age < (cur.ok?.cut ? IV_BROKEN_TTL : IV_STATE_TTL)) {
+  if (cur && age < (cur.ok?.cut ? IV_BROKEN_TTL : IV_STATE_TTL) && !(fresh && age >= IV_MISS_REREAD)) {
     if (cur.ok) return cur.ok
     // A load another request started: joined (`IV_JOIN`), else read afresh here.
     const got = await join(cur.p, ivJoin(env, 'state'))
@@ -1002,7 +1012,7 @@ async function ivState(env: Env): Promise<IvState> {
   }
   const last = cur?.ok
   const entry: { at: number; p: Promise<IvState>; ok?: IvState } = { at: Date.now(), p: Promise.resolve(null as unknown as IvState) }
-  entry.p = loadIvState(env).then(
+  entry.p = loadIvState(env, fresh).then(
     st => { entry.ok = st; return st },
     e => {
       if (ivStates.get(k) === entry) ivStates.delete(k)
@@ -1936,13 +1946,17 @@ async function readGroupVersions(h: IndexHandle, rgJson: string, columns?: strin
 // Decoding a row group is the cold read's CPU: ~25 ms on a laptop for an 8K-row group of the interval store, four
 // fifths of it zstd (`fzstd`, pure JS, unless `ZSTD_WASM`: `_lib/zstd.ts`), and several times that on a Worker. An
 // interval store's group serves every scan (`ivGroupKey`) and never changes, so the first isolate in a colo to
-// decode it holds it there as gzipped columnar JSON (~2 MB, ~0.3 MB stored; inflated and parsed natively in a few
-// ms): every later isolate reads that instead of the range and its decode.
+// decode it holds it there as a gzipped binary columnar doc (`groupBin.ts`; ~0.3 MB stored): every later isolate reads
+// that instead of the range and its decode. Its numbers are typed-array views and each string column one UTF-8
+// decode, where the JSON copy it replaced (~2 MB inflated) parsed every value: cold full diffs on cw, binary vs JSON
+// copies (2026-11-16, 50 pairs over both host orders), wall median 1730 → 1468 ms, 37/50 faster.
 
 /** A decoded group as the colo holds it: its columns, each an array over its rows. */
-type GroupDoc = { cols: string[]; v: unknown[][] }
+type GroupDoc = BinDoc
 
-const groupColoKey = (h: IndexHandle, rg: number): Request => coloKey(h.env, h.dataKey!, `rg=${rg}${h.columns?.includes(IV_CHURN_COLS[0]) ? '&c=1' : ''}`)
+/** The colo copy's encoding (`groupBin.ts`), in its key: bumped when it changes, so an older copy is never read. */
+const GROUP_DOC = 2
+const groupColoKey = (h: IndexHandle, rg: number): Request => coloKey(h.env, h.dataKey!, `rg=${rg}${h.columns?.includes(IV_CHURN_COLS[0]) ? '&c=1' : ''}&g=${GROUP_DOC}`)
 
 /** `raw` (a group's decoded columns) as a `GroupDoc`, or null when a value wouldn't survive JSON exactly (an
  *  integer past 2^53, a non-finite float, a byte array): such a group is decoded from parquet every time. */
@@ -2026,7 +2040,7 @@ async function coloGroup(h: IndexHandle, rg: number): Promise<IvGroup | null> {
   const hit = await colo().match(groupColoKey(h, rg))
   if (!hit?.body) return null
   const t0 = now()
-  const d = await new Response(hit.body.pipeThrough(new DecompressionStream('gzip'))).json<GroupDoc>()
+  const d = decodeBin(await new Response(hit.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
   h.trace?.('gjson', now() - t0, h.variant)
   // A copy put by a reader that projected fewer columns (one from before a column was read): a miss.
   if (h.columns?.some(c => !d.cols.includes(c))) return null
@@ -2035,7 +2049,7 @@ async function coloGroup(h: IndexHandle, rg: number): Promise<IvGroup | null> {
 
 /** Put a group's decoded copy in the colo, best effort and not waited for (a read never waits on the cache). */
 function putColoGroup(h: IndexHandle, rg: number, d: GroupDoc): void {
-  const body = new Response(JSON.stringify(d)).body!.pipeThrough(new CompressionStream('gzip'))
+  const body = new Response(encodeBin(d)).body!.pipeThrough(new CompressionStream('gzip'))
   // Buffered: the Cache API wants a known length.
   const p: Promise<void> = new Response(body).arrayBuffer()
     .then(buf => colo().put(groupColoKey(h, rg), new Response(buf, { headers: { 'content-type': 'application/octet-stream', 'cache-control': `max-age=${BLOB_CACHE_TTL}` } })))
@@ -4147,6 +4161,21 @@ async function readRect(h: IndexHandle, rect: Rect, whole: boolean, keep: (r: Re
     const j = jsons.get(s.rg)
     if (!j) return []
     return (await readGroupRaw(h, j, columns)).filter(r => num(r.depth) === depth && keep(r))
+  })
+  return perGroup.flat()
+}
+
+/** Raw rows for every path at `depth` (`readPoint`'s read over the whole depth): the over-time index's store roots,
+ *  every bucket's line from one pruned read per group (`readOverTimeRoots`). */
+export async function readDepth(h: IndexHandle, depth: number, columns?: string[]): Promise<Record<string, unknown>[]> {
+  const ask: Ask = { depth, under: '' }
+  const spans = (await selectSpans(h, [askRect(ask)])).filter(s => groupMayHold(s, ask))
+  if (spans.length > 60) throw new Error(`depth ${depth} too wide: ${spans.length} row groups`)
+  const jsons = await fetchGroupJson(h, spans.map(s => s.rg))
+  const perGroup = await mapLimit(spans, GROUP_READS, async s => {
+    const j = jsons.get(s.rg)
+    if (!j) return []
+    return (await readGroupRaw(h, j, columns)).filter(r => Number(r.depth) === depth)
   })
   return perGroup.flat()
 }

@@ -192,6 +192,11 @@ class FakeSlack:
     def delete(self, message_id, orphans_ok=False):
         self.log.append({"op": "delete", "ts": message_id, "orphans_ok": orphans_ok})
 
+    def _request(self, method, args, **kw):
+        """The Web API calls thrds doesn't wrap (the OP's pin: `pins.add`, `pins.remove`)."""
+        self.log.append({"op": method, **args})
+        return {"ok": True}
+
 
 @thrds_fake(DiscordWebhookClient)
 class FakeHook:
@@ -302,7 +307,7 @@ def test_gcs_dry_run(monkeypatch, tmp_path: Path, site_image: list):
     root = gcs_root(tmp_path)
     golden("gcs-dry-run.txt", _dry_run(monkeypatch, tmp_path, ["digest", "-C", str(config_file(GCS_EXAMPLE, tmp_path / "digest.yml")), "-n", "-r", str(root), "-m", "2026-08"]))
     # the image is drawn by the site, from the request its OP render answered (conftest's stand-in), to the last scan
-    assert [(path, body) for _, _, path, body in site_image] == [("/api/digest-image", {"site_image": "gcs", "month": "2026-08", "to": "2026-08-11"})]
+    assert [(path, body) for _, _, path, body in site_image] == [("/api/digest-image", {"site_image": "cost", "month": "2026-08", "to": "2026-08-11"})]
 
 
 @pytest.mark.parametrize("variant", ["sender", "body"])
@@ -326,7 +331,7 @@ def test_cw_dry_run_provisional(monkeypatch, tmp_path: Path, variant: str, site_
     # `provisional: true` adds the open day's (9/8: only its 00:01Z scan so far) provisional reply to `sender`; `body` is unchanged
     root = cw_root(tmp_path)
     config_file(replace(CW_EXAMPLE, provisional=True), tmp_path / "digest.yml")
-    out = _dry_run(monkeypatch, tmp_path, ["digest", "-T", "cw", "-C", str(tmp_path / "digest.yml"), "-n", "-r", str(root), "-m", "2026-09", "-V", variant])
+    out = _dry_run(monkeypatch, tmp_path, ["digest", "-T", "quota", "-C", str(tmp_path / "digest.yml"), "-n", "-r", str(root), "-m", "2026-09", "-V", variant])
     if variant == "body":
         assert out == (GOLDEN / "cw-dry-run-body.txt").read_text()
     else:
@@ -442,4 +447,99 @@ def test_cw_provisional_delete_retried(monkeypatch, tmp_path: Path):
     n = len(log)
     state = run("2026-09-30T1201")
     assert [(c["op"], c.get("ts")) for c in log[n:]] == [("edit", "m1"), ("delete", "m3")]
-    assert sorted(state) == ["op_ts", "plot_name", "posted", "variant"]
+    # 9/30's reply, the newest scan's day's, carries its scan's time (`stamp_key`)
+    assert (sorted(state), state["stamped"]) == (["op_ts", "plot_name", "posted", "stamped", "variant"], "2026-09-30")
+
+
+DIFF = {"from": "2026-09-01T0800", "to": "2026-09-02T0800", "path": "", "title": "what changed"}
+
+
+@pytest.fixture
+def site_parts(monkeypatch) -> list:
+    """A site that draws the plot's parts (`/api/digest-image` ``part``, named back in ``X-Digest-Part``): records each
+    request's ``part`` (None for the whole plot) and answers a PNG naming it."""
+    from dt_cloud import site
+
+    parts: list = []
+    monkeypatch.setenv("SITE_TOKEN", "tok")
+
+    def post_json(url, token, path, body, timeout=120, headers=None):
+        parts.append(body.get("part"))
+        if headers is not None and "part" in body:
+            headers["x-digest-part"] = body["part"]
+        return b"\x89PNG " + body.get("part", "whole").encode()
+
+    monkeypatch.setattr(site, "post_json", post_json)
+    return parts
+
+
+def _split_tpl(monkeypatch, diff: dict | None = DIFF, **kw):
+    cw = DG.template(replace(CW_EXAMPLE, **kw))
+    monkeypatch.setattr(cw, "image_request", lambda data, month: {"site_image": "quota", **({"diff": diff} if diff else {})})
+    return cw
+
+
+def _split_calls(log: list) -> list[dict]:
+    """The split reply's posts and edits, each URL's `?v=` (the run's time) normalized."""
+    return [{k: re.sub(r"\?v=\d+", "?v=<v>", v) if isinstance(v, str) else v for k, v in c.items()}
+            for c in log if c.get("content", "").startswith(DG.SPLIT_TEXT)]
+
+
+def test_cw_split_reply(slack, monkeypatch, tmp_path: Path, site_parts: list):
+    # the plot's chart and map, drawn by the site and hosted beside it, go in one reply under the OP (as its sender),
+    # posted once and then edited; it isn't a unit, so `posted` never names it
+    cw = _split_tpl(monkeypatch, split_reply=True)
+    root = cw_root(tmp_path)
+    icons = tmp_path / "icons"
+    icons.mkdir()
+    first = DG.converge_slack(cw, str(root), SEP, _client(), "C1", "sender", icons_dir=icons)
+    second = DG.converge_slack(cw, str(root), SEP, _client(), "C1", "sender", icons_dir=icons)
+    stem = first["plot_name"].removesuffix(".png")
+    title = f"{cw.cfg.title} — September 2026"
+    body = (f"{DG.SPLIT_TEXT}\n\n![{title} (chart)](https://cw.icons.example.org/{stem}-chart.png?v=<v>)\n\n"
+            f"![{title} (what changed)](https://cw.icons.example.org/{stem}-map.png?v=<v>)")
+    assert _split_calls(slack) == [
+        {"op": "post", "content": body, "thread_id": "m1", "username": title, "icon_url": None, "icon_emoji": None, **cw.cfg.op_sender()},
+        {"op": "edit", "ts": "m2", "content": body},
+    ]
+    assert (first["split_reply"], second["split_reply"], site_parts) == ("m2", "m2", [None, "chart", "map"] * 2)
+    assert sorted(DG._ts(r) for r in second["posted"].values()) == sorted(DG._ts(r) for r in first["posted"].values())
+    assert "m2" not in [DG._ts(r) for r in second["posted"].values()]
+    assert sorted(p.name for p in icons.iterdir()) == sorted([first["plot_name"], f"{stem}-chart.png", f"{stem}-map.png"])
+    assert ((icons / f"{stem}-chart.png").read_bytes(), (icons / f"{stem}-map.png").read_bytes()) == (b"\x89PNG chart", b"\x89PNG map")
+
+
+@pytest.mark.parametrize("case", ["no-map", "old-site", "off"])
+def test_cw_split_reply_skipped(slack, monkeypatch, tmp_path: Path, site_parts: list, case: str):
+    # no split reply when the plot has no map, when the site predates `part` (answers without naming one), or when
+    # `split_reply: false`; the OP's own plot is drawn either way
+    from dt_cloud import site
+
+    cw = _split_tpl(monkeypatch, diff=None if case == "no-map" else DIFF, split_reply=case != "off")
+    if case == "old-site":
+        monkeypatch.setattr(site, "post_json", lambda url, token, path, body, timeout=120, headers=None: site_parts.append(body.get("part")) or b"\x89PNG")
+    (tmp_path / "icons").mkdir()
+    state = DG.converge_slack(cw, str(cw_root(tmp_path)), SEP, _client(), "C1", "sender", icons_dir=tmp_path / "icons")
+    expected_parts = {"no-map": [None], "old-site": [None, "chart"], "off": [None]}[case]
+    assert (_split_calls(slack), state.get("split_reply"), site_parts) == ([], None, expected_parts)
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_cw_split_reply_off_deletes(slack, monkeypatch, tmp_path: Path, site_parts: list, gone: bool):
+    # turning `split_reply` off deletes the reply an earlier run posted, once, and forgets it; the OP is only edited.
+    # `gone`: someone deleted it by hand first, so Slack answers `message_not_found`; the state converges the same
+    root = str(cw_root(tmp_path))
+    (tmp_path / "icons").mkdir()
+    on = _split_tpl(monkeypatch, split_reply=True)
+    DG.converge_slack(on, root, SEP, _client(), "C1", "sender", icons_dir=tmp_path / "icons")
+    off = _split_tpl(monkeypatch)
+    n = len(slack)
+    if gone:
+        def delete(self, message_id, orphans_ok=False):
+            self.log.append({"op": "delete", "ts": message_id, "orphans_ok": orphans_ok})
+            raise RuntimeError("Slack API error: message_not_found")
+        monkeypatch.setattr(FakeSlack, "delete", delete)
+    state = DG.converge_slack(off, root, SEP, _client(), "C1", "sender", icons_dir=tmp_path / "icons")
+    again = DG.converge_slack(off, root, SEP, _client(), "C1", "sender", icons_dir=tmp_path / "icons")
+    ops = [(c["op"], c.get("ts")) for c in slack[n:] if c["op"] in ("post", "delete")]
+    assert (ops, state.get("split_reply"), again.get("split_reply")) == ([("delete", "m2")], None, None)

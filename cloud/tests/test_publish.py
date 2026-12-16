@@ -1,6 +1,7 @@
 """Specs for the R2 publish step (`dt_cloud.publish`): exact served-subset
 prefixes and the idempotency decision — the pure core the CLI drives."""
 import hashlib
+import json
 from pathlib import Path
 
 from dt_cloud import publish as P
@@ -202,6 +203,32 @@ def test_publish_copies_a_throttled_object_again(monkeypatch):
     monkeypatch.setattr(P.time, "sleep", sleeps.append)
     report = P.publish("s", layer2="listing/{scan}/index/", required=(obj.key,))
     assert (report, sleeps, dest) == (P.Report(copied=[obj.key], skipped=[], bytes=7), [P.R2_RETRY_S], {obj.key: P.Dest(size=7, md5=MD5_HEX)})
+
+
+def test_publish_logs_what_it_sent_to_r2(monkeypatch):
+    """Each publish ends with `log_egress` of what it copied (a rerun's: nothing, which logs no event)."""
+    obj, _ = publication_store(monkeypatch)
+    events: list[tuple[int, int]] = []
+    monkeypatch.setattr(P, "log_egress", lambda nbytes, objects: events.append((nbytes, objects)))
+    P.publish("s", layer2="listing/{scan}/index/", required=(obj.key,))
+    P.publish("s", layer2="listing/{scan}/index/", required=(obj.key,))
+    assert events == [(7, 1), (0, 0)]
+
+
+def test_log_egress_is_one_json_line_the_cost_report_reads(capsys):
+    """The event a copy to R2 ends with: one JSON line on stderr (Batch's task log keeps it as `jsonPayload`, or as text),
+    which the run-cost report's query matches either way and sums per job (`scan_cost.egress_of`); none for nothing sent."""
+    from dt_cloud.scan_cost import EGRESS_TEXT, egress_of
+
+    P.log_egress(8_053_063_680, 3)
+    P.log_egress(0, 0)
+    line, = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {"severity": "INFO", "event": "egress", "dest": "r2", "bytes": 8_053_063_680, "objects": 3,
+                                "message": "egress r2: 8,053,063,680 B in 3 objects"}
+    assert egress_of([{"labels": {"job_uid": "j"}, "textPayload": line}, {"labels": {"job_uid": "j"}, "jsonPayload": json.loads(line)}]) == {
+        "j": {"r2": 2 * 8_053_063_680}}
+    # the query's text match is Cloud Logging's substring (`:`) operator: the line must hold its quoted fragment
+    assert line.find(json.loads(EGRESS_TEXT)) > 0
 
 
 def test_publish_refuses_unverified_required_destination(monkeypatch):

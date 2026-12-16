@@ -120,7 +120,6 @@ export function ScanCombobox({ value, scans, onChange, label, className, fmt = f
         }}
       >
         <span className="sp-value">{fmt(value)}</span>
-        <span className="sp-caret" aria-hidden>▾</span>
       </button>
       {open && (
         <div className="sp-pop" role="dialog" aria-label={label}>

@@ -23,6 +23,7 @@ from click.testing import CliRunner
 from test_interval_append import _rows, combine
 from test_interval_store import V2_FROM, _scan_rows, _universe, _write
 
+from conftest import tree_mem
 from dt_cloud import extras as ex
 from dt_cloud import interval_append as ia
 from dt_cloud import interval_attribution as iat
@@ -89,7 +90,7 @@ def write_world(root: Path, *, sidecars: bool = False) -> list[dict]:
 
 
 def build(root: Path, store: Path, work: Path, *extra: str, gen: str = "g", through: str | None = None) -> dict:
-    args = ["-g", gen, "-L", LAYOUT, "-s", str(root), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", "1GB",
+    args = ["-g", gen, "-L", LAYOUT, "-s", str(root), "-o", str(store), "-w", str(work), "-k", "3", "-r", str(RG), "-p", "2", "-M", tree_mem(),
             *(["-t", through] if through else []), *extra]
     res = CliRunner().invoke(il.build_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
@@ -97,7 +98,7 @@ def build(root: Path, store: Path, work: Path, *extra: str, gen: str = "g", thro
 
 
 def add(root: Path, store: Path, work: Path, *extra: str, gen: str = "g") -> dict:
-    args = ["-g", gen, "-L", LAYOUT, "-s", str(root), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", "1GB", *extra]
+    args = ["-g", gen, "-L", LAYOUT, "-s", str(root), "-o", str(store), "-w", str(work), "-r", str(RG), "-p", "2", "-M", tree_mem(), *extra]
     res = CliRunner().invoke(il.add_cmd, args, catch_exceptions=False)
     assert res.exit_code == 0, res.output
     return json.loads(res.stdout)
@@ -334,7 +335,7 @@ def test_backfill_from_an_opened_table_is_a_fresh_build(world, stores):
     tmp = stores["tmp"]
     store = tmp / "opened"
     res = CliRunner().invoke(iat.backfill_attribution_cmd, ["-g", "g", "-O", "g.a1", "-o", str(store), "-s", str(world["root"]), "-r", str(RG), "-p", "2",
-                                                           "-M", "1GB", "-w", str(tmp / "w-backfill")], catch_exceptions=False)
+                                                           "-M", tree_mem(), "-w", str(tmp / "w-backfill")], catch_exceptions=False)
     assert res.exit_code == 0, res.output
     new = store / ist.PREFIX / "g.a1"
     fresh = stores["fresh"]
@@ -364,7 +365,7 @@ def test_backfill_refuses_a_map_the_runs_disagree_with(world, stores, tmp_path):
     shutil.copytree(stores["tmp"] / "opened-base", store)
     add(world["root"], store, tmp_path / "w-add", "-A")
     res = CliRunner().invoke(iat.backfill_attribution_cmd, ["-g", "g", "-O", "g.a1", "-o", str(store), "-s", str(root), "-r", str(RG), "-p", "2",
-                                                           "-M", "1GB", "-w", str(tmp_path / "w")])
+                                                           "-M", tree_mem(), "-w", str(tmp_path / "w")])
     # `b1`'s range: the one whose `[lo, hi)` over `(depth, path)` holds (1, 'b1')
     ranges = json.loads((store / ist.PREFIX / "g" / "ranges.json").read_text())["ranges"]
     i = next(r["i"] for r in ranges if (r["lo"] is None or tuple(r["lo"]) <= (1, "b1")) and (r["hi"] is None or (1, "b1") < tuple(r["hi"])))
@@ -462,3 +463,50 @@ def test_the_profile_flag(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as e:
         ia.load_config(str(p))
     assert str(e.value) == "interval store: the profile's `append.attribution` must be true or false, not 'yes'"
+
+
+def no_timings(x):
+    """A range doc without its timings (`s`, at any depth): what must not depend on how the range was folded."""
+    if isinstance(x, dict):
+        return {k: no_timings(v) for k, v in x.items() if k != "s"}
+    return [no_timings(v) for v in x] if isinstance(x, list) else x
+
+
+def range_docs(gen: Path) -> dict[str, dict]:
+    return {p.relative_to(gen).as_posix(): no_timings(json.loads(p.read_text())) for p in sorted(gen.rglob("ranges/r*.json"))}
+
+
+def add_at_budgets(root: Path, tmp: Path, layout: str, budgets: tuple[str, ...], *build_args: str, through: str,
+                   monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[Path, list[int]]]:
+    """For each `add -B` budget: a fresh generation built through `through` (`build_args`), every later scan added
+    (`-N`: no carries), and how many sub-ranges each range that split was folded in (its log line: `err` is bound to the
+    real stderr, so read through a patch)."""
+    import re
+
+    out = {}
+    for b in budgets:
+        said: list[str] = []
+        args = ["-g", "g", "-L", layout, "-s", str(root), "-o", str(tmp / b), "-r", str(RG), "-p", "2", "-M", tree_mem()]
+        res = CliRunner().invoke(il.build_cmd, [*args, "-w", str(tmp / f"w{b}"), "-k", "3", "-t", through, *build_args], catch_exceptions=False)
+        assert res.exit_code == 0, res.output
+        with monkeypatch.context() as m:
+            m.setattr(ia, "err", said.append)
+            res = CliRunner().invoke(il.add_cmd, [*args, "-w", str(tmp / f"a{b}"), "-N", "-B", b], catch_exceptions=False)
+        assert res.exit_code == 0, res.output
+        out[b] = (tmp / b / ist.PREFIX / "g", [int(m[1]) for line in said if (m := re.match(r"append r\d{4}: (\d+) sub-ranges", line))])
+    return out
+
+
+def test_sub_ranges_append_the_same_bytes_at_any_budget(world, tmp_path, monkeypatch):
+    """`add -B`: each key range folded in key sub-ranges of at most B estimated open-state bytes (`append_range`), here 1
+    (a cut at every row-group start of 3-row range files), against whole ranges (`-B 0`): every file and range doc is the
+    same — path versions, owner slices, churn and the attribution table (covered and uncovered scans): deltas, served
+    sorts, checks, counts."""
+    monkeypatch.setattr(ist, "RANGE_RG", 3)
+    got = add_at_budgets(world["root"], tmp_path, LAYOUT, ("0", "1"), "-A", through=DATES[BASE - 1], monkeypatch=monkeypatch)
+    (whole, none), (split, subs) = got["0"], got["1"]
+    added = len(DATES) - BASE
+    assert (none, 0 < len(subs) <= added * 3, min(subs, default=0) > 1) == ([], True, True)
+    assert parquets(split) == parquets(whole)
+    assert len(range_docs(whole)) == added * 3
+    assert range_docs(split) == range_docs(whole)

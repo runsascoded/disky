@@ -1,10 +1,5 @@
-"""``dt-cloud`` CLI.
-
-``build`` derives the sparse dir -> user attribution table from a marin
-``scan_gcs`` objects listing (parquet). The listing never loads fully into
-pandas: DuckDB pre-filters it down to the two small row sets the signals
-need (distinct ``users/<seg>/`` prefixes and record-file rows).
-"""
+"""``dt-cloud`` CLI: the cloud overlay's commands (scans, the path store and its indexes, the site's
+data, attribution, sweeps, the digest)."""
 
 from __future__ import annotations
 
@@ -23,16 +18,18 @@ from typing import Any
 
 import duckdb
 import pandas as pd
-from click import Choice, Context, File, IntRange, UsageError, argument, group, option, pass_context
+from click import BadParameter, Choice, Context, File, IntRange, UsageError, argument, group, option, pass_context
 
 from .identity import IDENTITIES_ENV, load_identities
 from .deploy import data_bucket, layer2_prefix as resolve_layer2, site_token, site_url as resolve_site_url
 from .secrets import env_secret, secret
 from .index_footer import INDEX_VARIANTS
 from .prefixes import load_prefix_map
-from .records import mine_record_rows
 from .scan_id import scan_id_option, snapshot_scans
-from .signals import RECORD_BASENAME, manual_rows, record_file_paths, user_prefix_rows
+
+# gcsfs ≥ 2026.8.1's adaptive prefetcher hangs a process at exit when a read handle outlives fsspec's loop (see
+# `disk_tree.blobfs`, which opts out the same way); `access attribute` failing on 2026-11-19 then hung its scan step 7 h
+os.environ.setdefault("USE_EXPERIMENTAL_ADAPTIVE_PREFETCHING", "false")
 
 err = partial(print, file=sys.stderr)
 
@@ -51,7 +48,7 @@ def _connect() -> "duckdb.DuckDBPyConnection":
 
 @group()
 def main() -> None:
-    """Per-user attribution and reporting for Marin GCS storage."""
+    """Cloud storage usage: scans, indexes, attribution and reporting over a deployment's buckets."""
 
 
 def _hard_exit() -> None:
@@ -70,97 +67,21 @@ err = partial(print, file=sys.stderr)
 err = partial(print, file=sys.stderr)
 
 
-@main.command()
-@option("-i", "--identities", "identities_path", envvar=IDENTITIES_ENV, required=True, help=f"identities.yaml path or URL (${IDENTITIES_ENV}): the deployment's roster, kept outside the repo")
-@option("-l", "--listing", "listings", required=True, multiple=True, help="Listing parquet glob(s): scan_gcs or SII inventory schema; repeatable — earlier sources win per bucket")
-@option("-o", "--out", required=True, type=Path, help="Output parquet path for the attribution table")
-@option("-R", "--no-records", is_flag=True, help="Skip artifact-record mining (no GETs; path signals only)")
-@option("-w", "--workers", default=16, help="Concurrent record reads")
-def build(
-    identities_path: str,
-    listings: tuple[str, ...],
-    out: Path,
-    no_records: bool,
-    workers: int,
-) -> None:
-    """Build the attribution table from a listing parquet."""
-    identities = load_identities(identities_path)
-    asof = dt.date.today()
-    con = _connect()
-    from disk_tree.listing import prepare_listing
-
-    src = prepare_listing(con, listings)
-
-    users_df = con.execute(
-        "SELECT DISTINCT bucket, regexp_extract(name, '^users/[^/]+/') AS name"
-        f" FROM {src} WHERE name LIKE 'users/%'"
-    ).df()
-    records_df = con.execute(
-        f"SELECT DISTINCT bucket, name FROM {src}"
-        " WHERE regexp_extract(name, '[^/]+$') = ?",
-        [RECORD_BASENAME],
-    ).df()
-
-    rows = user_prefix_rows(users_df, identities, asof) + manual_rows(identities, asof)
-    if not no_records:
-        paths = record_file_paths(records_df)
-        err(f"record files to mine: {len(paths)}")
-        record_rows, failed = mine_record_rows(paths, identities, asof, max_workers=workers)
-        rows += record_rows
-        if failed:
-            err(f"unreadable record files ({len(failed)}):")
-            for path in failed:
-                err(f"  {path}")
-
-    table = pd.DataFrame([asdict(row) for row in rows])
-    out.parent.mkdir(parents=True, exist_ok=True)
-    table.to_parquet(out, index=False)
-
-    by_source = Counter(row.source for row in rows)
-    err(f"wrote {len(rows)} attribution rows to {out}: {dict(by_source)}")
-    unknown_users = sorted({row.user for row in rows if row.user is not None and not identities.known(row.user)})
-    if unknown_users:
-        err(f"users not in {identities_path} (add name/github/aliases): {unknown_users}")
-
-
-@main.command("executor-mine")
-@option("-l", "--listing", "listings", required=True, multiple=True, help="Listing parquet glob(s): scan_gcs or SII inventory schema; repeatable — earlier sources win per bucket")
-@option("-o", "--out", "out_path", type=Path, default=Path("tmp/executor-infos.parquet"), help="Output parquet")
-@option("-w", "--workers", default=64, help="Concurrent GETs")
-def executor_mine(listings: tuple[str, ...], out_path: Path, workers: int) -> None:
-    """Targeted-GET mine of legacy `.executor_info` sidecars (name/output_path/config gs paths)."""
-    from .executor_info import mine_executor_infos
-
-    con = _connect()
-    from disk_tree.listing import prepare_listing
-
-    src = prepare_listing(con, listings)
-    paths = [
-        f"gs://{b}/{n}"
-        for b, n in con.execute(
-            f"SELECT DISTINCT bucket, name FROM {src} WHERE name LIKE '%.executor_info'"
-        ).fetchall()
-    ]
-    mine_executor_infos(paths, out_path, max_workers=workers)
-
-
 @main.command("wandb-attr")
 @option("-i", "--identities", "identities_path", envvar=IDENTITIES_ENV, required=True, help=f"identities.yaml path or URL (${IDENTITIES_ENV}): the deployment's roster, kept outside the repo")
 @option("-l", "--listing", "listings", required=True, multiple=True, help="Listing parquet glob(s): scan_gcs or SII inventory schema; repeatable — earlier sources win per bucket")
 @option("-o", "--out", required=True, type=Path, help="Output parquet path for wandb attribution rows")
 @option("-p", "--run-root", "run_roots", multiple=True, default=("checkpoints",), help="Top-level dir holding run-named dirs (repeatable; default `checkpoints`)")
 @option("-r", "--runs", "runs_path", required=True, type=Path, help="wandb-mine output parquet")
-@option("-x", "--executor-infos", "executor_path", type=Path, default=None, help="executor-mine output parquet (adds executor-wandb rows)")
 def wandb_attr(
     identities_path: str,
     listings: tuple[str, ...],
     out: Path,
     run_roots: tuple[str, ...],
     runs_path: Path,
-    executor_path: Path | None,
 ) -> None:
     """Attribution rows from W&B runs: run-name ↔ dirs under the run roots (`-p`) + writer-path configs."""
-    from .wandb_signal import executor_rows, run_name_rows, writer_path_rows
+    from .wandb_signal import run_name_rows, writer_path_rows
 
     identities = load_identities(identities_path)
     asof = dt.date.today()
@@ -194,10 +115,6 @@ def wandb_attr(
     ).df()
     err(f"{len(run_dirs)} level-2/3/4 dirs under {', '.join(run_roots)}")
     rows = run_name_rows(runs, run_dirs, identities, asof) + writer_path_rows(runs, identities, asof)
-    if executor_path is not None:
-        executor_df = pd.read_parquet(executor_path)
-        err(f"{len(executor_df)} executor sidecars")
-        rows += executor_rows(runs, executor_df, identities, asof)
     table = pd.DataFrame([asdict(row) for row in rows])
     out.parent.mkdir(parents=True, exist_ok=True)
     table.to_parquet(out, index=False)
@@ -840,9 +757,20 @@ def bucket_sources(specs: tuple[str, ...], default_bucket: str) -> list[tuple[st
     return out
 
 
+def size_option(ctx: Context, param, value: str | None) -> int | None:  # noqa: ANN001 — a click callback
+    """A size option's bytes (`64MiB`, `1 GB`, an integer); None when unset."""
+    from .digest import parse_bytes
+
+    try:
+        return None if value is None else parse_bytes(value)
+    except ValueError as e:
+        raise BadParameter(str(e)) from None
+
+
 @main.command("index-write")
 @option("-A", "--age-only", is_flag=True, help="Only the age pyramid — skip the store's sorts (a ladder-only backfill; sync with `index-sync -A`, the sort pointers keep their generation)")
 @option("-b", "--bucket", default=None, help="Bucket a bare (no `<bucket>=`) layer-2 argument describes (default $SWEEP_BUCKET)")
+@option("-F", "--age-floor", default=None, callback=size_option, help="The age pyramid's per-path floor (`64MiB`): paths holding less carry no age rows. Default: the nearest power of two to the scan's total, over 2^24, which doubles or halves as the total moves")
 @option("-m", "--mem", default="8GB", help="DuckDB memory limit")
 @option("-o", "--out", "out_dir", type=Path, required=True, help="Output dir: path-index.parquet + path-index-bysize.parquet (+ .groups.json sidecars) + age-pyramid-*.parquet")
 @option("-r", "--row-group-rows", default=8192, type=int, help="Parquet row-group size for the sorts — the range-read unit and the D1 footer's row count per sort (default 8192; a gcs-sized fleet uses 32768, specs/done/path-store.md §1.6)")
@@ -850,7 +778,7 @@ def bucket_sources(specs: tuple[str, ...], default_bucket: str) -> list[tuple[st
 @option("-t", "--threads", default=8, type=int, help="DuckDB threads")
 @option("-T", "--tmp", "tmp_dir", type=Path, default=None, help="DuckDB spill dir (default: <out>/.duckdb-tmp)")
 @argument("sources", nargs=-1, required=True)
-def index_write(age_only: bool, bucket: str | None, mem: str, out_dir: Path, row_group_rows: int, search: bool, threads: int, tmp_dir: Path | None, sources: tuple[str, ...]) -> None:
+def index_write(age_only: bool, bucket: str | None, age_floor: int | None, mem: str, out_dir: Path, row_group_rows: int, search: bool, threads: int, tmp_dir: Path | None, sources: tuple[str, ...]) -> None:
     """Write the scan's path store from its layer-2 parquet(s) — SOURCES are
     `<bucket>=<l2.parquet>` pairs, one per bucket of the scan (a bare path is
     `-b`'s bucket): every row (objects and dirs), bucket-prefixed, in the
@@ -865,7 +793,7 @@ def index_write(age_only: bool, bucket: str | None, mem: str, out_dir: Path, row
     bare = any("=" not in s for s in sources)
     s = write_index(
         bucket_sources(sources, bucket or (sweep_bucket() if bare else "")), out_dir,
-        mem=mem, threads=threads, tmp_dir=tmp_dir, age_only=age_only, row_group_rows=row_group_rows, search=search,
+        mem=mem, threads=threads, tmp_dir=tmp_dir, age_only=age_only, age_floor=age_floor, row_group_rows=row_group_rows, search=search,
     )
     if age_only:
         err(f"index-write: age pyramid only — floor {s['pyramid']['floor']}, {len(s['pyramid']['bins'])} tiers over {s['buckets']}")
@@ -876,18 +804,19 @@ def index_write(age_only: bool, bucket: str | None, mem: str, out_dir: Path, row
 
 @main.command("age-pyramid")
 @option("-c", "--check", is_flag=True, help="Then check each tier against the path sort's dated files (depth-1 totals above the tier's floor, the root's); exit 1 on a mismatch")
+@option("-F", "--age-floor", default=None, callback=size_option, help="The age pyramid's per-path floor (`64MiB`): paths holding less carry no age rows. Default: the nearest power of two to the scan's total, over 2^24, which doubles or halves as the total moves")
 @option("-m", "--mem", default=None, help="DuckDB memory limit (default DuckDB's)")
 @option("-o", "--out", "out_dir", type=Path, required=True, help="Output dir: `age-pyramid-<bin>.parquet` per bin")
 @option("-t", "--threads", default=None, type=int, help="DuckDB threads (default DuckDB's)")
 @argument("path_sort", type=Path)
-def age_pyramid(check: bool, mem: str | None, out_dir: Path, threads: int | None, path_sort: Path) -> None:
+def age_pyramid(check: bool, age_floor: int | None, mem: str | None, out_dir: Path, threads: int | None, path_sort: Path) -> None:
     """The age chart's tiers (`age-pyramid-<bin>.parquet`, specs/done/age-index.md) from a scan's `path` sort
     (`path-index.parquet`: what `path-index -P` writes, which has none), for `index-sync` to publish beside it (`index-write`
     writes them itself, from the layer-2s). Prints the summary as JSON."""
     from .index_verify import Mismatch, build_age_pyramid
 
     try:
-        s = build_age_pyramid(path_sort, out_dir, mem=mem, threads=threads, check=check)
+        s = build_age_pyramid(path_sort, out_dir, mem=mem, threads=threads, check=check, floor=age_floor)
     except Mismatch as e:
         err(f"age-pyramid: {e}")
         raise SystemExit(1) from None
@@ -964,6 +893,7 @@ def index_recut(check: bool, mem: str, threads: int, row_group_rows: int, tiers:
 
 @main.command("over-time-groups")
 @option("-b", "--bucket", envvar="DATA_BUCKET", default=None, help="Data bucket whose Batch mount (/gcs/<bucket>) is the default -p; default $DATA_BUCKET")
+@option("-c", "--check", "check_gid", default=None, help="Rebuild this sealed group (its last scan id) under -o and compare it with the published one, row for row; publish and sync nothing (exit 1 if they differ)")
 @option("-g", "--gen", required=True, help="Generation id for the published index dirs (the run's, e.g. the job's $GEN)")
 @option("-I", "--interval-store", default=None, help="Store to reconstruct retired scans from (default: primary's data root; secondary stores must name their own)")
 @option("-K", "--group-size", default=None, type=int, help="Scans per sealed group (default: dt_cloud.overtime.OVER_TIME_GROUP_SIZE)")
@@ -978,6 +908,7 @@ def index_recut(check: bool, mem: str, threads: int, row_group_rows: int, tiers:
 @option("-T", "--tmp", "tmp_dir", type=Path, default=None, help="DuckDB spill dir (default: <out>/.duckdb-tmp)")
 def over_time_groups(
     bucket: str | None,
+    check_gid: str | None,
     gen: str,
     interval_store: str | None,
     group_size: int | None,
@@ -1008,10 +939,11 @@ def over_time_groups(
     is uploaded beside its last scan's layer 2."""
     import time
 
+    import pyarrow.parquet as pq
     from disk_tree import blobfs
 
     from .index_footer import index_dir, sync_d1, synced_variants
-    from .overtime import OVER_TIME_GROUP_SIZE, group_source, multiscan_row, sealed_groups, sync_manifest, synced_groups, write_over_time_index
+    from .overtime import OVER_TIME_FILE, OVER_TIME_GROUP_SIZE, OVER_TIME_SCANS, OVER_TIME_VARIANT, group_sources, multiscan_row, sealed_groups, sync_manifest, synced_groups, write_over_time_index
 
     K = group_size or OVER_TIME_GROUP_SIZE
     l2 = resolve_layer2(layer2_prefix, "-l/--layer2-prefix")
@@ -1023,6 +955,10 @@ def over_time_groups(
     done = synced_groups(store=store)
     todo = [g for g in sealed_groups(dates, K) if g[-1] not in done]
     err(f"over-time-groups: {len(dates)} indexed scans → {len(sealed_groups(dates, K))} sealed groups of {K}, {len(done)} in the manifest, {len(todo)} to build")
+    if check_gid is not None:
+        todo = [g for g in sealed_groups(dates, K) if g[-1] == check_gid and check_gid in done]
+        if not todo:
+            raise UsageError(f"-c {check_gid}: not the last scan of a sealed group in the manifest")
     if dry_run:
         for g in todo:
             err(f"  would build {g[-1]}: {g[0]}..{g[-1]} ({len(g)} scans)")
@@ -1031,15 +967,34 @@ def over_time_groups(
     built: list[str] = []
     for g in todo:
         gid = g[-1]
-        pairs: list[tuple[str, str]] = []
+        t0 = time.time()
+        paths: list[tuple[str, str]] = []
         for d in g:
             dir_ = index_dir(d, "path", store=store)
             if dir_ is None:
                 raise SystemExit(f"over-time-groups: no `path` pointer for {d} (group {gid})")
-            source = group_source(d, f"{data}/{dir_}/path-index.parquet", out_dir / gid,
-                                  interval_store=interval_store or (data if store == "primary" else None), mem=mem, threads=threads)
-            pairs.append((d, source))
+            paths.append((d, f"{data}/{dir_}/path-index.parquet"))
+        pairs = group_sources(paths, out_dir / gid, interval_store=interval_store or (data if store == "primary" else None), mem=mem, threads=threads)
         summ = write_over_time_index(pairs, out_dir / gid, mem=mem, threads=threads, tmp_dir=tmp_dir)
+        if check_gid is not None:
+            pub = index_dir(gid, OVER_TIME_VARIANT, store=store)
+            if pub is None:
+                raise SystemExit(f"over-time-groups: -c {gid}: no `{OVER_TIME_VARIANT}` pointer")
+            ours = pq.read_table(summ["file"])
+            theirs = blobfs.read_table(f"{root}/{pub}/{OVER_TIME_FILE}")
+            scans_pub = f"{root}/{pub}/{OVER_TIME_SCANS}"
+            if blobfs.is_url(scans_pub):
+                with blobfs.open_read(scans_pub) as f:
+                    published_scans = f.read()
+            else:
+                published_scans = Path(scans_pub).read_bytes()
+            same = ours.equals(theirs) and Path(summ["scans_file"]).read_bytes() == published_scans
+            err(f"over-time-groups: -c {gid}: {ours.num_rows:,} rows rebuilt in {time.time() - t0:.0f}s, "
+                f"published {theirs.num_rows:,}: {'equal' if same else 'DIFFERENT'}")
+            print(json.dumps({"group": gid, "equal": same, "rows": ours.num_rows, "published_rows": theirs.num_rows, "seconds": round(time.time() - t0)}))
+            if not same:
+                raise SystemExit(1)
+            return
         key = f"{l2.format(scan=gid).rstrip('/')}/index/{gen}"
         dest = f"{root}/{key}"
         for f in (summ["file"], summ["scans_file"]):
@@ -1465,6 +1420,7 @@ def batch_group() -> None:
 @option("-p", "--project", help="GCP project (default: `$GCP_PROJECT` / ADC's)")
 @option("-r", "--retry-for", type=float, default=0, help="Retry a 429, a 5xx or a connection failure with exponential backoff for up to this many seconds, then exit 1 (needs -e)")
 @option("-t", "--time-id", is_flag=True, help="JOB_ID is a strftime template over the current UTC time (e.g. `scan-%Y%m%d`: one job per UTC day)")
+@option("-w", "--waited", is_flag=True, help="The caller (or the person running it) waits on the job's end and reports its failure; without it the job is detached, and must alert through its own Batch events (notifications + an `events` label)")
 @option("-X", "--cross-region", is_flag=True, help="Submit a job that runs outside the region of a bucket it mounts or names (`-b`); also `$BATCH_CROSS_REGION=1`")
 @argument("job_id")
 @argument("spec_file", type=File("r"))
@@ -1476,6 +1432,7 @@ def batch_submit(
     project: str | None,
     retry_for: float,
     time_id: bool,
+    waited: bool,
     cross_region: bool,
     job_id: str,
     spec_file,
@@ -1489,6 +1446,11 @@ def batch_submit(
     the location of a bucket it mounts (gcsfuse volumes) or names (`-b`) is refused (`batch.check_region`: its reads and
     writes there are billed as inter-region transfer) unless `-X`; a bucket whose location can't be read is noted on
     stderr and not checked.
+
+    A job is detached unless `-w` says the caller, or the person running it, waits on its end: a detached job's failure
+    reaches someone only through its own Batch events (`batch.unalerted`: `notifications` publishing `JOB_STATE_CHANGED`
+    to the deployment's events topic, and an `events: alert` label; a scan head, component `scan`, needs only the
+    notifications), and one without them is refused (`batch.Unalerted`).
 
     An idempotent submit (a scheduled one): `-t` names the job for its period (`batch.job_id_at`), `-e` counts that job
     already existing as done, and `-r` retries transient failures, which the id makes safe: a retry after an answer lost
@@ -1507,7 +1469,7 @@ def batch_submit(
             raise UsageError(str(e)) from e
     spec = label_batch_spec(json.load(spec_file), component)
     try:
-        print(submit_job(spec, job_id, batch_region(region, "pass -L/--region"), project, buckets=buckets,
+        print(submit_job(spec, job_id, batch_region(region, "pass -L/--region"), project, waited=waited, buckets=buckets,
                          cross_region=cross_region or None, exists_ok=exists_ok, retry_for=retry_for))
     except SubmitFailed as e:
         print(e, file=sys.stderr)
@@ -1646,14 +1608,17 @@ def index_extras(attributions: tuple[str, ...], identities_path: str, out_dir: P
 
 
 @main.command("warm-cache")
+@option("-b", "--be", "backends", multiple=True, type=Choice(["idx", "vm"]), default=("idx",), show_default=True, help="Backend(s) to warm: `idx` (the index reader, a page's default) and/or `vm` (`?be=vm`: `vmd`'s answers, cached under their own keys; a site without VM mode serves the index reader's instead)")
 @option("-d", "--date", help="Scan to warm (default: latest under --root)")
 @option("-j", "--jobs", default=4, type=int, help="Concurrent requests (default 4)")
 @option("-n", "--dry-run", is_flag=True, help="Print the request paths; fetch nothing")
 @option("-r", "--root", help="Snapshots root: a dir or URL (`r2://<bucket>/snapshots`, `gs://…`); default gs://$DATA_BUCKET/snapshots[/$SNAPSHOTS_SUBDIR]")
+@option("-S", "--series-only", is_flag=True, help="Only each path's size-over-time series (`/api/series`): what a new interval-store run makes cold, warmed as it lands")
 @option("-t", "--token", help="Site read token (default $SITE_TOKEN)")
 @option("-u", "--url", "site_url", default=None, help="Site base (default $SITE_URL)")
+@option("-v", "--vm-wait", type=int, default=0, help="With `-b vm`: first wait up to this many seconds for the site to answer the scan from `vmd` (its pack sync pulls a new pack every ~10 min); VM answers aren't warmed when it doesn't (exit 0), nor at once on a site without VM mode")
 @option("-W", "--widths", default="512,1280,1536,1792,1920", help="Canvas widths to warm (the client sends ceil(innerWidth/128)*128; default = phone + common laptops)")
-def warm_cache(date: str | None, jobs: int, dry_run: bool, root: str | None, token: str | None, site_url: str | None, widths: str) -> None:
+def warm_cache(backends: tuple[str, ...], date: str | None, jobs: int, dry_run: bool, root: str | None, series_only: bool, token: str | None, site_url: str | None, vm_wait: int, widths: str) -> None:
     """Warm the site's subtree + diff caches for a scan: replay the home
     page's default requests (the subtree, the diff span chips 1d/3d/7d/14d/30d
     and the previous-scan pair: each one's first paint, `depth=1`, and its full
@@ -1690,12 +1655,20 @@ def warm_cache(date: str | None, jobs: int, dry_run: bool, root: str | None, tok
         # No `WARM_PATHS`: the root + its top level, as the site lists them.
         headers = auth()
         targets = wm.top_paths(site_url, headers, date)
-    paths = wm.plan(date, dates, targets, tuple(int(w) for w in widths.split(",")))
+    paths = [wm.series_url(t) for t in targets] if series_only else wm.plan(date, dates, targets, tuple(int(w) for w in widths.split(",")))
     if dry_run:
-        for p in paths:
+        for p in wm.for_backends(paths, backends):
             print(p)
         return
     headers = headers or auth()
+    if "vm" in backends and vm_wait > 0:
+        why = wm.wait_vm(lambda: wm.vm_probe(site_url, headers, date), vm_wait)
+        if why:
+            err(f"warm-cache: not warming VM answers for {date}: {why}")
+            backends = tuple(b for b in backends if b != "vm")
+            if not backends:
+                return
+    paths = wm.for_backends(paths, backends)
     res = wm.warm(site_url, headers, paths, jobs=jobs)
     err(wm.summary(res, date))
     if any(status not in (200, 409) for _, status, _, _ in res):
@@ -1862,8 +1835,9 @@ def plan_sweep_manifest(date: str, interval_store: str | None, l2_path: str | No
 @plan_sweep.command("execute")
 @option("-r", "--for-real", is_flag=True, help="Actually delete (may be permanent); default is a dry run")
 @option("-s", "--min-soft-delete-days", default=0, type=IntRange(0, 90), help="Refuse --for-real on a bucket retaining deleted data for less (versioning + a noncurrent rule); 0 requires nothing")
+@option("-w", "--delete-workers", default=None, type=IntRange(1, 128), help="DeleteObjects calls in flight (default `sweep.DELETE_WORKERS`)")
 @argument("run_dir")
-def plan_sweep_execute(for_real: bool, min_soft_delete_days: int, run_dir: str) -> None:
+def plan_sweep_execute(for_real: bool, min_soft_delete_days: int, delete_workers: int | None, run_dir: str) -> None:
     """Execute the manifest under RUN_DIR against an S3-style store (boto3).
 
     Default is a dry run (touches nothing). `--for-real` deletes reviewed keys
@@ -1873,7 +1847,8 @@ def plan_sweep_execute(for_real: bool, min_soft_delete_days: int, run_dir: str) 
 
     from .sweep import execute_plan
 
-    s = execute_plan(run_dir, for_real=for_real, min_soft_delete_days=min_soft_delete_days)
+    s = execute_plan(run_dir, for_real=for_real, min_soft_delete_days=min_soft_delete_days,
+                     **({"delete_workers": delete_workers} if delete_workers else {}))
     err(
         f"{'REAL' if for_real else 'DRY'}: {s['deleted_objects']} objs / {s['deleted_bytes']} bytes; "
         f"gone {s['skipped_gone']} overwritten {s['skipped_overwritten']} "
@@ -1918,6 +1893,28 @@ def plan_sweep_purge(dry_run: bool, run_dir: str) -> None:
     err(f"{'DRY ' if dry_run else ''}purge: {s['purged_versions']} versions / {s['purged_bytes']} bytes (failed {s['purge_failed']}, live keys skipped {s['skipped_live']})")
     print(json.dumps(s))
     if s["purge_failed"]:
+        raise SystemExit(1)
+
+
+@plan_sweep.command("canary")
+@option("-b", "--bucket", required=True, help="The bucket to probe (its own fresh `<prefix>/<run>/` keys only)")
+@option("-p", "--prefix", default="disky-canary/conditional-delete", help="Where the run's keys go")
+def plan_sweep_canary(bucket: str, prefix: str) -> None:
+    """Does the sweep's S3 store (`$SWEEP_S3_ENDPOINT`) enforce a delete's ETag precondition, on `DeleteObject`
+    (`If-Match`) and per item on `DeleteObjects` (single-part and multipart ETags on each, and a stale item beside a current one
+    in one call)? Writes, overwrites and deletes only its own keys, then removes every version of them
+    (`sweep_canary.py`). Prints the JSON summary; exit 0 when every probe is enforced, 1 when any isn't."""
+    import json
+
+    from .sweep import s3_client
+    from .sweep_canary import conditional_delete_canary
+
+    s = conditional_delete_canary(s3_client(), bucket, prefix)
+    for p in s["probes"]:
+        err(f"{p['kind']}: stale ETag → {p['stale']} ({'object kept' if p['survived_stale'] else 'object DELETED'}); current ETag → {p['current']} · {'ENFORCED' if p['enforced'] else 'NOT ENFORCED'}")
+    err(f"cleanup: {s['cleaned']} versions removed under {s['prefix']}, {s['left']} keys left")
+    print(json.dumps(s))
+    if not all(p["enforced"] for p in s["probes"]):
         raise SystemExit(1)
 
 
@@ -2919,6 +2916,235 @@ def access_status(buckets: tuple[str, ...], data_bucket: str, log_bucket: str | 
         )
 
 
+@access.command("requesters")
+@option("-D", "--depth", type=int, default=2, show_default=True, help="Path segments kept as each row's prefix")
+@option("-d", "--data-bucket", envvar="DATA_BUCKET", default=None, help="The access store's bucket (`gs://<it>/access`); default $DATA_BUCKET")
+@option("-H", "--hourly", is_flag=True, help="Per UTC hour too (an `hour` column), into `<root>/requesters-hourly` by default: what joins a requester IP to the host and job behind it at the time")
+@option("-M", "--mem", default=None, help="DuckDB memory limit (e.g. 48GB)")
+@option("-o", "--out", default=None, help="Output dir or URL (default: `<root>/requesters`, or `requesters-hourly` with -H); one `<day>.parquet` per day")
+@option("-p", "--threads", type=int, default=None, help="DuckDB threads")
+@option("-r", "--root", default=None, help="The access store (a dir or `gs://` URL holding `raw/`); default `gs://$DATA_BUCKET/access`")
+@option("-s", "--skip-existing", is_flag=True, help="Leave a day whose `<day>.parquet` was written from the raw parts there now (one the access ingest has added to since is rolled again)")
+@argument("days", nargs=-1, required=True)
+def access_requesters(depth: int, data_bucket: str | None, hourly: bool, mem: str | None, out: str | None, threads: int | None, root: str | None, skip_existing: bool, days: tuple[str, ...]) -> None:
+    """Who made each day's requests: layer-1a rolled up per day × bucket × operation × client × requester × path prefix
+    (`access_requesters.py`), one `<day>.parquet` per DAY (YYYY-MM-DD, UTC) under `-o`. Prints each day's row count."""
+    import datetime as dt
+
+    from .access_requesters import day_parts, part_key, raw_parts, rollup_day, written_parts
+
+    if not root:
+        if not data_bucket:
+            raise SystemExit("access requesters: -r or -d/$DATA_BUCKET")
+        root = f"gs://{data_bucket}/access"
+    out = (out or f"{root.rstrip('/')}/requesters{'-hourly' if hourly else ''}").rstrip("/")
+    if not out.startswith("gs://"):
+        Path(out).mkdir(parents=True, exist_ok=True)
+    names = raw_parts(root)
+    for d in days:
+        day = dt.date.fromisoformat(d)
+        dest = f"{out}/{day.isoformat()}.parquet"
+        if skip_existing and written_parts(dest) == sorted(part_key(f) for f in day_parts(names, day)):
+            err(f"requesters {day}: {dest} already written from these raw parts")
+            continue
+        print(f"{day}\t{rollup_day(root, day, dest, depth, mem, threads, names, hourly)}")
+
+
+@access.command("hosts")
+@option("-d", "--data-bucket", envvar="DATA_BUCKET", default=None, help="The access store's bucket; default $DATA_BUCKET")
+@option("-n", "--dry-run", is_flag=True, help="Print the snapshot's row counts; write nothing")
+@option("-o", "--out", default=None, help="Output root (default `gs://$DATA_BUCKET/access/hosts`); the snapshot lands at `<out>/<day>/<HH>.parquet`")
+@option("-p", "--project", "projects", multiple=True, envvar="ACCESS_HOSTS_PROJECTS", help="A project whose VMs read the buckets (repeatable; default $ACCESS_HOSTS_PROJECTS, space-separated)")
+def access_hosts(data_bucket: str | None, dry_run: bool, out: str | None, projects: tuple[str, ...]) -> None:
+    """Snapshot the VMs behind the buckets' requests (`access_hosts.py`): each project's TPU nodes and Compute instances
+    with their internal and external IPs, which only the live APIs report, so a requester IP can later be joined to the
+    VM it was at the time (`specs/access-job-attribution.md`). Prints the path and rows by kind."""
+    from collections import Counter
+
+    from .access_hosts import snapshot, write
+
+    projects = tuple(p for ps in projects for p in ps.split())
+    if not projects:
+        raise SystemExit("access hosts: -p or $ACCESS_HOSTS_PROJECTS")
+    table = snapshot(list(projects))
+    kinds = Counter(table.column("kind").to_pylist())
+    summary = " ".join(f"{k}={n}" for k, n in sorted(kinds.items()))
+    if dry_run:
+        print(f"(dry run) {table.num_rows} rows: {summary}")
+        return
+    if not out:
+        if not data_bucket:
+            raise SystemExit("access hosts: -o or -d/$DATA_BUCKET")
+        out = f"gs://{data_bucket}/access/hosts"
+    print(f"{write(table, out)}\t{table.num_rows} rows: {summary}")
+
+
+@access.command("attribute")
+@option("-d", "--data-bucket", envvar="DATA_BUCKET", default=None, help="The access store's bucket; default $DATA_BUCKET")
+@option("-r", "--root", default=None, help="The access store's root (default `gs://$DATA_BUCKET/access`)")
+@option("-s", "--skip-unchanged", is_flag=True, help="Leave a day already attributed from the same inputs")
+@argument("days", nargs=-1, required=True)
+def access_attribute_cmd(data_bucket: str | None, root: str | None, skip_unchanged: bool, days: tuple[str, ...]) -> None:
+    """Attribute each of DAYS' (YYYY-MM-DD) requests to the jobs that made them (`access_attribute.py`): the hourly
+    rollup ⋈ host snapshots (requester IP → VM) ⋈ job tables (VM → tasks, split by samples), into
+    `<root>/attributed/<day>.parquet`; `access readers -r <root>/attributed -b owner,job` reads it. One JSON line per
+    day (`status`: written | unchanged | no-rollup, and each `via`'s share of the requests)."""
+    import datetime as dt
+
+    from .access_attribute import attribute_day
+
+    if not root:
+        if not data_bucket:
+            raise SystemExit("access attribute: -r or -d/$DATA_BUCKET")
+        root = f"gs://{data_bucket}/access"
+    for d in days:
+        print(json.dumps(attribute_day(root, dt.date.fromisoformat(d), skip_unchanged=skip_unchanged)), flush=True)
+
+
+@access.command("jobs")
+@option("-a", "--service-account", envvar="JOB_SA", default=None, help="The job's service account (default $JOB_SA)")
+@option("-d", "--data-bucket", envvar="DATA_BUCKET", default=None, help="The access store's bucket; default $DATA_BUCKET")
+@option("-e", "--env", "env_items", multiple=True, help="K=V into the job's environment (repeatable)")
+@option("-i", "--image", required=True, help="The deployment's job-table image (entrypoint takes `-o ROOT DAY…`)")
+@option("-L", "--region", envvar="BATCH_REGION", default=None, help="The job's region (default $BATCH_REGION)")
+@option("-m", "--machine", default=None, help="Machine type (default `access_jobs.MACHINE`)")
+@option("-n", "--dry-run", is_flag=True, help="Print the missing days, the job id and its spec; submit nothing")
+@option("-P", "--project", envvar="GCP_PROJECT", default=None, help="The job's project (default $GCP_PROJECT)")
+@option("-r", "--root", default=None, help="Output root (default `gs://$DATA_BUCKET/access/jobs`): `<root>/<day>/{workers,tasks}.parquet`")
+@option("-s", "--secret", "secret_items", multiple=True, help="VAR=SECRET (a Secret Manager secret in the project) into the job (repeatable)")
+@option("-S", "--no-spot", is_flag=True, help="A standard VM, not spot")
+@option("-t", "--events-topic", help="The deployment's Batch events topic (projects/<p>/topics/<t>): the job publishes its end there, labelled `events: alert`, so its failure alerts")
+@option("-X", "--cross-region", is_flag=True, help="Allow the root's bucket outside the job's region")
+@argument("days", nargs=-1, required=True)
+def access_jobs_cmd(service_account: str | None, data_bucket: str | None, env_items: tuple[str, ...], image: str,
+                    region: str | None, machine: str | None, dry_run: bool, project: str | None, root: str | None,
+                    secret_items: tuple[str, ...], no_spot: bool, events_topic: str | None, cross_region: bool,
+                    days: tuple[str, ...]) -> None:
+    """Submit the deployment's job-table image (`access_jobs.py`) as its own Batch job for those of DAYS (YYYY-MM-DD)
+    not yet written: each day's hourly workers (internal address) and tasks, the VM → job leg of attributing requests
+    (`specs/access-job-attribution.md`). Not waited on; none missing, no job. Exit 3 when a day other than the newest is
+    still missing: an earlier run's job failed or left it (it is resubmitted here)."""
+    import datetime as dt
+
+    from .access_jobs import MACHINE, submit
+    from .vm_pack import pairs
+
+    for d in days:
+        dt.date.fromisoformat(d)
+    if not root:
+        if not data_bucket:
+            raise SystemExit("access jobs: -r or -d/$DATA_BUCKET")
+        root = f"gs://{data_bucket}/access/jobs"
+    missing = [k for k, v in (("-a/$JOB_SA", service_account), ("-L/$BATCH_REGION", region), ("-P/$GCP_PROJECT", project)) if not v]
+    if missing and not dry_run:
+        raise SystemExit(f"access jobs: need {', '.join(missing)}")
+    out = submit(root, days, image=image, service_account=service_account or "", region=region or "", project=project or "",
+                 machine=machine or MACHINE, spot=not no_spot, env=pairs(env_items, "-e"), secrets=pairs(secret_items, "-s"),
+                 cross_region=cross_region, events_topic=events_topic, dry_run=dry_run)
+    print(json.dumps(out, indent=2 if dry_run else None))
+    if out["overdue"]:
+        err(f"access jobs: {', '.join(out['overdue'])} still missing (an earlier job failed or left them uncovered)")
+        sys.exit(3)
+
+
+@access.command("readers")
+@option("-b", "--by", default="client,bucket,prefix", show_default=True, help="Group by these rollup columns (comma-separated)")
+@option("-d", "--data-bucket", envvar="DATA_BUCKET", default=None, help="The access store's bucket; default $DATA_BUCKET")
+@option("-f", "--from", "from_", default=None, help="First day (YYYY-MM-DD; default: the newest rollup's day)")
+@option("-j", "--json", "as_json", is_flag=True, help="JSON instead of a table")
+@option("-n", "--top", type=int, default=15, show_default=True, help="Groups shown; the rest as one row")
+@option("-r", "--root", default=None, help="The rollups' dir or `gs://` URL (default `gs://$DATA_BUCKET/access/requesters`)")
+@option("-t", "--to", default=None, help="Last day (default: the newest rollup's day)")
+def access_readers(by: str, data_bucket: str | None, from_: str | None, as_json: bool, top: int, root: str | None, to: str | None) -> None:
+    """Who made the requests over a range of `access requesters` rollups: requests per day by Class A (listings,
+    writes) and Class B (reads), and an estimated cost at list prices (`PRICE_PER_M`), top groups first."""
+    import json as _json
+
+    from .access_requesters import PRICE_PER_M, readers
+
+    if not root:
+        if not data_bucket:
+            raise SystemExit("access readers: -r or -d/$DATA_BUCKET")
+        root = f"gs://{data_bucket}/access/requesters"
+    root = root.rstrip("/")
+    if root.startswith("gs://"):
+        import gcsfs
+
+        names = sorted(f"gs://{p}" for p in gcsfs.GCSFileSystem().glob(f"{root.removeprefix('gs://')}/*.parquet"))
+    else:
+        names = sorted(str(p) for p in Path(root).glob("*.parquet"))
+    day_of = {n: n.rsplit("/", 1)[-1].removesuffix(".parquet") for n in names}
+    if not names:
+        raise SystemExit(f"access readers: no rollups under {root}")
+    last = max(day_of.values())
+    lo, hi = from_ or (to or last), to or last
+    files = [n for n in names if lo <= day_of[n] <= hi]
+    out = readers(files, tuple(b.strip() for b in by.split(",") if b.strip()), top)
+    if as_json:
+        print(_json.dumps({**out, "from": lo, "to": hi, "prices_per_m": PRICE_PER_M}, default=str))
+        return
+    print(f"{lo} … {hi} ({out['days']} days with rollups); per day; $ at list prices (A ${PRICE_PER_M['A']}/M, B ${PRICE_PER_M['B']}/M)")
+    cols = out["by"]
+    w = [max(len(c), *(len(str(r[c])[:60]) for r in out["rows"])) for c in cols]
+    print("  ".join(f"{c:{n}}" for c, n in zip(cols, w)) + f"  {'A M/d':>8}  {'B M/d':>8}  {'$/d':>7}")
+    for r in [*out["rows"], {**{c: "" for c in cols[1:]}, cols[0]: "total", **out["total"]}]:
+        print("  ".join(f"{str(r[c])[:60]:{n}}" for c, n in zip(cols, w)) + f"  {r['a_per_day'] / 1e6:8.2f}  {r['b_per_day'] / 1e6:8.1f}  {r['usd_per_day']:7.0f}")
+
+
+@main.group()
+def egress() -> None:
+    """The bytes VMs send out of the cloud, per host and hour, and the jobs that sent them (`egress.py`, specs/vm-egress.md)."""
+
+
+def _egress_root(root: str | None, data_bucket: str | None, cmd: str, sub: str = "egress") -> str:
+    if root:
+        return root
+    if not data_bucket:
+        raise SystemExit(f"egress {cmd}: -r or -d/$DATA_BUCKET")
+    return f"gs://{data_bucket}/{sub}"
+
+
+@egress.command("hosts")
+@option("-d", "--data-bucket", envvar="DATA_BUCKET", default=None, help="The data bucket; default $DATA_BUCKET")
+@option("-p", "--project", "projects", multiple=True, required=True, help="A project whose VMs' egress to read (repeatable)")
+@option("-r", "--root", default=None, help="The egress store's root (default `gs://$DATA_BUCKET/egress`)")
+@option("-s", "--skip-written", is_flag=True, help="Leave a day already written")
+@argument("days", nargs=-1, required=True)
+def egress_hosts_cmd(data_bucket: str | None, projects: tuple[str, ...], root: str | None, skip_written: bool, days: tuple[str, ...]) -> None:
+    """Each of DAYS' (YYYY-MM-DD) egress to external addresses per instance, hour and remote country, from Monitoring's
+    `vm_flow` in each `-p` project, every instance named from its `uptime` series, into `<root>/hosts/<day>.parquet`.
+    A day that ended less than `egress.LAG` ago isn't read (`incomplete`); a read still short after retries exits 1.
+    One JSON line per day (`status`: written | exists | incomplete)."""
+    import datetime as dt
+
+    from .egress import hosts_day
+
+    root = _egress_root(root, data_bucket, "hosts")
+    for d in days:
+        print(json.dumps(hosts_day(root, dt.date.fromisoformat(d), projects, skip_written=skip_written)), flush=True)
+
+
+@egress.command("attribute")
+@option("-d", "--data-bucket", envvar="DATA_BUCKET", default=None, help="The data bucket; default $DATA_BUCKET")
+@option("-j", "--jobs", "jobs_root", default=None, help="The job tables' root (`access jobs`; default `gs://$DATA_BUCKET/access/jobs`)")
+@option("-r", "--root", default=None, help="The egress store's root (default `gs://$DATA_BUCKET/egress`)")
+@option("-s", "--skip-unchanged", is_flag=True, help="Leave a day already attributed from the same inputs")
+@argument("days", nargs=-1, required=True)
+def egress_attribute_cmd(data_bucket: str | None, jobs_root: str | None, root: str | None, skip_unchanged: bool, days: tuple[str, ...]) -> None:
+    """Attribute each of DAYS' (YYYY-MM-DD) hosts (`egress hosts`) to the jobs on them: host → that hour's workers →
+    their tasks, split by samples (the job tables, `access jobs`), into `<root>/attributed/<day>.parquet`, bytes
+    conserved. A day without job tables yet is written `no-roster`, and redone (`-s`) once they land. One JSON line
+    per day (`status`: written | unchanged | no-hosts, and each `via`'s share of the bytes)."""
+    import datetime as dt
+
+    from .egress import attribute_day
+
+    root = _egress_root(root, data_bucket, "attribute")
+    jobs_root = jobs_root or _egress_root(None, data_bucket, "attribute", "access/jobs")
+    for d in days:
+        print(json.dumps(attribute_day(root, jobs_root, dt.date.fromisoformat(d), skip_unchanged=skip_unchanged)), flush=True)
+
+
 @main.group()
 def job() -> None:
     """Read-only ops for the daily snapshot Batch job (status/logs/watch/metrics), in `$BATCH_REGION`."""
@@ -2966,12 +3192,12 @@ def job_status(limit: int, name: str | None) -> None:
 @argument("name", required=False)
 def job_logs(asc: bool, grep: str | None, key_markers: bool, limit: int, name: str | None) -> None:
     """Container stdout for a Batch job (batch_task_logs; agent noise excluded)."""
-    from .gcp import log_entries, task_log_filter
+    from .gcp import log_entries, task_log_filter, task_log_resource
 
     j = _resolve_job(name or "latest")
     if key_markers:
         grep = r"\[rss\]|stage |WARN|SNAPSHOT-JOB-DONE|Deployment complete|reusing|objects listed|Error|Killed|Traceback"
-    for e in log_entries(task_log_filter(j["uid"], grep), limit=limit, asc=asc):
+    for e in log_entries(task_log_filter(j["uid"], grep), limit=limit, asc=asc, resource=task_log_resource()):
         message = e.get("textPayload") or e.get("jsonPayload", {}).get("message", "")
         print(f"{e.get('timestamp', '')[:19]} {message.rstrip()}")
 
@@ -3042,7 +3268,7 @@ def job_submit_listing(
     jobs = []
     for region, rb in by_region.items():
         spec = listing_job_spec(date, rb, machine=machine, procs=procs, threads=threads, region=region, legacy=old)
-        name = submit_job(spec, region=region, cross_region=cross_region or None)
+        name = submit_job(spec, region=region, waited=wait, cross_region=cross_region or None)
         err(f"submitted {name} [{region}]: {len(rb)} bucket task(s) on {machine}")
         print(name)
         jobs.append((name, region))
@@ -3087,11 +3313,21 @@ def job_submit_reviewed(
     submit: bool,
     source: str,
 ) -> None:
-    """Explicit XML dispatch; callers must stop any overlapping old executor."""
+    """Explicit XML dispatch; callers must stop any overlapping old executor. Nothing waits on the job: it publishes its
+    end to the events topic its template's job did (the site's sweep jobs name `BATCH_EVENTS_TOPIC`), labelled `events:
+    alert`. Its env is the template's, so a template naming `SITE_REFRESH` (the site's sweep jobs, beside that topic)
+    has its end read through that route (`batch_events.site_refresh`: the run reflected, its result posted to the plan's
+    thread); one without, `batch_events.catch_all` alerts on its failure. A template naming no topic submits with a note
+    (`batch.unalerted`)."""
+    from .append_runner import ALERT
     from .batch import submit_job
+    from .interval_append import with_events
     from .sweep_job import reviewed_job_spec
 
-    spec = reviewed_job_spec(json.loads(template.read_text()), source, plan, out, image, workers, max_rate, for_real, buckets, after_run, bucket_workers=bucket_workers, exclude_runs=exclude_runs, pacing=pacing, min_soft_delete_days=min_soft_delete_days)
+    described = json.loads(template.read_text())
+    spec = reviewed_job_spec(described, source, plan, out, image, workers, max_rate, for_real, buckets, after_run, bucket_workers=bucket_workers, exclude_runs=exclude_runs, pacing=pacing, min_soft_delete_days=min_soft_delete_days)
+    if topic := next((n.get("pubsubTopic") for n in described.get("notifications") or [] if n.get("pubsubTopic")), None):
+        spec = with_events(spec, topic, ALERT, None)
     if not re.fullmatch(r"gcs-sweep-(real|dry)-\d{8}-\d{6}z", name):
         raise UsageError("job name must use the site's gcs-sweep-(real|dry)-YYYYMMDD-HHMMSSz format")
     expected = f"gs://{spec['taskGroups'][0]['taskSpec']['environment']['variables']['DATA_BUCKET']}/sweep/runs/{name}"
@@ -3101,7 +3337,7 @@ def job_submit_reviewed(
         raise UsageError("job name mode must match --for-real")
     if submit:
         region = spec["allocationPolicy"]["location"]["allowedLocations"][0].removeprefix("regions/")
-        print(submit_job(spec, name, region))
+        print(submit_job(spec, name, region, waited=False))
     else:
         print(json.dumps(spec, indent=2))
 
@@ -3369,9 +3605,28 @@ def _icons_dir(rel: str = "job/icons", config: Path | None = None) -> Path:
     return next((c for c in cands if c.exists()), cands[-1])
 
 
+def _backlink_finder(bot_token: str | None, channel: str):
+    """The digest's backlink search (`digest_backlinks.Finder`): one search a run with the user token
+    $SLACK_SEARCH_TOKEN (a bot token can't search); with ``bot_token``, authors named and the bot's own messages left
+    out. None, with a warning, without the search token."""
+    search_token = secret(None, "SLACK_SEARCH_TOKEN")
+    if not search_token:
+        err("digest: WARN `backlinks` is on but SLACK_SEARCH_TOKEN is unset: not searched")
+        return None
+    from thrds.slack import SlackClient
+
+    from . import digest_backlinks as bl
+
+    if not bot_token:
+        return bl.Finder(bl.searcher(search_token))
+    bot = SlackClient(bot_token, channel)
+    return bl.Finder(bl.searcher(search_token), bl.namer(bot), skip_users=(bot.bot_ids[0],))
+
+
 def _digest_options(template_default: str):
-    """`digest`'s options; `cw-digest` is the same command defaulting to `-T cw`."""
+    """`digest`'s options; `cw-digest` is the same command defaulting to `-T quota`."""
     opts = [
+        option("-A", "--as-of", "as_of", help="With -n or -W: render as if the latest scan were the last one on or before this day (YYYY-MM-DD; the month: its month, unless -m), e.g. a new month's first OP before it's posted"),
         option("-b", "--bot-token", help="Discord bot token: opens the month's thread + resolves app emoji (default $DISCORD_BOT_TOKEN; with -P discord)"),
         option("-c", "--channel", help="Slack channel id (default $SLACK_CHANNEL)"),
         option("-C", "--config", "config_path", type=Path, help="YAML/JSON DigestConfig overlaid on the template's preset (title, site, root, state, plot host, buckets/quotas, prices…; see specs/done/digest-unification.md)"),
@@ -3379,8 +3634,9 @@ def _digest_options(template_default: str):
         option("-D", "--reply-delay", "reply_delay", default=0.0, type=float, help="Seconds to sleep between replies (e.g. 305 for a spaced Slack backfill so per-reply sender chrome survives; Discord needs none)"),
         option("-E", "--edit-replies", is_flag=True, help="Re-edit every already-posted reply to its current body (backfill after a format change; a Slack sender-variant reply keeps its name + avatar)"),
         option("-F", "--for-real", is_flag=True, help="With --redo-replies: actually post the new replies and delete the old ones (default: print the plan)"),
-        option("-H", "--reply-hour", type=int, default=None, help="cw template: UTC hour the sender variant's daily reply is taken from — the day's first scan at/after it (default 12 → the 12:01Z morning scan, 8:01 am ET; the day's other scans still feed the OP + plot, and with the config's `provisional: true` its earlier ones post a provisional reply)"),
+        option("-H", "--reply-hour", type=int, default=None, help="quota template: UTC hour the sender variant's daily reply is taken from — the day's first scan at/after it (default 12 → the 12:01Z morning scan, 8:01 am ET; the day's other scans still feed the OP + plot, and with the config's `provisional: true` its earlier ones post a provisional reply)"),
         option("-i", "--icons-dir", type=Path, default=None, help="Where the plot PNG is written + deployed from (default the config's `icons_dir`: job/icons, job/icons-cw)"),
+        option("-j", "--plan", "plan_path", help="With -n and -o/-d/-y: also write the selected edits as a thrds bulk-rewrite plan (JSON) to this path or URL, for review and apply on /admin/slack; the OP's plot is hosted, so its planned edit names a served image"),
         option("-L", "--file-settings", is_flag=True, help="Use the config file's `params` / `quota_marks`, not the site's live settings (`/api/digest-settings`, edited on /admin/slack; the default when the site has a row)"),
         option("-m", "--month", help="Month YYYY-MM (default: current UTC month)"),
         option("-n", "--dry-run", is_flag=True, help="Render the plot + print OP/replies; post & host nothing"),
@@ -3392,9 +3648,9 @@ def _digest_options(template_default: str):
         option("-R", "--redo-replies", is_flag=True, help="Re-post the month's replies under the current day rule, then delete the old ones (Slack, or Discord with -P discord; dry-run unless --for-real)"),
         option("-s", "--since", help="With --redo-replies: redo only the days from this one (YYYY-MM-DD) on; earlier days keep their replies, re-keyed to the current rule (a day's extra replies stay in the thread)"),
         option("-t", "--token", help="Slack bot token (default $SLACK_BOT_TOKEN)"),
-        option("-T", "--template", type=Choice(["gcs", "cw"]), default=template_default, help=f"Post style + preset config (default {template_default}): gcs = a reply per day, $/mo by storage class, class mosaic; cw = a reply per day, % of quota per bucket, quota sparkline + diff treemap"),
+        option("-T", "--template", type=Choice(["cost", "quota", "gcs", "cw"]), default=template_default, help=f"Post style + preset config (default {template_default}): cost = a reply per day, $/mo by storage class, class mosaic; quota = a reply per day, % of quota per bucket, quota sparkline + diff treemap (old names: gcs = cost, cw = quota)"),
         option("-u", "--url", "site_url", default=None, help="Site base for links (default the config's `site_url`, else $SITE_URL)"),
-        option("-V", "--variant", type=Choice(["sender", "body"]), default=None, help="Reply style (cw template): headline as the sender name, posted once from the day's morning scan (sender, default) or bold in the body, edited as the day's scans land (body)"),
+        option("-V", "--variant", type=Choice(["sender", "body", "weekly"]), default=None, help="Reply style: headline as the sender name, posted once from the day's morning scan (sender, default); quota template: bold in the body, edited as the day's scans land (body); a reply per week, `wk of M/D`, the week so far then a line per day, edited as each day lands (weekly)"),
         option("-y", "--replies", "reply_range", help="Re-apply only the already-posted replies of this inclusive day range (`A..B`, YYYY-MM-DD) to their current rendering, as -d/--reply"),
         option("-w", "--webhook", help="Discord webhook URL in the digest channel (default $<config discord_webhook_env>: gcs $DISCORD_GCS_USAGE_WEBHOOK, cw none; with -P discord)"),
         option("-W", "--preview-only", "preview_key", help="Write only the month's preview bundle under this channel key (a lowercase slug, listed in /admin/slack's thread selector): no Slack client, no plot hosted, nothing posted or edited"),
@@ -3408,6 +3664,7 @@ def _digest_options(template_default: str):
 
 
 def _digest(
+    as_of: str | None,
     bot_token: str | None,
     channel: str | None,
     config_path: Path | None,
@@ -3417,6 +3674,7 @@ def _digest(
     for_real: bool,
     reply_hour: int | None,
     icons_dir: Path | None,
+    plan_path: str | None,
     file_settings: bool,
     month: str | None,
     dry_run: bool,
@@ -3438,39 +3696,74 @@ def _digest(
     from dataclasses import replace
 
     from . import digest as dg
+    from . import digest_switch as ds
+    from .append_runner import Busy
 
     cfg = dg.load_config(template, config_path)
     cfg = replace(cfg, site_url=site_url or cfg.site_url, reply_hour=cfg.reply_hour if reply_hour is None else reply_hour)
-    if not file_settings:
-        cfg = dg.with_settings(cfg, dg.live_settings(cfg))
+    settings = None if file_settings else dg.live_settings(cfg)
+    cfg = dg.with_settings(cfg, settings)
     cfg = dg.with_settings(cfg, {"params": cfg.params if params_override is None else params_override,
                                  "quota_marks": marks_override or cfg.quota_marks})
     err(f"digest: quota_marks {cfg.quota_marks}, params {cfg.params!r}")
-    tpl = dg.template(cfg)
-    variant = variant or cfg.variant
+    as_of_d = dt.date.fromisoformat(as_of) if as_of else None
+    tpl = dg.template(cfg, as_of_d)
+    this_month = dt.datetime.now(dt.timezone.utc).date().replace(day=1)
+    m = dt.datetime.strptime(month, "%Y-%m").date() if month else as_of_d.replace(day=1) if as_of_d else this_month
+    root = root or cfg.resolve_root()
+    channel = channel or os.environ.get("SLACK_CHANNEL")
+    # the thread's variant (specs/digest-thread-variant.md): -V, else an admin's switch (the site's `digest_threads` row),
+    # else the live thread's, else the deployment default (the live settings' `variant`), else the config file's
+    states, live, row = {}, None, None
+    threaded = platform == "slack" and bool(channel) and dg.per_variant(cfg) and not (as_of_d or preview_key)
+    if threaded:
+        states = dg.thread_states(cfg, root, m, channel, tpl.variants)
+        try:
+            live = dg.live_of(states)
+        except dg.ThreadConflict as e:
+            raise SystemExit(str(e)) from None
+        row = ds.thread_row(cfg, channel, m)
+    override = variant
+    variant = ds.desired_variant(override=override, row=row, live=live, default=(settings or {}).get("variant"), file=cfg.variant)
     if variant not in tpl.variants:
         raise SystemExit(f"digest: the {cfg.template} template has no {variant!r} variant ({' | '.join(tpl.variants)})")
-    m = (
-        dt.datetime.strptime(month, "%Y-%m").date()
-        if month
-        else dt.datetime.now(dt.timezone.utc).date().replace(day=1)
-    )
-    root = root or cfg.resolve_root()
+    switch = live is not None and variant != live
 
     since_d = dt.date.fromisoformat(since) if since else None
     if since_d and not redo_replies:
         raise UsageError("-s/--since applies to -R/--redo-replies")
     days = [d for spec in reply_days for d in dg.day_range(spec)] + (dg.day_range(reply_range) if reply_range else [])
     selected = op_only or bool(days)
+    if as_of_d and (selected or not (dry_run or preview_key)):
+        raise UsageError("-A/--as-of previews (with -n or -W), never posts or edits (not with -o, -d or -y)")
     if selected and (edit_replies or redo_replies or platform != "slack"):
         raise UsageError("-o/--op, -d/--reply and -y/--replies re-apply Slack messages on their own (not with -E, -R or -P discord)")
+    if plan_path and not (dry_run and (selected or (override and not (edit_replies or redo_replies)))):
+        raise UsageError("-j/--plan writes a dry run's edits (-n with -o, -d or -y)")
     if preview_key:
         if selected or dry_run or edit_replies or redo_replies or platform != "slack":
             raise UsageError("-W/--preview-only writes only the bundle (not with -n, -o, -d, -y, -E, -R or -P discord)")
         dg.preview_only(tpl, root, m, preview_key, variant)
         return
     if dry_run and not selected:
+        if switch:
+            # the thread read once (the people's replies it would move, what deleted replies lose) with the bot token, and
+            # each deleted reply's links searched with a user token (`SLACK_SEARCH_TOKEN`, `search:read`), when there are
+            from thrds.slack import SlackClient
+
+            bot = secret(token, "SLACK_BOT_TOKEN")
+            plan = ds.switch_plan(tpl, root, m, channel, states, live, variant, client=SlackClient(bot, channel) if bot else None,
+                                  search=ds.link_search(secret(None, "SLACK_SEARCH_TOKEN")))
+            print(ds.format_switch_plan(plan))
+            if plan_path:
+                ds.write_switch_plan(plan_path, plan)
+                print(f"switch plan: {len(plan['post'])} to post, {len(plan['delete'])} to delete -> {plan_path}")
+            return
         print(dg.dry_run(tpl, root, m, variant))
+        if cfg.backlinks and channel and platform == "slack" and not as_of_d:
+            print(dg.backlinks_preview(tpl, root, m, channel, variant, _backlink_finder(secret(token, "SLACK_BOT_TOKEN"), channel)))
+        if plan_path:
+            print(f"switch plan: none, {m:%Y-%m}'s thread is " + (f"already {live}" if live else "not posted yet") + "; nothing written")
         return
 
     if platform == "discord":
@@ -3484,13 +3777,15 @@ def _digest(
             return
         err(f"digest: {'re-threaded' if redo_replies else 'converged'} {m:%Y-%m} (discord)" + (f", {len(plan['stale'])} old left undeleted" if plan.get("stale") else ""))
         return
-    channel = channel or os.environ.get("SLACK_CHANNEL")
     token = secret(token, "SLACK_BOT_TOKEN")
     if not (channel and token):
         raise SystemExit("digest: need SLACK_BOT_TOKEN + SLACK_CHANNEL (or -t/-c)")
     from thrds.slack import SlackClient
 
-    client = SlackClient(token, channel)
+    from .emoji_vocab import with_fallback
+
+    # the workspace's custom emoji are read once, at the first write: a disky emoji it lacks is posted as its stock one
+    client = with_fallback(SlackClient(token, channel), "digest")
     icons = icons_dir or _icons_dir(cfg.icons_dir, config_path)
 
     def deploy(local: Path, name: str) -> str | None:
@@ -3500,27 +3795,61 @@ def _digest(
         return dg.pages_deploy(icons, cfg.plot_project, cfg.plot_branch)
 
     if selected:
+        # re-applying edits the thread's messages as they are: the live variant's, unless -V names another
+        variant = override or live or variant
         changes = dg.apply_slack(tpl, root, m, client, channel, variant, op=op_only, days=days, icons_dir=icons, deploy_plot=deploy,
-                                 dry_run=dry_run)
+                                 dry_run=dry_run, host=bool(plan_path))
         if dry_run:
             print(f"digest {m:%Y-%m} in {channel} ({variant}): {len(changes)} to edit; dry-run, nothing edited")
             for c in changes:
                 print(f"  {'OP' if c.what == 'op' else c.what}  ts={c.ts}")
                 print("\n".join(f"    {line}" for line in c.body.split("\n")))
+            if plan_path:
+                from thrds.rewrite import find_ids
+
+                rp = dg.rewrite_plan(find_ids(client, [c.ts for c in changes]), changes, have=client.have)
+                dg.write_plan(plan_path, rp)
+                print(f"plan: {rp.summary() or 'nothing found'} -> {plan_path}")
         else:
             err(f"digest: re-applied {len(changes)} message(s) in {m:%Y-%m}'s thread ({variant})")
         return
     if redo_replies:
         # rule change: re-post every reply under the current day rule, then retire the old ones
-        plan = dg.redo_replies(tpl, root, m, client, channel, variant, since=since_d, icons_dir=icons, deploy_plot=deploy, reply_delay=reply_delay, for_real=for_real)
+        if for_real:
+            try:
+                with ds.thread_lease(cfg, root, m, channel):
+                    plan = dg.redo_replies(tpl, root, m, client, channel, variant, since=since_d, icons_dir=icons, deploy_plot=deploy,
+                                           reply_delay=reply_delay, for_real=True)
+            except Busy as e:
+                err(f"digest: busy, nothing re-threaded: {e}")
+                raise SystemExit(1) from None
+        else:
+            plan = dg.redo_replies(tpl, root, m, client, channel, variant, since=since_d, icons_dir=icons, deploy_plot=deploy, reply_delay=reply_delay)
         if for_real:
             err(f"digest: re-threaded {m:%Y-%m} ({variant}): {len(plan.get('posted', {}))} replies" + (f", {len(plan['stale'])} old left undeleted" if plan.get("stale") else ""))
             return
         _print_redo_plan(plan, f"{m:%Y-%m} in {channel} ({variant})", since_d)
         return
-    # the scheduled run (no -m) also closes the previous month's thread if its last day's provisional reply is still up
-    converge = dg.converge_slack if month else dg.converge_slack_now
-    converge(tpl, root, m, client, channel, variant, icons_dir=icons, deploy_plot=deploy, reply_delay=reply_delay, edit_replies=edit_replies)
+    # the scheduled run (no -m) also closes the previous month's thread if its last day's provisional reply is still up,
+    # and pins this month's OP; an explicit -m pins only when it names the current month. Under the month's thread lease:
+    # a switch from /admin/slack and the scheduled run never converge one thread at once
+    kw = dict(icons_dir=icons, deploy_plot=deploy, reply_delay=reply_delay, edit_replies=edit_replies)
+    if cfg.backlinks:
+        kw["backlinks"] = _backlink_finder(token, channel)
+    try:
+        with ds.thread_lease(cfg, root, m, channel):
+            if not month:
+                dg.close_previous(tpl, root, m, client, channel, variant, **kw)
+            if threaded:
+                ds.converge_thread(tpl, root, m, client, channel, variant, row=row, current=not month or m == this_month, **kw)
+            else:
+                dg.converge_slack(tpl, root, m, client, channel, variant, current=not month or m == this_month, **kw)
+    except Busy as e:
+        err(f"digest: busy, {m:%Y-%m} not converged (the next run does): {e}")
+        return
+    except ds.SwitchRefused as e:
+        err(str(e))
+        raise SystemExit(1) from None
     err(f"digest: converged {m:%Y-%m} ({cfg.template}, {variant})")
 
 
@@ -3544,52 +3873,285 @@ def _print_redo_plan(plan: dict, where: str, since: dt.date | None) -> None:
 
 
 @main.command()
-@_digest_options("gcs")
+@_digest_options("cost")
 def digest(**kw) -> None:
     """Converge the monthly digest thread: an OP (month-to-date headline,
     per-week bullets, plot) edited in place + one reply per UTC day, in Slack (default) or its Discord twin (`-P discord`:
     webhook OP with the plot attached, bot-opened thread, webhook replies).
     State beside the snapshots, per the config's `state`/`discord_state`
-    (gcs: digest/<YYYY-MM>.json; cw: digest/cw/<channel>/<variant>/<YYYY-MM>.json).
+    (cost: digest/<YYYY-MM>.json; quota: digest/<channel>/<variant>/<YYYY-MM>.json).
     See specs/done/digest-unification.md."""
     _digest(**kw)
 
 
 @main.command("cw-digest")
-@_digest_options("cw")
+@_digest_options("quota")
 def cw_digest(**kw) -> None:
-    """`digest -T cw` (kept so the cw job's invocation is unchanged)."""
+    """`digest -T quota` (kept so the cw job's invocation is unchanged)."""
     _digest(**kw)
 
 
+def _month_range(spec: str) -> list[dt.date]:
+    """`A..B` (inclusive `YYYY-MM`s) → each month's 1st, or a single `A`."""
+    a, sep, b = spec.partition("..")
+    lo, hi = (dt.datetime.strptime(s, "%Y-%m").date() for s in (a, b if sep else a))
+    if hi < lo:
+        raise UsageError(f"month range {spec!r}: {b} is before {a}")
+    out = [lo]
+    while out[-1] < hi:
+        out.append((out[-1].replace(day=28) + dt.timedelta(days=4)).replace(day=1))
+    return out
+
+
+@main.command("digest-config")
+@option("-C", "--config", "config_path", type=Path, help="The deployment's digest config (as `digest -C`)")
+@option("-r", "--root", help="Snapshots root (default the config's `root`)")
+@option("-T", "--template", type=Choice(["cost", "quota", "gcs", "cw"]), default="cost", help="The digest's template + preset config, as `digest -T`")
+def digest_config(config_path: Path | None, root: str | None, template: str) -> None:
+    """Print the converge config a Worker's digest converge reads (`digest.converge_config`, specs/slack-in-workers.md):
+    the site's `DIGEST_CONFIG` var is this, one line of JSON."""
+    import json
+
+    from . import digest as dg
+
+    cfg = dg.load_config(template, config_path)
+    print(json.dumps(dg.converge_config(dg.template(cfg), root or cfg.root), separators=(",", ":")))
+
+
+@main.command("digest-cfn")
+@option("-m", "--month", help="The month to converge (YYYY-MM; default the current UTC one, the scheduled run's)")
+@option("-n", "--max-steps", type=int, default=100, help="Give up after this many steps (default 100)")
+@option("-u", "--url", help="The site (default $SITE_URL); a dev stack in shadow mode converges without writing")
+@option("-w", "--max-wait", type=float, default=120, help="Longest wait for a step Slack asked to come back later (seconds, default 120)")
+def digest_cfn(month: str | None, max_steps: int, url: str | None, max_wait: float) -> None:
+    """Drive the site's digest converge (specs/slack-in-workers.md): `POST /api/digest/converge` as the job's grant
+    (`$SITE_TOKEN`, named by the site's `DIGEST_CFN_GRANT`), one step a request, until its job is done. Exit 0 when done,
+    1 when it failed (its error printed) or ran out of steps. A shadow job's report (its audit) is printed."""
+    import json
+    import time
+
+    from .deploy import site_token
+    from .site import SiteError, post_json
+
+    base = url or os.environ.get("SITE_URL")
+    token = site_token()
+    if not (base and token):
+        raise SystemExit("digest-cfn: need $SITE_URL (or -u) and $SITE_TOKEN")
+    body = {"month": month} if month else {}
+    for i in range(max_steps):
+        try:
+            job = json.loads(post_json(base, token, "/api/digest/converge", body))["job"]
+        except SiteError as e:
+            raise SystemExit(f"digest-cfn: {e}") from e
+        err(f"digest-cfn: {job['id']} step {job['steps']}: {job['state']} ({job['calls']} Slack calls){': ' + job['error'] if job.get('error') else ''}")
+        if job["state"] == "done":
+            if job["shadow"]:
+                report = job.get("report") or {}
+                audit = report.get("audit", [])
+                bad = [a for a in audit if a["same"] in ("differs", False)]
+                slugs = sum(a["same"] == "slugs" for a in audit)
+                print(f"shadow {report.get('month')} ({report.get('variant')}): {len(audit) - len(bad)}/{len(audit)} messages as rendered"
+                      + (f" ({slugs} up to their links' slug forms)" if slugs else "") + "; "
+                      f"{len(report.get('writes', []))} writes it would make"
+                      + ("" if report.get("create_only_refused") is None else f"; the store refused a create-only write over a record: {report['create_only_refused']}"))
+                for a in bad:
+                    print(f"  differs: {a['what']} {a['ts']}\n    live: {a.get('live')!r}\n    want: {a.get('want')!r}")
+            return
+        if job["state"] == "failed":
+            raise SystemExit(f"digest-cfn: {job['id']} failed: {job.get('error')}")
+        if job.get("retry_at"):
+            time.sleep(min(max_wait, max(0.0, job["retry_at"] / 1000 - time.time())))
+    raise SystemExit(f"digest-cfn: not done after {max_steps} steps")
+
+
+@main.command("digest-relink")
+@option("-c", "--channel", help="Slack channel id (default $SLACK_CHANNEL)")
+@option("-C", "--config", "config_path", type=Path, help="The deployment's digest config (as `digest -C`): where the threads' states live")
+@option("-j", "--plan", "plan_path", help="With -n: also write the edits as a thrds bulk-rewrite plan (JSON) to this path or URL")
+@option("-m", "--months", "month_spec", help="Month range `A..B` (YYYY-MM, inclusive) or one month (default: every month with a thread state)")
+@option("-n", "--dry-run", is_flag=True, help="Print each OP's before/after diff; edit and record nothing")
+@option("-r", "--root", help="Snapshots root (default the config's `root`); the threads' states live beside it")
+@option("-t", "--token", help="Slack bot token (default $SLACK_BOT_TOKEN)")
+@option("-T", "--template", type=Choice(["cost", "quota", "gcs", "cw"]), default="cost", help="The digest's template + preset config, as `digest -T` (default cost; quota for a `cw-digest` deployment)")
+@option("-V", "--variant", type=Choice(["sender", "body", "weekly"]), default=None, help="The threads' variant where a month has no live state of another (default the config's)")
+def digest_relink(
+    channel: str | None,
+    config_path: Path | None,
+    plan_path: str | None,
+    month_spec: str | None,
+    dry_run: bool,
+    root: str | None,
+    token: str | None,
+    template: str,
+    variant: str | None,
+) -> None:
+    """Link each month's digest OP to the previous and next months' threads (`← October · December →`, a side left out
+    where that month has no OP): only that line of each OP is rewritten, in the text Slack stores, never re-rendered,
+    so past months' figures stay as posted. Each month whose OP carries its links records `prev_url` / `next_url` in
+    its thread state; a re-run reads and edits nothing. The scheduled run does the same for the previous month once a
+    new month's OP is posted; this backfills existing threads."""
+    from thrds.slack import SlackClient
+
+    from . import digest as dg
+
+    if plan_path and not dry_run:
+        raise UsageError("-j/--plan writes a dry run's edits (with -n)")
+    cfg = dg.load_config(template, config_path)
+    variant = variant or cfg.variant
+    root = root or cfg.resolve_root()
+    channel = channel or os.environ.get("SLACK_CHANNEL")
+    token = secret(token, "SLACK_BOT_TOKEN")
+    if not (channel and token):
+        raise SystemExit("digest-relink: need SLACK_BOT_TOKEN + SLACK_CHANNEL (or -t/-c)")
+    # a thread switched between variants (specs/digest-thread-variant.md) is linked through its live state, whichever
+    variants = dg.template(cfg).variants if dg.per_variant(cfg) else ()
+    months = _month_range(month_spec) if month_spec else sorted({m for v in (variant, *variants)
+                                                                 for m in dg.state_months(root, cfg.state.format(channel=channel, variant=v))})
+    todo, plan, report = dg.relink(cfg, root, months, SlackClient(token, channel), channel, variant, dry_run=dry_run, variants=variants)
+    print(f"digest-relink {channel} ({variant}): {len(months)} month(s), {len(todo)} to relink"
+          + (f"; plan: {plan.summary()}" if todo else ""))
+    if dry_run:
+        months_of = {r.state["op_ts"]: r.month for r in todo}
+        for a in plan.actions:
+            print(f"{months_of[a.ts]:%Y-%m}  OP {a.ts}  {a.kind.value}" + (f": {a.reason}" if a.reason else ""))
+            if a.writes:
+                print(a.diff())
+        if plan_path:
+            dg.write_plan(plan_path, plan)
+            print(f"plan -> {plan_path}")
+        return
+    if report is not None:
+        print(f"applied: {report.summary()}")
+        if any(o.status.value not in ("done", "already") for o in report.outcomes) or any(a.kind.value == "blocked" for a in plan.actions):
+            raise SystemExit(1)
+
+
+
+
+@main.group("quota")
+def _quota() -> None:
+    """A digest config's quotas against where their providers state them (`quota_check`)."""
+
+
+@_quota.command("check")
+@option("-a", "--at", "at", help="Check the quotas in force at this ISO 8601 time (default now)")
+@option("-C", "--config", "config_path", type=Path, required=True, help="The deployment's digest config (`job/digest.yml`)")
+@option("-j", "--json", "as_json", is_flag=True, help="JSON rows, not the table")
+def _quota_check(at: str | None, config_path: Path, as_json: bool) -> None:
+    """Each quota in the config against its live source (`live: <source>:<key>`; `coreweave` reads
+    `$COREWEAVE_API_TOKEN`): its value in force now (`changes`), the source's, `ok` / `drift` / `missing` /
+    `unreadable` / `no source` (a quota naming none: Hugging Face serves no quota API), and its next scheduled
+    change. Read-only. Exit 1 on a drift or a quota the source no longer states, 3 when a source couldn't be read
+    (and nothing drifted), else 0."""
+    from . import digest as dg
+    from .quota_check import check, exit_code, rows_json, table
+
+    cfg = dg.load_config("quota", config_path)
+    now = dg.utc_at("--at", at) if at else dt.datetime.now(dt.timezone.utc)
+    rows = check(cfg, now)
+    sys.stdout.write(rows_json(rows) if as_json else table(rows, cfg))
+    for r in rows:
+        if r.status in ("drift", "missing", "unreadable"):
+            err(f"quota check: {r.pool} {r.quota}: {r.status}{f' ({r.detail})' if r.detail else ''}")
+    sys.exit(exit_code(rows))
+
+
+@main.group("emoji")
+def _emoji() -> None:
+    """disky's emoji vocabulary (`emoji_vocab`, specs/emoji-vocabulary.md): its TS table, the `disky` pack's images,
+    and which of them a Slack workspace lacks."""
+
+
+@_emoji.command("vocab")
+def _emoji_vocab() -> None:
+    """Print the vocabulary as JSON for the TS side: `packages/pages-kit/src/emoji/vocab.json` is this output
+    (`dt-cloud emoji vocab > packages/pages-kit/src/emoji/vocab.json` after changing a key; a test compares them)."""
+    from .emoji_vocab import vocab_json
+
+    sys.stdout.write(vocab_json())
+
+
+def _emoji_keys(keys: tuple[str, ...], keys_file) -> list[str]:
+    """`-k` keys plus `-K` file's (the first tab-separated column of each nonblank line: `emoji check`'s output)."""
+    return [*keys, *(line.split("\t")[0].strip() for line in (keys_file or []) if line.strip())]
+
+
+@_emoji.command("build")
+@option("-a", "--all", "everything", is_flag=True, help="Also the keys no writer produces today (a shrinking pool's chip in a color it can't have)")
+@option("-k", "--key", "keys", multiple=True, help="A key or a family prefix (`trend`, `runway.star`, `pool.3`); repeatable; default the whole pack")
+@option("-K", "--keys-file", type=File("r"), help="Keys, one a line (first tab-separated column; `-` stdin): `dt-cloud emoji check | dt-cloud emoji build -o DIR -K -`")
+@option("-o", "--out", type=Path, required=True, help="Dir to write `<name>.png` into: only the emoji, named so Slack's upload fills in each name")
+@option("-p", "--pack", default="disky", help="The pack (default disky)")
+@option("-s", "--sheet", type=Path, help="Also write a contact sheet PNG here (light and dark rows), outside -o")
+def _emoji_build(everything: bool, keys: tuple[str, ...], keys_file, out: Path, pack: str, sheet: Path | None) -> None:
+    """Render the pack's custom emoji (128 px, transparent, at most 128 KB each: Slack's limits): the trend arrows
+    (`arrow_degN`), runway colors (`runway-N`, `runway-<shape>-N`) and arrow chips (`pool-chip-N-D`). Needs Pillow
+    (the `emoji` extra)."""
+    from .emoji_draw import build
+    from .emoji_vocab import selected
+
+    want = _emoji_keys(keys, keys_file)
+    if keys_file is not None and not want:
+        err("emoji build: no keys given (nothing missing?); nothing written")
+        return
+    chosen = selected(want, pack, everything)
+    if want and not chosen:
+        raise SystemExit(f"emoji build: no {pack} emoji under {', '.join(want)}")
+    paths = build(chosen, out, sheet)
+    err(f"emoji build: {len(paths)} emoji in {out}" + (f", sheet {sheet}" if sheet else ""))
+
+
+@_emoji.command("check")
+@option("-a", "--all", "everything", is_flag=True, help="Also the keys no writer produces today")
+@option("-k", "--key", "keys", multiple=True, help="A key or a family prefix (`trend`, `runway`, `pool`); repeatable; default the whole pack")
+@option("-p", "--pack", default="disky", help="The pack (default disky)")
+@option("-t", "--token", help="Slack bot token with `emoji:read` (default $SLACK_BOT_TOKEN)")
+def _emoji_check(everything: bool, keys: tuple[str, ...], pack: str, token: str | None) -> None:
+    """Which of the pack's custom emoji the token's Slack workspace lacks: one `<key>\t:<name>:` line each on stdout
+    (what `emoji build -K -` reads), the workspace and a count on stderr. Exit 0 when it has them all, 1 when any are
+    missing (posts show those as their stock emoji), 3 when the workspace's emoji can't be read."""
+    from thrds.slack import SlackClient
+
+    from .emoji_vocab import missing, selected
+
+    token = secret(token, "SLACK_BOT_TOKEN")
+    if not token:
+        raise SystemExit("emoji check: need SLACK_BOT_TOKEN (or -t)")
+    client = SlackClient(token=token, channel="")
+    try:
+        who = client._request("auth.test")
+        have = set(client.fetch_workspace_emoji())
+    except Exception as e:  # noqa: BLE001 — reported, exit 3: no answer either way
+        print(f"emoji check: can't read the workspace's emoji ({type(e).__name__}: {e})", file=sys.stderr)
+        sys.exit(3)
+    chosen = selected(keys, pack, everything)
+    lacking = missing(chosen, have)
+    for k in lacking:
+        print(f"{k.key}\t:{k.custom}:")
+    print(f"emoji check: {who.get('team', '?')} ({who.get('url', '?')}): {len(lacking)} of {len(chosen)} {pack} emoji missing", file=sys.stderr)
+    sys.exit(1 if lacking else 0)
 
 
 @main.command("discord-emoji")
 @option("-b", "--bot-token", help="Discord bot token (default $DISCORD_BOT_TOKEN)")
-@option("-i", "--icons", type=Path, help="Dir of arrow_deg*.png glyphs (default job/icons/arrows)")
+@option("-i", "--icons", type=Path, help="Dir of the pack's PNGs, each named for its Slack emoji (`dt-cloud emoji build -o DIR`; default job/icons/arrows, the trend arrows)")
 @option("-n", "--dry-run", is_flag=True, help="Say what would be uploaded; upload nothing")
 def discord_emoji(bot_token: str | None, icons: Path | None, dry_run: bool) -> None:
-    """Upload the digest's trend-arrow glyphs (arrow_deg-80 … arrow_deg80) as
-    application emoji on the bot, so `digest -P discord` can render `:arrow_degN:`
-    as `<:arrow_degN:id>` (negatives become `arrow_degmN`: Discord names allow no
-    `-`). Idempotent: names already on the app are kept. Prints `name id` for the
-    whole set on stdout."""
-    import re
-
-    from . import digest as dg
+    """Upload the emoji vocabulary's images in ``-i`` (`emoji_vocab`: `<custom>.png`, e.g. `arrow_deg-30.png`,
+    `runway-3.png`, `pool-chip-8-40.png`) as application emoji on the bot, each under its Discord name (Discord names
+    allow no `-`: `arrow_degm30`, `runway_3`, `pool_chip_8_40`), so `digest -P discord` renders them as `<:name:id>`;
+    one the app lacks is posted as its stock emoji. Idempotent: names already on the app are kept. Prints `name id` for
+    the whole set on stdout."""
     from . import discord_api as api
+    from .emoji_vocab import BY_CUSTOM
 
     bot_token = secret(bot_token, "DISCORD_BOT_TOKEN")
     if not bot_token:
         raise SystemExit("discord-emoji: need DISCORD_BOT_TOKEN (or -b)")
     icons = icons or _icons_dir() / "arrows"
-    glyphs = {
-        dg.emoji_name(int(m.group(1))): p
-        for p in sorted(icons.glob("arrow_deg*.png"))
-        if (m := re.fullmatch(r"arrow_deg(-?\d+)\.png", p.name))
-    }
+    glyphs = {k.discord: p for p in sorted(icons.glob("*.png")) if (k := BY_CUSTOM.get(p.stem)) and k.discord}
     if not glyphs:
-        raise SystemExit(f"discord-emoji: no arrow_deg*.png under {icons}")
+        raise SystemExit(f"discord-emoji: no vocabulary emoji (`<custom name>.png`) under {icons}")
     app = api.app_id(bot_token)
     have = api.app_emojis(bot_token, app)
     for name, p in glyphs.items():
@@ -3728,7 +4290,7 @@ from .static_append import cli as _static_append  # noqa: E402
 from .static_catalog import cli as _static_catalog  # noqa: E402
 from .static_drill import cli as _static_drill  # noqa: E402
 from .static_runner import add_cmd as _static_runs_add, check_priors_cmd as _static_runs_check_priors, lag_cmd as _static_runs_lag, merge_cmd as _static_runs_merge  # noqa: E402
-from .static_runner import r2_cmd as _static_runs_r2  # noqa: E402
+from .static_runner import adopt_cmd as _static_runs_adopt, r2_cmd as _static_runs_r2  # noqa: E402
 from .static_merge import carry_cmd as _static_runs_carry  # noqa: E402
 from .static_names import cli as _static_names  # noqa: E402
 from .static_roots import cli as _static_roots  # noqa: E402
@@ -3739,6 +4301,7 @@ _static_names.add_command(_static_catalog)
 _static_append.add_command(_static_drill)
 _static_append.add_command(_static_runs_add)
 _static_append.add_command(_static_runs_merge)
+_static_append.add_command(_static_runs_adopt)
 _static_append.add_command(_static_runs_lag)
 _static_append.add_command(_static_runs_check_priors)
 _static_append.add_command(_static_runs_r2)
@@ -3756,11 +4319,13 @@ from .diff_check import diff_check_cmd as _diff_check  # noqa: E402
 main.add_command(_diff_check)
 from .diff_bench import diff_bench_cmd as _diff_bench  # noqa: E402
 main.add_command(_diff_bench)
+from .vm_bench import vm_bench_cmd as _vm_bench  # noqa: E402
+main.add_command(_vm_bench)
 from .vm_pack import cli as _vm_pack  # noqa: E402
 main.add_command(_vm_pack)
 from .interval_store import cli as _interval_store  # noqa: E402
-from .interval_append import append_cmd as _interval_append, cli as _interval_runs, merge_cmd as _interval_merge  # noqa: E402
-from .interval_local import add_cmd as _interval_local_add, build_cmd as _interval_local_build, current_cmd as _interval_local_current  # noqa: E402
+from .interval_append import append_cmd as _interval_append, cli as _interval_runs, deferral_cmd as _interval_deferral, merge_cmd as _interval_merge  # noqa: E402
+from .interval_local import add_cmd as _interval_local_add, build_cmd as _interval_local_build, compact_cmd as _interval_local_compact, current_cmd as _interval_local_current, mirror_cmd as _interval_local_mirror, prune_cmd as _interval_local_prune  # noqa: E402
 from .interval_export import export_cmd as _interval_export  # noqa: E402
 from .interval_backfill import backfill_cmd as _interval_backfill  # noqa: E402
 from .interval_churn import backfill_cmd as _interval_backfill_churn  # noqa: E402
@@ -3773,7 +4338,10 @@ from .level_sim import level_sim_cmd as _interval_level_sim  # noqa: E402
 
 _interval_store.add_command(_interval_local_build)
 _interval_store.add_command(_interval_local_add)
+_interval_store.add_command(_interval_local_compact)
 _interval_store.add_command(_interval_local_current)
+_interval_store.add_command(_interval_local_mirror)
+_interval_store.add_command(_interval_local_prune)
 _interval_store.add_command(_interval_export)
 _interval_store.add_command(_interval_backfill)
 _interval_store.add_command(_interval_backfill_churn)
@@ -3784,6 +4352,7 @@ _interval_store.add_command(_interval_backfill_attribution)
 _interval_store.add_command(_interval_attribution_convert)
 _interval_store.add_command(_interval_append)
 _interval_store.add_command(_interval_merge)
+_interval_store.add_command(_interval_deferral)
 _interval_store.add_command(_interval_runs)
 _interval_store.add_command(_interval_layout_sim)
 _interval_store.add_command(_interval_level_sim)
@@ -3801,6 +4370,9 @@ _scan_runs.add_command(_scan_cost)
 from .scan_tasks import task_cmd as _scan_task  # noqa: E402
 
 _scan_runs.add_command(_scan_task)
+from .scan_rerun import rerun_cmd as _scan_rerun  # noqa: E402
+
+_scan_runs.add_command(_scan_rerun)
 
 from .scan_started import stamp_started as _stamp_started  # noqa: E402
 
@@ -3853,18 +4425,29 @@ def _secrets() -> None:
 
 
 @_secrets.command("exec")
+@option("-f", "--files", is_flag=True, help="Read each secret from this job's Iris secret bundle (`$RIGGING_SECRETS_DIR`, else `/run/rigging/secrets`), not Secret Manager")
 @option("-p", "--project", help="GCP project the bare secret names are in (default: `$GCP_PROJECT`, else ADC's)")
 @option("-s", "--secret", "bindings", multiple=True, help="ENV=SECRET[@VERSION] (repeatable): set ENV from the secret when it is unset")
 @argument("cmd", nargs=-1, required=True)
-def _secrets_exec(project: str | None, bindings: tuple[str, ...], cmd: tuple[str, ...]) -> None:
+def _secrets_exec(files: bool, project: str | None, bindings: tuple[str, ...], cmd: tuple[str, ...]) -> None:
     """Run CMD with each `-s` secret in its environment, fetched as the caller's credentials (a Batch VM's service
     account). Values never reach argv, logs or a task's work dir (unlike Nextflow's `secret` store, which writes
-    them into `.command.run`); already-set variables are kept, so a job spec's `secretVariables` still win."""
-    from .gcp import gcp_project, session
-    from .secrets import resolve
+    them into `.command.run`); already-set variables are kept, so a job spec's `secretVariables` still win.
 
+    `-f` (a scan task on Iris, specs/cw2.md §2.3): each SECRET is a file the head delivered with the task's job, and
+    sets ENV whether or not it is set (a child job inherits its parent's env; the binding is the task's own)."""
     env = dict(os.environ)
-    if bindings:
+    if files:
+        from .secrets import resolve_bundle
+
+        try:
+            env.update(resolve_bundle(list(bindings), env))
+        except (LookupError, ValueError) as e:
+            raise SystemExit(f"secrets exec: {e}")
+    elif bindings:
+        from .gcp import gcp_project, session
+        from .secrets import resolve
+
         env.update(resolve(list(bindings), project or gcp_project(), session(), env))
     os.execvpe(cmd[0], list(cmd), env)
 
@@ -3925,10 +4508,12 @@ def _scan_steps() -> None:
 @option("-F", "--fresh", is_flag=True, help="Run every task with Nextflow's cache off (each step still skips what its own outputs say is done): after a cached task's output was lost")
 @option("-n", "--dry-run", is_flag=True, help="Write the params, executor config and history line; print the Nextflow command; run nothing")
 @option("-N", "--nf-dir", type=Path, default=None, help="Where `scan.nf` + `base.config` are (default `$DT_NF_DIR`, else `job/nf`)")
+@option("-o", "--only", multiple=True, help="Run only this step's calls (repeatable; `scan steps` names the steps): the DAG cut to them, their deps taken as done. A failed step re-run once its cause is fixed, for the scan `$SNAP_ID` / `$GEN` / `$DT_JOB_START` name; unrecorded (specs/scan-step-rerun.md)")
 @option("-R", "--reproc", is_flag=True, help="Re-aggregate from the archived listings / layer-2s: skip `list`, run from `index` (REPROC=1: unrecorded, no serving side effects)")
 @option("-w", "--launch-dir", type=Path, default=None, help="Nextflow's launch dir (default: the profile's `work` for the local executor, else `$TMPDIR/nf-<scan>`)")
 @argument("profile_path", type=Path)
-def _scan_head(fresh: bool, dry_run: bool, nf_dir: Path | None, reproc: bool, launch_dir: Path | None, profile_path: Path) -> None:
+def _scan_head(fresh: bool, dry_run: bool, nf_dir: Path | None, only: tuple[str, ...], reproc: bool, launch_dir: Path | None,
+               profile_path: Path) -> None:
     """Run one scan of the deployment PROFILE_PATH describes (`job/profiles/<deployment>.yml`) through
     `job/nf/scan.nf`: `$SNAP_ID` / `$GEN` / `$DT_JOB_START` when set (resuming that scan's session), else stamped now."""
     from .image_sha import log_job_stamp
@@ -3936,12 +4521,20 @@ def _scan_head(fresh: bool, dry_run: bool, nf_dir: Path | None, reproc: bool, la
 
     log_job_stamp("scan head")
     nf = nf_dir or Path(os.environ.get("DT_NF_DIR") or "job/nf")
-    sys.exit(head(profile_path, nf.absolute(), launch_dir, reproc=reproc, fresh=fresh, dry_run=dry_run))
+    sys.exit(head(profile_path, nf.absolute(), launch_dir, reproc=reproc, fresh=fresh, dry_run=dry_run, only=only))
 
 
 from .scan_retire import retire_cmd as _scan_retire  # noqa: E402
 
 _scan.add_command(_scan_retire)
+
+from .scan_box import cli as _scan_box  # noqa: E402
+
+_scan.add_command(_scan_box)
+
+from .job_backend import cli as _local_job  # noqa: E402
+
+main.add_command(_local_job)
 
 
 from .cf_usage import cli as _cf_usage, generations_cli as _cf_generations  # noqa: E402
@@ -3972,6 +4565,10 @@ main.add_command(_image_build)
 from .monitoring_relay import cli as _monitoring_relay  # noqa: E402
 
 main.add_command(_monitoring_relay)
+
+from .batch_events import cli as _batch_events  # noqa: E402
+
+main.add_command(_batch_events)
 
 from .eligibility_census import eligibility_census_cmd as _eligibility_census  # noqa: E402
 

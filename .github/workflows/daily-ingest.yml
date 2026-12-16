@@ -57,8 +57,9 @@ jobs:
       HCCS_ENDPOINT: ${{ secrets.R2_HCCS_ENDPOINT_URL }}
       AWS_DEFAULT_REGION: auto
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install uv
+        run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: uv python install 3.12
       - name: Install (disk-tree bulk lister + dt_cloud)
         run: |

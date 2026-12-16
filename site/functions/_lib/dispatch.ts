@@ -34,7 +34,7 @@ export const SWEEPS_OFF = 'sweep and job dispatch is off in this environment (SW
 export const sweepsOff = (env: { SWEEP_DISPATCH?: string }): boolean => env.SWEEP_DISPATCH === '0'
 
 /** What a dispatch selected, by the sizes its page showed at the scan. Display only (a run's row until its manifest
- *  says, Slack's dispatched line): client-sent, and nothing about what a run deletes reads it. */
+ *  says, the thread's dispatched line): client-sent, and nothing about what a run deletes reads it. */
 export interface Expected { bytes: number; objects: number }
 
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0

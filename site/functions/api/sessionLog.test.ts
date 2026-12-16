@@ -8,6 +8,7 @@ import { onRequest } from './session-log/[[path]]'
 import { gateFor } from '../_lib/auth'
 import { sqliteD1 } from '../_lib/testD1'
 import { d1SessionLogStore } from '@open-athena/auth/session-log/d1'
+import { emailSub, sessionCookie, signSession } from '@open-athena/auth'
 import type { SessionFilter } from '@open-athena/auth/session-log'
 const listSessions = (db: D1Database, filter: SessionFilter) => d1SessionLogStore(db).listSessions(filter)
 const purge = (db: D1Database, cutoff: number) => d1SessionLogStore(db).purge(cutoff)
@@ -671,4 +672,38 @@ it('keeps cancelled API requests in the session while counting only real failure
   expect(response.status).toBe(204)
   expect(raw.prepare('SELECT n_events, n_errors FROM session_log').all()).toEqual([{ n_events: 3, n_errors: 2 }])
   expect((await d1SessionLogStore(db).sessionDetail('sid-cancel'))?.events).toEqual(events.map(event => ({ ...event, pid: 'pid-cancel', seq: 0, _received_ms: NOW })))
+})
+
+it("an agent's tab (`?via=agent` on its posts, the `x-disky-via` header, or a `disky-agent` user agent) logs as `agent`, in bursts apart from the person's", async () => {
+  const { db, raw } = await sqliteD1()
+  const SECRET = 's'.repeat(32)
+  const env = { DB: db, SESSION_SECRET: SECRET, BASE_SCOPE: 'cw', STAFF_DOMAIN: 'example.test' }
+  raw.prepare('INSERT INTO session_log_switch VALUES (1, ?, ?, ?)').run(NOW + 86_400_000, 'ops', NOW / 1000)
+  const cookie = sessionCookie(await signSession(emailSub('ann@example.test'), SECRET, NOW, 3600), { name: 'oa_auth', ttlS: 3600, secure: true }).split(';')[0]
+  const later: Promise<unknown>[] = []
+  const post = async (sid: string, query: string, headers: Record<string, string> = {}) => {
+    const request = new Request(`${HOST}/api/session-log${query}`, {
+      method: 'POST', headers: { cookie, 'user-agent': 'UA/1', ...headers },
+      body: JSON.stringify({ sid, pid: 'pid-111111', seq: 0, build: 'b', events: [{ t: NOW, k: 'start', u: '/' }] }),
+    })
+    const res = await onRequest({ request, env, waitUntil: (p: Promise<unknown>) => { later.push(p) } } as never)
+    await Promise.all(later)
+    return res.status
+  }
+  expect([
+    await post('sid-person', ''),
+    await post('sid-agentq', '?via=agent'),
+    await post('sid-agenth', '', { 'x-disky-via': 'agent' }),
+    await post('sid-agentu', '', { 'user-agent': 'Mozilla/5.0 HeadlessChrome/131.0.0.0 disky-agent/1' }),
+  ]).toEqual([204, 204, 204, 204])
+  expect(raw.prepare('SELECT sid, email, via FROM session_log ORDER BY sid').all()).toEqual([
+    { sid: 'sid-agenth', email: 'ann@example.test', via: 'agent' },
+    { sid: 'sid-agentq', email: 'ann@example.test', via: 'agent' },
+    { sid: 'sid-agentu', email: 'ann@example.test', via: 'agent' },
+    { sid: 'sid-person', email: 'ann@example.test', via: 'session' },
+  ])
+  expect(raw.prepare('SELECT id, actor, via, sids FROM activity_bursts ORDER BY id').all()).toEqual([
+    { id: 1, actor: 'ann@example.test', via: 'session', sids: '["sid-person"]' },
+    { id: 2, actor: 'ann@example.test', via: 'agent', sids: '["sid-agentq","sid-agenth","sid-agentu"]' },
+  ])
 })

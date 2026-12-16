@@ -31,12 +31,13 @@ export const isPathScope = (scope: string): boolean => /^[a-z0-9-]+:hide:/.test(
  *  bucket bytes, D1-held path lists, and answers naming paths that no route
  *  filters (name search summaries and covers, the static-index bench, the
  *  append stores' health, scan-run outputs, the digest's image: a drawn diff
- *  of whatever path its caller names). */
+ *  of whatever path its caller names; whole-bucket non-live sums; the digest's
+ *  converge and Slack jobs, which name its channel and message ids). */
 export const RESTRICTED_BLOCKED = [
   '/api/path-index', '/v1', '/api/plans', '/api/actions', '/api/db', '/api/owners',
   '/api/estate', '/api/assignments', '/api/sweep', '/api/plan-sweep', '/api/og',
   '/api/name-summary', '/api/name-summary-registry', '/api/static-bench', '/api/filter-cover', '/api/name-matches', '/api/health', '/api/scan-runs',
-  '/api/digest-image',
+  '/api/digest-image', '/api/digest-threads', '/api/non-live', '/api/digest/converge', '/api/slack-jobs',
 ]
 
 export const blockedForRestricted = (pathname: string): boolean =>
@@ -167,6 +168,10 @@ export const restrictedSearchRefused = (): Response => refused('search isn’t a
 
 /** 403 for an owner, class or lens scope at or above a hidden dir (`scopeReachesHidden`); a refusal, as above. */
 export const restrictedScopeRefused = (): Response => refused('this owner, class or user view isn’t available here on this link', 'restricted-scope')
+
+/** 403 for a bucket group (`?g=`) holding a hidden dir (a member at or above one, `groupReachesHidden`); a refusal,
+ *  as above. */
+export const restrictedGroupRefused = (): Response => refused('this bucket group isn’t available on this link', 'restricted-group')
 
 /** 403 for a route a restricted link can't use (raw bytes, D1 path lists). */
 export const restrictedForbidden = (): Response =>

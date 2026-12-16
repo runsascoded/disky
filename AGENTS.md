@@ -150,7 +150,7 @@ disk-tree bulk-list URI    # Shard URI's object listing (gcs:// | s3:// | r2:// 
                           # (current tree; LFS deduped by oid) + `<repo>/@history/@unlisted` (what
                           # `usedStorage` bills beyond it), so non-`git` bytes sum to the billing page;
                           # `storage_class_id` public 1 / private 5 / unbilled git 6 (`import -s hf -p
-                          # storage_class_id`). `-L` per-object history via `lfs-files` (write token), `-D`
+                          # storage_class_id`). `-L` old LFS versions via `lfs-files` under `<repo>/@history/<branch>/<filename>` (the ref each was pushed to; `/<oid>` when one ref pushed several), on a write-scoped token (`HF_LFS_TOKEN`, else `HF_TOKEN`), `-D`
                           # repo-level dates (50→1000 entries/page); `-w` = requests in flight (429s at 8)
 disk-tree import -l GLOB…  # Aggregate listing(s) into a canonical layer-2 per bucket (`-b`; default every
                           # bucket in the listings): `-e pandas|duckdb|stream`, `-p` pivot sums, `-m`
@@ -193,7 +193,7 @@ dt-cloud path-index -p BUCKET [-K LO:HI] -P DIR/path-index.parquet …  # One pa
 dt-cloud path-index-merge -o SNAP -P DIR/path-index.parquet [-S] PART_DIR…  # The parts k-way merged by each
                           # sort's key into exactly the one pass's bytes (same 8K groups, a split bucket's root rebuilt),
                           # + sidecars, `attr.tsv`, `age.json`/`meta.json`. Scan step: `options.index.parts`
-                          # (`{bucket: [bounds]}`; `{}` = per bucket) → scan.nf's `index_part` fan-out, then `index` merges
+                          # (`{bucket: [bounds]}`; `{}` = per bucket) → the scan DAG's `index_part` fan-out, then `index` merges
 dt-cloud index-recut SRC OUT  # Re-cut a published generation's `bysize` from its `path` sort into a NEW
                           # generation dir (never over one): `-c` checks root + depth-1 views against per-path
                           # sums over `path` (`bysize_check`); then `index-sync -v bysize -g <gen>` points at it
@@ -204,6 +204,16 @@ dt-cloud dups -o OUT INDEX  # A scan's duplicate-candidate groups (specs/dups.md
                           # crc32c (`exact`; a differing `moved` copy dropped), `-g N` crc32c spot checks on GCS (groups `-l` left
                           # unsettled) → `dups.parquet` + `dups.json`
                           # (the `dups` scan step writes them beside the index; `/api/dups` + `/dups` read them, `DUPS=1`)
+dt-cloud emoji check [-k KEY]…  # The emoji vocabulary (`emoji_vocab.py`, specs/emoji-vocabulary.md): which `disky` pack
+                          # emoji ($SLACK_BOT_TOKEN's workspace) lacks, `<key>\t:<name>:` a line; exit 1 when any (posts
+                          # write those as their stock emoji: each Slack writer reads `emoji.list` once a run), 3 unreadable.
+                          # `emoji build -o DIR [-K -]` draws them (Pillow, the `emoji` extra) for the upload
+                          # (`.claude/skills/slack-emoji-install`); `emoji vocab` is the TS table (pages-kit `emoji/vocab.json`)
+dt-cloud quota check -C CONFIG [-a AT] [-j]  # A digest config's quotas against where their providers state them (`quota_check.py`): each
+                          # quota naming a live source (`live: coreweave:<zone>`: CoreWeave's `cwobject_quota_info`, `$COREWEAVE_API_TOKEN`)
+                          # vs its value in force now (`changes`), `ok` / `drift` / `missing` / `unreadable`, and `no source` (Hugging
+                          # Face serves no quota API) with its next scheduled change. Exit 1 on drift or missing, 3 unreadable. Scan
+                          # step `quota-check` (opt-in): a failure is a warn alert, its source's token in `options.quota-check.secrets`
 dt-cloud admins check -d DB -o ORG [-c CONFIG] [-j] [-x HANDLE]…  # A deployment's admin list (`admin_emails.github`: the handles recorded
                           # on `/admin`) against a GitHub org's owners (`gh api orgs/ORG/members?role=admin`; run as an org
                           # member): who is an owner but not an admin, and the reverse; rows without a handle are counted.
@@ -229,6 +239,12 @@ dt-cloud static-names add -g GEN -L LAYOUT -s SCANS -o STORE  # Append every sca
                           # gets them only by a rebuild into a new GEN — `manifests/<id>.json`), then the binary counter's carries; a URL
                           # store's generation is mirrored into `-w`, new files go up data → `meta.json`s → manifests after each scan (and its carries): a failure loses only that scan.
                           # Small deployments' path (the r2 demo's daily ingest); gcs/cw run the stages on Batch
+python -m dt_cloud.static_merge race -i IMAGE [-a] [-t STEP]  # Race the running static-names compaction with IMAGE: its Batch
+                          # spec cloned (machine, disks, env; the profile's image too, for the fan-out helpers), `compact-probe`
+                          # seeded from its checkpoint through STEP (default `fold/spilled`), the new generation uploaded under
+                          # `gs://<scratch>/races/<new gen>-<name>/`; no lease or publish. `compact --prebuilt <that>/upload`
+                          # publishes it (cancel the rival first); `-a`: the race does that itself if it finishes first. A
+                          # generation that moved on meanwhile refuses the loser's fold (`prebuilt_fold`). `-x` prints the spec
 dt-cloud generation-gc -t KIND -o STORE -k PIN…  # Collect verified compaction predecessors: plans by default, `-x -s SCRATCH` executes
                           # (protocol, receipts, grace and pins: `specs/done/generation-gc-and-r2-copy.md`)
 dt-cloud interval-store migrate-object-version -g OLD -O NEW -o STORE  # Adopt string object versions without raw listings:
@@ -241,14 +257,29 @@ dt-cloud interval-store build -g GEN -L LAYOUT -s SCANS -o STORE  # The interval
                           # `<STORE>/interval-store/GEN/` (a dir or `gs://`/`r2://`/`s3://` URL; `scans.json` last;
                           # never over a generation). The staged per-range Batch stage is `interval-store build-ranges`
 dt-cloud interval-store add [-g GEN] -L LAYOUT -s SCANS -o STORE  # Append every scan after GEN's newest as a run (per-range
-                          # append over the open versions refolded from base + runs, run cut, `manifests/<id>.json`),
-                          # then the due carries; a URL store mirrors into `-w`, uploads data → `meta.json`s → manifests.
+                          # append over the open versions refolded from base + runs, each range in key sub-ranges of ≤ `-B`
+                          # estimated bytes, default from DuckDB's limit, `0` whole: the same bytes at any `-B`; run cut,
+                          # `manifests/<id>.json`), then the due carries; a URL store mirrors into `-w`, uploads data →
+                          # `meta.json`s → manifests.
                           # Reports peak work-disk/RSS per stage and scan. Every interval-store key goes through
                           # `blobstore.Store` (a profile's bare bucket name = `gs://`); `r2`/`r2-copy` are no-ops when the
                           # store is the serving R2 bucket. Every 2^L scans (`-C L`, default 5; `none`: never) it compacts
                           # base + runs into a new generation (`interval_compact`: a fresh build's bytes), then moves
                           # `interval-store/CURRENT.json` to it (the site follows it when `INTERVAL_STORE_GEN` is unset);
-                          # `-g` defaults to that pointer. `interval-store current -o STORE [-s GEN]` prints / sets it
+                          # `-g` defaults to that pointer. `interval-store current -o STORE [-s GEN]` prints / sets it.
+                          # `interval-store prune -o STORE [-n] [-j]`: `add`'s two prunes alone, by the store's own write times
+                          # (folded runs, compacted predecessors past `-G`), the plan first checked against the pointer, each
+                          # due generation's successor chain and every manifest the grace keeps (a failure deletes nothing, exit 1);
+                          # `-n` lists it: a cleanup reviewed, then run on purpose. A real one deletes only what it planned and
+                          # holds the compaction lease meanwhile (another holder: exit 6, nothing deleted)
+                          # `-J PROFILE` (scan step: `options.interval-store.compact_job.profile`): that compaction is a Batch
+                          # job of its own instead (`interval_compact_job`: the staged path's `compact` stage spec, one id per
+                          # generation and newest manifest, not waited on, its failure a `batch-events` alert), whose task is
+                          # `interval-store compact -o STORE` (`run_compaction` over the store, mirrored into `-w`); its
+                          # compaction lease (`<store>/interval-store/compacting.lease.json`) makes a later `add -J` exit 6
+                          # (`COMPACTING`) without appending, a deferral the next `add` catches up
+                          # `interval-store mirror -o STORE [-g GEN] -w DIR`: `add`'s read alone (what it mirrors of the generation;
+                          # off R2/S3, like GCS, every file in 64 MiB ranged slices over 32 workers, its slowest slice logged)
 dt-cloud interval-store backfill-attribution -O NEW -o STORE [-s ROOT]  # The roster attribution table
                           # (specs/attr-interval-table.md): each scan's `attribution.parquet` (`path-index -a` writes it
                           # beside the sorts; key `(depth, path)`, change columns `user`, `source`, `evidence`) versioned
@@ -296,8 +327,10 @@ dt-cloud interval-store level-sim GEN REQUESTS  # `readLevel`'s two waves priced
 dt-cloud history run -i JOB_ID -r SERVING_STORE -w WORK  # One `/api/admin/history` job (`history_jobs.py`, spec `scan-thinning.md`): a
                           # thinning preview (scores, protections, the removal sequence) or a candidate build (fresh interval + static
                           # generations over the retained scans, verified, an immutable `history/versions/<id>.json`). Never moves a CURRENT
-dt-cloud vm-pack build -o STORE [-w WORK] [-f FSB] [-k N]  # VM mode's pack (specs/vm-mode.md §6): the store's current
-                          # interval-store generation + newest manifest mirrored, `fsb pack-slim`ed (bench/full-scan), published
+dt-cloud vm-pack build -o STORE [-w WORK] [-f FSB] [-k N] [-C K=COL,…]  # VM mode's pack (specs/vm-mode.md §6): the store's
+                          # current interval-store generation + newest manifest mirrored, `fsb pack-slim -C`ed (bench/full-scan;
+                          # `-C`: the store's class columns by class id, default this checkout's `interval_store.CLASS_COLS`, at
+                          # most 3, class 1 the rest of `size`; the pack records each slot's class, `vmd` maps requests through it), published
                           # as `vm-pack/<gen>/<manifest>.fsb`, then `vm-pack/CURRENT.json`; a no-op when the pointer names them;
                           # older packs past `-k` deleted; a newer manifest landing meanwhile leaves the pointer alone.
                           # `vm-pack submit -o STORE …`: that build as its own Batch job (default spot n2-highmem-16, local SSD;
@@ -305,8 +338,30 @@ dt-cloud vm-pack build -o STORE [-w WORK] [-f FSB] [-k N]  # VM mode's pack (spe
                           # resubmit is a no-op), `component=vm-pack`, not waited on. Scan step `vm-pack` (opt-in): with
                           # `options.vm-pack.batch` (its keys = submit's options) it submits; without, builds in the task. `fsb`
                           # in the image: `job/Dockerfile` build arg `FSB=build` (default `none`). The
-                          # server is `bench/full-scan`'s `vmd -c CONF` (tenants' packs mapped; `/v1/view`, `/v1/shard`, `/v1/merge`,
-                          # `/v1/status`, HMAC per tenant); `fsb shard PACK -n N` cuts physical shard packs
+                          # server is `bench/full-scan`'s `vmd -c CONF [-s DIR]` (tenants' packs mapped; `/v1/view`, `/v1/shard`, `/v1/merge`,
+                          # `/v1/series`, `/v1/status`, `/v1/sync`: a tenant's pack sync asked for, recorded as `DIR/<tenant>` at most once
+                          # a minute, which the VM pilot's `disky-pack-sync.path` acts on; HMAC per tenant); `fsb shard PACK -n N` cuts physical shard packs. CI's `full-scan`
+                          # job runs the crate's `cargo test` and the release `fsb` / `vmd` build (the Dockerfile's Rust).
+                          # Pack format 2 (`fsb pack-format`; the pointer's `format`): the ages, each object version's `mtime`
+                          # (+ `last_read`) and each directory's read days, so a view asking `ages` dates its nodes as the index
+                          # reader does (specs/vm-mode.md §6.1, §7.2); a pack and a reader of different formats refuse each other.
+                          # `vm-pack pull -o STORE -d DIR [-f FSB | -p N]`: the serving side's (the VM pilot's pack sync): the
+                          # pointer's pack to `DIR/current.fsb` (sha256-checked, renamed into place) + `DIR/current.json`, only
+                          # when its format is the one `fsb pack-format` (or `-p`) says this host's vmd reads (else exit 1, the
+                          # held pack kept); `state` pulled | current (no-op) | none (nothing published)
+dt-cloud scan box submit -a ACCOUNT -i IMAGE PROFILE  # A deployment's scan on the VM pilot's box (`scan_box.py`, specs/vm-pilot.md
+                          # "A scan on the box"): PROFILE (its path in the digest-pinned IMAGE) rewritten for Nextflow's local
+                          # executor (`box_profile`: one task at a time `-q`, DuckDB memory / threads capped at the budget `-B`,
+                          # default `scan.slice`'s memory.max), the head one local job as ACCOUNT (the data bucket a gcsfuse volume,
+                          # the existing disk `<tenant>-nf` its Nextflow cache and reports), recorded on /scans as `manual` (`-b` who).
+                          # `-x ENV` drops a secret binding the account can't read, `-S STEP` a step; `-s SCAN -g GEN` resumes; `-n`
+                          # prints the profile, spec and DAG; `-c` runs the same job as a check of its setup (mount, metadata
+                          # server, a secret, `scan head -n`), no scan. `scan box report JOB`: per task, wall time, trace RSS and
+                          # the cgroup's samples
+dt-cloud local-job status|logs|cancel [JOB]  # The local job backend's jobs on this host (`$DISKY_LOCAL_JOBS`): states, each run's
+                          # wall time / `memory.peak` / OOM kills, output, a cancel (TERM, 60 s; then the job's gcsfuse mounts,
+                          # network and metadata server go). A local job's containers authenticate through a metadata server of
+                          # their own (`job_metadata.py`), its tokens minted for the spec's account and refreshed while it runs
 dt-cloud image-sha [-e SHA [-a]] [-j]  # The running image's source revision (`image_sha.py`): `$DISKY_GIT_SHA` /
                           # `$DISKY_GIT_DIRTY`, which the image build stamps (`dt-cloud image build` → `job/Dockerfile`
                           # `ARG`/`ENV` + OCI labels `org.opencontainers.image.revision`, `disky.dirty`). Prints `<sha>`,
@@ -319,8 +374,11 @@ dt-cloud image build -c job/build.json [-m candidate|live] [-t TAG] [-D] [-a K=V
                           # Cloud Build from `job/Dockerfile` (`build_args`: `SITE`, `APT_PACKAGES`, `UV_SYNC_ARGS`,
                           # `ENTRYPOINT`) to an immutable candidate tag (the sha's first 12; dirty `-D`: `-dirty-<time>`) in
                           # `repository` + `mirrors`; prints `<repository>@<digest>` each. `live` mode then promotes.
-                          # `image promote TAG [-x DIGEST]`: `live_tags` moved to TAG's digest in each repository, then the
-                          # config's `repoint` Cloud Run jobs / services updated to the first live tag
+                          # `image promote TAG [-x DIGEST] [-s]`: `live_tags` moved to TAG's digest in each repository, then the
+                          # config's `repoint` Cloud Run jobs / services updated to the first live tag. Refused while any of the
+                          # project's in-flight Batch jobs (every location) names a live tag by tag: a scan head on it starts its
+                          # later steps on the new image (jobs a coordinator pinned to a digest don't count). `-s`/`--mid-scan`
+                          # promotes anyway, for a change that can't alter what a run's steps hand each other (text, alerts)
 dt-cloud batch submit -c COMPONENT [-L REGION] [-b BUCKET]… [-X] [-t] [-e] [-r SECONDS] JOB_ID SPEC  # The shell's Batch submit, through `batch.submit_job` (the
                           # one place a job is created): labelled from `$DISKY_LABELS` + `-c` on the job and its allocation policy
                           # (`cost_labels.py`), in `-L`, else `$BATCH_REGION`. There is no default region (`deploy.batch_region`): neither
@@ -345,13 +403,20 @@ dt-cloud soft-delete -b BUCKET… [-E ENDPOINT] [-o ROOT…] [-j]  # Each bucket
 dt-cloud monitoring-relay serve [-c slack] [-p PORT]  # Cloud Monitoring incidents → `disk-tree notify` (specs/monitoring-relay.md):
                           # a Pub/Sub push endpoint (infra `MonitoringRelay`'s Cloud Run service), each incident posted with the
                           # deployment's own bot (policy, condition, opened/resolved, documentation, incident link); 204 once
-                          # posted, 500 to be redelivered. `render FILE` prints the text for a notification's JSON (`-s` posts it)
+                          # posted, 500 to be redelivered. `render FILE` prints the sender and text for a notification's JSON (`-s` posts it)
 dt-cloud diff-bench -a BEFORE -b AFTER [-S STORE] [-v DATE:PATH]… CASES  # The table a store-layout change ships with (no CURRENT move
                           # without it): the browser's diff + map requests (diff-check's CASES, `-v` views) on two hosts, each
                           # cold (`-n` random w×h cache buckets no page asks for) then warm (`-s`: also each diff's `summary=1`, which no page asks); per request kind, median cold
                           # `Server-Timing` total, the paired Δ (B − A), B-slower count + sign-test p; answers must agree
                           # (totals, rows, nodes). Same reader flags on both (`DIFF_DESCENT` moves the tier). Exit 1 on an error
                           # or a disagreement, 2 if B is slower (p < `-p`); `-o` every sample as TSV
+dt-cloud vm-bench -u HOST [-m max|delta] [-s] [-v DATE:PATH]… [-c TO[:FROM[:PATH]]] CASES  # VM mode against the index reader
+                          # on one host (`be=vm` / `be=idx`, diffs at `-m`; `-s` each view path's `/api/series`, bodies
+                          # compared), diff-bench's requests and cold buckets: per kind, the Worker's `mw`
+                          # median per pin, vm/idx, `vmd`'s round trip and compute, warm walls, body KB, who answered; per
+                          # request, the drawn sets compared (a view's named nodes, a diff's changed rows; `(other)` rests and
+                          # unchanged rows set aside: `vm only` is the cell rule's, `idx only`/`differ` aren't expected).
+                          # `-c`: the kinds `vmd` doesn't serve, once per pin. Exit 1 on an error or totals that disagree
 disk-tree tiers plan SIDECAR P THR  # The reader's span selection run offline over a tier's `.groups.json`
                           # (phase 0's instrument): for `path` it mirrors `readRects` exactly (depth rect
                           # `dP+1..`, path range `[P/, P0)`, `b_max ≥ thr·atten^(d−dP−1)` per group); for
@@ -427,7 +492,9 @@ from two workspace packages:
 - **`@disk-tree/react`** (`packages/react/`) — `<TimeSeries>`/`<BytesOverTime>` built on the core
   (which it re-exports for back-compat).
 
-Digest and publish knobs: `dt-cloud digest -W KEY` writes only a month's preview bundle (`/admin/slack`), posting nothing. `/api/digest-reapply` re-applies the digest to chosen messages from `/admin/slack`, as a Batch job named by the `DIGEST_REAPPLY` var (unset: 503). `options.interval-store.publish_on_failure`: a failed append copies the scan's whole served set to R2, for a site that reads only R2 under `publish-r2 -S`.
+The scan's `digest` step is its own DAG task right after the interval-store append (`scan_dag`: `digest early`), not a post step at the run's end: it reads the snapshots' `meta.json` and the site's map of the scan, nothing `index-sync` or static-names writes, so the thread doesn't wait on the search index. It converges once the site has the scan for every reader: 120 s past the append (its interval-store state's caches) and its scan list naming it (`on_map`, asked for up to 240 s). A run whose append didn't land (deferred, busy, failed: the run's record says), or whose site doesn't list the scan by then, hands it to the post task's `digest late`, after `index-sync` lists the scan, the early phase's note saying why (`handed off: …`); `digest late` also converges after an early call that failed, its phase's note saying both (`` converged after `digest early` failed …``). A message Slack refuses over its image (`invalid_blocks`: it fetches the plot's URL during the call) is sent again after 5 s and 20 s, in the site's converge and the job's. Post waits on the digest's task. Without the interval store it stays a post step.
+
+Digest quotas change over time: a quota's `changes: [{at, bytes, name, short, why}]` is its schedule (the top-level value is the one before the first change; a future one is a known end, such as a grant's), and every reply, the alert and the OP measure each scan against the quota then in force (`Quota.at`), the OP's plot drawing each change in its span as a labelled rule. A change due within `quota_notice_days` (30) is named in each clause (`0.1T private from 2/10`) and raises the alert when the pool would be over it. A quota's `icon` (an emoji shortcode) marks its pool before the bucket's name in the OP (hf: 🌎 public, 🔒 private). Under a brief `quota_marks` (`circles`, `runway`, `runway-hue`, `arrow-chip`), a pool under `quiet_pct` (25) of its quota reads as just its share (`8% of 500T private`), no headroom; `quiet_pct: 0` gives every pool its headroom (hf). A single-bucket reply's pool lines lead with the pool's size and its change since the previous reply's scan (`614 T (+1.5) · 67.5% of 910T public (296.0 T free)`), as the OP's do. Digest and publish knobs: `dt-cloud digest -W KEY` writes only a month's preview bundle (`/admin/slack`), posting nothing. `-A DATE` (with `-n` or `-W`) renders as if the latest scan were the last on or before that day (its month unless `-m`): a new month's first OP, previewed. `/api/digest-reapply` re-applies the digest to chosen messages from `/admin/slack`, as a Batch job named by the `DIGEST_REAPPLY` var (unset: 503), or, for a dry run where the site converges the digest (`DIGEST_CFN = "1"`), as the site's own `digest-plan` Slack job (but a switch's preview); a dry run of the OP or of days also writes a thrds rewrite plan (`digest -n -j`), which the page reviews and applies message by message (`/api/digest-reapply/<job>/{plan,check,apply}`, receipts in D1 `thrds_rewrite_receipts`; specs/done/digest-rewrite-review.md). Each OP links the previous and next months' threads (`← October · December →`): once a month's OP is posted, the scheduled run edits only that line of last month's stored OP text (`digest.relink`, never a re-render), recording `prev_url` / `next_url` in its state; `dt-cloud digest-relink [-m A..B] [-n [-j PLAN]]` backfills every thread the same way (idempotent; `-n` prints each OP's diff). The site can converge the thread itself (specs/slack-in-workers.md): `DIGEST_CFN = "1"` (or `"shadow"` on a dev stack: it records the writes it would make and audits the thread against what it renders, writing nothing), `DIGEST_CONFIG` = `dt-cloud digest-config -T … -C …`'s line, `SLACK_DIGEST_CHANNEL`, and the job's grant as `DIGEST_CFN_GRANT` (a Discord twin also `DIGEST_DISCORD_WEBHOOK` and `DISCORD_BOT_TOKEN`); the scan's `digest` step then only drives it (`options.digest.cfn`: `dt-cloud digest-cfn`, `POST /api/digest/converge` a step at a time over a D1 `slack_jobs` row, recipe `slack-jobs`), and `options.digest.shadow: <dev URL>` runs a shadow after the job's own converge. Backlinks (`backlinks: true` in the digest config, `digest_backlinks.py`): the quota alert (live or resolved) and each daily reply get a line per public message elsewhere that links to or forwards it, one anchor-text link led by a link-coloured hook (`↪︎ #channel · who · M/D`: U+21AA U+FE0E, not the boxed emoji; unfurls off), from one `search.messages` a run for the digest channel's id (it matches pasted permalinks and forwards alike) under a user token, `SLACK_SEARCH_TOKEN` (`search:read`; DMs, private channels, the digest channel and the bot's own posts dropped; bind it to the digest step alone, `options.digest.secrets`). Kept in the thread state (`backlinks`, `resolved_alerts`) and carried by every later edit; the scheduled run also adds a closed month's new ones (`close_previous`), and `digest -n` previews them. The Python converge only: the site's (`DIGEST_CFN`) doesn't yet, and refuses a config that turns them on (`unsupported`) rather than drop them. `options.interval-store.publish_on_failure`: a failed append copies the scan's whole served set to R2, for a site that reads only R2 under `publish-r2 -S`.
 
 ### D1 schema (`site/schema.sql`)
 
@@ -455,13 +522,13 @@ One gate (`_lib/auth.ts`, `@open-athena/auth` over D1): `identify` → `Identity
 **Service links** (`grants.service`, recipe `grant-flags.sql`): a job's grant, never a person's (the package refuses one with an email). `dt-cloud job-token` mints with it set; `/admin` Share links mints one ("Service account") and toggles it on existing rows. Its activity (`_lib/activity.ts`) posts nothing routine to `#<deploy>-admin`: a notable burst posts red, why first (`🔴 3 errors`: ≥ 3 errors, any refused request, a client its earlier sessions didn't use), and the next clean one after a red posts green (`🟢 clean again`), as `<name> (service)` with a fixed service face; every burst is still kept for `/admin/activity`. Its refused requests (expired, revoked, disabled) reach its activity as `denied` events through the gate's audit sink (`auditWithActivity`). These are `@open-athena/auth/activity`'s service defaults, so moving onto that feed changes nothing visible.
 - `/api/admins` — the admins (`/admin`'s "Admins" section): every path to the `admin` scope (the list's rows with who added whom and when, the break-glass addresses, live admin-scope links, the staff domain where it is one), add / remove on the list, each logged to `admin_edits`; the last listed admin can't be removed
 - `/api/admin/history` (+ `/history-adopt`) — admin only: scan-history thinning (`specs/scan-thinning.md`, `/scans#history`). `history` lists the preview/build jobs under `history/jobs/` and POSTs a new one to Batch (`dt-cloud history run`); dispatch needs every `HISTORY_*` job var + `GCP_SA_KEY`, `JOB_SA`, `GCP_PROJECT` (else 503, and GET says `enabled: false`). `history-adopt` CAS-moves this environment's reader pointer (`HISTORY_CURRENT_KEY`; unset: GET `enabled: false`, POST 503) to a verified immutable `history/versions/<id>.json`. With `HISTORY_CURRENT_KEY` unset, readers never read history (`_lib/historyVersion.ts`)
-- `/a/<sha256>.<ext>` — **public, no gate**: an activity post's sender face (`_lib/publicAvatar.ts`), only bytes a Slack / Discord post stored in `public_avatars`, named by their own SHA-256 (a profile's or grant's face, else an identicon seeded by an HMAC of the actor under `SESSION_SECRET`); anything else 404s
+- `/a/<sha256>.<ext>` — **public, no gate**: a post's sender face (`_lib/publicAvatar.ts`), only bytes a Slack / Discord post stored in `public_avatars`, named by their own SHA-256: an activity post's (a profile's or grant's face, else an identicon seeded by an HMAC of the actor under `SESSION_SECRET`), or a person's face badged: a white-ringed disc in its corner (opaque: Slack flattens transparency to white) in the color of what they did (`_lib/badgedAvatar.ts`: a staged-deletion post's staged, dry run, dispatched, finished, failed, rejected/unstaged; an activity post's `activity`, an agent's tab's `agent`; resvg; the plain face when it can't be made); anything else 404s
 
 **A store's `series_scope`** (`STORES_JSON`, `_lib/stores.ts`): a grant holding it beside the viewer scope reads that store's root-level `/api/series` (only `store=`; no `path`, `lens`, `o`, `cl`, `q`, …) and nothing else of a store its `scope` closes; never a public, anonymous or path-restricted caller (`api/series.ts` `summaryGate`, its table in `functions/gates.test.ts`). A summary reader's token (a fleet dashboard's) is base read + that scope.
 
 **A path-restricted link** (a grant carrying `<tag>:hide:<prefix>`, `_lib/restrict.ts`): every route it can reach says what it gets in `functions/gates.test.ts` `RESTRICTED`. Blocked (`RESTRICTED_BLOCKED`, or by the route): whatever can't be filtered, including a name filter (`q=` on `/api/subtree`, `/api/diff`, `/api/series`: its sums count hidden hits) and an owner, class or lens scope at or above a hidden dir (`o=`, `cl=`, `lens=` on the same three: its sums break down what's hidden; under one is a 404, as unscoped). Filtered: the plain views, `/api/annotations`, `/data/rules.json`.
 
-**Who is an admin:** one function, `isAdmin(env, email)` (`_lib/auth.ts`); `scopesFor` puts the `admin` scope on a session by it, so `requireAdmin`, `Identity.admin`, whoami and the client's admin UI follow, and a Slack Dry-run or Reject click (`slack/actions.ts`) asks it of the clicker's Slack profile email. A real delete never starts from Slack: the card's "Delete for real…" is a link to `/staged`, on every deployment, and a click on the old dispatching button gets an ephemeral link there. With `ADMIN_LIST = "1"` an admin is an `admin_emails` row or a break-glass address (the secret `ADMIN_BOOTSTRAP`) and nothing else: staff keep every other scope, an empty or missing list means no admins (never a fallback to the domain; `/admin` says so), and a listed address is admitted by the list. A row may carry the person's GitHub handle (`github`), so the list can be checked against a GitHub org's owners (`dt-cloud admins check`). Unset, the staff domain is admin (plus `admin_emails` rows where `ADMIN_EMAILS`). The only other admin is a grant holding the scope (`admin` or `*`), which only an admin could mint, and which with `ADMIN_LIST` nobody can: the gate's store (`grantStore`) refuses to insert one, whichever path asks (`POST /api/auth/grants`, a request's approval: 403), or to re-key one (`/rotate`), or to give one back access (a later or cleared expiry, a higher cap, sessions that outlive the expiry, re-enabling: 403; shortening and disabling pass); the grant the package mints by itself for an address the policy admits (`POST /api/auth/request`) goes in without the scope. A live admin grant keeps working under the list, stays on `/admin`, and can be revoked. Agent tokens never carry it. `functions/gates.test.ts` enumerates every Functions route and asserts its gate per identity: a new route needs a row there.
+**Who is an admin:** one function, `isAdmin(env, email)` (`_lib/auth.ts`); `scopesFor` puts the `admin` scope on a session by it, so `requireAdmin`, `Identity.admin`, whoami and the client's admin UI follow. Nothing acts from Slack, so no authority rests on a Slack profile's email: the staged-deletion thread links to `/staged`, where dry runs, deletes and unstaging are, and a click on a button still in an old message (`slack/actions.ts`) is only told that. With `ADMIN_LIST = "1"` an admin is an `admin_emails` row or a break-glass address (the secret `ADMIN_BOOTSTRAP`) and nothing else: staff keep every other scope, an empty or missing list means no admins (never a fallback to the domain; `/admin` says so), and a listed address is admitted by the list. A row may carry the person's GitHub handle (`github`), so the list can be checked against a GitHub org's owners (`dt-cloud admins check`). Unset, the staff domain is admin (plus `admin_emails` rows where `ADMIN_EMAILS`). The only other admin is a grant holding the scope (`admin` or `*`), which only an admin could mint, and which with `ADMIN_LIST` nobody can: the gate's store (`grantStore`) refuses to insert one, whichever path asks (`POST /api/auth/grants`, a request's approval: 403), or to re-key one (`/rotate`), or to give one back access (a later or cleared expiry, a higher cap, sessions that outlive the expiry, re-enabling: 403; shortening and disabling pass); the grant the package mints by itself for an address the policy admits (`POST /api/auth/request`) goes in without the scope. A live admin grant keeps working under the list, stays on `/admin`, and can be revoked. Agent tokens never carry it. `functions/gates.test.ts` enumerates every Functions route and asserts its gate per identity: a new route needs a row there.
 
 **Rolling out `ADMIN_LIST`:** merging changes nothing while it's unset, and `/api/admins` edits the list from the merge on, recipe applied or not (without `site/migrations/admin-list.sql` it stores no GitHub handles). To turn it on:
 1. Apply the recipe, seed the list on `/admin`, and check it (`dt-cloud admins check`).
@@ -472,11 +539,15 @@ One gate (`_lib/auth.ts`, `@open-athena/auth` over D1): `identify` → `Identity
 
 Shared work done on a deployment branch is its own commit, subject prefixed `[cloud]`, with no deployment defaults; send its sha to the root `disky` session when committed. Config and wiring are separate `[<deploy>]` commits. An unsent `[cloud]` commit is how a fix stays on one deployment.
 
+Every cloud resource carries cost labels (`app=disky`, `deployment`, `component`). Submit Batch jobs through `dt-cloud batch submit -c COMPONENT` (or code that calls `batch.submit_job`), which labels them from `$DISKY_LABELS` and refuses a job without them; a raw `gcloud batch jobs submit` or `gcloud compute instances create` without `--labels` is denied by each session's project auto-approve rules. `dt-cloud cost-labels audit` lists billed Batch jobs that slipped through.
+
 Deploy sites and build release images only from committed source. `scripts/require-clean` refuses staged, unstaged and nonignored untracked changes; there is no dirty-source override. `site/deploy` checks again after building and records the verified commit. A deployment's image build (gcs/cw `job/build.sh`) uploads a Git archive of that commit, so concurrent working-tree edits cannot enter the image. Read-only deployment status and dry runs remain available on a dirty tree.
 
 During ongoing implementation, treat a concrete bug report about the code we own as an implied request to fix it: reproduce, implement, verify, and coordinate the deployment handoff without requiring a second prompt. Honor explicitly read-only requests. Code-fix authority does not imply unrelated infrastructure applies, permission changes, or another session's live cutover. Report separately what is fixed locally and what is actually deployed.
 
 When another agent sends a useful, in-scope handoff, proactively review, implement or adopt, test, and coordinate it. A review queue tracks work; adding an item is not completion. Prefer coherent shared-code picks over merging deployment branches, preserve unrelated changes, and leave deployment-specific applies and live cutovers with their owners.
+
+**Checking a site in someone's browser** (Claude in Chrome, in their own profile): open the tab's first page with `?via=agent`. The tab keeps the mark until it closes (`site/src/agentTab.ts`: `sessionStorage`, the param dropped from the address bar), so its session logs as `via = 'agent'` and its activity posts to `#<deploy>-admin` apart from the person's own (`agent` in the line, the face badged with a robot), from production only: on the dev stack or a preview it's kept on `/admin/activity`, unposted (`posts`). A headless run sets a user agent containing `disky-agent` instead. A tab opened without it posts as the person; `?via=` with any other value clears the mark.
 
 ```bash
 # Python setup — one uv workspace: the engine (root) + the cloud overlay
@@ -549,7 +620,8 @@ Every deployment (gcs, cw-s3, r2, hf, the r2 demo, …) ships the current full f
 - **Hosts:** prod and a dev stack: `dev.<host>` (a `branchAliases` CNAME onto the Pages branch `dev`), wrangler's `[env.preview]` with prod's bindings, preview-env secrets, every origin + callback (prod, dev, the `pages.dev` alias, localhost) on the Google OAuth client.
 - **Auth:** app sign-in (Google OIDC + emailed codes), staff domain, admin console, personal agent tokens.
 - **Serving:** the interval store as the Map's path store (`PATH_STORE = "intervals"`, following `interval-store/CURRENT.json`, once `interval-store verify` / a `ps=iv` parity check passes on the first scans); search from the prebuilt static name index only (`FILTER_STATIC`, `NAME_SUMMARY_STATIC`, `FILTER_STATIC_HEAVY`, `FILTER_INDEXED_ONLY = "1"`), no per-scan search sidecars. Per-scan `path`/`bysize` sorts are on their way out (`specs/lean-scans.md`).
-- **Job:** `scan-run supervise` (phases, alerts, `/scans` records, cost labels), `DT_TRIGGER` (`schedule` in the cron body, `manual` from hand submits; with migration `scan-run-trigger`): the run's and the scan's trigger (`/scans`, the digest's reply scan), `index-gc`, cache warm-up (`warm-cache`) and the serving probe (`probe -c`) after each scan, the Slack digest thread, and on a staging deployment the `staged-card` step (`dt-cloud staged-card`; the site's prod env names the job's grant in `STAGED_CARD_GRANT`, its dev stack does not).
+- **Job:** `scan-run supervise` (phases, alerts, `/scans` records, cost labels), `DT_TRIGGER` (`schedule` in the cron body, `manual` from hand submits; with migration `scan-run-trigger`): the run's and the scan's trigger (`/scans`, the digest's reply scan), `index-gc`, cache warm-up (`warm-cache`) and the serving probe (`probe -c`) after each scan, the Slack digest thread, the per-scan run thread in `#<deploy>-admin` (`nominal` in the scan-run profile; `dt-cloud scan-run nominal` previews it), and on a staging deployment the `staged-card` step (`dt-cloud staged-card`; the site's prod env names the job's grant in `STAGED_CARD_GRANT`, its dev stack does not).
+- **GCP dispatch:** a site gets its GCP dispatch access through `gcp_jobs.SiteDispatcher` (`infra/gcp/`), one flag per capability: digest re-apply (`reapply`), sweeps (`sweeps`, `sweep_reads`).
 - **Meta:** the "data behind this site" store (`STORES_JSON` `meta`) with its own static index.
 
 A deployment's spec lists the baseline items it doesn't have yet as gaps, and those gaps are open work, not follow-ups to propose.

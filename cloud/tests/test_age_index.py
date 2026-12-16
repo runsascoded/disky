@@ -130,6 +130,24 @@ def _read_bin(path: Path) -> list[tuple]:
     ).fetchall()
 
 
+def test_age_pyramid_floor_fixed_or_from_the_total(tmp_path: Path):
+    """By default the per-path floor is the power of two nearest the fleet's total, over 2^24, so a path just over it comes
+    and goes as the total crosses a 2^(n+½) (here 2^30.5, either side); a fixed floor keeps it in both scans."""
+    from dt_cloud.index import write_age_pyramid
+
+    def kept(total: int, floor: int | None) -> tuple[int, list[str]]:
+        out = tmp_path / f"{total}-{floor}"
+        l2 = _l2(out, [("big/a.bin", total - 100, 100 * DAY, "file"), ("small/b.bin", 100, 100 * DAY, "file")])
+        con = duckdb.connect()
+        s = write_age_pyramid(con, _store(con, [("BKT", l2)], out), out, bins=("1d",), floor=floor)
+        return s["floor"], [r[0] for r in _read_bin(out / "age-pyramid-1d.parquet")]
+
+    under, over = int(2**30.49), int(2**30.51)
+    everything = ["", "BKT", "BKT/big", "BKT/small"]
+    assert (kept(under, None), kept(over, None)) == ((64, everything), (128, ["", "BKT", "BKT/big"]))
+    assert (kept(under, 64), kept(over, 64)) == ((64, everything), (64, everything))
+
+
 def test_age_pyramid_bins_and_cascade(tmp_path: Path):
     from dt_cloud.index import write_age_pyramid
     H = 3600  # one hour of seconds

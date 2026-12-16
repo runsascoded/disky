@@ -16,6 +16,7 @@ import pytest
 from click.testing import CliRunner
 
 from disk_tree.find.bulk import SUCCESS_MARKER, write_empty_shard
+from conftest import tree_mem
 from dt_cloud import interval_local as il
 from dt_cloud import interval_read as ir
 from dt_cloud import interval_store as ist
@@ -128,7 +129,7 @@ def test_interval_store_closes_and_reopens_an_emptied_bucket(world, tmp_path, th
     the scan's own (bk2 at 0 while empty, its objects gone), and every view at the root and each bucket is the per-scan
     sort's, tile for tile."""
     root = world["root"]
-    common = ["-g", "g", "-L", LAYOUT, "-s", str(root), "-o", str(tmp_path / "store"), "-r", "4", "-p", "2", "-M", "1GB"]
+    common = ["-g", "g", "-L", LAYOUT, "-s", str(root), "-o", str(tmp_path / "store"), "-r", "4", "-p", "2", "-M", tree_mem()]
     res = CliRunner().invoke(il.build_cmd, [*common, "-w", str(tmp_path / "work-build"), "-k", "2", "-t", through], catch_exceptions=False)
     assert res.exit_code == 0, res.output
     res = CliRunner().invoke(il.add_cmd, [*common, "-w", str(tmp_path / "work-add")], catch_exceptions=False)
@@ -158,12 +159,12 @@ def test_static_names_add_takes_an_emptied_bucket(world, tmp_path, through):
 
     def build(store: Path, work: Path, *extra: str) -> None:
         res = CliRunner().invoke(sl.build_cmd, ["-g", "g", "-L", LAYOUT, "-s", str(root), "-o", str(store), "-x", "off", "-w", str(work),
-                                                "-k", "2", "-p", "2", "-M", "1GB", *extra], catch_exceptions=False)
+                                                "-k", "2", "-p", "2", "-M", tree_mem(), *extra], catch_exceptions=False)
         assert res.exit_code == 0, res.output
 
     build(tmp_path / "store", tmp_path / "work", "-t", through)
     res = CliRunner().invoke(sl.add_cmd, ["-g", "g", "-L", LAYOUT, "-s", str(root), "-o", str(tmp_path / "store"), "-w", str(tmp_path / "work-add"),
-                                          "-p", "2", "-M", "1GB", "-N"], catch_exceptions=False)
+                                          "-p", "2", "-M", tree_mem(), "-N"], catch_exceptions=False)
     assert res.exit_code == 0, res.output
     added = [x["scan"] for x in json.loads(res.stdout)["added"]]
     assert added == IDS[IDS.index(through) + 1:]
