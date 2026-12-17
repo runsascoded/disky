@@ -342,6 +342,19 @@ def test_add_publishes_each_scan_then_the_carry(appended):
     assert {k: v for k, v in _files(gen).items() if k in appended["base_files"]} == appended["base_files"]
 
 
+def test_add_carries_the_catalog_counts(appended):
+    """The second scan's catalog reads the first's carried counts (`state/<id>/catalog/`) instead of refolding every delta
+    since the base (its cells are the rebuild's either way: `test_add_reads_as_the_rebuild`); the store keeps the newest's."""
+    ids = scan_ids(appended["scans"])
+    a, b = ids[-2], ids[-1]
+    gen = appended["gen"]
+    assert [json.loads((gen / sa.run_key(d, d) / "catalog" / "meta.json").read_text())["append"]["xcount"] for d in (a, b)] == ["refold", "carried"]
+    state = gen / sl.STATE / b / "catalog"
+    assert sorted(p.relative_to(gen).as_posix() for p in (gen / sl.STATE).rglob("*") if p.is_file()) == [f"state/{b}/catalog/xcount.json", f"state/{b}/catalog/xcount.parquet"]
+    assert {k: v for k, v in json.loads((state / "xcount.json").read_text()).items() if k in ("scan", "scans_since_base")} == {"scan": b, "scans_since_base": K}
+    assert {k: v for k, v in appended["out"]["state"].items() if k != "bytes"} == {"kept": b, "objects": 2, "deleted": 2}
+
+
 def test_add_reads_as_the_rebuild(appended):
     """Base ⊕ the level-0 runs, and base ⊕ the merged run: the rebuild's suffix rows, catalog and answers."""
     ids = scan_ids(appended["scans"])
@@ -488,7 +501,7 @@ def test_add_with_nothing_pending_is_a_nop(appended):
     # the carry's revision is the newest manifest; the ones it and `b`'s superseded seconds ago are in the grace: nothing pruned
     prune = {"manifest": f"manifests/{b}.m001.json", "grace": [f"manifests/{a}.json", f"manifests/{b}.json"], "runs": [], "objects": 0,
              "bytes": 0, "deleted": 0}
-    assert out == {"gen": "g", "after": b, "added": [], "merge": None, "files": 0, "prune": prune, "compact": None}
+    assert out == {"gen": "g", "after": b, "added": [], "merge": None, "files": 0, "prune": prune, "state": None, "compact": None}
     assert _files(appended["gen"]) == before
 
 
@@ -582,6 +595,13 @@ def test_add_prunes_the_folded_runs_after_the_grace(appended, tmp_path):
     for r in folded:
         assert sorted(_files(gen / r)) == ["cdelta/r0000.parquet", "cdelta/r0001.parquet", "scans.json"]
     assert sorted(_files(work / "store" / sn.PREFIX / "g")) == sorted(_files(gen))
+    # each append after the first past the base carried the previous `add`'s catalog counts (`c`'s with the carry's merged
+    # run as history); only the newest scan's are kept
+    after = _files(gen)
+    xcount = lambda files, s: json.loads(files[f"{sa.run_key(s, s)}/catalog/meta.json"])["append"]["xcount"]  # noqa: E731
+    assert [xcount(before_c, s) for s in (a, b)] + [xcount(after, s) for s in (c, d)] == ["refold", "carried", "carried", "carried"]
+    assert [(outs[s]["state"]["kept"], outs[s]["state"]["deleted"]) for s in (a, b, c, d)] == [(a, 0), (b, 2), (c, 2), (d, 2)]
+    assert sorted(k for k in after if k.startswith(f"{sl.STATE}/")) == [f"state/{d}/catalog/xcount.json", f"state/{d}/catalog/xcount.parquet"]
     # every reader file of the newest and the grace manifests' runs is there
     from dt_cloud.static_merge import missing
     assert missing(sl.LocalRunStore(gen, tmp_path / "lease"), [*newest, *grace]) == []
@@ -650,6 +670,11 @@ def test_publish_order():
             "deltas/a/names/sidecar.parquet", "deltas/a/names/sx/s0000.parquet", "deltas/a/drill/meta.json", "manifests/a.json"]
     assert sl.publish_order(keys) == ["deltas/a/anchors/rollups/end-s0000.parquet", "deltas/a/names/sidecar.parquet", "deltas/a/names/sx/s0000.parquet",
                                       "deltas/a/anchors/start/meta.json", "deltas/a/anchors/meta.json", "deltas/a/drill/meta.json", "manifests/a.json"]
+    # a scan's carried catalog counts: the parquet with the data, then its `xcount.json` (what makes it trusted), alone
+    keys = ["state/a/catalog/xcount.json", "state/a/catalog/xcount.parquet", "deltas/a/catalog/meta.json", "manifests/a.json"]
+    order = sl.publish_order(keys)
+    assert order == ["state/a/catalog/xcount.parquet", "deltas/a/catalog/meta.json", "state/a/catalog/xcount.json", "manifests/a.json"]
+    assert [sl.publish_tier(k) for k in order] == [0, None, None, None]
 
 
 def test_publish_steps():

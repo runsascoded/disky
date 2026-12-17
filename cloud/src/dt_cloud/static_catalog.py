@@ -737,8 +737,9 @@ def append(con, *, prev: Path, base: BaseShards, deltas: list[list[str]], V: int
     rows, index = write_cells(_batches(con, f"SELECT * FROM ({cells_sql('aev', 'amem')}) ORDER BY q, bucket, vf"), out / "cells.parquet")
     pq.write_table(index, out / "index.parquet", compression=CODEC)
     doc = {"scan": None if D is None else int(D), "cells_rows": rows, "candidates": len(cand), "new_members": len(new_members),
-           "members": con.execute("SELECT count(*) FROM amem").fetchone()[0], "s": round(monotonic() - t0, 1)}
-    err(f"catalog append: xcount {'carried' if carried else 'refold'} over {len(deltas)} scans, {len(cand):,} candidates, "
+           "members": con.execute("SELECT count(*) FROM amem").fetchone()[0], "xcount": "carried" if carried else "refold",
+           "s": round(monotonic() - t0, 1)}
+    err(f"catalog append: xcount {doc['xcount']} over {len(deltas)} scans, {len(cand):,} candidates, "
         f"{len(new_members)} new members in {doc['s']}s")
     for t in ("pc", "pmem", "pev", "xo", "xr", "xs", "xn", "ck", "ckn", "nmem", "lmem", "lev", "nev", "amem", "aev", "ev", "sev"):
         con.execute(f"DROP TABLE IF EXISTS {t}")

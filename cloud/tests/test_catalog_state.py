@@ -97,7 +97,8 @@ def test_carried_catalog_equals_refold(chain):
         assert (s["state"] / "xcount.parquet").read_bytes() == (s["run"] / "state-refold" / "xcount.parquet").read_bytes()
         assert json.loads((s["state"] / "xcount.json").read_text()) == json.loads((s["run"] / "state-refold" / "xcount.json").read_text())
         assert {k: v for k, v in s["carried"].items() if k != "append"} == {k: v for k, v in s["refold"].items() if k != "append"}
-        assert {k: v for k, v in s["carried"]["append"].items() if k != "s"} == {k: v for k, v in s["refold"]["append"].items() if k != "s"}
+        assert {k: v for k, v in s["carried"]["append"].items() if k not in ("s", "xcount")} == {k: v for k, v in s["refold"]["append"].items() if k not in ("s", "xcount")}
+    assert [(s["carried"]["append"]["xcount"], s["refold"]["append"]["xcount"]) for s in steps] == [("refold", "refold"), *[("carried", "refold")] * (len(steps) - 1)]
 
 
 def test_carried_appends_read_history(chain):

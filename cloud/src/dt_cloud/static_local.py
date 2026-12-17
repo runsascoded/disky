@@ -21,7 +21,9 @@ readers decline `^q`, `^q$`, a heavy `q$` and path terms (`anchor-not-indexed`).
 `manifests/<id>.m<NNN>.json`; a merged run gets `names/` + `anchors/` when its inputs carry them). An anchorless
 generation (built with `-A`, or before anchors were built here) keeps appending without them: a rebuild into a new
 generation is how it gets them. The open-version state is refolded from the base's `cintervals/` and the runs' `cdelta/`
-(`static_append.rebuild_open`), so nothing beyond the published runs is kept between invocations.
+(`static_append.rebuild_open`). The catalog's is carried instead (specs/append-open-state.md): each append writes its
+prefix counts to `state/<id>/catalog/xcount.{parquet,json}`, which the next scan's catalog reads in place of expanding
+every scan's `cdelta` since the base (a missing or untrusted one: that refold); only the newest scan's is kept.
 
 With a URL store, the generation's files are mirrored into the work dir first; afterwards the new files go up, every
 run's files before its liveness markers (`meta.json`s), and the manifests last, so no reader sees a manifest whose runs
@@ -72,6 +74,8 @@ MAX_ROWS = 100_000
 R_ROWS, K_KEPT, FLOOR = 100_000, 256, 10_000
 #: The drill's chunks (`-c`): suffix rows per member-loop chunk, roots per measurement / rollup `q` range.
 CHUNK_ROWS = 1 << 22
+#: Each scan's carried catalog counts, `<STATE>/<id>/catalog/` under the generation (the staged path keeps them in scratch).
+STATE = "state"
 
 
 # ── Resource peaks: what a job sizing needs, reported by every run ─────────
@@ -161,6 +165,8 @@ def publish_order(keys: list[str]) -> list[str]:
         name = k.rsplit("/", 1)[-1]
         if name == "meta.json":
             return (2 if k.endswith(("drill/meta.json", f"{an.ANCHORS}/meta.json")) else 1, k)
+        if name == "xcount.json":
+            return (1, k)
         return (0, k)
     return sorted(keys, key=rank)
 
@@ -169,7 +175,7 @@ def publish_tier(key: str) -> int | None:
     """`blobstore.upload_new`'s tier of a key in `publish_order`: the data files (rank 0) go up together; a liveness marker,
     a manifest, and the generation's `scans.json` (what a reader opens the generation by) each go up alone, after
     everything before it in `publish_order`."""
-    if key == "scans.json" or key.split("/", 1)[0] == "manifests" or key.rsplit("/", 1)[-1] == "meta.json":
+    if key == "scans.json" or key.split("/", 1)[0] == "manifests" or key.rsplit("/", 1)[-1] in ("meta.json", "xcount.json"):
         return None
     return 0
 
@@ -816,7 +822,9 @@ def append_scan(con, gen_dir: Path, scan: dict, mount: str, work: Path, *, gen: 
     V = store.read_json("catalog/meta.json")["membership"]["max_rows"]
     side = pq.read_table(gen_dir / "sidecar.parquet")
     cat_work = work / "catalog-work"
-    sa.catalog_delta(con, tiers, sc.BaseShards(str(gen_dir), side), deltas, V, run / "catalog", cat_work, rule)
+    state, history = sa.carried_inputs(con, gen_dir / STATE, gen_dir, runs)
+    sa.catalog_delta(con, tiers, sc.BaseShards(str(gen_dir), side), deltas, V, run / "catalog", cat_work, rule,
+                     state=state, history=history, state_out=gen_dir / STATE / d / "catalog", scan=d)
     shutil.rmtree(cat_work, ignore_errors=True)
 
     def step(name: str, t: float, **counts: int) -> float:
@@ -965,6 +973,19 @@ def publish_current(store: Store, gen: str, key: str | None) -> None:
         store.write_bytes(key, (json.dumps({"gen": newest}) + "\n").encode())
 
 
+def prune_state(target: GenStore, gen_dir: Path, keep: str, *, dry_run: bool = False) -> dict:
+    """Every scan's carried catalog counts under `STATE/` but scan `keep`'s (the newest: what the next append reads)
+    deleted from the store and the mirror (`dry_run`: only listed). Returns `{kept, objects, bytes, deleted}`."""
+    listing = target.listing(STATE)
+    keys = sorted(k for k in listing if not k.startswith(f"{STATE}/{keep}/"))
+    total = sum(listing[k] for k in keys)
+    err(f"prune: {'would delete' if dry_run else 'deleting'} {len(keys)} carried-state objects ({total:,} B), keeping {STATE}/{keep}/")
+    if keys and not dry_run:
+        target.delete(keys)
+        rm_local(gen_dir, keys)
+    return {"kept": keep, "objects": len(keys), "bytes": total, "deleted": 0 if dry_run else len(keys)}
+
+
 @command("add")
 @option("-c", "--chunk-rows", default=CHUNK_ROWS, type=IntRange(min=1), help="A compaction's drill chunks: roots per measurement / rollup q range")
 @option("-C", "--compact", "--compact-level", "compact", type=PolicyType(), default=str(COMPACT_LEVEL), envvar="STATIC_NAMES_COMPACT", show_envvar=True, help=POLICY_HELP)
@@ -1034,10 +1055,11 @@ def add_cmd(chunk_rows, compact, read_from, gen, grace_s, compact_now, layouts, 
         prune =prune_folded(GenStore(store, prefix), now=now(), grace_s=grace_s, retain=FOLDED_RETAIN, dry_run=prune_dry_run, log=err)
         if not prune_dry_run:
             rm_local(gen_dir, prune["keys"])  # the mirror too: a later `add` over this work dir must not upload them again
+        states = prune_state(GenStore(store, prefix), gen_dir, pending[-1]["id"], dry_run=prune_dry_run) if pending else None
         compacted = None
         why = None if no_merge else forced(gen_dir) if compact_now else due_in(gen_dir, compact)
         if why is not None:
             compacted = compact_store(store, compactor(chunk_rows), gen, gen_dir, w, policy=compact, why=why, threads=threads, mem=mem, reads=reads)
     publish_current(store, gen, current_key)
     print(json.dumps({"gen": gen, "after": have[-1], "added": added, "merge": merged, "files": len(uploaded),
-                      "prune": {k: v for k, v in prune.items() if k != "keys"}, "compact": compacted}, indent=1))
+                      "prune": {k: v for k, v in prune.items() if k != "keys"}, "state": states, "compact": compacted}, indent=1))

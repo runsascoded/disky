@@ -42,10 +42,10 @@ def _compact(store: Path, work: Path, *extra: str) -> dict:
     return json.loads(res.stdout)
 
 
-#: What a compacted generation has that a build doesn't (its record, its manifests, the runs appended to it since, its
-#: successor record), and the catalog's `meta.json`
+#: What a compacted generation has that a build doesn't (its record, its manifests, the runs appended to it since and
+#: their carried catalog counts, its successor record), and the catalog's `meta.json`
 #: (its `s`: seconds, which no two builds share either), compared apart.
-OWN = ("compaction.json", "manifests/", "catalog/meta.json", "deltas/", ar.SUCCESSOR)
+OWN = ("compaction.json", "manifests/", "catalog/meta.json", "deltas/", "state/", ar.SUCCESSOR)
 
 
 def _md5s(d: Path) -> dict[str, str]:
@@ -441,7 +441,7 @@ def test_compaction_record(world, store, gen):
     ids = world["ids"]
     n = 4 if gen == "g.c001" else 5
     # what the compaction wrote: all but its record, and what later appends added (runs, their manifests, a successor)
-    later = lambda k: k.startswith(("deltas/", ar.SUCCESSOR)) or (k.startswith("manifests/") and k != f"manifests/{ids[n - 1]}.json")  # noqa: E731
+    later = lambda k: k.startswith(("deltas/", "state/", ar.SUCCESSOR)) or (k.startswith("manifests/") and k != f"manifests/{ids[n - 1]}.json")  # noqa: E731
     files = {k: hashlib.md5(p.read_bytes()).hexdigest() for p in sorted(d.rglob("*"))
              if p.is_file() and p.name != ar.COMPACTION and not later(k := p.relative_to(d).as_posix())}
     assert rec["files"] == files
