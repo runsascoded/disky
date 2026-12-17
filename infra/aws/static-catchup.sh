@@ -14,7 +14,9 @@ export AWS_DEFAULT_REGION=auto
 export DISKY_R2_ENDPOINT_URL=$R2_ENDPOINT_URL
 export R2_ENDPOINT=$R2_ENDPOINT_URL R2_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY
 gen=${SN_GEN:-2026-10-15}
-layout=${SN_LAYOUT:-listing/laptop/{id}/index/{gen}/path-index.parquet}
+# the default goes through a variable: inside `${SN_LAYOUT:-…}` the template's first `}` would end the expansion
+default_layout='listing/laptop/{id}/index/{gen}/path-index.parquet'
+layout=${SN_LAYOUT:-$default_layout}
 store=${SN_STORE:-r2://disk-tree}
 work=${WORK:-/work}/static-catchup
 vcpus() {
