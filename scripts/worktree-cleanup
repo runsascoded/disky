@@ -81,7 +81,7 @@ def validate(
         raise ValueError(f"Branch changed since audit: {relative}")
     if git("-C", str(tree), "status", "--porcelain", "--untracked-files=all"):
         raise ValueError(f"Uncommitted/untracked changes: {relative}")
-    containing = git("branch", "--contains", row["head"], "--format=%(refname:short)").splitlines()
+    containing = git("branch", "--all", "--contains", row["head"], "--format=%(refname:short)").splitlines()
     if not set(containing).intersection(retained):
         raise ValueError(f"No longer merged into a retained branch: {relative}")
     if any(p == tree or tree in p.parents for p in opened):

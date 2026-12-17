@@ -54,9 +54,14 @@ def main(
         size_map[str((root / name).resolve())] = int(kib)
     trees = worktrees()
     cwds = process_cwds(processes)
-    keep = {"cloud", "gcs", "cw", "m3", "local", "tauri-native-app", "gcs-prod", "cw-prod"}
+    keep = {
+        "cloud", "gcs", "cw", "hf", "r2", "m3", "local", "front-door", "tauri-native-app",
+        "gcs-prod", "cw-prod", "hf-prod", "r2-prod",
+    }
     refs = git("for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
-    retained = sorted(keep.intersection(refs))
+    # A head on a remote-tracking ref is pushed: its commits outlive the worktree, as on a long-lived branch.
+    pushed = [r for r in git("for-each-ref", "--format=%(refname:lstrip=2)", "refs/remotes").splitlines() if not r.endswith("/HEAD")]
+    retained = sorted(keep.intersection(refs)) + sorted(pushed)
     paths = sorted((Path(t["worktree"]) for t in trees), key=lambda p: len(p.parts), reverse=True)
     active: dict[str, list[int]] = {str(p): [] for p in paths}
     for pid, cwd in cwds:
@@ -67,9 +72,17 @@ def main(
 
     def audit(tree: dict) -> dict:
         path = tree["worktree"]
-        status = git("-C", path, "status", "--porcelain", "--untracked-files=normal").splitlines()
         branch = tree.get("branch", "detached").removeprefix("refs/heads/")
-        containing = git("branch", "--contains", tree["HEAD"], "--format=%(refname:short)").splitlines()
+        if "prunable" in tree:
+            # Its directory is gone: nothing to read or remove (`git worktree prune` drops the entry).
+            return {
+                "path": path, "branch": branch, "head": tree["HEAD"],
+                "kib": None, "status": [], "process_pids": [],
+                "merged_into": [], "hold_reasons": ["prunable"],
+                "candidate": False,
+            }
+        status = git("-C", path, "status", "--porcelain", "--untracked-files=normal").splitlines()
+        containing = git("branch", "--all", "--contains", tree["HEAD"], "--format=%(refname:short)").splitlines()
         merged_into = sorted(set(containing).intersection(retained))
         blocked = []
         if Path(path) == root or branch in keep:
