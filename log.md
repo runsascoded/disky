@@ -2,6 +2,17 @@
 
 Running record of disk-cleanup passes on this Mac. Newest first. Each entry: what was scanned (free space before/after), what was deleted, and the **measured** bytes freed (`reclaim`/`overcount`, not apparent size).
 
+## Pass (2026-12-17): 37 → 15 GiB free in four days; candidates toward 100 GiB
+
+- **Free space:** 14.9 GiB (`disk-tree volumes`: Data 411.0 GiB, VM/swap 11.0 GiB). The path index grew +17.8 GiB apparent from `2026-12-13T2301` to `2026-12-17T1104` (`tmp/du-growth-1213-1217.txt`, `tmp/du-growth-sub-1213-1217.txt`):
+  - `~/c/hccs/crashes` +9.27 GiB (`njdot/data` +4.25, `.dvc/cache` +3.84, `api/tmp` +1.18). The cache and `njdot/data` are clones of each other: the whole repo is 18 GiB apparent, **5.41 GiB exclusive**.
+  - `~/.local/share/claude/versions/bundles` +4.85 GiB: 16 Claude Code bundles, mostly copies of 2.1.347. **12, 3.63 GiB**, are named by no version symlink and held open by no process.
+  - Chrome +2.44 GiB, `oa/marin2` (new clone) +1.19, `380nwk` +1.35 net (`budget` → `www`).
+  - Root's `~/c/disky/.claude/worktrees`: back to 103 worktrees, 48.3 GiB apparent, **9.61 GiB exclusive**. `scripts/worktree-audit` crashes on the one `prunable` entry. Sent to root.
+- **Exclusive bytes** (`disk-tree overcount`, `tmp/overcount-1217-*.txt`): `wt/gcs` 9.29 GiB, `oa/marin/wt` 8.28, `wt/cw` 3.85, `hccs/ctbk/wt` 2.74 GiB. The 11 NAS-copied projects of 12/12: ≈ 30.7 GiB (12/08 measure). Chrome: `Library/Caches/Google/Chrome` 11 GiB (refills), `OptGuideOnDeviceModel` ≈ 4 GiB. Signal 26.8 GiB, left alone.
+- Nothing deleted yet; the NAS drop and the orphan bundles wait on Ryan's go.
+- **Static-names:** the 12/16 06:03 and 18:00 and 12/17 06:04 ingests each failed the due level-5 compaction (`2026-10-15.c002 → c003`) with DuckDB out of memory in `finish_drill`'s measure (8.3 GiB cap), on job def rev 45. Every scan's own append published, so search covers them. On Ryan's go: the ten D1 recipes `disk-tree-m3-db` lacked were applied (`dt-cloud d1-schema check`: live == `site/schema.sql`; Time Travel bookmark before them in `tmp/d1-m3-bookmark-1217.txt`); `pulumi up` built the merged image (`f220559fe`, chunked measure) as job def rev 46; the compaction was resubmitted alone (`static-catchup`, `THROUGH=newest`, `DT_MEASURE_VERIFY=2`, 2 vCPU / 16 GiB), job `505f74bc`.
+
 ## Pass (2026-12-12): back to 8 GiB free; worktrees removed, NAS offload, Superhuman caches
 
 - **Free space:** 32.88 GiB on 12/08 → **8.04 GiB** on 12/12. The path index grew +29.3 GiB apparent from `2026-12-09T2307` to `2026-12-12T2314` (`tmp/du-growth-1209-1212.txt`):
