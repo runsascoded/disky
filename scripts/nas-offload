@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
-# Move a dormant local directory to the NAS, verified, then free it locally.
+# Page a directory out to the NAS (verified, then freed locally) and back in.
 #
-#   nas-offload copy SRC NAME   copy SRC to $NAS:$ROOT/<today>/NAME/data/ with a SHA-256 manifest,
-#                               verified there by `sha256sum -c`. Touches nothing local.
+#   nas-offload out SRC [NAME]  copy + drop: the one-step page-out. NAME defaults to SRC's path under ~/c
+#                               (or ~) with `/` → `-` (`~/c/oa/tomat` → `oa-tomat`).
+#   nas-offload in NAME [DATE]  page back in: the newest snapshot of NAME (or DATE's) restored to the path it
+#                               came from, checksum-verified before it takes that path. SRC must be absent or
+#                               hold only OFFLOADED.md. Prints the dependency reinstalls it needs.
+#   nas-offload ls              every snapshot on the NAS: date, name, size, source, and whether the source is
+#                               paged out (`out`), back (`in`) or gone (`gone`) locally.
+#
+#   nas-offload copy SRC NAME   copy SRC to $NAS:$ROOT/<today>/NAME/data/ with a SHA-256 manifest, verified
+#                               there by `sha256sum -c`. Incremental: when NAME has an earlier snapshot, files
+#                               unchanged since it are hardlinked there (`rsync --link-dest`), only the rest
+#                               cross the network. Touches nothing local.
 #   nas-offload drop SRC NAME DATE
 #                               re-hash SRC against that manifest (refuses on any added, removed or changed
 #                               file, or any open file), then removes SRC and leaves SRC/OFFLOADED.md with
@@ -15,9 +25,12 @@ set -uo pipefail
 NAS=${NAS:-nas}
 ROOT=${NAS_ROOT:-/mnt/user/backups/m3/offload}
 PRUNE=(node_modules .venv __pycache__ .pytest_cache .mypy_cache .ruff_cache .wrangler .turbo .vite)
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+MARGIN_KIB=$((5 * 1048576))  # free space a restore leaves on the boot disk
 
 die() { echo "nas-offload: $*" >&2; exit 1; }
 free_kib() { df -k /System/Volumes/Data | awk 'NR==2{print $4}'; }
+gib() { awk -v k="$1" 'BEGIN{printf "%.2f GiB", k/1048576}'; }
 
 # SRC's entries, NUL-separated, relative to SRC, pruning reproducible trees. Extra args select types.
 list() {
@@ -37,40 +50,62 @@ dirs() {  # SRC → its directories (empty ones included), one per line, sorted
 # Directories on the NAS copy must equal DIRS exactly.
 check_dirs() { ssh "$NAS" "cd '$1/data' && find . -type d | LC_ALL=C sort | cmp -s - ../DIRS"; }
 
-cmd=${1:-}; shift || true
-case "$cmd" in
-copy)
-  [ $# -eq 2 ] || die "usage: copy SRC NAME"
-  src=$(cd "$1" && pwd) || die "no such dir: $1"; name=$2
-  dest="$ROOT/$(date +%F)/$name"
+# NAME's snapshot dirs on the NAS (those with a manifest), oldest first.
+snapshots() { ssh "$NAS" "ls -d '$ROOT'/*/'$1'/SHA256SUMS 2>/dev/null" | sed 's,/SHA256SUMS$,,' | LC_ALL=C sort; }
+
+# A snapshot's source path: its SRC file, else the README line older snapshots carry it in.
+snapshot_src() {
+  ssh "$NAS" "cat '$1/SRC' 2>/dev/null || sed -n 's/^Offloaded [0-9-]* from \`\([^\`]*\)\`.*/\1/p' '$1/README.md'"
+}
+
+default_name() {  # SRC → its path under ~/c (else ~) with / → -
+  local rel=${1#"$HOME/c/"}
+  [ "$rel" != "$1" ] || rel=${1#"$HOME/"}
+  [ "$rel" != "$1" ] || die "$1 is outside ~; give a NAME"
+  echo "${rel//\//-}"
+}
+
+copy() {  # SRC NAME
+  local src=$1 name=$2 today dest base n size new inc= local_man local_dirs p
+  [ ! -f "$src/OFFLOADED.md" ] || die "$src is paged out (OFFLOADED.md); nothing to copy"
+  today=$(date +%F); dest="$ROOT/$today/$name"
   ssh "$NAS" "test ! -e '$dest/data'" || die "$NAS:$dest/data exists; never copying over a snapshot"
-  local_man=$(mktemp); local_dirs=$(mktemp); trap 'rm -f "$local_man" "$local_dirs"' EXIT
+  base=$(snapshots "$name" | grep -v "/$today/" | tail -1)
+  local_man=$(mktemp); local_dirs=$(mktemp)
   manifest "$src" > "$local_man" || die "manifest failed"
   dirs "$src" > "$local_dirs" || die "dir list failed"
   n=$(wc -l < "$local_man" | tr -d ' ')
   ssh "$NAS" "mkdir -p '$dest/data'" || die "mkdir failed"
-  list "$src" -type d -o -type f -o -type l | (cd "$src" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-fflags --no-recursion --null -T - -cf -) \
-    | ssh "$NAS" "tar -xf - -C '$dest/data'" || die "copy failed"
+  local args=(-rlpt)
+  for p in "${PRUNE[@]}"; do args+=(--exclude="$p"); done
+  [ -z "$base" ] || args+=(--link-dest="$base/data")
+  rsync "${args[@]}" "$src/" "$NAS:$dest/data/" || die "copy failed"
   scp -q "$local_man" "$NAS:$dest/SHA256SUMS" && scp -q "$local_dirs" "$NAS:$dest/DIRS" || die "manifest upload failed"
+  rm -f "$local_man" "$local_dirs"
   ssh "$NAS" "cd '$dest/data' && sha256sum -c --quiet ../SHA256SUMS" || die "verification FAILED on $NAS:$dest"
   check_dirs "$dest" || die "directory set differs on $NAS:$dest"
+  echo "$src" | ssh "$NAS" "cat > '$dest/SRC'"
   size=$(ssh "$NAS" "du -sh '$dest/data' | cut -f1")
+  if [ -n "$base" ]; then  # one `du` counts each inode once: the second line is what this snapshot added
+    new=$(ssh "$NAS" "du -sh '$base/data' '$dest/data' | tail -1 | cut -f1")
+    inc="Incremental over \`$base\`: unchanged files are hardlinks into it ($new new here).
+"
+  fi
   ssh "$NAS" "cat > '$dest/README.md'" <<EOF
 # $name
 
-Offloaded $(date +%F) from \`$src\` by \`scripts/nas-offload\` (disky m3). $n files, $size.
+Offloaded $today from \`$src\` by \`scripts/nas-offload\` (disky m3). $n files, $size.
 Not copied (reproducible): ${PRUNE[*]}.
-
+$inc
 Verify: \`cd data && sha256sum -c ../SHA256SUMS\` (files), \`find . -type d | LC_ALL=C sort | cmp - ../DIRS\` (directories)
-Restore: \`mkdir -p '$src' && ssh $NAS "tar -cf - -C '$dest/data' ." | tar -xf - -C '$src'\`
+Restore: \`nas-offload in $name $today\`, or \`mkdir -p '$src' && ssh $NAS "tar -cf - -C '$dest/data' ." | tar -xf - -C '$src'\`
 EOF
-  echo "copied $src → $NAS:$dest/data ($n files, $size), verified"
-  ;;
-drop)
-  [ $# -eq 3 ] || die "usage: drop SRC NAME DATE"
-  src=$(cd "$1" && pwd) || die "no such dir: $1"; name=$2; dest="$ROOT/$3/$name"
+  echo "copied $src → $NAS:$dest/data ($n files, $size${base:+; $new new, the rest hardlinked from ${base#"$ROOT/"}}), verified"
+}
+
+drop() {  # SRC NAME DATE
+  local src=$1 name=$2 date=$3 dest="$ROOT/$3/$2" remote_man local_man remote_dirs local_dirs holders open parked before after
   remote_man=$(mktemp); local_man=$(mktemp); remote_dirs=$(mktemp); local_dirs=$(mktemp)
-  trap 'rm -f "$remote_man" "$local_man" "$remote_dirs" "$local_dirs"' EXIT
   scp -q "$NAS:$dest/SHA256SUMS" "$remote_man" && scp -q "$NAS:$dest/DIRS" "$remote_dirs" || die "no manifests at $NAS:$dest"
   ssh "$NAS" "cd '$dest/data' && sha256sum -c --quiet ../SHA256SUMS" || die "NAS copy no longer verifies"
   check_dirs "$dest" || die "NAS directory set no longer matches DIRS"
@@ -79,19 +114,103 @@ drop)
     diff "$remote_man" "$local_man" | head -10 >&2; diff "$remote_dirs" "$local_dirs" | head -10 >&2
     die "$src changed since the copy; re-run copy"
   fi
-  open=$(lsof +D "$src" 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
-  [ "$open" = 0 ] || die "$open open files under $src"
+  rm -f "$remote_man" "$local_man" "$remote_dirs" "$local_dirs"
+  # A shell parked in SRC (its cwd) holds no data: reported, not refused. Anything else open refuses.
+  holders=$(lsof +D "$src" 2>/dev/null | tail -n +2)
+  open=$(awk 'NF && $4 != "cwd" {print $1, $2, $4, $NF}' <<< "$holders")
+  [ -z "$open" ] || { echo "$open" >&2; die "$(grep -c . <<< "$open") open files under $src (above: command, pid, fd, path)"; }
+  parked=$(awk 'NF && $4 == "cwd" {print $2}' <<< "$holders" | sort -u | tr '\n' ' ')
   before=$(free_kib)
   rm -rf "$src" || die "rm failed"
   mkdir -p "$src"
   cat > "$src/OFFLOADED.md" <<EOF
-# Offloaded to the NAS ($3)
+# Offloaded to the NAS ($date)
 
 \`$NAS:$dest/data\` holds this directory (minus ${PRUNE[*]}), checksum-verified; see its README.md.
-Restore: \`ssh $NAS "tar -cf - -C '$dest/data' ." | tar -xf - -C '$src'\` (then remove this file).
+Restore: \`$SELF in $name\` (verifies, then puts it back here).
+By hand: \`ssh $NAS "tar -cf - -C '$dest/data' ." | tar -xf - -C '$src'\` (then remove this file).
 EOF
   after=$(free_kib)
-  awk -v a="$after" -v b="$before" -v s="$src" 'BEGIN{printf "dropped %s: df +%.2f GiB (free %.2f GiB)\n", s, (a-b)/1048576, a/1048576}'
+  echo "dropped $src: df +$(gib $((after - before))) (free $(gib "$after"))"
+  [ -z "$parked" ] || echo "shells parked in it (pids ${parked% }) sit in the removed dir; \`cd \"\$PWD\"\` in one re-enters the new one"
+}
+
+restore() {  # NAME [DATE]
+  local name=$1 date=${2:-} dest src stage need free before after man d lock
+  if [ -n "$date" ]; then dest="$ROOT/$date/$name"; else dest=$(snapshots "$name" | tail -1); fi
+  [ -n "$dest" ] && ssh "$NAS" "test -f '$dest/SHA256SUMS'" || die "no snapshot of $name${date:+ on $date} under $NAS:$ROOT"
+  src=$(snapshot_src "$dest")
+  [ -n "$src" ] || die "$NAS:$dest records no source path"
+  if [ -e "$src" ]; then
+    [ -z "$(cd "$src" && find . -mindepth 1 ! -name OFFLOADED.md -print -quit)" ] \
+      || die "$src holds more than OFFLOADED.md; never restoring over local content"
+  fi
+  stage="$src.restoring"
+  [ ! -e "$stage" ] || die "$stage exists (an interrupted restore?); inspect and remove it first"
+  need=$(ssh "$NAS" "du -sk '$dest/data' | cut -f1")
+  free=$(free_kib)
+  [ $((free - need)) -ge "$MARGIN_KIB" ] || die "$(gib "$need") to restore, $(gib "$free") free: would leave under $(gib "$MARGIN_KIB")"
+  before=$free
+  man=$(mktemp)
+  scp -q "$NAS:$dest/SHA256SUMS" "$man" || die "no manifest at $NAS:$dest"
+  mkdir -p "$stage"
+  ssh "$NAS" "tar -cf - -C '$dest/data' ." | tar -xf - -C "$stage" || die "transfer failed; partial copy left in $stage"
+  (cd "$stage" && shasum -a 256 -c --quiet "$man") || die "verification FAILED; the copy is left in $stage"
+  ssh "$NAS" "cat '$dest/DIRS'" | cmp -s - <(cd "$stage" && find . -type d | LC_ALL=C sort) \
+    || die "directory set differs from DIRS; the copy is left in $stage"
+  rm -f "$man"
+  if [ -e "$src" ]; then rm -f "$src/OFFLOADED.md" && rmdir "$src" || die "couldn't clear $src"; fi
+  mv "$stage" "$src" || die "mv $stage → $src failed"
+  after=$(free_kib)
+  echo "restored $src from $NAS:$dest, verified: df -$(gib $((before - after))) (free $(gib "$after"))"
+  # What a restore leaves out (PRUNE) the project's lockfiles reinstall.
+  while IFS= read -r -d '' lock; do
+    d=$(cd "$src/$(dirname "$lock")" && pwd)
+    case $(basename "$lock") in
+      uv.lock) echo "  reinstall: (cd '$d' && uv sync)  # or \`spd\`" ;;
+      pnpm-lock.yaml) echo "  reinstall: (cd '$d' && pnpm install)" ;;
+      package-lock.json) echo "  reinstall: (cd '$d' && npm ci)" ;;
+    esac
+  done < <(list "$src" -type f \( -name uv.lock -o -name pnpm-lock.yaml -o -name package-lock.json \))
+}
+
+ls_snapshots() {
+  local line date name size src state
+  ssh "$NAS" "cd '$ROOT' && for d in */*/; do d=\${d%/}; [ -f \"\$d/SHA256SUMS\" ] || continue;
+    s=\$(cat \"\$d/SRC\" 2>/dev/null || sed -n 's/^Offloaded [0-9-]* from \`\([^\`]*\)\`.*/\1/p' \"\$d/README.md\");
+    printf '%s\t%s\t%s\n' \"\$d\" \"\$(du -sh \"\$d/data\" | cut -f1)\" \"\$s\"; done" \
+  | while IFS=$'\t' read -r line size src; do
+      date=${line%%/*}; name=${line#*/}
+      if [ -z "$src" ]; then state=?  # an archive without one source dir (its README says what it holds)
+      elif [ -f "$src/OFFLOADED.md" ]; then state=out; elif [ -e "$src" ]; then state=in; else state=gone; fi
+      printf '%s  %-28s %6s  %-4s  %s\n' "$date" "$name" "$size" "$state" "$src"
+    done
+}
+
+cmd=${1:-}; shift || true
+case "$cmd" in
+out)
+  [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: out SRC [NAME]"
+  src=$(cd "$1" && pwd) || die "no such dir: $1"
+  name=${2:-$(default_name "$src")}
+  copy "$src" "$name" && drop "$src" "$name" "$(date +%F)"
   ;;
-*) die "usage: copy SRC NAME | drop SRC NAME DATE" ;;
+in)
+  [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: in NAME [DATE]"
+  restore "$@"
+  ;;
+ls)
+  ls_snapshots
+  ;;
+copy)
+  [ $# -eq 2 ] || die "usage: copy SRC NAME"
+  src=$(cd "$1" && pwd) || die "no such dir: $1"
+  copy "$src" "$2"
+  ;;
+drop)
+  [ $# -eq 3 ] || die "usage: drop SRC NAME DATE"
+  src=$(cd "$1" && pwd) || die "no such dir: $1"
+  drop "$src" "$2" "$3"
+  ;;
+*) die "usage: out SRC [NAME] | in NAME [DATE] | ls | copy SRC NAME | drop SRC NAME DATE" ;;
 esac
