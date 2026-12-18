@@ -82,6 +82,24 @@ def test_boot_image_pins_each_policy_that_names_none():
     assert spec["allocationPolicy"]["instances"][0]["policy"]["bootDisk"] == {"type": "pd-balanced", "sizeGb": "100"}
 
 
+def test_boot_image_reaches_the_jobs_a_job_submits():
+    """The pin also goes into each task group's env, so a job's own submits (a static-names compaction's fan-out
+    helpers, built from its profile with an env of their own) are pinned as it is; a group that sets one keeps it."""
+    from dt_cloud.batch import with_boot_image
+
+    spec = {**_spec("n2-highmem-32", 1500), "taskGroups": [
+        {"taskSpec": {"environment": {"variables": {"STATIC_NAMES_BUCKET": "b"}}}},
+        {"taskSpec": {"environment": {"variables": {"BATCH_BOOT_IMAGE": "batch-cos"}}}},
+        {"taskSpec": {}},
+    ]}
+    assert [g["taskSpec"]["environment"]["variables"] for g in with_boot_image(spec, "batch-debian")["taskGroups"]] == [
+        {"STATIC_NAMES_BUCKET": "b", "BATCH_BOOT_IMAGE": "batch-debian"},
+        {"BATCH_BOOT_IMAGE": "batch-cos"},
+        {"BATCH_BOOT_IMAGE": "batch-debian"},
+    ]
+    assert spec["taskGroups"][2] == {"taskSpec": {}}
+
+
 def test_submit_posts_the_pinned_boot_image(monkeypatch):
     from dt_cloud import batch
 

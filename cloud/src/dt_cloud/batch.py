@@ -161,7 +161,8 @@ BOOT_IMAGE_ENV = "BATCH_BOOT_IMAGE"
 
 def with_boot_image(spec: dict, image: str | None) -> dict:
     """`spec` with `image` as the boot disk image of each instance policy that names none (an instance template's own
-    is left alone). A copy; `spec` itself is unchanged. No image: `spec` as is."""
+    is left alone), and `$BATCH_BOOT_IMAGE` in each task group's env (unless it sets its own), so the jobs it submits
+    (a compaction's fan-out helpers) are pinned as it is. A copy; `spec` itself is unchanged. No image: `spec` as is."""
     if not image:
         return spec
     out = json.loads(json.dumps(spec))
@@ -171,6 +172,8 @@ def with_boot_image(spec: dict, image: str | None) -> dict:
         boot = inst.setdefault("policy", {}).setdefault("bootDisk", {})
         if not boot.get("image"):
             boot["image"] = image
+    for group in out.get("taskGroups") or []:
+        group.setdefault("taskSpec", {}).setdefault("environment", {}).setdefault("variables", {}).setdefault(BOOT_IMAGE_ENV, image)
     return out
 
 _LOCATIONS: dict[str, dict | str] = {}
