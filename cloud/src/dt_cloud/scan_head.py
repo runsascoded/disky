@@ -179,6 +179,8 @@ def executor_config(profile: ScanProfile, image: str | None = None) -> str:
             lines.append(f"    batch.serviceAccountEmail = {_q(ex.service_account)}")
         if ex.boot_disk:
             lines.append(f"    batch.bootDiskSize = {ex.boot_disk}.GB")
+        if ex.boot_image:
+            lines.append(f"    batch.bootDiskImage = {_q(ex.boot_image)}")
         if ex.spot is not None:
             lines.append(f"    batch.spot = {'true' if ex.spot else 'false'}")
         lines.append("}")

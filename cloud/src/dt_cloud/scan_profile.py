@@ -11,7 +11,8 @@ Every problem is reported at once (`ProfileError`, one line each).
                                   # namespace (`disky/<deployment>/<store>/scan/<scan>` when not the primary)
     executor:                     # required
       kind: google-batch | awsbatch | local | iris
-      project, region, service_account, image, boot_disk, spot     # google-batch (project, region, image required)
+      project, region, service_account, image, boot_disk, boot_image, spot  # google-batch (project, region, image
+                                  # required); `boot_image`: the task VMs' image (`batch-debian`; unset, Batch's default)
       queue, region, image, cli_path                               # awsbatch (queue, region, image required; unproven)
       cluster, controller, user, image                             # iris (cluster, image required): the DAG over fray's
                                   # Iris client (`scan_backend_fray`, specs/cw2.md §2.1), no Nextflow. `cluster`: the Iris
@@ -105,7 +106,7 @@ def local_ssd_problem(machine: str, gb: int) -> str | None:
 PRIMARY_STORE = "primary"
 
 _EXECUTOR_KEYS = {
-    "google-batch": ({"kind", "project", "region", "service_account", "image", "boot_disk", "spot"}, ("project", "region", "image")),
+    "google-batch": ({"kind", "project", "region", "service_account", "image", "boot_disk", "boot_image", "spot"}, ("project", "region", "image")),
     "awsbatch": ({"kind", "queue", "region", "image", "cli_path"}, ("queue", "region", "image")),
     "local": ({"kind"}, ()),
     "iris": ({"kind", "cluster", "controller", "user", "image"}, ("cluster", "image")),
@@ -209,6 +210,8 @@ class Executor:
     service_account: str | None = None
     image: str | None = None
     boot_disk: int | None = None
+    #: google-batch: the task VMs' boot image (Nextflow's `google.batch.bootDiskImage`: `batch-debian`, an image URL).
+    boot_image: str | None = None
     spot: bool | None = None
     queue: str | None = None
     cli_path: str | None = None

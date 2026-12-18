@@ -817,3 +817,23 @@ def test_the_heads_liveness_detail_names_the_tasks_running():
              "3\tindex\tFAILED\n4\twarm_cache\tCACHED\n5\tdigest\tCACHED\n6\tprob")
     assert nf.status(trace) == "4 done (2 cached), 1 failed, running interval_store 45m, static_names 45m, index 44m, +1 more"
     assert H.NfTasks(clock).status("") == "0 done"
+
+
+def test_boot_image_executor_config():
+    """`executor.boot_image`: the task VMs' image as Nextflow's `google.batch.bootDiskImage` (gcs pins `batch-debian`
+    since Batch's default COS build 18867.757.30 left a multi-SSD task's `/tmp` a RAM tmpfs, 2026-12-18)."""
+    from dt_cloud.scan_profile import parse
+
+    p = parse({"deployment": "fix", "executor": {"kind": "google-batch", "project": "p", "region": "r", "image": "img",
+                                                 "boot_disk": 50, "boot_image": "batch-debian"},
+               "work": "gs://w/nf", "data": "gs://w", "layout": {"layer2": "l2/{scan}/", "snapshots": ""}, "sources": ["gs://a"],
+               "skip": ["digest", "static-names"], "options": {"list": {"import": True}}})
+    lines = H.executor_config(p).split("\n")
+    assert lines[lines.index("google {"):lines.index("}", lines.index("google {")) + 1] == [
+        "google {",
+        "    project = 'p'",
+        "    location = 'r'",
+        "    batch.bootDiskSize = 50.GB",
+        "    batch.bootDiskImage = 'batch-debian'",
+        "}",
+    ]

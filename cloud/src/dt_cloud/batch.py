@@ -152,6 +152,26 @@ DUAL_REGIONS = {
 #: `$BATCH_CROSS_REGION=1`: `submit_job`'s `cross_region` for a submitter with no flag of its own (the static-names and
 #: interval-store runners, `scan-run task`).
 CROSS_REGION_ENV = "BATCH_CROSS_REGION"
+#: `$BATCH_BOOT_IMAGE`: the VM image (`batch-debian`, `batch-cos`, an image URL) `submit_job` gives every instance
+#: policy that names none (`with_boot_image`). Unset, Batch picks (`batch-cos`). A pin for when Batch's default
+#: breaks something: its COS build 18867.757.30 (2026-12-18) lacks `/sbin/mdadm`, so a job asking for more than one
+#: local SSD gets no array, its disk unmounted (on COS, `/tmp` stays a RAM tmpfs), and Batch's mount step succeeds.
+BOOT_IMAGE_ENV = "BATCH_BOOT_IMAGE"
+
+
+def with_boot_image(spec: dict, image: str | None) -> dict:
+    """`spec` with `image` as the boot disk image of each instance policy that names none (an instance template's own
+    is left alone). A copy; `spec` itself is unchanged. No image: `spec` as is."""
+    if not image:
+        return spec
+    out = json.loads(json.dumps(spec))
+    for inst in (out.get("allocationPolicy") or {}).get("instances") or []:
+        if "policy" not in inst and "instanceTemplate" in inst:
+            continue
+        boot = inst.setdefault("policy", {}).setdefault("bootDisk", {})
+        if not boot.get("image"):
+            boot["image"] = image
+    return out
 
 _LOCATIONS: dict[str, dict | str] = {}
 
@@ -311,7 +331,8 @@ def submit_job(spec: dict, job_id: str | None = None, region: str | None = None,
     here, before the POST: a spec missing a required cost label on the job or its allocation policy
     (`cost_labels.check_spec`), local SSD its machine can't take (`check_local_ssd`), a job nothing waits on whose
     failure would alert no one (`Unalerted`, below), and a job outside the region of the buckets it mounts or `buckets` names (`check_region`;
-    its notes go to stderr) unless `cross_region` (default `$BATCH_CROSS_REGION`) says so.
+    its notes go to stderr) unless `cross_region` (default `$BATCH_CROSS_REGION`) says so. `$BATCH_BOOT_IMAGE` set, an
+    instance policy naming no boot image gets it (`with_boot_image`).
 
     `waited`, which every caller states: whether the caller (or the person running it) waits on the job's end, and so
     fails or alerts itself when the job does. A job nothing waits on (detached) alerts only through its own Batch events
@@ -328,6 +349,7 @@ def submit_job(spec: dict, job_id: str | None = None, region: str | None = None,
         raise ValueError(f"{what}: a retried submit needs a job id and exists_ok: without them, a retry after a lost answer starts a second job")
     check_spec(spec, what)
     check_local_ssd(spec, what)
+    spec = with_boot_image(spec, env(BOOT_IMAGE_ENV))
     if not waited and (missing := unalerted(spec)):
         raise Unalerted(f"{what}: detached, and its failure would alert no one: it lacks {missing}. Pass waited (`dt-cloud batch "
                         "submit -w`) when a caller or a person waits on its end; else give it Batch notifications to the "
