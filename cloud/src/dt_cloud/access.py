@@ -483,6 +483,29 @@ def stalled(results: list[dict], now: dt.datetime, stall_hours: float = STALL_HO
     ]
 
 
+def _stalled_blob(client, data_bucket: str):
+    return client.bucket(data_bucket).blob("access/state/stalled.json")
+
+
+def newly_stalled(client, data_bucket: str, checked: list[str], late: list[str], now: dt.datetime) -> list[str]:
+    """The buckets in ``late`` that weren't stalled at the previous run: the stalls to alert on, each once. The set is
+    kept in ``access/state/stalled.json`` (rewritten only when it changes); a bucket not in ``checked`` keeps its
+    recorded state. A bucket that stays stalled is still reported each run (`ingest`'s ``stalled``), not alerted again:
+    GCS writes a usage CSV only for an hour with requests, so a quiet bucket (gcs's empty `marin-us-west1`, 2026-12-17:
+    31 h between deliveries) reads as stalled until its next request, and an hourly alert repeated it every hour."""
+    blob = _stalled_blob(client, data_bucket)
+    prev = json.loads(blob.download_as_bytes())["stalled"] if blob.exists() else []
+    cur = sorted((set(prev) - set(checked)) | set(late))
+    if cur != sorted(prev):
+        for b in sorted((set(prev) & set(checked)) - set(late)):
+            err(f"[{b}] delivery resumed")
+        blob.upload_from_string(
+            json.dumps({"stalled": cur, "updated": now.isoformat(timespec="seconds")}, indent=2) + "\n",
+            content_type="application/json",
+        )
+    return [b for b in late if b not in prev]
+
+
 @monitor_resources(prefix="ACCESS_RESOURCE")
 def ingest(
     buckets: tuple[str, ...],
@@ -499,8 +522,9 @@ def ingest(
 ) -> dict:
     """Every bucket's new CSVs, under the deployment's lease (`acquire_lease`).
 
-    Returns ``{"lease": "taken" | "held", "buckets": [<ingest_bucket stats>], "stalled": [<bucket>]}``. A held lease
-    returns at once, ``buckets`` / ``stalled`` empty (the holder reports them): the hourly poller's overlap case.
+    Returns ``{"lease": "taken" | "held", "buckets": [<ingest_bucket stats>], "stalled": [<bucket>], "newly_stalled":
+    [<bucket>]}`` (``newly_stalled``: those not stalled at the previous run, `newly_stalled`). A held lease returns at
+    once, the lists empty (the holder reports them): the hourly poller's overlap case.
 
     ``parallel`` > 1 ingests that many buckets at once (threads; each bucket's DuckDB takes ``memory_limit``, so the
     peak is ``parallel`` × it): the fan-out when a backlog builds. Buckets are independent (per-bucket state, stage
@@ -516,7 +540,7 @@ def ingest(
     owner = os.environ.get("BATCH_JOB_UID") or f"{socket.gethostname()}:{os.getpid()}"
     gen = acquire_lease(client, data_bucket, owner)
     if gen is None:
-        return {"lease": "held", "buckets": [], "stalled": []}
+        return {"lease": "held", "buckets": [], "stalled": [], "newly_stalled": []}
 
     def one(b: str) -> dict:
         resource_stage("bucket", bucket=b)
@@ -564,12 +588,15 @@ def ingest(
                 release_lease(client, data_bucket, gen)
                 os._exit(e.code if isinstance(e, SystemExit) and isinstance(e.code, int) else 1)
             pool.shutdown()
+        # under the lease: the stalled set's writer is the run holding it
+        now = now or dt.datetime.now(dt.timezone.utc)
+        late = stalled(out, now, stall_hours)
+        new = newly_stalled(client, data_bucket, [r["bucket"] for r in out], late, now)
     finally:
         signal.signal(signal.SIGTERM, prev)
         release_lease(client, data_bucket, gen)
     if failures:
         raise failures[0]
-    late = stalled(out, now or dt.datetime.now(dt.timezone.utc), stall_hours)
     done = [r for r in out if r["files"]]
     err(
         "access ingest done: "
@@ -578,4 +605,4 @@ def ingest(
     for r in out:
         if r["bucket"] in late:
             err(f"[{r['bucket']}] STALLED: no usage CSV delivered in {stall_hours:g} h (newest: {r['newest_delivery'] or 'none listed'})")
-    return {"lease": "taken", "buckets": out, "stalled": late}
+    return {"lease": "taken", "buckets": out, "stalled": late, "newly_stalled": new}

@@ -138,7 +138,7 @@ def test_a_held_lease_skips_at_once(gcs):
     it was, and returns `held` (the CLI exits 0)."""
     A.acquire_lease(Client(gcs), "data", "slow-run")
     body = gcs["access/state/.lease"]
-    assert (ingest(), gcs["access/state/.lease"], gcs.get("_lists")) == ({"lease": "held", "buckets": [], "stalled": []}, body, None)
+    assert (ingest(), gcs["access/state/.lease"], gcs.get("_lists")) == ({"lease": "held", "buckets": [], "stalled": [], "newly_stalled": []}, body, None)
 
 
 def test_an_expired_lease_is_taken_over(gcs):
@@ -161,6 +161,7 @@ def test_nothing_pending_exits_after_a_listing(gcs, monkeypatch):
         "lease": "taken",
         "buckets": [{"bucket": "b", "files": 0, "bytes": 0, "chunks": 0, "rows": 0, "newest_delivery": "2026-10-18T01:00:00+00:00"}],
         "stalled": [],
+        "newly_stalled": [],
     }
     assert (gcs["_lists"], gcs["access/state/b.json"], "access/state/.lease" in gcs) == (
         [("logs", "usage/b_usage_", floor, None), ("logs", "usage/b_usage_", None, floor)], state, False,
@@ -175,10 +176,30 @@ def test_stalled_buckets(gcs):
         f"usage/{WM.replace('b_', 'c_', 1)}": NOW - dt.timedelta(hours=25),
     }
     got = ingest(buckets=("b", "c", "d"))
-    assert ([(r["bucket"], r["newest_delivery"]) for r in got["buckets"]], got["stalled"]) == (
-        [("b", "2026-10-18T09:00:00+00:00"), ("c", "2026-10-17T11:00:00+00:00"), ("d", None)], ["c", "d"],
+    assert ([(r["bucket"], r["newest_delivery"]) for r in got["buckets"]], got["stalled"], got["newly_stalled"]) == (
+        [("b", "2026-10-18T09:00:00+00:00"), ("c", "2026-10-17T11:00:00+00:00"), ("d", None)], ["c", "d"], ["c", "d"],
     )
     assert A.stalled(got["buckets"], NOW, stall_hours=26) == ["d"]
+
+
+def test_a_stall_is_new_once(gcs):
+    """`newly_stalled`: a stall alerts at the run that finds it, not at each run it lasts (gcs's quiet `marin-us-west1`
+    posted 7 hours running, 2026-12-17). The set is kept in `access/state/stalled.json`; a bucket that resumes leaves
+    it, and stalls anew later; a bucket a run doesn't check keeps its state."""
+    ingested(gcs, "b", "c", "d")
+    old = NOW - dt.timedelta(hours=25)
+    gcs["_logs"] = {f"usage/{WM.replace('b_', f'{b}_', 1)}": old for b in ("b", "c")}
+
+    def run(*buckets):
+        got = ingest(buckets=buckets)
+        return got["stalled"], got["newly_stalled"], json.loads(gcs["access/state/stalled.json"][0])["stalled"]
+
+    assert run("b", "c", "d") == (["b", "c", "d"], ["b", "c", "d"], ["b", "c", "d"])
+    assert run("b", "c", "d") == (["b", "c", "d"], [], ["b", "c", "d"])
+    gcs["_logs"][f"usage/{WM.replace('b_', 'c_', 1)}"] = NOW - dt.timedelta(hours=1)
+    assert run("b", "c") == (["b"], [], ["b", "d"])
+    gcs["_logs"][f"usage/{WM.replace('b_', 'c_', 1)}"] = old
+    assert run("b", "c", "d") == (["b", "c", "d"], ["c"], ["b", "c", "d"])
 
 
 def test_cli_reports_stalled_as_json_and_exit_3_under_x(gcs):
@@ -189,12 +210,13 @@ def test_cli_reports_stalled_as_json_and_exit_3_under_x(gcs):
     ingested(gcs, "b", "c")
     gcs["_logs"] = {f"usage/{WM}": dt.datetime.now(UTC) - dt.timedelta(hours=2)}
     args = ["access", "ingest", "-d", "data", "-l", "logs", "-b", "b", "-b", "c", "-j", "-s", "/nonexistent"]
-    plain = CliRunner().invoke(main, args)
     alerting = CliRunner().invoke(main, [*args, "-x"])
-    out = json.loads(plain.stdout)
-    assert (plain.exit_code, alerting.exit_code, out["lease"], [r["bucket"] for r in out["buckets"]], out["stalled"]) == (
-        0, 3, "taken", ["b", "c"], ["c"],
+    again = CliRunner().invoke(main, [*args, "-x"])
+    out = json.loads(alerting.stdout)
+    assert (alerting.exit_code, out["lease"], [r["bucket"] for r in out["buckets"]], out["stalled"], out["newly_stalled"]) == (
+        3, "taken", ["b", "c"], ["c"], ["c"],
     )
+    assert (again.exit_code, json.loads(again.stdout)["stalled"], json.loads(again.stdout)["newly_stalled"]) == (0, ["c"], [])
 
 
 def test_parallel_ingests_every_bucket_and_raises_the_first_failure_after(gcs, monkeypatch):
@@ -211,7 +233,7 @@ def test_parallel_ingests_every_bucket_and_raises_the_first_failure_after(gcs, m
     monkeypatch.setattr(A, "ingest_bucket", fake)
     row = lambda b: {"bucket": b, "files": 1, "bytes": 1, "chunks": 1, "rows": 1, "newest_delivery": NOW.isoformat()}  # noqa: E731
     assert (ingest(buckets=("b", "d"), parallel=2), ran) == (
-        {"lease": "taken", "buckets": [row("b"), row("d")], "stalled": []},
+        {"lease": "taken", "buckets": [row("b"), row("d")], "stalled": [], "newly_stalled": []},
         {"b": "access-ingest", "d": "access-ingest"},
     )
     ran.clear()
