@@ -2,6 +2,17 @@
 
 Running record of disk-cleanup passes on this Mac. Newest first. Each entry: what was scanned (free space before/after), what was deleted, and the **measured** bytes freed (`reclaim`/`overcount`, not apparent size).
 
+## Pass (2026-12-19): ingest broken since 12/17; where the rest of the disk goes
+
+- **Every scheduled ingest since 2026-12-17 18:12 failed** (five: 12/17 18:12, 12/18 06:04 and 18:11, 12/19 06:03 and 18:10), each within ~30 s in `list_source`: `r2_profile` refuses outside "a Batch task", which since [cloud] 907565a19 it recognizes only by GCP's `$BATCH_TASK_INDEX`; AWS Batch sets `$AWS_BATCH_JOB_ID`. Rev 47's image (the 12/17 merge) was the first to carry it; the static-names compaction that day doesn't go through `r2_profile`, so it passed. Fix: [cloud] 9b02cb365 + its test fix dfdd544f4 (root's pick on `cloud`: 2f5e65529). Needs a `pulumi up`, then the five captures re-ingested.
+- **Free:** 39.2 GiB (Data 385.8 GiB, VM/swap 12.0 GiB with 51 `claude` processes running). `~/c`: 222 GiB apparent, **114 GiB exclusive** (`tmp/overcount-1219-c.txt`): disky 26.6 (its `wt/` 21.3: gcs 9.3, cw 3.9), oa 26.3, hccs 22.9 (ctbk 5.75, crashes 5.67), agentsview 7.29, nvr-archive 7.45 (all `tmp/doors`), 380nwk 4.72.
+- **Outside `~/c`** (`du -sk`, live):
+  - Chrome ≈ 37 GiB: profiles 20.95 GiB (Service Worker CacheStorage ≈ 12, of it Superhuman's web app ≈ 9 across five profiles), HTTP caches 11.03 GiB (≈ 1.3 per active profile), `OptGuideOnDeviceModel` 3.98 GiB. Dormant profiles (joanne, cdonnelly, Chance Bean, GH OACamille admin): 0.86 GiB (`tmp/chrome-*-1219.txt`).
+  - Signal 26.8 GiB.
+  - Transcripts ≈ 28 GiB: `~/.claude/projects` 15.96 (10.14 changed in the last 30 days), `~/.codex` ≈ 5.3, `~/.agentsview/sessions.db` 4.21, `~/.shmem` 2.44 (`tmp/tx-age-1219.txt`). Asked the odo session for a design for keeping them off-laptop.
+  - Dev caches: `~/.cache/uv` 14.7 apparent / 3.43 exclusive; `~/.pulumi/plugins` 3.91 (2.40 in versions older than each provider's newest); `~/.npm` 2.81; `ms-playwright` 4.81; Homebrew `brew cleanup` ≈ 1.7. Claude Code flat binaries 2.1.337 / 339 (0.67 GiB) run in no process; 340–346 (1.2 GiB) still run 31 sessions.
+  - Docker Desktop, last used 11/08: `Docker.raw` 3.6 GiB allocated + the app 2.09 GiB. Insta360 Studio 1.99 GiB (no recorded use), ChatGPT 1.87 (last used 11/08), WhatsApp media 2.44.
+
 ## Pass (2026-12-17): 37 → 15 GiB free in four days; back to 39 GiB, candidates toward 100 GiB
 
 - **Free space:** 14.9 GiB (`disk-tree volumes`: Data 411.0 GiB, VM/swap 11.0 GiB). The path index grew +17.8 GiB apparent from `2026-12-13T2301` to `2026-12-17T1104` (`tmp/du-growth-1213-1217.txt`, `tmp/du-growth-sub-1213-1217.txt`):
