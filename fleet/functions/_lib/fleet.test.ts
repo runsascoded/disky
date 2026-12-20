@@ -2,7 +2,7 @@
  *  whole, including each way a deployment can fail to answer. */
 import { describe, expect, it } from 'vitest'
 import type { Env } from './env'
-import { ERROR_MAX, type FleetDoc, fleetMeta, oneLine, parseFleet, readFleet, runsOf, type RunWire, scheduledStarts } from './fleet'
+import { ERROR_MAX, type FleetDoc, fleetMeta, NO_QUOTAS, oneLine, parseFleet, type QuotaPool, readFleet, runsOf, type RunWire, scheduledStarts } from './fleet'
 import { NOW, type Seen, Status, stubFetch } from './testFleet'
 
 const t = (iso: string) => Date.parse(iso) / 1000
@@ -24,6 +24,12 @@ const runWire = (run_id: string, scan: string, kind: string, status: string, sta
   ({ run: { run_id, scan, kind, status, started_ts: started, store: 'x', parent: null, ...(trigger ? { trigger } : {}), ...run }, secs, cost_usd: cost, failed_at, phase_issues: issues, spans, downstream: 0 })
 const span = (phase: string, start: number, end: number, status = 'done', note: string | null = null) => ({ phase, start, end, status, note, lane: 0 })
 const THREAD = 'https://slack.test/archives/C0ADMIN/p1762498800000100'
+const TIB = 2 ** 40
+const POOL: QuotaPool = {
+  id: 'zone:08a', name: '08a', icon: null, buckets: ['hero', 'rho'], classes: [], used: 299 * TIB,
+  quota: { bytes: 500 * TIB, name: '500 TiB', short: '500Ti' }, next: null, growth_per_day: 7 * TIB, runway_days: 28.7, runway_span: '1d',
+}
+const QUOTAS = { version: 1, scan: '2026-11-07', at: '2026-11-07T00:00:00Z', unit: { name: 'TiB', bytes: TIB, short: 'Ti' }, pools: [POOL], configured: true, age: 7 * H }
 
 const ANSWERS = {
   'https://a.test/api/health': { now: NOW, freshness: { newest_scan: '2026-11-07', newest_scan_age: 7 * H, stores: [] }, gaps: { path: 1, search: 2 }, scans: [] },
@@ -69,6 +75,8 @@ const ANSWERS = {
       { date: 'bogus', bytes: 1, objects: 99 },
     ],
   },
+  'https://a.test/api/quotas': QUOTAS,
+  // c's site predates `/api/quotas`: a 404, read as a deployment that writes no table
   'https://c.test/api/health': new Status(500),
   'https://c.test/api/scan-runs?emoji=1': { configured: false, runs: [] },
   'https://c.test/api/series?store=meta': null,
@@ -76,7 +84,7 @@ const ANSWERS = {
 }
 
 describe('/api/fleet\'s document over stubbed deployments', () => {
-  it('asks each deployment for its health, scan runs and /meta series with its own token; one without a token is not asked', async () => {
+  it('asks each deployment for its health, scan runs, /meta and primary series and quotas with its own token; one without a token is not asked', async () => {
     const seen: Seen[] = []
     await readFleet(env(), NOW, stubFetch(ANSWERS, seen))
     expect(seen).toEqual([
@@ -84,10 +92,12 @@ describe('/api/fleet\'s document over stubbed deployments', () => {
       { url: 'https://a.test/api/scan-runs?emoji=1', authorization: 'Bearer tok-a' },
       { url: 'https://a.test/api/series?store=meta', authorization: 'Bearer tok-a' },
       { url: 'https://a.test/api/series', authorization: 'Bearer tok-a' },
+      { url: 'https://a.test/api/quotas', authorization: 'Bearer tok-a' },
       { url: 'https://c.test/api/health', authorization: 'Bearer tok-c' },
       { url: 'https://c.test/api/scan-runs?emoji=1', authorization: 'Bearer tok-c' },
       { url: 'https://c.test/api/series?store=meta', authorization: 'Bearer tok-c' },
       { url: 'https://c.test/api/series', authorization: 'Bearer tok-c' },
+      { url: 'https://c.test/api/quotas', authorization: 'Bearer tok-c' },
     ])
   })
 
@@ -132,10 +142,11 @@ describe('/api/fleet\'s document over stubbed deployments', () => {
             { t: t('2026-10-18T00:00Z'), usd: 0.4 },
             { t: t('2026-11-07T00:00Z'), usd: 0.5 },
           ],
+          quotas: { configured: true, scan: '2026-11-07', t: t('2026-11-07T00:00Z'), unit: { name: 'TiB', bytes: TIB, short: 'Ti' }, pools: [POOL] },
           errors: {},
         },
-        { name: 'b', url: 'https://b.test', color: '#222222', health: null, last: null, runs: [], meta: null, objects: null, errors: { health: noToken, runs: noToken, meta: noToken, objects: noToken } },
-        { name: 'c', url: 'https://c.test', color: '#333333', health: null, last: null, runs: [], meta: null, objects: null, errors: { health: 'HTTP 500', runs: 'scan runs are not set up', meta: 'HTTP 403', objects: 'HTTP 403' } },
+        { name: 'b', url: 'https://b.test', color: '#222222', health: null, last: null, runs: [], meta: null, objects: null, quotas: null, errors: { health: noToken, runs: noToken, meta: noToken, objects: noToken, quotas: noToken } },
+        { name: 'c', url: 'https://c.test', color: '#333333', health: null, last: null, runs: [], meta: null, objects: null, quotas: NO_QUOTAS, errors: { health: 'HTTP 500', runs: 'scan runs are not set up', meta: 'HTTP 403', objects: 'HTTP 403' } },
       ],
     }
     expect(await readFleet(env(), NOW, stubFetch(ANSWERS))).toEqual(expected)
@@ -156,6 +167,24 @@ describe('/api/fleet\'s document over stubbed deployments', () => {
       [8, 14, 20],
       [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000],
       31,
+    ])
+  })
+
+  it('quotas: a site that answers none written, or no quotas, says so; one that fails names it', async () => {
+    const quotasOf = async (answer: unknown) => {
+      const d = (await readFleet(env(), NOW, stubFetch({ ...ANSWERS, 'https://a.test/api/quotas': answer }))).deployments[0]
+      return [d.quotas, d.errors.quotas ?? null]
+    }
+    expect([
+      await quotasOf({ version: 1, scan: null, pools: [], configured: false }),
+      await quotasOf({ ...QUOTAS, pools: [] }),
+      await quotasOf(new Status(503)),
+      await quotasOf(null),
+    ]).toEqual([
+      [NO_QUOTAS, null],
+      [{ configured: true, scan: '2026-11-07', t: t('2026-11-07T00:00Z'), unit: { name: 'TiB', bytes: TIB, short: 'Ti' }, pools: [] }, null],
+      [null, 'HTTP 503'],
+      [null, 'HTTP 403'],
     ])
   })
 

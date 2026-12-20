@@ -179,3 +179,28 @@ main.fleet h1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 
 .runs-table td { padding: 3px 10px 3px 0; border-bottom: 1px solid var(--line); }
 .num, .runs-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .deployment .more { margin: 6px 0 0; font-size: 13px; }
+
+/* the quota table (`quotas.tsx`) */
+.quotas .runs-head { display: flex; align-items: center; gap: 12px; }
+.unit-toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; font-size: 12px; font-weight: 400; }
+.unit-toggle button { background: none; border: 0; padding: 2px 8px; color: var(--ink3); font: inherit; cursor: pointer; }
+.unit-toggle button.on { background: var(--panel); color: var(--ink); font-weight: 600; }
+.unit-toggle button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.quota-table { border-collapse: collapse; width: 100%; font-size: 13px; white-space: nowrap; }
+.quota-table th { text-align: left; font-size: 12px; padding: 2px 12px 4px 0; border-bottom: 1px solid var(--line); }
+.quota-table td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); vertical-align: baseline; }
+.quota-table th.num, .quota-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.quota-table .dep a { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ink); text-decoration: none; }
+.quota-table th button.sort { color: var(--ink3); font-weight: 600; }
+.quota-table th[aria-sort='ascending'] button.sort, .quota-table th[aria-sort='descending'] button.sort { color: var(--ink); }
+.quota-table td.fill { min-width: 110px; }
+.qbar { display: inline-block; width: 64px; height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; vertical-align: middle; margin-right: 6px; }
+.qbar i { display: block; height: 100%; }
+.qbar.q-red i { background: var(--bad); }
+.qbar.q-orange i { background: var(--warn); }
+.qbar.q-yellow i { background: #d4b106; }
+.qbar.q-green i { background: var(--ok); }
+.quota-table .pct { font-variant-numeric: tabular-nums; color: var(--ink2); }
+.quota-totals { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 6px 0 0; font-size: 13px; color: var(--ink2); }
+.quota-totals span { display: inline-flex; align-items: center; gap: 5px; }
+.quota-none { margin: 6px 0 0; font-size: 13px; }

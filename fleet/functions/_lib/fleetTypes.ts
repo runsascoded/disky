@@ -75,6 +75,51 @@ export interface FleetHealth {
   gaps: number
 }
 
+/** A quota's value: bytes, and the provider's own labels for it (`910 TiB`, `283 TB public`; `short`: `910Ti`). */
+export interface QuotaValue {
+  bytes: number
+  name: string
+  short: string
+}
+
+/** One storage quota pool at a deployment's newest measured scan, as its `/api/quotas` answers it (the scan step `quotas`,
+ *  `dt-cloud quota snapshot`; specs/fleet-quotas.md): what the deployment's digest measures. */
+export interface QuotaPool {
+  /** `zone:<zone>`, `bucket:<name>`, `bucket:<name>:c<classes>`. */
+  id: string
+  /** The zone, else the bucket's label. */
+  name: string
+  /** A Slack emoji shortcode the digest marks the pool with (hf: `:earth_americas:` public, `:lock:` private). */
+  icon: string | null
+  buckets: string[]
+  /** The storage classes it counts; empty: every byte. */
+  classes: number[]
+  used: number
+  /** The quota in force at the scan. */
+  quota: QuotaValue
+  /** Its next known change, however far off. */
+  next: (QuotaValue & { at: string; why: string | null }) | null
+  /** Bytes a day, the digest's runway rate (negative: draining); null with no earlier scan in reach. */
+  growth_per_day: number | null
+  /** Days to full at that rate, 0 at or over quota; null when not filling. */
+  runway_days: number | null
+  /** The look-back the rate was measured over (`3d`, `1d12h`). */
+  runway_span: string | null
+}
+
+/** A deployment's quota table. */
+export interface FleetQuotas {
+  /** False: it writes none (the step isn't on, or its site predates `/api/quotas`). True with no pools: it declares no
+   *  storage quotas. */
+  configured: boolean
+  /** The scan measured, and its time (epoch s). */
+  scan: string | null
+  t: number | null
+  /** The deployment's digest unit (CoreWeave states TiB, Hugging Face TB). */
+  unit: { name: string; bytes: number; short: string } | null
+  pools: QuotaPool[]
+}
+
 export interface FleetDeployment {
   name: string
   url: string
@@ -97,8 +142,10 @@ export interface FleetDeployment {
    *  (the month-over-month cost reply's data). From every run the deployment lists, so it reaches past `runs`'
    *  `HISTORY_DAYS`; absent when its runs couldn't be read. */
   cost_daily?: CostDay[]
-  /** Why a part is missing: `health`, `runs`, `meta`, `objects`. */
-  errors: Partial<Record<'health' | 'runs' | 'meta' | 'objects', string>>
+  /** Its storage quotas (`/api/quotas`); null when they couldn't be read. */
+  quotas?: FleetQuotas | null
+  /** Why a part is missing: `health`, `runs`, `meta`, `objects`, `quotas`. */
+  errors: Partial<Record<'health' | 'runs' | 'meta' | 'objects' | 'quotas', string>>
 }
 
 export interface FleetDoc {

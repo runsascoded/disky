@@ -6,6 +6,7 @@ import { runWords } from '../functions/_lib/words'
 import { useWhoami } from './App'
 import { Charts } from './charts'
 import { useNewBuild } from './newBuild'
+import { Quotas } from './quotas'
 import { age, bytes, DAY, Delta, Faces, hours, MARK, RunInfo, runHref, Trigger, usd, when } from './runs'
 import { Tip } from './Tip'
 
@@ -220,7 +221,7 @@ function Wall({ signIn }: { signIn: boolean }) {
   return (
     <main>
       <h1>Fleet</h1>
-      <p>Each deployment’s newest scans and its <code>/meta</code> store’s size, for staff.</p>
+      <p>Each deployment’s newest scans, its storage quotas and its <code>/meta</code> store’s size, for staff.</p>
       {signIn ? <p><a className="button" href="/auth/oa?next=%2Ffleet">Sign in with OA</a></p> : <p className="error">Sign-in isn’t configured here.</p>}
     </main>
   )
@@ -252,6 +253,7 @@ export function Fleet() {
           {newBuild && <button type="button" className="link card-link" onClick={() => location.reload()}>new version of this page: reload</button>}
         </h1>
         <div className="scroll"><Summary doc={doc} /></div>
+        <Quotas doc={doc} />
         <Charts doc={doc} />
         <h2 className="runs-head">Runs</h2>
         {doc.deployments.map(d => <Runs key={d.name} d={d} now={doc.now} days={doc.days} />)}

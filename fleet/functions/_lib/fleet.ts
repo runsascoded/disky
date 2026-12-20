@@ -1,18 +1,19 @@
 /**
  * The fleet document (specs/disky-oa-dev.md): each deployment's state, read from its own site with its read token —
- * `/api/health` (freshness, coverage gaps), `/api/scan-runs` (what each scan job did) and `/api/series?store=meta` (its
- * `/meta` store's bytes per scan) — and folded into one JSON. A deployment that can't be read, wholly or in part, says
+ * `/api/health` (freshness, coverage gaps), `/api/scan-runs` (what each scan job did), `/api/series?store=meta` (its
+ * `/meta` store's bytes per scan), `/api/series` (its primary store's objects) and `/api/quotas` (its storage quotas,
+ * specs/fleet-quotas.md) — and folded into one JSON. A deployment that can't be read, wholly or in part, says
  * which part and why (`errors`); it never fails the document.
  *
  * The wire types below are the fields read from each route's answer (`site/functions/api/health.ts`,
- * `api/scan-runs/[[path]].ts`, `api/series.ts`), nothing more.
+ * `api/scan-runs/[[path]].ts`, `api/series.ts`, `api/quotas.ts`), nothing more.
  */
 import { CARD_RUNS, familySeconds, type SpanIn } from './deployCard.js'
 import type { Env } from './env.js'
-import type { CostDay, FleetDeployment, FleetDoc, FleetMeta, FleetRun, MetaPoint, ObjPoint } from './fleetTypes.js'
+import type { CostDay, FleetDeployment, FleetDoc, FleetMeta, FleetQuotas, FleetRun, MetaPoint, ObjPoint, QuotaPool } from './fleetTypes.js'
 import { RHYTHM } from './freshness.js'
 
-export type { CostDay, FleetDeployment, FleetDoc, FleetHealth, FleetMeta, FleetRun, MetaPoint } from './fleetTypes.js'
+export type { CostDay, FleetDeployment, FleetDoc, FleetHealth, FleetMeta, FleetQuotas, FleetRun, MetaPoint, QuotaPool } from './fleetTypes.js'
 
 export interface Deployment {
   name: string
@@ -69,6 +70,8 @@ interface RunsWire { configured: boolean; runs: RunWire[] }
 /** `/api/series`' points: `bytes` (specs/descriptive-field-names.md §3d), or `b` from a deployment whose site predates the
  *  rename. Drop `b` once every deployment serves `bytes` (the spec's follow-up list). */
 interface SeriesWire { points: { date: string; bytes?: number; b?: number; objects?: number; o?: number }[] }
+/** `/api/quotas`' answer (version 1). */
+interface QuotasWire { configured: boolean; scan: string | null; at?: string; unit?: FleetQuotas['unit']; pools: QuotaPool[] }
 
 // ── the document (its shape: `fleetTypes.ts`) ─────────────────────────────
 
@@ -174,11 +177,24 @@ export function fleetObjects(points: SeriesWire['points'], now: number): ObjPoin
   return [...byDay.values()].sort((a, b) => a.t - b.t)
 }
 
+/** No quota table: the deployment writes none. */
+export const NO_QUOTAS: FleetQuotas = { configured: false, scan: null, t: null, unit: null, pools: [] }
+
+/** A deployment's quota table as the document carries it. */
+export const fleetQuotas = (w: QuotasWire): FleetQuotas => w.configured
+  ? { configured: true, scan: w.scan, t: w.at ? Date.parse(w.at) / 1000 : null, unit: w.unit ?? null, pools: w.pools }
+  : NO_QUOTAS
+
 type Fetcher = typeof fetch
+
+/** A route's non-2xx answer. */
+class HttpStatus extends Error {
+  constructor(readonly status: number) { super(`HTTP ${status}`) }
+}
 
 async function getJson<T>(f: Fetcher, url: string, token: string): Promise<T> {
   const r = await f(url, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
-  if (!r.ok) throw new Error(`HTTP ${r.status}`)
+  if (!r.ok) throw new HttpStatus(r.status)
   return r.json() as Promise<T>
 }
 
@@ -186,11 +202,11 @@ const why = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 /** One deployment's part of the document. */
 export async function readDeployment(d: Deployment, env: Env, now: number, nRuns: number, f: Fetcher = fetch): Promise<FleetDeployment> {
-  const out: FleetDeployment = { name: d.name, url: d.url, color: d.color, ...(d.channel ? { channel: d.channel } : {}), health: null, last: null, runs: [], meta: null, objects: null, errors: {} }
+  const out: FleetDeployment = { name: d.name, url: d.url, color: d.color, ...(d.channel ? { channel: d.channel } : {}), health: null, last: null, runs: [], meta: null, objects: null, quotas: null, errors: {} }
   const token = env[d.token]
   if (typeof token !== 'string' || !token) {
     const e = `no token (${d.token} unset)`
-    out.errors = { health: e, runs: e, meta: e, objects: e }
+    out.errors = { health: e, runs: e, meta: e, objects: e, quotas: e }
     return out
   }
   await Promise.all([
@@ -213,6 +229,13 @@ export async function readDeployment(d: Deployment, env: Env, now: number, nRuns
     getJson<SeriesWire>(f, `${d.url}/api/series`, token).then(s => {
       out.objects = fleetObjects(s.points, now)
     }, e => { out.errors.objects = why(e) }),
+    // a site that predates the route (a 404) writes no table, as one that doesn't run the step
+    getJson<QuotasWire>(f, `${d.url}/api/quotas`, token).then(q => {
+      out.quotas = fleetQuotas(q)
+    }, e => {
+      if (e instanceof HttpStatus && e.status === 404) out.quotas = NO_QUOTAS
+      else { out.quotas = null; out.errors.quotas = why(e) }
+    }),
   ])
   return out
 }
