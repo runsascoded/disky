@@ -106,6 +106,11 @@ dt-cloud quota check -C CONFIG [-a AT] [-j]  # A digest config's quotas against 
                           # vs its value in force now (`changes`), `ok` / `drift` / `missing` / `unreadable`, and `no source` (Hugging
                           # Face serves no quota API) with its next scheduled change. Exit 1 on drift or missing, 3 unreadable. Scan
                           # step `quota-check` (opt-in): a failure is a warn alert, its source's token in `options.quota-check.secrets`
+dt-cloud quota snapshot -C CONFIG [-r ROOT] [-s SCAN] [-o OUT]… [-j]  # Every pool the config declares measured at one scan as the digest
+                          # measures it (`quota_snapshot.py`, specs/fleet-quotas.md): exact used bytes, the quota in force and its next known
+                          # change, growth/day and runway (`_quota_runway`); `-o` writes `<OUT>/<scan>.json` + `latest.json` (moves only
+                          # forward). Scan step `quotas` (opt-in): `<data>/snapshots/quotas/` (+ the R2 archive's), which `/api/quotas`
+                          # serves (viewer; never a path-restricted link) and disky.oa.dev's Quotas panel reads
 dt-cloud admins check -d DB -o ORG [-c CONFIG] [-j] [-x HANDLE]…  # A deployment's admin list (`admin_emails.github`: the handles recorded
                           # on `/admin`) against a GitHub org's owners (`gh api orgs/ORG/members?role=admin`; run as an org
                           # member): who is an owner but not an admin, and the reverse; rows without a handle are counted.

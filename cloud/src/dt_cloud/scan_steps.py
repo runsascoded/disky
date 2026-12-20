@@ -2318,6 +2318,34 @@ def quota_check(ctx: Ctx, arg: str | None) -> None:
                warn="quota check: a quota differs from its provider's, or its source was unreadable (the digest still measures against the config's)")
 
 
+@step("quotas", core=False, soft=True, options={"config": str},
+      requires=primary_only("quotas", "the quotas are the deployment's, measured once by its primary"),
+      side=True, leaves="this scan's quota table not written: the site and the fleet keep the last one, dated")
+def quotas(ctx: Ctx, arg: str | None) -> None:
+    """The scan's quota table (`dt-cloud quota snapshot`, `quota_snapshot`; specs/fleet-quotas.md): every pool of the
+    digest config measured at this scan as the digest measures it, written as `<data>/snapshots/quotas/<scan>.json` and
+    `latest.json` (+ the R2 archive's copies, which the site reads under `SERVED_R2`), what `/api/quotas` serves and
+    the fleet's Quotas panel reads. The config is `options.quotas.config`, else the digest step's
+    (`options.digest.config`); the scans are read from the digest's snapshots root. A config with no quotas writes no
+    pools, saying so. Skipped on REPROC or with no config; never fatal. Not core: a deployment lists it in `steps`."""
+    if ctx.reproc:
+        err("REPROC: skipping the quota table")
+        return
+    config = ctx.opt("quotas", "config", None) or ctx.opt("digest", "config", None)
+    if not config:
+        err("quotas: no options.quotas.config (or options.digest.config): no pools to measure")
+        return
+    from .quota_snapshot import PREFIX
+
+    with ctx.phase("quotas"):
+        outs = [f"{ctx.data_uri}/{PREFIX}"]
+        if ctx.env.get("R2_ARCHIVE"):
+            outs.append(f"{ctx.env['R2_ARCHIVE']}/{PREFIX}")
+        ctx.sh(["dt-cloud", "quota", "snapshot", "-C", str(config), "-r", _digest_root(ctx), "-s", ctx.scan,
+                *(a for o in outs for a in ("-o", o))],
+               fatal=False, warn="quota table not written (the scan's outputs stand; the site keeps the last one, dated)")
+
+
 @step("access-requesters", core=False, soft=True, options={"days": int, "depth": int, "mem": str, "threads": int, "hourly": int,
                                                          "attribute": bool},
       requires=primary_only("access-requesters", "the rollup is the deployment's, written once by its primary"),

@@ -4054,6 +4054,27 @@ def _quota_check(at: str | None, config_path: Path, as_json: bool) -> None:
     sys.exit(exit_code(rows))
 
 
+@_quota.command("snapshot")
+@option("-C", "--config", "config_path", type=Path, required=True, help="The deployment's digest config (`job/digest.yml`)")
+@option("-j", "--json", "as_json", is_flag=True, help="The JSON document, not the table")
+@option("-o", "--out", "outs", multiple=True, help="Write `<OUT>/<scan>.json` and `<OUT>/latest.json` (a dir or URL; repeatable). The scan step writes under `<data>/snapshots/quotas` and the R2 archive's")
+@option("-r", "--root", help="The snapshots root the scans' `meta.json`s are under (default the config's `root`)")
+@option("-s", "--scan", help="The scan to measure at (default the newest under the root)")
+def _quota_snapshot(config_path: Path, as_json: bool, outs: tuple[str, ...], root: str | None, scan: str | None) -> None:
+    """Every pool the config declares, measured at one scan as the digest measures it (`quota_snapshot`,
+    specs/fleet-quotas.md): used bytes, the quota in force then and its next known change, growth per day and the
+    runway. What `/api/quotas` serves and the fleet reads. `-o`: also written there (`latest.json` moves only forward)."""
+    from . import digest as dg
+    from . import quota_snapshot as QS
+
+    cfg = dg.load_config("quota", config_path)
+    doc = QS.snapshot(cfg, QS.history(root or cfg.resolve_root(), cfg, scan))
+    for o in outs:
+        moved = QS.write(doc, o)
+        err(f"quota snapshot: {o.rstrip('/')}/{doc['scan']}.json{'' if moved else ' (latest.json names a later scan: left)'}")
+    sys.stdout.write(json.dumps(doc, indent=1) + "\n" if as_json else QS.table(doc))
+
+
 @main.group("emoji")
 def _emoji() -> None:
     """disky's emoji vocabulary (`emoji_vocab`, specs/emoji-vocabulary.md): its TS table, the `disky` pack's images,

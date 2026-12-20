@@ -852,6 +852,7 @@ def test_soft_steps_classification():
         "gcp-cost": "side",
         "soft-delete": "side",
         "quota-check": "side checks",
+        "quotas": "side",
         "access-requesters": "side",
         "access-jobs": "side converges",
         "egress": "side converges",
@@ -2350,6 +2351,29 @@ def test_egress_reads_and_attributes_the_days_before_the_scan(tmp_path, env):
     none = ctx(tmp_path, {**env, "REPROC": "1"}, steps=["egress"], options={**NL_OPTS, "egress": {"projects": ["p1"]}})
     S.egress(none, None)
     assert none.sh_impl.calls == []
+
+
+def test_quotas_writes_the_scans_table_to_the_data_store_and_r2(tmp_path, env):
+    """`quotas` (listed in `steps`): `dt-cloud quota snapshot` over the digest's config and snapshots root at this scan,
+    written under `snapshots/quotas/` in the data store and the R2 archive; `options.quotas.config` wins over the
+    digest's; no config, or REPROC: nothing run."""
+    c = ctx(tmp_path, env, steps=["quotas"], skip=["digest"], options={"list": {"import": True}, "static-names": {"profile": "sn.json"}})
+    S.quotas(c, None)
+    assert c.sh_impl.calls == []
+    r2 = {**env, **BATCH, "R2_ENDPOINT": "https://r2.example.org", "R2_BUCKET": "r2b", "R2_ACCESS_KEY_ID": "k", "R2_SECRET_ACCESS_KEY": "s"}
+    opts = {"list": {"import": True}, "static-names": {"profile": "sn.json"}, "digest": {"template": "quota", "config": "d.yml"}}
+    c = ctx(tmp_path, r2, steps=["quotas"], options=opts)
+    S.quotas(c, None)
+    c2 = ctx(tmp_path, env, steps=["quotas"], options={**opts, "quotas": {"config": "q.yml"}})
+    S.quotas(c2, None)
+    snap = "<tmp>/data/snapshots/quotas"
+    assert c.sh_impl.calls + c2.sh_impl.calls == [
+        f"dt-cloud quota snapshot -C d.yml -r <tmp>/data/snapshots/sub -s 2026-10-16T1200 -o {snap} -o r2://r2b/snapshots/quotas",
+        f"dt-cloud quota snapshot -C q.yml -r <tmp>/data/snapshots/sub -s 2026-10-16T1200 -o {snap}",
+    ]
+    c = ctx(tmp_path, {**env, "REPROC": "1"}, steps=["quotas"], options=opts)
+    S.quotas(c, None)
+    assert c.sh_impl.calls == []
 
 
 def test_soft_delete_failure_fails_its_phase_not_the_run(tmp_path, env):

@@ -267,6 +267,7 @@ const SHARED_ROUTES: Record<string, Case[]> = {
   'api/plans/progress.ts': [get('/api/plans/progress', 'viewer')],
   'api/plans/scan-deletions.ts': [get('/api/plans/scan-deletions', 'viewer')],
   'api/prefixes.ts': [post('/api/prefixes', 'viewer')],
+  'api/quotas.ts': [get('/api/quotas', 'viewer')],
   // "Cancel" on a running scan: an admin cancels its head and every job of its scan (`_lib/scanCancel.ts`).
   'api/scan-runs/cancel.ts': [post('/api/scan-runs/cancel', 'admin')],
   'api/scan-runs/[[path]].ts': [get('/api/scan-runs', 'viewer')],
@@ -444,6 +445,8 @@ const SHARED_RESTRICTED: Record<string, Restricted> = {
   'GET /api/plans/scan-deletions': 'blocked',
   // By the route: it sizes whatever prefixes the request names.
   'POST /api/prefixes': 'blocked',
+  // Each pool's `used` sums whole buckets, hidden prefixes included.
+  'GET /api/quotas': 'blocked',
   'GET /api/scan-runs': 'blocked',
   'GET /api/scan-runs/card-url': 'blocked',
   'POST /api/scan-runs/month-op': 'blocked',
