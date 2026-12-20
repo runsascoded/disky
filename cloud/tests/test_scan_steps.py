@@ -204,7 +204,7 @@ def test_r2_profile_writes_only_a_job_registry(tmp_path):
     root of its own gets the registry and the key beside it."""
     home = tmp_path / "home"
     env = {**R2_ENV, "HOME": str(home), "TMPDIR": str(tmp_path / "t")}
-    refused = (f"r2_profile: not a Batch task ($BATCH_TASK_INDEX unset) and no disk-tree root but {home}/.config/disk-tree: "
+    refused = (f"r2_profile: not a Batch task ($BATCH_TASK_INDEX, $AWS_BATCH_JOB_ID unset) and no disk-tree root but {home}/.config/disk-tree: "
                "writing buckets.yml there would replace this machine's own registry; set DISKY_ROOT to a scratch dir")
     for e in (dict(env), {**env, "DISKY_ROOT": str(home / ".config/disk-tree")}):
         with pytest.raises(RuntimeError) as err:
@@ -217,6 +217,19 @@ def test_r2_profile_writes_only_a_job_registry(tmp_path):
     assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == [Path("root"), Path("root/buckets.yml"), Path("root/r2-credentials")]
     assert (e["AWS_SHARED_CREDENTIALS_FILE"], e["R2_ARCHIVE"], (root / "buckets.yml").read_text()) == (
         str(root / "r2-credentials"), "r2://r2b", "buckets:\n  - uri: r2://r2b\n    endpoint_url: https://r2.example.org\n    profile: r2\n")
+
+
+@pytest.mark.parametrize("task", [{"BATCH_TASK_INDEX": "0"}, {"AWS_BATCH_JOB_ID": "j"}], ids=["gcp", "aws"])
+def test_r2_profile_on_batch_writes_the_container_registry(tmp_path, task):
+    """A Batch task, GCP's or AWS's, owns its container's `~/.config/disk-tree`: the registry goes there, the key in
+    `$TMPDIR`."""
+    home, tmp = tmp_path / "home", tmp_path / "t"
+    tmp.mkdir()
+    e = {**R2_ENV, "HOME": str(home), "TMPDIR": str(tmp), **task}
+    S.r2_profile(e)
+    assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p.is_file()) == [
+        Path("home/.config/disk-tree/buckets.yml"), Path("t/r2-credentials")]
+    assert (e["AWS_SHARED_CREDENTIALS_FILE"], e["R2_ARCHIVE"]) == (str(tmp / "r2-credentials"), "r2://r2b")
 
 
 def test_reproc_skips_side_effects(tmp_path, env):
