@@ -224,6 +224,7 @@ def test_r2_profile_on_batch_writes_the_container_registry(tmp_path, task):
     """A Batch task, GCP's or AWS's, owns its container's `~/.config/disk-tree`: the registry goes there, the key in
     `$TMPDIR`."""
     home, tmp = tmp_path / "home", tmp_path / "t"
+    tmp.mkdir()
     e = {**R2_ENV, "HOME": str(home), "TMPDIR": str(tmp), **task}
     S.r2_profile(e)
     assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p.is_file()) == [
