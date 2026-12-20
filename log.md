@@ -2,6 +2,14 @@
 
 Running record of disk-cleanup passes on this Mac. Newest first. Each entry: what was scanned (free space before/after), what was deleted, and the **measured** bytes freed (`reclaim`/`overcount`, not apparent size).
 
+## Pass (2026-12-20): 20.8 → 42.4 GiB free (Chrome caches + model, dev caches, `doors` to the NAS)
+
+Each step measured as the `df` free-space change around it:
+- **Chrome, 8.0 GiB.** Policies (user-level `defaults`, `com.google.Chrome`): `DiskCacheSize` 314572800 (300 MiB per profile's HTTP cache) and `GenAILocalFoundationalModelSettings` 1 (no on-device model). Deleted the HTTP caches (`~/Library/Caches/Google/Chrome/<profile>/Cache`) of the ten profiles not loaded (4.0 GiB) and `OptGuideOnDeviceModel/2025.8.8.1141` (4.0 GiB, no process had it open). The four loaded profiles (Default, 1, 3, 4: 3.5 GiB) keep theirs until Chrome restarts and applies the cap. Unverified: whether Chrome reads these policies from the user's preferences (`chrome://policy` is out of the browser tool's reach); check that the model doesn't return and the caches stay ≤ 300 MiB. Default size limit, from `net/disk_cache/cache_util.cc`: on Mac, ≈ 4% of free space, capped at 1280 MiB, per profile (`tmp/chrome-http-cache-1220.txt`). Code Cache (3.3 GiB) and Service Worker CacheStorage (Superhuman ≈ 9) are untouched.
+- **Dev caches, 6.4 GiB:** older Pulumi providers (aws 6.79.1, 6.83.4; cloudflare 6.20.0, 6.21.0, 6.24.0; gcp 7.38.0) 2.40; `npm cache clean --force` 2.19; `uv cache prune` 0.90 (it removed 8.3 GiB of files, mostly clones shared with live venvs); Claude Code 2.1.337 + 2.1.339 0.67 (no process had them open; 340–346 still run 31 sessions); `brew cleanup` 0.13 (`tmp/dev-cache-clean-1220.txt`).
+- **`~/c/nvr-archive/tmp/doors`, 7.36 GiB:** `scripts/nas-offload out` → `nas:/mnt/user/backups/m3/offload/2026-12-20/nvr-archive-tmp-doors/` (952 files, sha256-verified; one `__pycache__` file pruned), `OFFLOADED.md` left in place.
+- **Insta360 Studio** (2.0 GiB) is root-owned: moving it to the Trash needs an admin password (Finder). Its empty root-owned settings folder `~/Library/Application Support/Insta360` likewise.
+
 ## Pass (2026-12-19): ingest broken since 12/17; where the rest of the disk goes
 
 - **Every scheduled ingest since 2026-12-17 18:12 failed** (five: 12/17 18:12, 12/18 06:04 and 18:11, 12/19 06:03 and 18:10), each within ~30 s in `list_source`: `r2_profile` refuses outside "a Batch task", which since [cloud] 907565a19 it recognizes only by GCP's `$BATCH_TASK_INDEX`; AWS Batch sets `$AWS_BATCH_JOB_ID`. Rev 47's image (the 12/17 merge) was the first to carry it; the static-names compaction that day doesn't go through `r2_profile`, so it passed. Fix: [cloud] 9b02cb365 + its test fix dfdd544f4 (root's pick on `cloud`: 2f5e65529).
