@@ -386,6 +386,14 @@ disk-tree repos ROOT      # Delete-safety audit of git repos under ROOT (cleanup
                           # DELETABLE also requires zero untracked. `-r` filters to recoverable,
                           # `-m` sets a size floor (default 200M), `-j` for JSON
 
+disk-tree worktrees ROOT… # The linked worktrees of the repos under ROOTs (`-d` levels deep), and what removing each
+                          # loses: `GC` = clean, nothing untracked, no ignored file a tool doesn't rebuild (deps/build
+                          # dirs like `node_modules`, `.venv`, `dist` are; `-r NAME` adds one) or that differs from the
+                          # main worktree's copy, HEAD on a branch, not locked, no process working in it; else `REVIEW`
+                          # with the reasons, which include a Claude session there within `-i` days (default 7). Its
+                          # branch survives a removal, so unpushed commits on a branch aren't a reason. `-x` adds what
+                          # removing each frees, and what its rebuilt dirs alone free; `-g` GC only, `-j` JSON
+
 disk-tree overcount URI   # How much URI's apparent size overstates physical bytes (APFS clones +
                           # hardlinks). Per top-level child: apparent vs `exclusive`
                           # (ATTR_CMNEXT_PRIVATESIZE — bytes only this subtree holds, i.e. what a
