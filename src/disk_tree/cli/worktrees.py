@@ -193,7 +193,8 @@ def list_worktrees(repo: str) -> list[dict]:
     rc, out = _git(repo, 'worktree', 'list', '--porcelain')
     if rc:
         return []
-    wts, cur = [], {}
+    wts: list[dict] = []
+    cur: dict[str, str | bool] = {}
     for line in out.splitlines() + ['']:
         if not line:
             if cur:
@@ -220,9 +221,10 @@ def audit(
         path=path, repo=repo, head=wt.get('HEAD', ''), locked='locked' in wt,
         branch=br.removeprefix('refs/heads/') if isinstance(br, str) else None,
     )
+    # refs, not `git branch --contains`: in a detached worktree that lists the `(HEAD detached …)` line too
     if w.branch is None:
-        w.contained = bool(_git(path, 'branch', '-a', '--contains', 'HEAD')[1].strip())
-    w.pushed = bool(_git(path, 'branch', '-r', '--contains', 'HEAD')[1].strip())
+        w.contained = bool(_git(path, 'for-each-ref', '--contains', 'HEAD', 'refs/heads', 'refs/remotes')[1].strip())
+    w.pushed = bool(_git(path, 'for-each-ref', '--contains', 'HEAD', 'refs/remotes')[1].strip())
 
     _, st = _git(path, 'status', '--porcelain=v1', '-z', '--ignored=matching', '--untracked-files=normal')
     ents = st.split('\0')
