@@ -1,7 +1,7 @@
 /** The monthly admin thread's opening post (`@disk-tree/pages-kit/admin/monthOp`, specs/admin-monthly-thread.md): its
  *  text over a fixture month, as specs. */
 import { describe, expect, it } from 'vitest'
-import { metaLine, monthOpText, type MonthOpCfg, type MonthOpInput, type OpRun, si, statusLine, took } from '@disk-tree/pages-kit/admin/monthOp'
+import { grade, metaLine, monthLine, monthOpText, type MonthOpCfg, type MonthOpInput, type OpRun, si, statusLine, took } from '@disk-tree/pages-kit/admin/monthOp'
 
 const T = (iso: string) => Date.parse(iso) / 1000
 const SITE = 'https://ops.example.test'
@@ -14,7 +14,8 @@ interface Opts {
   kind?: string
   parent?: string | null
   failed?: string | null
-  issues?: [string, string][]
+  /** `[phase, outcome]`, or `[phase, outcome, the acceptance covering it]` */
+  issues?: ([string, string] | [string, string, Record<string, unknown>])[]
   out?: [number, number | null]
 }
 
@@ -33,7 +34,7 @@ function run(id: string, at: string, o: Opts = {}): OpRun {
     cost_usd: o.cost === undefined ? null : o.cost,
     out_bytes: o.out?.[0] ?? null,
     delta_bytes: o.out?.[1] ?? null,
-    phase_issues: (o.issues ?? []).map(([phase, outcome]) => ({ phase, outcome, recovery: null })),
+    phase_issues: (o.issues ?? []).map(([phase, outcome, accepted]) => ({ phase, outcome, recovery: null, ...(accepted ? { accepted } : {}) })),
   }
 }
 
@@ -148,6 +149,32 @@ describe('the status line', () => {
       `❌ 1 consecutive failed run · latest [11/03 07:00Z](${SITE}/scans/m) · failed in path-index · 10m 00s · $0.08`,
     )
     expect(statusLine([RUNNING, cancelled], CFG)).toBe('No finished runs yet')
+  })
+})
+
+describe('accepted issues (specs/accepted-issues.md)', () => {
+  const ACC = { id: 1, since: T('2026-11-02T00:00:00Z'), why: 'CAIOS refuses ListBuckets', ref: null, by: 'ryan@example.com' }
+  const k = run('k', '2026-11-01T07:00:00Z', { secs: 1200, cost: 0.1 })
+  const p = run('p', '2026-11-02T07:00:00Z', { secs: 1500, cost: 0.12, issues: [['bucket-check', 'failed', ACC]] })
+  const q = run('q', '2026-11-03T07:00:00Z', { secs: 1500, cost: 0.12, issues: [['bucket-check', 'failed', ACC], ['probe', 'skipped']] })
+  const r = run('r', '2026-11-04T07:00:00Z', { secs: 1500, cost: 0.12, issues: [['bucket-check', 'failed', ACC], ['interval-store', 'deferred']] })
+  const newest = (rows: OpRun[]) => [...rows].sort((x, y) => y.run.started_ts! - x.run.started_ts!)
+  it('a run clean but for accepted issues is known: in the clean streak, under its own mark; beside a new issue, only that one counts', () => {
+    expect([k, p, q, r].map(grade)).toEqual(['clean', 'known', 'issues', 'known'])
+    expect([
+      statusLine(newest([k, p]), CFG),
+      statusLine(newest([k, p, q]), CFG),
+      statusLine(newest([k, p, q, r]), { ...CFG, marks: { known: ':heavy_check_mark:' } }),
+      statusLine(newest([k, p, run('s', '2026-11-05T07:00:00Z', { secs: 1200, cost: 0.1 })]), CFG),
+    ]).toEqual([
+      `☑️ at least 2 consecutive clean runs · latest [11/02 07:00Z](${SITE}/scans/p) · 25m 00s · $0.12`,
+      `⚠️ 1 consecutive run with phase issues · latest [11/03 07:00Z](${SITE}/scans/q) · phase issues: probe · 25m 00s · $0.12`,
+      `:heavy_check_mark: 1 consecutive clean run · latest [11/04 07:00Z](${SITE}/scans/r) · 25m 00s · $0.12`,
+      `✅ at least 3 consecutive clean runs · latest [11/05 07:00Z](${SITE}/scans/s) · 20m 00s · $0.10`,
+    ])
+  })
+  it('the month line counts them apart', () => {
+    expect(monthLine([k, p, q, r], 'This month', false)).toBe('This month: 4 runs · 1 clean · 2 known · 1 with issues · 4 scheduled / 0 manual')
   })
 })
 

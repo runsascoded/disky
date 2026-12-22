@@ -6,14 +6,15 @@
  * meta store's sizes and the month.
  *
  *   ✅ 12 consecutive clean runs · latest [11/24 07:17Z](…) · 46m 40s · $0.17 · output 1.20 G (+12.0 M)
- *   This month: 41 runs · 38 clean · 2 with issues · 1 failed · 12 scheduled / 29 manual
+ *   This month: 41 runs · 35 clean · 3 known · 2 with issues · 1 failed · 12 scheduled / 29 manual
  *   Cost: $6.31 month-to-date · $7.02 last 30d · run time 43m (7d median, +19%)
  *   [Metadata](…): 49.9 G · +3.06 G over 30d · [All scans](…)
  *   [← October](…) · [December →](…)
  *
  * A run's outcome is `nominal`'s (`grade`), so the status line says what the run thread's head says today: `clean` is a
  * run that succeeded with no phase issue but a deferred append, whether or not a later run recovered it (the card's
- * `runOutcome` counts only issues still open). Figures and formats mirror `nominal` (`stamp`, `took`, `outcome`, `si`);
+ * `runOutcome` counts only issues still open); `known` is one whose only issues an acceptance covers (specs/accepted-issues.md:
+ * each such issue carries `accepted`), which keeps a clean streak under its own mark. Figures and formats mirror `nominal` (`stamp`, `took`, `outcome`, `si`);
  * the run time is the card's (`stripModel`). A closed month (`now` past its end) is drawn as of its last second: no
  * status line, the month's final counts and cost, the windows ending with it.
  */
@@ -23,10 +24,10 @@ import { cardRuns, type RunIn, SCAN_KIND, stripModel } from '../og/deployCard.js
 const DAY = 86400
 
 /** A run's outcome as `nominal` grades it (`grade`), and a live run's. */
-export type Grade = 'clean' | 'issues' | 'failed' | 'cancelled' | 'running'
+export type Grade = 'clean' | 'known' | 'issues' | 'failed' | 'cancelled' | 'running'
 /** The month line's order. */
-export const GRADES: readonly Grade[] = ['clean', 'issues', 'failed', 'cancelled', 'running']
-const WORDS: Record<Grade, string> = { clean: 'clean', issues: 'with issues', failed: 'failed', cancelled: 'cancelled', running: 'running' }
+export const GRADES: readonly Grade[] = ['clean', 'known', 'issues', 'failed', 'cancelled', 'running']
+const WORDS: Record<Grade, string> = { clean: 'clean', known: 'known', issues: 'with issues', failed: 'failed', cancelled: 'cancelled', running: 'running' }
 
 /** Phase issues that leave a run clean (`nominal.TOLERATED`, the site's `DEFERRED`). */
 export const TOLERATED = ['deferred']
@@ -36,7 +37,8 @@ export interface OpRun extends RunIn {
   run: RunIn['run'] & { run_id: string; parent: string | null; finished_ts: number | null; failed_phase: string | null }
   out_bytes: number | null
   delta_bytes: number | null
-  phase_issues: { phase: string; outcome: string; recovery: unknown; passing?: unknown }[]
+  /** `accepted`: the acceptance covering it (specs/accepted-issues.md), absent or null when none does. */
+  phase_issues: { phase: string; outcome: string; recovery: unknown; passing?: unknown; accepted?: unknown }[]
 }
 
 /** A store's size at a scan (epoch s). */
@@ -81,13 +83,18 @@ export function monthBounds(month: string): { start: number; end: number; index:
 // ── nominal's figures ─────────────────────────────────────────────────────
 
 const live = (r: OpRun) => r.run.status === 'running' || r.run.finished_ts == null
-const issues = (r: OpRun) => r.phase_issues.filter(i => !TOLERATED.includes(i.outcome))
+/** A run's phase issues that count against it (`nominal.issues`): not `TOLERATED`, none an acceptance covers. */
+const issues = (r: OpRun) => r.phase_issues.filter(i => !TOLERATED.includes(i.outcome) && !i.accepted)
+/** Its issues an acceptance covers (`nominal.known`). */
+const known = (r: OpRun) => r.phase_issues.filter(i => !TOLERATED.includes(i.outcome) && i.accepted)
 const succeeded = (r: OpRun) => r.run.status === 'succeeded' && r.run.finished_ts != null
+/** A run that keeps a clean streak: `clean`, or `known`. */
+const isClean = (g: Grade) => g === 'clean' || g === 'known'
 
 /** A run's outcome (`nominal.grade`, a live run `running`). */
 export function grade(r: OpRun): Grade {
   if (live(r)) return 'running'
-  if (succeeded(r) && !issues(r).length) return 'clean'
+  if (succeeded(r) && !issues(r).length) return known(r).length ? 'known' : 'clean'
   if (r.run.status === 'cancelled') return 'cancelled'
   return succeeded(r) ? 'issues' : 'failed'
 }
@@ -152,18 +159,19 @@ export const pageUrl = (cfg: MonthOpCfg, store: string): string =>
 
 const mark = (cfg: MonthOpCfg, g: Grade) => cfg.marks?.[g] ?? stock(`run.${g}`)
 
-/** The status line: the newest finished run's outcome and the streak it ends (consecutive clean runs, or consecutive
- *  unclean ones), with its time, an unclean run's reason, and its duration, cost and output. `rows` newest first. */
+/** The status line: the newest finished run's outcome and the streak it ends (consecutive clean runs, `known` ones
+ *  among them, under the newest's mark; or consecutive unclean ones), with its time, an unclean run's reason, and its
+ *  duration, cost and output. `rows` newest first. */
 export function statusLine(rows: readonly OpRun[], cfg: MonthOpCfg): string {
   const done = rows.filter(r => !live(r) && r.run.status !== 'cancelled')
   if (!done.length) return 'No finished runs yet'
-  const clean = grade(done[0]) === 'clean'
-  const end = done.findIndex(r => (grade(r) === 'clean') !== clean)
+  const clean = isClean(grade(done[0]))
+  const end = done.findIndex(r => isClean(grade(r)) !== clean)
   const run = end < 0 ? done : done.slice(0, end)
   const qualifier = end < 0 ? 'at least ' : ''
   const n = run.length, s = n === 1 ? '' : 's'
   let head: string
-  if (clean) head = `${mark(cfg, 'clean')} ${qualifier}${n} consecutive clean run${s}`
+  if (clean) head = `${mark(cfg, grade(done[0]))} ${qualifier}${n} consecutive clean run${s}`
   else if (run.every(r => grade(r) === 'issues')) head = `${mark(cfg, 'issues')} ${qualifier}${n} consecutive run${s} with phase issues`
   else {
     const mixed = run.some(r => grade(r) === 'issues')

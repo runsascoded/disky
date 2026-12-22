@@ -35,7 +35,7 @@ RUNWAY_STEPS = tuple(range(1, 9))
 RUNWAY_COLORS = ("#e01e1e", "#ec4e0c", "#f27c00", "#f2a900", "#ddc800", "#9cc41a", "#4fae34", "#1e8e4a")
 #: The shapes with their own runway emoji (`digest.QUOTA_SHAPES` but the circle, which is the plain ``runway-<n>``).
 RUNWAY_SHAPES = ("square", "diamond", "triangle", "star")
-OUTCOMES = ("clean", "issues", "failed", "running", "cancelled")
+OUTCOMES = ("clean", "known", "issues", "failed", "running", "cancelled")
 TRIGGERS = ("schedule", "manual", "unknown")
 DEPLOY_ENVS = ("dev", "prod")
 DEPLOY_RESULTS = ("success", "failure", "cancelled")
@@ -97,8 +97,9 @@ def _chip_reachable(n: int, d: int) -> bool:
     return d >= 0 or n in (1, 3, 8)
 
 
-_RUN = {"clean": ("✅", ":white_check_mark:"), "issues": ("⚠️", ":warning:"), "failed": ("❌", ":x:"),
-        "running": ("⏳", ":hourglass_flowing_sand:"), "cancelled": ("🚫", ":no_entry_sign:")}
+#: `known`: clean but for accepted issues (specs/accepted-issues.md), the stock ☑️ (Ryan, 2026-12-22)
+_RUN = {"clean": ("✅", ":white_check_mark:"), "known": ("☑️", ":ballot_box_with_check:"), "issues": ("⚠️", ":warning:"),
+        "failed": ("❌", ":x:"), "running": ("⏳", ":hourglass_flowing_sand:"), "cancelled": ("🚫", ":no_entry_sign:")}
 _TRIGGER = {"schedule": ("⏰", ":alarm_clock:"), "manual": ("👤", ":bust_in_silhouette:"), "unknown": ("❔", ":grey_question:")}
 _DEPLOY = {"success": {"prod": ("🚀", ":rocket:"), "dev": ("🧪", ":test_tube:")},
            "failure": {"prod": ("💥", ":boom:"), "dev": ("💥", ":boom:")},

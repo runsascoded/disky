@@ -95,7 +95,7 @@ describe('POST /api/scan-runs/month-op', () => {
       [400, { error: 'month: YYYY-MM' }],
       [400, { error: 'month 2026-12 hasn\'t started' }],
       [400, { error: 'prev_url: an https URL' }],
-      [400, { error: 'emoji: {outcome: a Slack :name: code or emoji characters}, outcomes clean, issues, failed, cancelled, running' }],
+      [400, { error: 'emoji: {outcome: a Slack :name: code or emoji characters}, outcomes clean, known, issues, failed, cancelled, running' }],
       [503, { error: 'card URLs not configured (SESSION_SECRET unset)' }],
       [503, { error: 'no D1 bound' }],
     ])

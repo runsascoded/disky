@@ -720,7 +720,7 @@ def test_outcome_emoji_are_configurable():
     assert [N.reply(cfg, r).split(' ', 1)[0] for r in (row(1), row(2, issues=[{'phase': 'probe'}]), row(3, 'failed'))] == [
         '✅', ':large_yellow_circle:', '🔴']
     assert N.running(cfg, row(4, 'running', finished_ts=None)).split(' ', 1)[0] == '⏳'
-    with pytest.raises(ValueError, match='nominal.emoji: keys among clean, issues, failed, running, cancelled'):
+    with pytest.raises(ValueError, match='nominal.emoji: keys among clean, known, issues, failed, running, cancelled'):
         N.config(dict(state='unused', site='https://site.test', channel='C123', title='Test scans', emoji={'warn': '⚠️'}))
     with pytest.raises(ValueError, match='nominal.emoji: a Slack :name: code or emoji characters'):
         N.config(dict(state='unused', site='https://site.test', channel='C123', title='Test scans', emoji={'failed': '<!channel>'}))
@@ -812,6 +812,8 @@ HELD_BODY = ('**bucket-check** failed · since [11/02 08:00Z](https://site.test/
 @pytest.mark.parametrize('monthly, issues, message, held', [
     (True, {'bucket-check': {'ts': '3.0', 'body': HELD_BODY, 'kind': 'issues'}}, 'bucket-check failed (exit 1): ListBuckets', True),
     (True, {'bucket-check': {'ts': '3.0', 'body': HELD_BODY, 'kind': 'issues'}}, 'bucket-check failed (exit 1): AccessDenied', False),
+    # an accepted issue's message (specs/accepted-issues.md) holds whatever its phase says
+    (True, {'bucket-check': {'ts': '3.0', 'body': HELD_BODY, 'kind': 'issues', 'accepted': 1}}, 'bucket-check failed (exit 1): AccessDenied', True),
     (True, {'probe': {'ts': '3.0', 'body': HELD_BODY, 'kind': 'issues'}}, 'bucket-check failed (exit 1): ListBuckets', False),
     (True, None, 'bucket-check failed (exit 1): ListBuckets', False),
     (False, {'bucket-check': {'ts': '3.0', 'body': HELD_BODY, 'kind': 'issues'}}, 'bucket-check failed (exit 1): ListBuckets', False),
@@ -819,8 +821,9 @@ HELD_BODY = ('**bucket-check** failed · since [11/02 08:00Z](https://site.test/
 def test_a_warning_its_open_issue_already_says_is_held(tmp_path, monkeypatch, monthly, issues, message, held):
     """A failed soft phase's warning isn't posted when the month thread's open issue for that phase already says it
     (cw's `bucket-check`, a new top-level post every run from 2026-12-09 until the report deleted it): the report counts
-    the run on the issue's message. One that says something new, a phase with no open issue (its first failure, or no
-    report state yet), or a report without channel issues (not `monthly`), posts."""
+    the run on the issue's message, as does an accepted issue's for anything about its phase. One that says something new,
+    a phase with no open issue (its first failure, or no report state yet), or a report without channel issues (not
+    `monthly`), posts."""
     job, posted = deferring_job(tmp_path, 'color', monkeypatch)
     cfg = replace(CFG, group='color', monthly=monthly, state=str(tmp_path / 'state'))
     job.profile.nominal = asdict(cfg)
@@ -1252,7 +1255,7 @@ def test_status_as_the_sender_is_the_default_and_its_names_and_icons_are_fixed_p
 
 @pytest.mark.parametrize('raw,message', [
     ({'senders': 'yes'}, 'nominal.senders: true or false'),
-    ({'icons': {'nope': 'https://icons.test/a.png'}}, 'nominal.icons: keys among clean, issues, failed, running, cancelled, runs'),
+    ({'icons': {'nope': 'https://icons.test/a.png'}}, 'nominal.icons: keys among clean, known, issues, failed, running, cancelled, runs'),
     ({'icons': {'runs': 'http://icons.test/a.png'}}, 'nominal.icons: public HTTPS image URLs'),
     ({'badges': 'https://icons.test/{nope}.png'}, r'nominal.badges: an HTTPS URL template over \{outcome\} and \{trigger\}'),
     ({'badges': 'https://icons.test/a.png'}, r'nominal.badges: an HTTPS URL template over \{outcome\} and \{trigger\}'),
@@ -1722,9 +1725,10 @@ class Monthly:
     def save(self, value):
         self.saved = deepcopy(value)
 
-    def run(self, rows, at):
+    def run(self, rows, at, accepted=()):
         self.site.rows, self.site.now = rows, at
-        state = N.converge_monthly(self.cfg, rows, deepcopy(self.saved), self.slack, self.save, lambda: None, self.site, now=lambda: at)
+        state = N.converge_monthly(self.cfg, rows, deepcopy(self.saved), self.slack, self.save, lambda: None, self.site, now=lambda: at,
+                                   accepted=accepted)
         N.finish_report(state, self.save)
         return state
 
@@ -2653,3 +2657,197 @@ def test_a_month_threads_line_takes_the_runs_alert_whatever_the_grouping(tmp_pat
     monkeypatch.setattr(N, 'run', fake_run)
     N.report_job(job)
     assert posted == expected
+
+
+# ── Accepted issues (specs/accepted-issues.md): a known gap shown once, as a range ─────────────────────────────────────
+
+#: An acceptance as `/api/scan-runs` lists it (its top-level `accepted`): `bucket-check` from r1's start, accepted on 11/03
+ACC = {'id': 1, 'phase': 'bucket-check', 'since': T0 + 86400, 'why': 'CAIOS refuses ListBuckets', 'ref': 'specs/accepted-issues.md',
+       'by': 'ryan@example.com', 'created': T0 + 2 * 86400 + 3600, 'ended': None, 'ended_run': None, 'ended_by': None}
+#: Its tail as the OP and the issue's message write it, and as a week's reply does
+BECAUSE = 'CAIOS refuses ListBuckets (`specs/accepted-issues.md`) · accepted by ryan 11/03'
+WEEK_BECAUSE = 'CAIOS refuses ListBuckets (`specs/accepted-issues.md`) · by ryan 11/03'
+PROBE = {'phase': 'probe', 'outcome': 'skipped', 'reason': 'no scan', 'recovery': None}
+
+
+def covered(issue, a=ACC):
+    """`issue` as the site serves it in a run `a` covers."""
+    return {**issue, 'accepted': {k: a[k] for k in ('id', 'since', 'why', 'ref', 'by')}}
+
+
+def test_a_run_clean_but_for_accepted_issues_is_known():
+    """An accepted issue counts as a deferred append does: the run is clean, keeps its streak and thread, and grades
+    `known` (☑️). Beside an issue no acceptance covers, the run has issues, and says only that one."""
+    known = covered(BUCKET_CHECK)
+    deferred = {'phase': 'interval-store', 'outcome': 'deferred', 'recovery': None}
+    rows = [row(1, issues=[known]), row(1, issues=[known, deferred]), row(1, issues=[known, PROBE]), row(1, 'failed', issues=[known]),
+            row(1, 'cancelled', issues=[known]), row(1)]
+    assert [(N.grade(r), N.clean(r)) for r in rows] == [
+        ('known', True), ('known', True), ('issues', False), ('failed', False), ('cancelled', False), ('clean', True)]
+    assert N.short(rows[2]) == 'phase issues: probe'
+    cfg = replace(CFG, group='color')
+    assert N.segment(cfg, [row(3), row(2, issues=[known]), row(1)]) == ('clean', [row(3), row(2, issues=[known]), row(1)], None)
+    assert [N.reply(cfg, row(2, issues=i)) for i in ([known], [known, deferred], [known, PROBE])] == [
+        '☑️ :alarm_clock: [11/03 08:00Z](https://site.test/scans/r2) · 1m 00s',
+        '☑️ :alarm_clock: [11/03 08:00Z](https://site.test/scans/r2) · 1m 00s · deferred: interval-store',
+        '⚠️ :alarm_clock: [11/03 08:00Z](https://site.test/scans/r2) · 1m 00s · phase issues: probe',
+    ]
+    assert N.run_sender(SENT, row(2, issues=[known])) == {'username': '11/03 08:00Z · 1m 00s · known issues', 'icon_emoji': ':ballot_box_with_check:'}
+    # the streak's head is the newest run's mark, the streak counting it
+    assert [N.parent(cfg, good, None).split('\n')[0] for good in ([row(2, issues=[known]), row(1)], [row(2), row(1, issues=[known])])] == [
+        '☑️ **Test scans: at least 2 consecutive clean runs**', '✅ **Test scans: at least 2 consecutive clean runs**']
+    assert N.config(dict(state='s', site='https://site.test', channel='C1', title='T', emoji={'known': ':heavy_check_mark:'})).mark('known') == ':heavy_check_mark:'
+
+
+def test_a_known_run_keeps_its_accepted_issue_open_until_the_phase_works():
+    """An accepted issue stays open (its acceptance beside it) through `known` runs and a run that never reached it; the
+    run whose phase works closes it."""
+    known = covered(BUCKET_CHECK)
+    r1, r2, f3, r4 = row(1, issues=[BUCKET_CHECK]), row(2, issues=[known]), row(3, 'failed', failed_phase='list', error='x'), row(4)
+    assert N.open_issues([r1, r2]) == {'bucket-check': {'first': r1, 'latest': r2, 'runs': 2, 'accepted': known['accepted']}}
+    assert N.open_issues([r1, r2, f3]) == {
+        'bucket-check': {'first': r1, 'latest': r2, 'runs': 2, 'accepted': known['accepted']},
+        'list': {'first': f3, 'latest': f3, 'runs': 1, 'accepted': None},
+    }
+    assert N.open_issues([r1, r2, f3, r4]) == {}
+    # one no longer accepted (ended by hand) is open as ever
+    assert N.open_issues([r1, r2, row(3, issues=[BUCKET_CHECK])]) == {
+        'bucket-check': {'first': r1, 'latest': row(3, issues=[BUCKET_CHECK]), 'runs': 3, 'accepted': None}}
+
+
+def test_the_op_names_open_acceptances_once_per_group():
+    """The OP's issue lines: an open issue no acceptance covers keeps its Open line; open acceptances sharing a since-date,
+    why, ref and who accepted them when read as one Known line, each phase linking its channel message where it has one;
+    an ended acceptance has none."""
+    lifecycle, soft = {**ACC, 'id': 2, 'phase': 'lifecycle'}, {**ACC, 'id': 3, 'phase': 'soft-delete'}
+    paused = {**ACC, 'id': 4, 'phase': 'schedule', 'since': T0 + 3 * 86400, 'why': 'cron paused for the [migration]',
+              'ref': 'https://git.example.com/disky/issues/7', 'by': 'cw-ops', 'created': T0 + 3 * 86400 + 60}
+    ended = {**ACC, 'id': 5, 'phase': 'probe', 'ended': T0 + 4 * 86400, 'ended_run': 'r4'}
+    r2 = row(2, issues=[covered(BUCKET_CHECK)])
+    want = {'index': {'first': F1, 'latest': F1, 'runs': 1, 'accepted': None},
+            'bucket-check': {'first': r2, 'latest': r2, 'runs': 1, 'accepted': covered(BUCKET_CHECK)['accepted']}}
+    have = {'index': {'url': 'https://slack.test/p5.0'}, 'bucket-check': {'url': 'https://slack.test/p4.0'}}
+    assert N.op_issues(MONTHLY, want, have, [ACC, soft, paused, lifecycle, ended]).split('\n') == [
+        '❌ Open: [index](https://slack.test/p5.0) failed: boom · since 11/02 08:00Z (1 run)',
+        f'☑️ Known since 11/02: [bucket-check](https://slack.test/p4.0), lifecycle, soft-delete · {BECAUSE}',
+        '☑️ Known since 11/04: schedule · cron paused for the [migration] ([git.example.com/disky/issues/7](https://git.example.com/disky/issues/7)) '
+        '· accepted by cw-ops 11/04',
+        '', '',
+    ]
+    assert N.op_issues(MONTHLY, {}, {}, [ended]) == ''
+
+
+def test_acceptances_are_read_from_the_ledger_and_checked():
+    assert N.acceptances({'runs': []}) == []
+    assert N.acceptances({'accepted': [{**ACC, 'id': 2, 'since': T0}, ACC]}) == [{**ACC, 'id': 2, 'since': T0}, ACC]
+    for bad in ([{**ACC, 'id': None}], [{**ACC, 'since': '11/02'}], [{**ACC, 'phase': ''}], {'id': 1}):
+        with pytest.raises(ValueError, match='nominal: malformed acceptances'):
+            N.acceptances({'accepted': bad})
+    assert [N.who(b) for b in ('ryan@example.com', 'cw-ops', None, '')] == ['ryan', 'cw-ops', None, None]
+
+
+def test_a_weeks_reply_shows_a_gap_once_where_it_opens_and_ends():
+    """A gap opening mid-week (r2) reads as one line before its first run, the runs it covers ☑️ with no reason and none
+    of their lines about it; a run with an accepted and a new issue (r3) names only the new one, and keeps its lines;
+    the run whose phase worked again (r5) is led by a line saying so."""
+    known = covered(BUCKET_CHECK, {**ACC, 'since': T0 + 2 * 86400})
+    r1, r2, r3, r4, r5 = row(1), row(2, issues=[known]), row(3, issues=[known, PROBE]), row(4, issues=[known]), row(5)
+    a = {**ACC, 'since': T0 + 2 * 86400, 'ended': T0 + 5 * 86400, 'ended_run': 'r5'}
+    details = {'r2': ['bucket-check failed (exit 1): ListBuckets · [task logs](https://logs.test/u2)'],
+               'r3': ['bucket-check failed (exit 1): ListBuckets · [task logs](https://logs.test/u3)',
+                      'probe skipped: no scan · [task logs](https://logs.test/p3)']}
+    runs = [r1, r2, r3, r4, r5]
+    marks = N.acceptance_marks(MONTHLY, [a], [row(0), *runs])
+    assert N.week_text(MONTHLY, N.week_of(r1), runs, details, before=row(0), marks=marks).split('\n') == [
+        '✅ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s',
+        f'☑️ accepted: bucket-check · {WEEK_BECAUSE}',
+        '☑️ :alarm_clock: [11/03 08:00Z](https://site.test/scans/r2) 1m 00s',
+        '⚠️ :alarm_clock: [11/04 08:00Z](https://site.test/scans/r3) 1m 00s · phase issues: probe',
+        '↳ probe skipped: no scan · [task logs](https://logs.test/p3)',
+        '☑️ :alarm_clock: [11/05 08:00Z](https://site.test/scans/r4) 1m 00s · cleared',
+        '✅ bucket-check working again',
+        '✅ :alarm_clock: [11/06 08:00Z](https://site.test/scans/r5) 1m 00s',
+    ]
+
+
+def test_acceptance_marks_by_hand_grouped_and_out_of_the_window():
+    """An end by hand leads the first run from it; acceptances that read alike start on one line; one dated before the
+    report's first run has no start line (its week isn't among the runs)."""
+    lifecycle = {**ACC, 'id': 2, 'phase': 'lifecycle'}
+    by_hand = {**ACC, 'id': 3, 'phase': 'soft-delete', 'ended': T0 + 3 * 86400 + 600, 'ended_by': 'ops@example.com'}
+    early = {**ACC, 'id': 4, 'phase': 'schedule', 'since': T0 - 86400}
+    rows = [row(i) for i in range(6)]
+    assert N.acceptance_marks(MONTHLY, [ACC, lifecycle, by_hand, early], rows) == {
+        'r1': [f'☑️ accepted: bucket-check, lifecycle, soft-delete · {WEEK_BECAUSE}'],
+        'r4': ['ℹ️ soft-delete no longer accepted · ended by ops 11/04'],
+    }
+
+
+@pytest.mark.parametrize('replies', [0, 1])
+def test_an_accepted_issues_message_turns_known_once_and_says_when_it_works_again(replies):
+    """cw's `bucket-check` (12/09–12/21): once accepted, the next report edits the issue's message into its ☑️ form (a
+    silent edit, once: later `known` runs leave it), names the gap once above the OP, and re-renders the month's weeks so
+    the runs from its since turn ☑️. When the phase works again (the site ends the acceptance at that run), its week's
+    reply says so and the message goes: deleted, or with replies, struck through, working again since that run."""
+    m = Monthly()
+    r0 = row(0)
+    m.run([r0], T0 + 120)
+    r1, r2 = row(1, issues=[BUCKET_CHECK]), row(2, issues=[BUCKET_CHECK])
+    m.run([r1, r0], T0 + 86400 + 120)
+    m.run([r2, r1, r0], T0 + 2 * 86400 + 120)
+    thread(m.slack)
+    if replies:
+        m.slack.messages_by_id['9.0'] = dict(ts='9.0', parent='4.0', operation=None, text='on it', bot_id='U9', sender=None)
+    known = [row(i, issues=[covered(BUCKET_CHECK)]) for i in range(1, 5)]
+    m.run([known[2], known[1], known[0], r0], T0 + 3 * 86400 + 120, [ACC])
+    line = ':alarm_clock: [{}/{} 08:00Z](https://site.test/scans/r{}) 1m 00s'
+    head = f'**bucket-check** failed: ListBuckets · known since 11/02 · {BECAUSE}'
+    assert thread(m.slack) == [
+        ('edit', '3.0', '\n'.join([f'☑️ accepted: bucket-check · {WEEK_BECAUSE}', *(f"☑️ {line.format('11', f'{i + 1:02d}', i)}" for i in (1, 2, 3))])),
+        ('edit', '4.0', f'☑️ {head}'),
+        ('edit', '1.0', f'☑️ Known since 11/02: [bucket-check](https://slack.test/p4.0) · {BECAUSE}\n\nstatus\nThis month: 4 runs'
+                        + card_line(CARD1, '11/04 08:00Z')),
+    ]
+    m.run([known[3], *reversed(known[:3]), r0], T0 + 4 * 86400 + 120, [ACC])
+    assert [c[1] for c in thread(m.slack)] == ['3.0', '1.0']
+    r5 = row(5)
+    m.run([r5, *reversed(known), r0], T0 + 5 * 86400 + 120, [{**ACC, 'ended': T0 + 5 * 86400, 'ended_run': 'r5'}])
+    assert thread(m.slack) == [
+        ('edit', '3.0', '\n'.join([f'☑️ accepted: bucket-check · {WEEK_BECAUSE}', *(f"☑️ {line.format('11', f'{i + 1:02d}', i)}" for i in (1, 2, 3, 4)),
+                                   '✅ bucket-check working again', f"✅ {line.format('11', '06', 5)}"])),
+        ('edit', '4.0', f'~☑️ {head}~\n✅ working again since [11/06 08:00Z](https://site.test/scans/r5)') if replies else ('delete', '4.0', None),
+        ('edit', '1.0', 'status\nThis month: 6 runs' + card_line(CARD1, '11/06 08:00Z')),
+    ]
+    assert m.saved['issues'] == {}
+
+
+def test_an_accepted_issue_without_a_message_gets_none():
+    """An issue accepted before the report saw it (its first run already covered) opens no message, takes over no alert
+    (the run's is deleted, its lines folded and left out of the week, as the acceptance says it), and the OP says Known."""
+    m = Monthly()
+    m.run([row(0)], T0 + 120)
+    link = 'https://site.test/scans/r1'
+    m.slack.top_alert(link, f'bucket-check failed (exit 1): ListBuckets\n<{link}|scan>',
+                      step_alert('⚠️ s', ('bucket-check failed (exit 1): ListBuckets', 'https://logs.test/u1'), sender='s'))
+    thread(m.slack)
+    m.run([row(1, issues=[covered(BUCKET_CHECK)]), row(0)], T0 + 86400 + 120, [ACC])
+    assert thread(m.slack) == [
+        ('post', '4.0', '1.0', week('11/02'), f'☑️ accepted: bucket-check · {WEEK_BECAUSE}\n☑️ :alarm_clock: [11/02 08:00Z]({link}) 1m 00s', False),
+        ('delete', '3.0', None),
+        ('edit', '1.0', f'☑️ Known since 11/02: bucket-check · {BECAUSE}\n\nstatus\nThis month: 2 runs' + card_line(CARD1, '11/02 08:00Z')),
+    ]
+    assert m.saved['issues'] == {}
+
+
+def test_a_monthly_preview_reads_the_ledgers_acceptances(tmp_path, monkeypatch):
+    """`run` hands `/api/scan-runs`' acceptances to the report: the preview's week shows where the gap opens."""
+    import json
+
+    from dt_cloud import probe, site
+
+    cfg = replace(MONTHLY, state=str(tmp_path / 'state'))
+    doc = dict(configured=True, runs=[row(1, issues=[covered(BUCKET_CHECK)]), row(0)], accepted=[ACC])
+    monkeypatch.setattr(probe, 'http_fetch', lambda *args: lambda path: SimpleNamespace(status=200, body=json.dumps(doc)))
+    monkeypatch.setattr(site, 'post_json', lambda *args: json.dumps({'text': 'status\nThis month: 2 runs', 'card_url': None}).encode())
+    assert N.run(asdict(cfg), {'SITE_TOKEN': 'viewer'}, 'project').split('\n\n+++\n\n')[2] == (
+        f'[wk of 11/02 · runs]\n☑️ accepted: bucket-check · {WEEK_BECAUSE}\n☑️ :alarm_clock: [11/02 08:00Z](https://site.test/scans/r1) 1m 00s')

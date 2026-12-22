@@ -24,7 +24,7 @@ def test_families_and_the_pack():
     fams: dict[str, int] = {}
     for k in V.KEYS.values():
         fams[k.family] = fams.get(k.family, 0) + 1
-    assert fams == {"trend": 17, "runway": 40, "pool": 136, "run": 16, "trigger": 3, "deploy": 6}
+    assert fams == {"trend": 17, "runway": 40, "pool": 136, "run": 19, "trigger": 3, "deploy": 6}
     assert [len(V.selected(f)) for f in (["trend"], ["runway"], ["pool"], [])] == [17, 40, 96, 153]
     assert len(V.selected(everything=True)) == 193
     assert [k.custom for k in V.selected(["runway.star", "pool.3.-80"])] == [
@@ -122,7 +122,7 @@ def test_nominal_drops_a_starters_emoji_the_workspace_lacks():
 
 
 def test_nominal_and_deploy_notify_stock_match_the_vocabulary():
-    assert N.EMOJI == {"clean": "✅", "issues": "⚠️", "failed": "❌", "running": "⏳", "cancelled": "🚫"}
+    assert N.EMOJI == {"clean": "✅", "known": "☑️", "issues": "⚠️", "failed": "❌", "running": "⏳", "cancelled": "🚫"}
     assert N.TRIGGER_EMOJI == {"schedule": ":alarm_clock:", "manual": ":bust_in_silhouette:", None: ":grey_question:"}
     notify = ModuleType("deploy_notify")
     notify.__file__ = str(ROOT / "site/deploy-notify")

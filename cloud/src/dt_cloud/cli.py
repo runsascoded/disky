@@ -4601,5 +4601,9 @@ from .history_jobs import cli as _history  # noqa: E402
 
 main.add_command(_history)
 
+from .accepted_issues import cli as _issues  # noqa: E402
+
+main.add_command(_issues)
+
 if __name__ == "__main__":
     main()

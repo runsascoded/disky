@@ -16,7 +16,7 @@ import math
 import re
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -36,9 +36,11 @@ if TYPE_CHECKING:
 
 GROUPS = ('clean', 'color', 'signature')
 
-#: Each run outcome's emoji (`Config.emoji` overrides any): `clean`; `issues`, a run that succeeded with phase issues
-#: (a step failed, skipped or behind, the scan published: the fleet strip's ⚠️); `failed`, any other finished run that
-#: isn't clean; `running`, a live run's reply; `cancelled`, a run stopped on purpose (`counted`: in no streak)
+#: Each run outcome's emoji (`Config.emoji` overrides any): `clean`; `known`, a clean run but for issues an acceptance
+#: covers (specs/accepted-issues.md: ☑️, "fine, apart from what's already known"); `issues`, a run that succeeded with
+#: phase issues (a step failed, skipped or behind, the scan published: the fleet strip's ⚠️); `failed`, any other
+#: finished run that isn't clean; `running`, a live run's reply; `cancelled`, a run stopped on purpose (`counted`: in no
+#: streak)
 EMOJI = {o: V.stock(f'run.{o}') for o in V.OUTCOMES}
 #: An `emoji` override: a Slack `:name:` code, or emoji characters (nothing Slack reads as markup)
 EMOJI_RE = re.compile(r":[a-z0-9_+'-]{1,100}:|[^\x00-\x7f]{1,16}")
@@ -261,8 +263,14 @@ TOLERATED = ('deferred',)
 
 
 def issues(row: dict) -> list[dict]:
-    """A run's phase issues that count against it (not `TOLERATED`)."""
-    return [i for i in row['phase_issues'] if i.get('outcome') not in TOLERATED]
+    """A run's phase issues that count against it: not `TOLERATED`, and none an acceptance covers (`known`)."""
+    return [i for i in row['phase_issues'] if i.get('outcome') not in TOLERATED and not i.get('accepted')]
+
+
+def known(row: dict) -> list[dict]:
+    """A run's phase issues an acceptance covers (specs/accepted-issues.md: the site marks each `accepted: {id, since, why,
+    ref, by}`): they count as `TOLERATED` ones do, and a run they leave clean grades `known`."""
+    return [i for i in row['phase_issues'] if i.get('outcome') not in TOLERATED and i.get('accepted')]
 
 
 def deferred(row: dict) -> str:
@@ -272,15 +280,17 @@ def deferred(row: dict) -> str:
 
 
 def clean(row: dict) -> bool:
+    """A run that succeeded with no phase issue that counts (`issues`): it graded `clean` or `known`, and either keeps a
+    clean streak and thread."""
     # A later recovery does not rewrite a historically partial run into a clean run; a deferred append was never a failure.
     return row['run']['status'] == 'succeeded' and row['run']['finished_ts'] is not None and not issues(row)
 
 
 def grade(row: dict) -> str:
-    """A finished run's outcome (`EMOJI`'s keys): `clean`, `issues` (it succeeded, with phase issues), `cancelled`, else
-    `failed`."""
+    """A finished run's outcome (`EMOJI`'s keys): `clean`, `known` (clean but for accepted issues), `issues` (it
+    succeeded, with phase issues), `cancelled`, else `failed`."""
     if clean(row):
-        return 'clean'
+        return 'known' if known(row) else 'clean'
     if cancelled(row):
         return 'cancelled'
     run = row['run']
@@ -410,8 +420,8 @@ def took(row: dict) -> str:
 
 
 def reply(cfg: Config, row: dict) -> str:
-    """A run's line in its thread: its outcome's emoji (`grade`: ✅, ⚠️ or ❌), the trigger (`starter`), its time linked to
-    its record, the duration, who started it, and an unclean run's reason."""
+    """A run's line in its thread: its outcome's emoji (`grade`: ✅, ☑️, ⚠️ or ❌), the trigger (`starter`), its time
+    linked to its record, the duration, who started it, and an unclean run's reason."""
     duration = took(row)
     emoji, by = starter(row)
     ok = clean(row)
@@ -482,7 +492,7 @@ def running(cfg: Config, row: dict) -> str:
 
 
 #: A sender name's outcome word (`run_sender`); the phases and error go in the reply's text (`record`)
-OUTCOME_WORD = {'failed': 'failed', 'issues': 'phase issues', 'cancelled': 'cancelled'}
+OUTCOME_WORD = {'failed': 'failed', 'issues': 'phase issues', 'cancelled': 'cancelled', 'known': 'known issues'}
 
 
 def section_texts(wire: str) -> list[str]:
@@ -538,7 +548,7 @@ def run_sender(cfg: Config, row: dict, live: bool = False) -> dict[str, str]:
     phase and the phases with issues are in the text (`record`): Slack's client cuts a long name well short of 80."""
     outcome = 'running' if live else grade(row)
     head = f"{stamp(row)} · " + ('' if live else f"{took(row)} · ")
-    what = 'running' if live else 'clean' + deferred(row) if outcome == 'clean' else OUTCOME_WORD[outcome]
+    what = 'running' if live else OUTCOME_WORD.get(outcome, 'clean') + deferred(row) if clean(row) else OUTCOME_WORD[outcome]
     if len(head + what) > USERNAME_MAX:
         what = what[:USERNAME_MAX - len(head) - 1] + '…'
     icon = ({'icon_url': cfg.badges.format(outcome=outcome, trigger=TRIGGERS[row['run']['trigger']])} if cfg.badges
@@ -580,10 +590,10 @@ def parent(
     bare: bool = False,
     prev: str | None = None,
 ) -> str:
-    """The thread's head: a clean thread's streak, or a failure thread's (`failed`), naming the runs going now, with
-    the latest run's outcome, the deployment's store lines (`stores_text`) and the thread before it (`prev`, a
-    permalink: `previous`). `quiet`: its runs are listed in one rolling reply (`trail`), not a reply each. `bare`: no
-    leading emoji and title, which its sender says (`lead`)."""
+    """The thread's head: a clean thread's streak (under the latest run's mark: ✅, or ☑️ when it was `known`), or a
+    failure thread's (`failed`), naming the runs going now, with the latest run's outcome, the deployment's store lines
+    (`stores_text`) and the thread before it (`prev`, a permalink: `previous`). `quiet`: its runs are listed in one
+    rolling reply (`trail`), not a reply each. `bare`: no leading emoji and title, which its sender says (`lead`)."""
     if good and not clean(good[0]):
         return failed(cfg, good, boundary, live_rows, stores, bare, prev)
     window = good[:10]
@@ -592,7 +602,7 @@ def parent(
     since = stamp(good[-1])
     qualifier = '' if boundary else 'at least '
     after = f" after [{boundary['run']['scan']}]({cfg.link(boundary['run'])})" if boundary else ' (available run history)'
-    return (f"{lead(cfg, cfg.mark('clean'), bare)}{qualifier}{len(good)} consecutive clean run{'' if len(good) == 1 else 's'}**\n\n"
+    return (f"{lead(cfg, cfg.mark(grade(good[0])), bare)}{qualifier}{len(good)} consecutive clean run{'' if len(good) == 1 else 's'}**\n\n"
             f"Since {since}{after}{previous(prev)}.\n\n"
             f"Latest completed: [{stamp(good[0])}]({cfg.link(good[0]['run'])})" + (f" · {done}" if (done := outcome(good[0])) else '') + ".\n\n"
             f"{stores}"
@@ -818,22 +828,32 @@ def issue_keys(row: dict) -> list[str]:
     return keys
 
 
+def known_keys(row: dict, keys: Iterable[str] = ()) -> dict[str, dict]:
+    """A run's accepted issues (`known`) that no `recovery` or `passing` run has cleared, by phase, each with the
+    acceptance covering it (its `accepted`); none of `keys` (the run's open issues: `issue_keys`)."""
+    out: dict[str, dict] = {}
+    for i in sorted(known(row), key=lambda i: str(i.get('phase'))):
+        if not i.get('recovery') and not i.get('passing') and (p := str(i.get('phase'))) not in keys:
+            out.setdefault(p, i['accepted'])
+    return out
+
+
 def open_issues(done: list[dict]) -> dict[str, dict]:
-    """The issues still open after the newest of `done` (counted runs, oldest first), as `{phase: {first, latest, runs}}`
-    in the order they opened: a clean run closes them all; a run that succeeded closes those it doesn't carry; a run that
-    failed outright closes none (it never reached them)."""
+    """The issues still open after the newest of `done` (counted runs, oldest first), as `{phase: {first, latest, runs,
+    accepted}}` in the order they opened: a run that succeeded (a clean one too) closes those it doesn't carry; a run that
+    failed outright closes none (it never reached them). An accepted issue (`known_keys`) stays open, its `accepted` the
+    acceptance covering it in its latest run (None: open as ever), so a `known` run keeps it: only the phase working
+    again closes it, as that ends its acceptance (specs/accepted-issues.md)."""
     out: dict[str, dict] = {}
     for r in done:
-        if clean(r):
-            out.clear()
-            continue
         keys = issue_keys(r)
+        accepted = known_keys(r, keys)
         if r['run']['status'] == 'succeeded':
-            for k in [k for k in out if k not in keys]:
+            for k in [k for k in out if k not in keys and k not in accepted]:
                 del out[k]
-        for k in keys:
+        for k in [*keys, *accepted]:
             o = out.get(k)
-            out[k] = {'first': o['first'] if o else r, 'latest': r, 'runs': (o['runs'] if o else 0) + 1}
+            out[k] = {'first': o['first'] if o else r, 'latest': r, 'runs': (o['runs'] if o else 0) + 1, 'accepted': accepted.get(k)}
     return out
 
 
@@ -849,7 +869,7 @@ def issue_what(row: dict, key: str) -> str:
     run = row['run']
     if run['status'] == 'failed' and (run.get('failed_phase') or 'run') == key:
         return 'failed' + (f": {d}" if (d := detail(row)) else '')
-    i = next((i for i in issues(row) if str(i.get('phase')) == key), {})
+    i = next((i for i in [*issues(row), *known(row)] if str(i.get('phase')) == key), {})
     more = i.get('detail') or i.get('reason')
     return str(i.get('outcome') or 'issue') + (f": {clipped(more)}" if more else '')
 
@@ -888,17 +908,136 @@ def issue_lines(
     return list(dict.fromkeys(own))
 
 
-def op_issues(cfg: Config, want: Mapping[str, dict], have: Mapping[str, dict]) -> str:
-    """The open issues' lines above the month's OP, each linking its channel message, then a blank line; else nothing."""
+def op_issues(cfg: Config, want: Mapping[str, dict], have: Mapping[str, dict], accepted: Iterable[Mapping] = ()) -> str:
+    """The open issues' lines above the month's OP, each linking its channel message, then the open acceptances' (a
+    `known_line` per group: specs/accepted-issues.md, in place of their issues' Open lines), then a blank line; else
+    nothing."""
     lines = [f"{cfg.mark(issue_kind(o['latest'], k))} Open: [{k}]({have[k]['url']}) {issue_what(o['latest'], k)} · since "
-             f"{stamp(o['first'])} ({plural(o['runs'], 'run')})" for k, o in want.items() if have.get(k, {}).get('url')]
+             f"{stamp(o['first'])} ({plural(o['runs'], 'run')})" for k, o in want.items() if not o.get('accepted') and have.get(k, {}).get('url')]
+    lines += [known_line(cfg, phases, a, have) for phases, a in grouped(x for x in accepted if x.get('ended') is None)]
     return '\n'.join(lines) + '\n\n' if lines else ''
 
 
-def resolved_issue(cfg: Config, body: str, row: dict | None) -> str:
+def resolved_issue(cfg: Config, body: str, row: dict | None, again: bool = False) -> str:
     """An issue's message once it resolves, when it has replies of its own (so its thread keeps its head): its first
-    line struck, then the run it resolved at."""
-    return f"~{body.split(chr(10))[0]}~\n{EMOJI['clean']} resolved" + (f" [{stamp(row)}]({cfg.link(row['run'])})" if row else '')
+    line struck, then the run it resolved at; an accepted issue's (`again`), the run its phase worked again at."""
+    return (f"~{body.split(chr(10))[0]}~\n{EMOJI['clean']} " + ('working again since' if again else 'resolved')
+            + (f" [{stamp(row)}]({cfg.link(row['run'])})" if row else ''))
+
+
+# ── Accepted issues (specs/accepted-issues.md): a known gap shown once, as a range ──────────────────────────────────
+
+
+def acceptances(doc: Mapping) -> list[dict]:
+    """`/api/scan-runs`' acceptances (its top-level `accepted`: every row of the store, `{id, phase, since, why, ref,
+    by, created, ended, ended_run, ended_by}`), oldest first; none from a site before them."""
+    rows = doc.get('accepted') or []
+    if not isinstance(rows, list) or any(not isinstance(a, Mapping) or not isinstance(a.get('id'), int) or not a.get('phase')
+                                         or not isinstance(a.get('since'), (int, float)) for a in rows):
+        raise ValueError('nominal: malformed acceptances')
+    return sorted(rows, key=lambda a: (a['since'], a['id']))
+
+
+def day(ts: float) -> str:
+    """A date as `nominal` writes it beside its `stamp`s: `12/09` (UTC)."""
+    return datetime.fromtimestamp(ts, timezone.utc).strftime('%m/%d')
+
+
+def who(by: object) -> str | None:
+    """Who, as a line shows them: an address as its local part (`ryan`), a grant as its name; None when not given."""
+    if not by:
+        return None
+    return clipped(str(by).split('@', 1)[0] if '@' in str(by) else by)
+
+
+#: An acceptance's `ref` that is a URL, linked; anything else (a spec path) is shown as code
+REF_URL_RE = re.compile(r"https?://[^\s<>()|\[\]`]+")
+
+
+def ref_text(ref: object) -> str:
+    """An acceptance's `ref` after its why, as ` (<ref>)`: a URL linked under itself less its scheme (clipped), else
+    the text as code (`specs/x.md`); nothing when there's none."""
+    if not ref:
+        return ''
+    if REF_URL_RE.fullmatch(str(ref)):
+        label = str(ref).split('://', 1)[1]
+        return f" ([{label if len(label) <= 60 else label[:59] + '…'}]({ref}))"
+    return f" (`{clipped(ref)}`)"
+
+
+def because(a: Mapping, verb: str = 'accepted ') -> str:
+    """An acceptance's why and ref, then who accepted it when (` · <why> (<ref>) · accepted by ryan 12/21`; `verb` leads
+    the last part)."""
+    by = who(a.get('by'))
+    when = (f"by {by}" if by else 'on') + (f" {day(a['created'])}" if a.get('created') is not None else '')
+    return f" · {clipped(a.get('why'))}{ref_text(a.get('ref'))} · {verb}{when}"
+
+
+def grouped(rows: Iterable[Mapping]) -> list[tuple[list[str], Mapping]]:
+    """Acceptances that read as one line: those sharing a since-date, why, ref, accepter and the day they were accepted,
+    as `(phases, the first of them)`, by since."""
+    out: dict[tuple, tuple[list[str], Mapping]] = {}
+    for a in sorted(rows, key=lambda a: (a['since'], str(a['phase']))):
+        k = (day(a['since']), a.get('why'), a.get('ref'), a.get('by'), day(a['created']) if a.get('created') is not None else None)
+        out.setdefault(k, ([], a))[0].append(str(a['phase']))
+    return list(out.values())
+
+
+def known_line(cfg: Config, phases: list[str], a: Mapping, have: Mapping[str, dict]) -> str:
+    """The month OP's line for a group of open acceptances (`grouped`), each phase linking its channel message where it
+    has one: `☑️ Known since 12/09: bucket-check, lifecycle, soft-delete · <why> (<ref>) · accepted by ryan 12/21`."""
+    names = ', '.join(f"[{p}]({have[p]['url']})" if have.get(p, {}).get('url') else p for p in phases)
+    return f"{cfg.mark('known')} Known since {day(a['since'])}: {names}{because(a)}"
+
+
+def known_issue_text(cfg: Config, key: str, o: dict, lines: list[str], a: Mapping) -> str:
+    """An accepted issue's channel message (`o['accepted']`, the acceptance `a` covering it): ☑️, the phase and what went
+    wrong when it opened, since when it's known and why, then the lines it had. Nothing in it changes with a run (no run
+    count, no latest run), so it's edited once, into this form, and stays while the acceptance does."""
+    name = f"**{key}**" if cfg.senders else f"**{cfg.title}: {key}**"
+    return '\n'.join([f"{cfg.mark('known')} {name} {issue_what(o['first'], key)} · known since {day(a['since'])}{because(a)}", *lines])
+
+
+def acceptance_marks(cfg: Config, accepted: Iterable[Mapping], rows: Iterable[dict]) -> dict[str, list[str]]:
+    """The week replies' lines where an acceptance starts or ends (specs/accepted-issues.md §3), as `{run_id: [line]}`:
+    the lines a week's reply writes before that run's line (`week_text`). An end goes before the run its phase worked
+    again in (`✅ soft-delete working again`), or one ended by hand before the first run from then (`ℹ️ soft-delete no
+    longer accepted · ended by ryan 12/23`); a start before the first run from its since (`☑️ accepted: bucket-check,
+    lifecycle · <why> (<ref>) · by ryan 12/21`, `grouped`). One from before the earliest of `rows` has no line: its week
+    isn't among them."""
+    chrono = sorted(rows, key=lambda r: (r['run']['started_ts'], r['run']['run_id']))
+    ids = {r['run']['run_id'] for r in chrono}
+
+    def first_at(t: float) -> str | None:
+        if not chrono or t < chrono[0]['run']['started_ts']:
+            return None
+        return next((r['run']['run_id'] for r in chrono if r['run']['started_ts'] >= t), None)
+
+    accepted = list(accepted)
+    out: dict[str, list[str]] = {}
+    again: dict[str, list[str]] = {}
+    dropped: dict[tuple[str, str | None, str], list[str]] = {}
+    for a in sorted(accepted, key=lambda a: str(a['phase'])):
+        if a.get('ended') is None:
+            continue
+        if a.get('ended_run') in ids:
+            again.setdefault(a['ended_run'], []).append(str(a['phase']))
+        elif (rid := first_at(a['ended'])) is not None:
+            if a.get('ended_run'):
+                again.setdefault(rid, []).append(str(a['phase']))
+            else:
+                dropped.setdefault((rid, who(a.get('ended_by')), day(a['ended'])), []).append(str(a['phase']))
+    for rid, phases in again.items():
+        out.setdefault(rid, []).append(f"{cfg.mark('clean')} {', '.join(phases)} working again")
+    for (rid, by, when), phases in dropped.items():
+        out.setdefault(rid, []).append(f"{NOTE} {', '.join(phases)} no longer accepted · ended" + (f" by {by}" if by else '') + f" {when}")
+    starts: dict[str, list[Mapping]] = {}
+    for a in accepted:
+        if (rid := first_at(a['since'])) is not None:
+            starts.setdefault(rid, []).append(a)
+    for rid, group in starts.items():
+        out.setdefault(rid, []).extend(f"{cfg.mark('known')} accepted: {', '.join(phases)}{because(a, '')}" for phases, a in grouped(group))
+    return out
 
 
 def reply_lines(message: dict | None) -> list[str]:
@@ -1785,6 +1924,7 @@ def week_line(cfg: Config, rows: list[dict], details: Mapping[str, list[str]], r
     clean line's `deferred` and, after an unclean run (`after`: the counted run before them), `cleared`; an unclean
     line's reason (`describe`, the first run's error). Each run's detail lines go under it once (`same_line`), a later
     run's marked with its time, a clean line's as notes (`NOTE`); a later failed run's own error, when it differs, too.
+    A run's lines about its accepted issues (`known`) are left out: the acceptance's lines say it, once (`acceptance_marks`).
     `seen`: the detail lines (`same_line`) the week's earlier lines show, which this one leaves out (and adds its own
     to): an issue that lasts the week reads its lines once, under the line where it began."""
     first = rows[0]
@@ -1798,7 +1938,8 @@ def week_line(cfg: Config, rows: list[dict], details: Mapping[str, list[str]], r
     seen = set() if seen is None else seen
     lines: list[str] = []
     for r in rows:
-        own = details.get(r['run']['run_id'], [])
+        accepted = {str(i.get('phase')) for i in known(r)}
+        own = [line for line in details.get(r['run']['run_id'], []) if not any(about(line, p) for p in accepted)]
         if r is not first and same_line(detail(r)) != same_line(detail(first)):
             own = [f"failed: {detail(r)}", *own]
         for line in own:
@@ -1810,27 +1951,39 @@ def week_line(cfg: Config, rows: list[dict], details: Mapping[str, list[str]], r
             + ''.join(f"\n{DETAIL}{note}{line}" for line in lines))
 
 
+def about(line: str, phase: str) -> bool:
+    """Whether a detail line (a step's alert line, which starts with its phase) is about `phase`."""
+    return re.match(re.escape(phase) + r"(?![\w-])", line) is not None
+
+
 def week_text(cfg: Config, week: str, runs: list[dict], details: Mapping[str, list[str]],
-              replies: Mapping[str, str] | None = None, before: dict | None = None) -> str:
+              replies: Mapping[str, str] | None = None, before: dict | None = None,
+              marks: Mapping[str, list[str]] | None = None) -> str:
     """A week's rolling runs reply, oldest first: a line per run of runs alike (`line_key`: a day's same outcome and
     reason, so a repeated issue reads once; `week_line`), a live run's its own (`running`), each run's detail lines
     (`details`: its folded alerts' lines, each step's message and task logs) under its line, each once a week (gcs's
     week of 12/07 repeated the same `non-live` and `egress` lines under each of 7 runs), a run with an old failure
     reply still standing (`replies`, without `Config.cleanup`) linking it. A clean line after an unclean run says
     `cleared` (`before`: the counted run before the week's first). With senders off, headed by the week, which the
-    sender says. Past a `section`'s 3,000 characters the message splits between lines, never between a line and its
-    detail lines (`section_texts`)."""
+    sender says. Where an acceptance starts or ends (`marks`: `acceptance_marks`), its line, before the run's line: runs
+    alike either side of it read as two lines. Past a `section`'s 3,000 characters the message splits between
+    lines, never between a line and its detail lines (`section_texts`)."""
     head = [] if cfg.senders else [f"**{week_label(week)} · runs**"]
-    groups: list[list[dict]] = []
+    # Each entry a `line_key` group of runs, or a mark's line
+    groups: list[list[dict] | str] = []
     for r in runs:
+        groups += (marks or {}).get(r['run']['run_id'], [])
         k = line_key(r)
-        if k is not None and groups and line_key(groups[-1][0]) == k:
-            groups[-1].append(r)
+        if k is not None and groups and isinstance(last := groups[-1], list) and line_key(last[0]) == k:
+            last.append(r)
         else:
             groups.append([r])
     out, after = [], before
     seen: set[str] = set()
     for g in groups:
+        if isinstance(g, str):
+            out.append(g)
+            continue
         out.append(week_line(cfg, g, details, replies or {}, after, seen))
         after = next((r for r in reversed(g) if counted(r)), after)
     return '\n'.join(head + out)
@@ -1906,6 +2059,7 @@ def converge_monthly(
     check: Callable[[], None],
     month_op: MonthOp,
     now: Callable[[], float] = time.time,
+    accepted: Sequence[Mapping] = (),
 ) -> dict:
     """`Config.monthly`'s report (the caller holds the generation lease; `rows` newest first; specs/admin-monthly-thread.md,
     specs/admin-channel-issues.md). The newest run's month opens a thread when it has none: its OP (`month_op`'s text,
@@ -1924,6 +2078,12 @@ def converge_monthly(
     so a warning never becomes the failure's post. An issue whose kind changes is posted again, the old post retired as
     an alert is. A run's other alerts are deleted once their lines are in its week's reply (a pointer when they have
     replies). Nothing is broadcast.
+
+    An accepted issue (specs/accepted-issues.md: `accepted`, `/api/scan-runs`' acceptances) stays open while its
+    acceptance does: its message, where it has one, is edited once into its ☑️ form (`known_issue_text`, which no later
+    run changes), and none is posted for one without. The OP names the open acceptances in a Known line each
+    (`op_issues`), the week replies where each starts and ends (`acceptance_marks`); once its phase works again, its
+    message reads `working again since` that run as it resolves.
 
     A message someone deleted in Slack doesn't fail the report (`Gone`): an open issue's or a week's reply is posted
     again, a retired one skipped. Only a month's OP, its thread's head, still raises.
@@ -2051,6 +2211,7 @@ def converge_monthly(
             persist()
     posted: dict[str, str] = {}
     at = {r['run']['run_id']: i for i, r in enumerate(chrono)}
+    marks = acceptance_marks(cfg, accepted, chrono)
     for m in todo:
         ms, runs = months[m], by_month.get(m, [])
         weeks: dict[str, list[dict]] = {}
@@ -2058,7 +2219,7 @@ def converge_monthly(
             weeks.setdefault(week_of(r), []).append(r)
         for wk, wruns in weeks.items():
             before = next((r for r in reversed(chrono[:at[wruns[0]['run']['run_id']]]) if counted(r)), None)
-            text = week_text(cfg, wk, wruns, ms['details'], ms.get('failure_urls'), before)
+            text = week_text(cfg, wk, wruns, ms['details'], ms.get('failure_urls'), before, marks)
             if wk in ms['weeks'] and ms['week_bodies'].get(wk) != text:
                 check()
                 try:
@@ -2091,7 +2252,26 @@ def converge_monthly(
 
     want = open_issues(done)
     have: dict[str, dict] = state.setdefault('issues', {})
+    full = {a.get('id'): a for a in accepted}
     for k, o in want.items():
+        if o['accepted']:
+            # Known: its message (none posted for one without) in its ☑️ form, the lines it had kept
+            if k in have:
+                a = full.get(o['accepted'].get('id'), o['accepted'])
+                body = known_issue_text(cfg, k, o, have[k]['body'].split('\n')[1:], a)
+                if have[k]['body'] != body or have[k].get('accepted') != a.get('id'):
+                    check()
+                    try:
+                        slack.edit(have[k]['ts'], body)
+                        have[k].update(body=body, accepted=a.get('id'))
+                    except Gone:
+                        del have[k]
+                    persist()
+            if k in have and not have[k].get('url'):
+                have[k]['url'] = slack.permalink(have[k]['ts'])
+                persist()
+            continue
+        have.get(k, {}).pop('accepted', None)
         latest = o['latest']
         rid, kind = latest['run']['run_id'], issue_kind(latest, k)
         lines = issue_lines(months.get(month_of(latest), {}).get('details', {}).get(rid, []), k, want)
@@ -2132,8 +2312,11 @@ def converge_monthly(
     for k in [k for k in have if k not in want]:
         check()
         if len(slack.messages(have[k]['ts'])) > 1:
+            # An accepted one: the run its acceptance ended at, when that's the run its phase worked again in
+            ended = full.get(have[k].get('accepted'), {}).get('ended_run')
+            row = next((r for r in done if r['run']['run_id'] == ended), done[-1] if done else None)
             with suppress(Gone):
-                slack.edit(have[k]['ts'], resolved_issue(cfg, have[k]['body'], done[-1] if done else None))
+                slack.edit(have[k]['ts'], resolved_issue(cfg, have[k]['body'], row, again='accepted' in have[k]))
         else:
             slack.delete(have[k]['ts'])
         del have[k]
@@ -2155,7 +2338,7 @@ def converge_monthly(
         prev, nxt = months.get(prior(m), {}).get('op_url'), months.get(following(m), {}).get('op_url')
         closing = now() >= month_end(m) and not any(live(r) for r in runs)
         text, card = month_op(m, prev, nxt)
-        text = (op_issues(cfg, want, have) if m == newest and not closing else '') + text
+        text = (op_issues(cfg, want, have, accepted) if m == newest and not closing else '') + text
         body = op_body(text, card, runs)
         # A card that didn't come this time (the route failing it) is no reason to drop the one posted
         if text != ms['op_text'] or (body != text and not ms['op_card']):
@@ -2229,9 +2412,10 @@ def site_month_op(cfg: Config, token: str) -> MonthOp:
     return call
 
 
-def month_preview(cfg: Config, rows: list[dict], month_op: MonthOp) -> str:
+def month_preview(cfg: Config, rows: list[dict], month_op: MonthOp, accepted: Sequence[Mapping] = ()) -> str:
     """What the newest run's month would post, as a month's first report (no state: no months either side, no alerts
-    read): its OP (`shown` under its sender), then each week's runs reply."""
+    read): its OP (`shown` under its sender), then each week's runs reply (`accepted`: the store's acceptances, where
+    each starts and ends)."""
     if not rows:
         return 'nominal: waiting for a run'
     month = max(month_of(r) for r in rows)
@@ -2241,8 +2425,9 @@ def month_preview(cfg: Config, rows: list[dict], month_op: MonthOp) -> str:
     for r in runs:
         weeks.setdefault(week_of(r), []).append(r)
     posts = [shown(cfg.sender('runs'), with_card(cfg, text, card, runs[-1]))]
+    marks = acceptance_marks(cfg, accepted, rows)
     for wk, wruns in weeks.items():
-        posts.append(shown(week_sender(cfg, wk), week_text(cfg, wk, wruns, {})))
+        posts.append(shown(week_sender(cfg, wk), week_text(cfg, wk, wruns, {}, marks=marks)))
     return '\n\n+++\n\n'.join(posts)
 
 
@@ -2294,11 +2479,16 @@ def run(
     url = urlparse(cfg.state)
     lease = GcsLeaseFile(url.netloc, f"{url.path.strip('/')}/{prefix}/coordinator.lease.json".lstrip('/')) if url.scheme else LocalLeaseFile(Path(cfg.state) / prefix / 'lease.json')
 
+    # The store's acceptances (specs/accepted-issues.md), as the last `read_rows` read them
+    ledger: dict[str, list[dict]] = {'accepted': []}
+
     def read_rows() -> list[dict]:
         response = http_fetch(cfg.site, token)('/api/scan-runs?' + urlencode({'store': cfg.store, 'emoji': '1'}))
         if response.status != 200:
             raise ValueError(f'nominal: run ledger HTTP {response.status}')
-        rows = ordered(json.loads(response.body), cfg)
+        doc = json.loads(response.body)
+        rows = ordered(doc, cfg)
+        ledger['accepted'] = acceptances(doc)
         if run_id and not any(r['run']['run_id'] == run_id and r['run']['finished_ts'] is not None and r['run']['status'] != 'running' for r in rows):
             raise ValueError('nominal: authoritative terminal run record is not visible')
         return rows
@@ -2329,12 +2519,12 @@ def run(
         state = store.read_json(key) if store.exists(key) else {'namespace': cfg.namespace}
         before = json.loads(json.dumps(state))
         if cfg.monthly:
-            converge_monthly(cfg, rows, state, dry, lambda _: None, lambda: None, site_month_op(cfg, token))
+            converge_monthly(cfg, rows, state, dry, lambda _: None, lambda: None, site_month_op(cfg, token), accepted=ledger['accepted'])
         else:
             converge(cfg, rows, state, dry, lambda _: None, lambda: None, stores=stores_text(cfg, read_series()), card=read_card())
         return dry_text(before, dry.writes)
     if not execute and cfg.monthly:
-        return month_preview(cfg, read_rows(), site_month_op(cfg, token))
+        return month_preview(cfg, read_rows(), site_month_op(cfg, token), ledger['accepted'])
     if not execute:
         rows = read_rows()
         live_rows = [r for r in rows if live(r)]
@@ -2388,7 +2578,7 @@ def run(
         save(state)
         series = read_series()
         if cfg.monthly:
-            state = converge_monthly(cfg, rows, state, slack, save, check, site_month_op(cfg, token))
+            state = converge_monthly(cfg, rows, state, slack, save, check, site_month_op(cfg, token), accepted=ledger['accepted'])
         else:
             state = converge(cfg, rows, state, slack, save, check, stores=stores_text(cfg, series), card=read_card())
         if cfg.pin:
@@ -2429,7 +2619,9 @@ def defers_warning(job: JobRun, phase: str, message: str) -> bool:
     reports the run (`defers_failures`' terms), and that phase's channel issue is open with `message` already in its
     text. The run's report then edits that message to count the run, keeping its lines (`converge_monthly`); posted
     too, the warning was a second message about the same thing until the report deleted it (cw's `bucket-check`, every
-    run from 2026-12-09). A first failure, or one that says something new, posts."""
+    run from 2026-12-09). An accepted issue's message (specs/accepted-issues.md) holds every warning about its phase: the
+    acceptance covers the phase, and the run's report folds nothing about it into the week. A first failure, or one that
+    says something new about an issue not accepted, posts."""
     if not defers_failures(job):
         return False
     cfg = config(job.profile.nominal)
@@ -2439,7 +2631,7 @@ def defers_warning(job: JobRun, phase: str, message: str) -> bool:
 
     store, key = Store(cfg.state), state_key(cfg)
     issue = (store.read_json(key).get('issues') or {}).get(phase) if store.exists(key) else None
-    return bool(issue) and message in str(issue.get('body') or '')
+    return bool(issue) and (bool(issue.get('accepted')) or message in str(issue.get('body') or ''))
 
 
 def defers_failures(job: JobRun) -> bool:

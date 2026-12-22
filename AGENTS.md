@@ -117,6 +117,13 @@ dt-cloud admins check -d DB -o ORG [-c CONFIG] [-j] [-x HANDLE]…  # A deployme
                           # Read-only (handles only, `wrangler d1 execute --remote`), never a sync; exit 1 on drift, 3 when the comparison
                           # isn't available (no `github` column or no table: the recipe unapplied). `-x`: a
                           # difference that is meant (an owner left off the list), reported on its own line, not drift
+dt-cloud issues accept -p PHASE -w WHY [-s SINCE] [-r REF] [-b BY]  # A known gap in the store's (`-K`) runs, accepted once and shown
+                          # as a range (`accepted_issues.py`, specs/accepted-issues.md): PHASE's issues (a step, a family such as `list`, or
+                          # `schedule`) count as known from SINCE (an ISO date or time, or a scan id: its run's start; required but for
+                          # `schedule`, whose default is the newest scheduled run's start), so a run clean but for them grades `known` (☑️)
+                          # and the month thread names the gap once. Ends on its own when a run's phase works again (the site records it),
+                          # or `issues end ID`; `issues list [-a] [-j]`. Straight to D1 (`$D1_DB_ID`; `-S` a SQLite file), `-b` default
+                          # `$DT_TRIGGER_BY`. Exit 1: a second open acceptance of the phase, or no table (recipe `accepted-issues` unapplied)
 dt-cloud interval-store append [-c] [-n] SCAN_ID  # Append one scan to the interval store as a run beside its
                           # base generation (spec `interval-store.md` §2.7; profile `-P`/$INTERVAL_STORE_PROFILE):
                           # prepare → ranges (Batch) → publish (cut, binary-counter merges, manifest) → R2 → prune,
