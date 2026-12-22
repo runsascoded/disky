@@ -46,6 +46,8 @@
     &.running { color: var(--s1); background: color-mix(in srgb, var(--s1) 10%, var(--surface)); }
     // cancelled: stopped on purpose, not a failure (the chip's own quiet ink)
     &.cancelled { color: var(--ink-3); background: var(--panel); }
+    // known: a succeeded run whose open issues are all accepted, known gaps (☑️; nothing new to look at)
+    &.known { color: var(--ink-2); background: var(--panel); }
     // incomplete: published, but the scan's data or serving is short (the one to look at)
     &.warn { color: color-mix(in srgb, var(--s4) 75%, var(--ink)); background: color-mix(in srgb, var(--s4) 14%, var(--surface)); }
     // partial: only a side step failed, the scan is whole (the chip's own quiet ink); passing: a check failed and has
@@ -187,7 +189,7 @@
   .sr-failure { margin: 10px 0; padding: 8px 12px; border-left: 3px solid var(--danger); background: color-mix(in srgb, var(--danger) 6%, var(--surface)); font-size: 13.5px;
     &.recovered, &.behind, &.deferred { border-color: var(--grew); background: color-mix(in srgb, var(--grew) 6%, var(--surface)); }
     // a side step that failed and stays failed (the scan is whole), and a failed check that has passed since
-    &.side, &.passing, &.cancelled { border-color: var(--ink-3); background: var(--panel); }
+    &.side, &.passing, &.cancelled, &.accepted { border-color: var(--ink-3); background: var(--panel); }
     code { white-space: pre-wrap; word-break: break-word; } }
   .sr-recovery { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; font-size: 13px; p { margin: 6px 0 0; } }
   .sr-facts { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 10px 0 0; font-size: 13px;
@@ -237,6 +239,22 @@
     &:hover { border-color: var(--danger); }
   }
   .sr-kind { font-size: 12px; color: var(--ink-3); }
+  // Accepted issues (`AcceptedIssues.tsx`): an issue's Accept…, the store's list with End
+  .sr-accept {
+    font: inherit; font-size: 12px; color: var(--ink-2); background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+    padding: 1px 8px; cursor: pointer; vertical-align: 1px;
+    &:hover:not(:disabled) { border-color: var(--ink-3); color: var(--ink); }
+    &:disabled { opacity: 0.5; cursor: default; }
+    &.sr-accept-end { color: var(--danger); }
+  }
+  .sr-accepted { margin: 12px 0 0; font-size: 13px;
+    h3 { margin: 0 0 4px; font-size: 14px; }
+    ul { list-style: none; margin: 0; padding: 0; }
+    li { padding: 3px 0; overflow-wrap: anywhere; }
+    li.ended { color: var(--ink-2); }
+    details { margin-top: 2px; summary { cursor: pointer; color: var(--ink-2); } }
+    p { margin: 0; }
+  }
   .sr-live { display: block; font-size: 12px; color: var(--ink-2); white-space: nowrap; .sr-quiet { color: var(--danger); }
     &.inline { display: inline; font-size: inherit; } }
   .sr-notes { margin-top: 10px; td { vertical-align: top; } td:last-child { overflow-wrap: anywhere; color: var(--ink-2); } }
@@ -253,6 +271,8 @@
 // "Run a scan"'s confirm (`RunScan.tsx`; a portal-less fixed modal, outside `.scans-page`'s rules for buttons)
 .run-scan-modal .token-actions .run-scan-go { border-color: var(--s1); font-weight: 600; }
 .run-scan-modal .token-actions .sr-cancel-go { border-color: var(--danger); color: var(--danger); }
+.sr-accept-modal .sr-accept-field { display: flex; flex-direction: column; gap: 3px; margin: 8px 0;
+  textarea, input { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; } }
 
 // A run's cost by stage → job (`RunCost`): stage rows carry the subtotal, job rows indent under them.
 .sr-cost {

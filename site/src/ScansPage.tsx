@@ -17,6 +17,7 @@ import { Tooltip } from './Tooltip'
 import { Explain } from './Help'
 import { RunScanButton } from './RunScan'
 import { CancelScanButton } from './CancelScan'
+import { AcceptButton, AcceptedList } from './AcceptedIssues'
 import { axisTicks, includeRunKind, inSpan, runFilterKinds, runKindLabel, runKindMatches, type RunSpan, runKindParam, runSpanParam, runStatusParam } from './runChart'
 import { fmtBytesPrecise, fmtN, type Meta } from './types'
 import { readThrough } from './readLens'
@@ -526,6 +527,7 @@ export function ScansPage() {
       {q.isLoading ? <p>Loading runs…</p> : q.error ? <p className="err">{q.error.message}</p> : !q.data?.configured ? (
         <p className="dim">Scan runs aren't recorded on this deployment yet (its D1 has no <code>scan_runs</code> table: migration <code>scan_runs</code>, then <code>dt-cloud scan-run backfill</code>).</p>
       ) : (<>
+        <AcceptedList accepted={q.data.accepted ?? []} store={store} runHref={scanHref} />
         <div className="run-filters">
           <fieldset className="sr-type-filters"><legend>Job types</legend>
             <button type="button" className="sr-all-types" disabled={!kind} onClick={() => setKind('')}>All</button>
@@ -1032,6 +1034,7 @@ export function ScanRunPage() {
               ? <><b>{i.phase}: deferred.</b> {sentence(i.reason ?? '')} The data is published.</>
               : <><b>{i.phase}</b> <ReasonText text={stop(issueWhat(i))} jobs={jobs} runHref={scanHref} />{i.detail && <> {sentence(i.detail)}</>}{r.kind !== 'access-ingest' && issueLeaves(i) && <> {sentence(issueLeaves(i)!)}</>}</>}
           {' '}<IssueStanding issue={i} runHref={scanHref} />
+          {list.data && !(r.status === 'failed' && i.phase === r.failed_phase) && <>{' '}<AcceptButton issue={i} runs={list.data.runs} accepted={list.data.accepted ?? []} store={store} /></>}
         </div>)}
         {r.kind === 'phase-recovery' && r.parent && <p className="sub">Phase recovery for <Link to={scanHref(r.parent)}>the original scan run</Link>. This attempt has its own clock; it does not replace the original timings.</p>}
         <dl className="sr-facts">

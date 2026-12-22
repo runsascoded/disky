@@ -6,8 +6,8 @@ import { ago } from './colors'
 import { Tooltip } from './Tooltip'
 import { fmtDur as fmtDurM } from './runs'
 import {
-  BEHIND, compactSpans, DEFERRED, issueLeaves, issueNext, issueState, issueWhat, jobTarget, outcomeParts, overlappingFailures, PASSING, phaseFamilies, phaseFamily, phaseFill, phaseOutcome,
-  reasonJob, runOutcome, scanRunOf, type PhaseIssue, type PhaseSpan, type RunSummary, type ScanRun,
+  type Acceptance, BEHIND, compactSpans, DEFERRED, issueLeaves, issueNext, issueState, issueWhat, jobTarget, KNOWN, outcomeParts, overlappingFailures, PASSING, phaseFamilies, phaseFamily, phaseFill, phaseOutcome,
+  reasonJob, runOutcome, scanRunOf, type IssueAcceptance, type PhaseIssue, type PhaseSpan, type RunSummary, type ScanRun, utcDay, whoShown,
 } from './scanRunsModel'
 import { fmtTimestamp } from './scan'
 import { DEFAULT_STORE, STORES, type Store, storeQuery, storeUrl } from './stores'
@@ -15,10 +15,12 @@ import { DEFAULT_STORE, STORES, type Store, storeQuery, storeUrl } from './store
 export interface Links { project: string | null; meta: string | null }
 /** What would refuse "Run a scan" now (`/api/scan-runs`' `dispatch`); null where the deployment has no such action. */
 export interface DispatchBlock { running: string | null; pending_since: number | null }
-export type ListResponse = Links & { configured: boolean; runs: RunSummary[]; dispatch?: DispatchBlock | null }
+/** `accepted`: the store's acceptances (specs/accepted-issues.md), newest first; absent from a site before them. */
+export type ListResponse = Links & { configured: boolean; runs: RunSummary[]; accepted?: Acceptance[]; dispatch?: DispatchBlock | null }
 
-export async function getJson<T>(url: string): Promise<T> {
-  const r = await fetch(url, { credentials: 'include' })
+/** `init`: e.g. `{ cache: 'reload' }` after a write, past the answer's `max-age` (`reloadScanRuns`). */
+export async function getJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const r = await fetch(url, { credentials: 'include', ...init })
   const text = await r.text()
   let data: unknown = null
   try { data = JSON.parse(text) } catch { data = null }
@@ -125,6 +127,7 @@ export const QUIET_TIP = "The run hasn't written its record (phases, its once-a-
  * (`issueNext`). */
 export function IssueStanding({ issue: i, runHref }: { issue: PhaseIssue; runHref?: (id: string) => string }) {
   const r = i.recovery ?? i.passing
+  if (!r && i.accepted) return <AcceptedNote phase={i.phase} accepted={i.accepted} />
   if (!r) return <>{issueNext(i)}</>
   const attempt = r.kind === 'phase-recovery'
   const label = attempt ? 'a later attempt' : <>the <code>{r.scan}</code> run</>
@@ -132,6 +135,18 @@ export function IssueStanding({ issue: i, runHref }: { issue: PhaseIssue; runHre
   if (!i.recovery) return <>Passing since {link}: that run's check of the site, not a re-check of this scan.</>
   if (!attempt) return <>Held since: a later run's <code>{i.phase}</code> step completed ({link}).</>
   return <>Done by {link}{r.finished_ts != null && <> at {fmtRunTime(r.finished_ts)}</>}.</>
+}
+
+/** An accepted issue's standing (`issueNext`'s, with its ref linked and who accepted it): a known gap since when, why, and
+ * that the acceptance ends once the step works again. */
+export function AcceptedNote({ phase, accepted: a }: { phase: string; accepted: IssueAcceptance }) {
+  const who = whoShown(a.by)
+  return <>Accepted as a known gap since {utcDay(a.since)}{who && <> by {who}</>}: {a.why.replace(/[.\s]+$/, '')}{a.ref && <> (<RefLink value={a.ref} />)</>}. The acceptance ends when a run's <code>{phase}</code> step works again.</>
+}
+
+/** An acceptance's ref: an http(s) URL as a link, else (a spec path) as code. */
+export function RefLink({ value }: { value: string }) {
+  return /^https?:\/\//i.test(value) ? <a href={value} target="_blank" rel="noreferrer">{value.replace(/^https?:\/\//i, '')} ↗</a> : <code>{value}</code>
 }
 
 /** Where a reason's job links (`jobTarget`): the runs to find its recorded run among, and the project its Batch page needs. */
@@ -171,12 +186,15 @@ export const OUTCOME_HEAD: Record<string, string> = {
   [DEFERRED]: "Data published. A compaction held the interval store's append; a later run's append takes this scan.",
   [PASSING]: "A check failed on this run. The same check has passed in a later run: the site passes since, which doesn't show this scan did.",
   partial: "The scan's data and serving are complete; a side step failed.",
+  [KNOWN]: 'Fine, apart from what is already known: each issue on this run is an accepted gap.',
   recovered: 'Recovered: see below.',
 }
+/** A `known` run's mark (specs/accepted-issues.md: stock ☑️, as the run thread and the fleet show it). */
+export const KNOWN_MARK = '☑️'
 /** A cancelled run's tip: what it means. */
 export const CANCELLED_TIP = 'Cancelled: stopped on purpose, not a failure.'
 
-const OUTCOME_CLASS: Record<string, string> = { incomplete: 'warn', [BEHIND]: 'behind', [DEFERRED]: 'behind', [PASSING]: 'passing', partial: 'partial', recovered: 'succeeded' }
+const OUTCOME_CLASS: Record<string, string> = { incomplete: 'warn', [BEHIND]: 'behind', [DEFERRED]: 'behind', [PASSING]: 'passing', partial: 'partial', [KNOWN]: 'known', recovered: 'succeeded' }
 
 /** `cell`: rendered as a table cell's content (`Tooltip`'s `cell`: the cell is the hover target, the tip to its right).
  * `lost`: a running run quiet past `LOST_S` (`liveness`), shown `lost?` until `scan-run reconcile` settles it.
@@ -193,7 +211,7 @@ export function Status({ run, failedAt, issues = [], cell, lost, runHref, jobs }
     const outcome = runOutcome(run, issues)
     const { head, tail } = outcomeParts(run, issues)
     return <Tooltip cell={cell} pinnable content={<><div>{OUTCOME_HEAD[outcome]}</div><IssueList issues={issues} runHref={runHref} jobs={jobs} /></>}>
-      <span className={`sr-status ${OUTCOME_CLASS[outcome]}`}>{head}{tail && <> <span className="sr-steps">· {tail}</span></>}</span>
+      <span className={`sr-status ${OUTCOME_CLASS[outcome]}`}>{outcome === KNOWN && <>{KNOWN_MARK} </>}{head}{tail && <> <span className="sr-steps">· {tail}</span></>}</span>
     </Tooltip>
   }
   const tag = <span className={`sr-status ${run.status}`}>{run.status === 'nop' ? 'no-op' : run.status}</span>
