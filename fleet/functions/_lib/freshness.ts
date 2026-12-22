@@ -7,9 +7,9 @@
  * A scan's age counts from its start, as a deployment's `/health` counts it: the data is as of then. So the age of the
  * newest finished scan is a sawtooth: it grows a second a second, and drops to the scan's own duration when one finishes.
  */
-import type { FleetDeployment, FleetRun } from './fleetTypes.js'
+import { type Acceptance, type FleetDeployment, type FleetRun, SCHEDULE } from './fleetTypes.js'
 import { runOutcome } from './runOutcome.js'
-import { fmtAge } from './words.js'
+import { day, fmtAge } from './words.js'
 
 const H = 3600
 const DAY = 24 * H
@@ -40,11 +40,11 @@ function usualGap(starts: readonly number[]): number | null {
   return gaps.length < MIN_GAPS ? null : median(gaps)
 }
 
-/** A run that finished a scan (with or without a step issue still open), with its start and duration. */
+/** A run that finished a scan (with or without a step issue still open, or a known one), with its start and duration. */
 export type FinishedRun = FleetRun & { started: number; secs: number }
 const isFinished = (r: FleetRun): r is FinishedRun => {
   const o = runOutcome(r)
-  return (o === 'ok' || o === 'issues') && r.started !== null && r.secs !== null
+  return (o === 'ok' || o === 'issues' || o === 'known') && r.started !== null && r.secs !== null
 }
 
 type Runs = Pick<FleetDeployment, 'runs' | 'last' | 'scheduled'>
@@ -107,23 +107,27 @@ export function freshWords(f: Freshness, days: number): string | null {
 /** What's usual for it: `usually under 29h`; null when there are too few runs to say. */
 export const usualWords = (usual: number | null): string | null => (usual === null ? null : `usually under ${fmtAge(usual)}`)
 
-/** A deployment's cron: when it last started a scan (a no-op run counts: it ran), its usual gap, and whether the next
- *  start is overdue by that gap (and its margin). */
-export interface Cron { last: number; gap: number | null; overdue: boolean }
+/** A deployment's cron: when it last started a scan (a no-op run counts: it ran), its usual gap, whether the next start
+ *  is overdue by that gap (and its margin), and the open acceptance of its pause (`SCHEDULE`, specs/accepted-issues.md),
+ *  if any: a pause known and accepted, not news. */
+export interface Cron { last: number; gap: number | null; overdue: boolean; known: Acceptance | null }
 
 /** Null for a deployment with no scheduled run on record. */
-export function cronOf(d: Pick<FleetDeployment, 'scheduled'>, now: number): Cron | null {
+export function cronOf(d: Pick<FleetDeployment, 'scheduled' | 'accepted'>, now: number): Cron | null {
   const starts = d.scheduled ?? []
   if (!starts.length) return null
   const gap = usualGap(starts)
-  return { last: starts[0], gap, overdue: gap !== null && now - starts[0] > bound(gap) }
+  const known = (d.accepted ?? []).find(a => a.phase === SCHEDULE && a.since <= now) ?? null
+  return { last: starts[0], gap, overdue: gap !== null && now - starts[0] > bound(gap), known }
 }
 
 /** `12-07`, or `12-09 06:00` within a day of `now` (UTC). */
-const since = (t: number, now: number): string => new Date(t * 1000).toISOString().slice(5, now - t < DAY ? 16 : 10).replace('T', ' ')
+const since = (t: number, now: number): string => (now - t < DAY ? new Date(t * 1000).toISOString().slice(5, 16).replace('T', ' ') : day(t))
 
-/** An overdue cron in words (`no scheduled run since 12-07`); null when it isn't. */
-export const cronWords = (c: Cron | null, now: number): string | null => (c?.overdue ? `no scheduled run since ${since(c.last, now)}` : null)
+/** An overdue cron in words (`no scheduled run since 12-07`; its pause accepted, `schedule paused since 12-07 (known)`);
+ *  null when it isn't. */
+export const cronWords = (c: Cron | null, now: number): string | null =>
+  (!c?.overdue ? null : c.known ? `schedule paused since ${since(c.last, now)} (known)` : `no scheduled run since ${since(c.last, now)}`)
 
 /** A stretch of the scan-age line: `run` was the newest finished scan from `t0` (it finished) to `t1` (a newer one
  *  finished, or now), its age at `t` being `t - run.started`. */

@@ -23,11 +23,12 @@ export interface SlackMessage { text: string; blocks: Block[] }
  *  (`parseEmoji`) overrides any of them. */
 export type Emoji = Record<Outcome, string>
 export const DEFAULT_EMOJI: Emoji = {
-  running: code('run.running'), cancelled: code('run.cancelled'), failed: code('run.failed'), issues: code('run.issues'), ok: code('run.clean'),
+  running: code('run.running'), cancelled: code('run.cancelled'), failed: code('run.failed'), issues: code('run.issues'), known: code('run.known'),
+  ok: code('run.clean'),
 }
 
-/** `FLEET_EMOJI`'s keys, each the outcome it names (`warn`: a step issue still open). */
-export const EMOJI_KEYS: Record<string, Outcome> = { ok: 'ok', warn: 'issues', failed: 'failed', running: 'running', cancelled: 'cancelled' }
+/** `FLEET_EMOJI`'s keys, each the outcome it names (`warn`: a step issue still open; `known`: only accepted ones). */
+export const EMOJI_KEYS: Record<string, Outcome> = { ok: 'ok', warn: 'issues', failed: 'failed', running: 'running', cancelled: 'cancelled', known: 'known' }
 
 /** A Slack emoji shortcode, `:name:`. */
 const SHORTCODE = /^:[a-z0-9_+'-]{1,100}:$/
@@ -105,7 +106,8 @@ export const took = (secs: number | null): string =>
   (secs === null ? 'duration unknown' : `${Math.floor(secs / 60)}m ${two(Math.floor(secs) % 60)}s`)
 
 /** A finished run that isn't ok, in a few words and why (`nominal`'s `describe`): `failed in <step>: <error>`,
- *  `cancelled`, `phase issues: <steps>`; null for an ok run. */
+ *  `cancelled`, `phase issues: <steps>` (its open ones only); null for an ok run, and for a known one (its mark says it:
+ *  an accepted gap is stated once, not once per run, specs/accepted-issues.md). */
 function why(r: FleetRun): string | null {
   switch (runOutcome(r)) {
     case 'failed': {

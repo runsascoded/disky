@@ -4,14 +4,14 @@
 import { fmtSI } from '@disk-tree/pages-kit/og/text'
 import { createContext, useContext, useState } from 'react'
 import { fmtHours, fmtUsd } from '../functions/_lib/card'
-import type { FleetDeployment, FleetRun } from '../functions/_lib/fleetTypes'
+import type { Acceptance, FleetDeployment, FleetRun } from '../functions/_lib/fleetTypes'
 import { type Outcome, runOutcome } from '../functions/_lib/runOutcome'
-import { fmtAge, runWords, triggerWords } from '../functions/_lib/words'
+import { acceptedGroups, day, fmtAge, runWords, triggerWords } from '../functions/_lib/words'
 
 export const DAY = 86400
 
 /** Each outcome's mark: the Slack post's emoji, as text. */
-export const MARK: Record<Outcome, string> = { running: '⏳', cancelled: '🚫', failed: '❌', issues: '⚠️', ok: '✅' }
+export const MARK: Record<Outcome, string> = { running: '⏳', cancelled: '🚫', failed: '❌', issues: '⚠️', known: '☑️', ok: '✅' }
 
 /** Each hand starter's image, by their emoji (`FleetResponse.faces`). */
 export const Faces = createContext<Record<string, string>>({})
@@ -49,6 +49,22 @@ export const TipHead = ({ d, children }: { d: FleetDeployment; children?: React.
   <div className="tip-head"><span className="dot" style={{ background: d.color }} /> <b>{d.name}</b> {children}</div>
 )
 
+/** Accepted gaps (specs/accepted-issues.md), a line per `acceptedGroups` group: ☑️ its phases, since when, why, its ref
+ *  and who accepted it. */
+export function Accepted({ rows }: { rows: readonly Acceptance[] }) {
+  return (
+    <div className="accepted">
+      {acceptedGroups(rows).map(({ phases, a }) => (
+        <div key={a.id} className="o-known">
+          {MARK.known} <b>{phases.join(', ')}</b> known since {day(a.since)}: <span className="why">{a.why}</span>
+          {a.ref && <> · <code>{a.ref}</code></>}
+          {a.by && <span className="muted"> · accepted by {a.by}</span>}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /** The tooltip's summary of one run. */
 export function RunInfo({ d, r, extra }: { d: FleetDeployment; r: FleetRun; extra?: React.ReactNode }) {
   const o = runOutcome(r)
@@ -57,6 +73,7 @@ export function RunInfo({ d, r, extra }: { d: FleetDeployment; r: FleetRun; extr
     <div className="run-info">
       <TipHead d={d}>{r.scan}</TipHead>
       <div className={`words o-${o}`}>{MARK[o]} {runWords(r)}</div>
+      {r.known?.length ? <Accepted rows={r.known} /> : null}
       <div className="muted">
         {trigger && <><Trigger r={r} />{trigger} · </>}started {when(r.started)} UTC
       </div>

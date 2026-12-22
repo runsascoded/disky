@@ -1,8 +1,9 @@
 /** A four-deployment fleet as the deployments' own routes would answer, for the specs and the card goldens
  *  (`scripts/golden.mjs`) and the page's local mock (`FLEET_MOCK=1 pnpm dev`): 30 days of daily scans each, some with a
  *  step issue still open, a few failed; `/meta` usage on two, refused (403) on the others, as gcs and cw answer a read
- *  grant today; two hand-started cw runs on one day this week (their starter's emoji `STARTER`), one earlier.
- *  Deterministic. */
+ *  grant today; two hand-started cw runs on one day this week (their starter's emoji `STARTER`), one earlier; cw's
+ *  finished runs of the last 5 days carry three accepted issues (`CW_ACCEPTED`, specs/accepted-issues.md), known, not
+ *  open. Deterministic. */
 import type { Env } from './env.js'
 
 /** 2026-11-07 14:00 UTC. */
@@ -33,7 +34,23 @@ export const STARTER = ':ada:'
 const day0 = Math.floor(NOW / DAY) * DAY
 const scanId = (t: number) => new Date(t * 1000).toISOString().slice(0, 10)
 
-interface RunSpec { day: number; hour: number; hours: number; cost: number | null; open?: string[]; status?: string; manual?: boolean; thread?: boolean }
+/** cw's acceptances (`/api/scan-runs`' top-level `accepted`, newest first): three steps since `day0 - 5 d`, open; a
+ *  `probe` one that ended when the step worked again. */
+export const CW_ACCEPTED = [
+  ...['soft-delete', 'lifecycle', 'bucket-check'].map((phase, i) => ({
+    id: 4 - i, phase, since: day0 - 5 * DAY, why: 'the stopgap scan key can\'t list buckets', ref: 'specs/cw-key-per-run.md',
+    by: 'ada@example.com', created: day0 - 3 * DAY, ended: null, ended_run: null, ended_by: null,
+  })),
+  { id: 1, phase: 'probe', since: day0 - 20 * DAY, why: 'a flaky probe', ref: null, by: 'ada@example.com', created: day0 - 19 * DAY, ended: day0 - 10 * DAY, ended_run: `${scanId(day0 - 10 * DAY)}-cw`, ended_by: null },
+]
+/** A known issue's `accepted`, as a covered issue carries it. */
+const accepted = (phase: string) => {
+  const a = CW_ACCEPTED.find(x => x.phase === phase && x.ended === null)!
+  return { id: a.id, since: a.since, why: a.why, ref: a.ref, by: a.by }
+}
+const KNOWN = ['bucket-check', 'lifecycle', 'soft-delete']
+
+interface RunSpec { day: number; hour: number; hours: number; cost: number | null; open?: string[]; known?: string[]; status?: string; manual?: boolean; thread?: boolean }
 const run = (name: string, r: RunSpec) => {
   const started = day0 - r.day * DAY + r.hour * HOUR
   return {
@@ -45,7 +62,10 @@ const run = (name: string, r: RunSpec) => {
     secs: Math.round(r.hours * HOUR),
     cost_usd: r.cost,
     failed_at: r.status === 'failed' ? 'index' : null,
-    phase_issues: (r.open ?? []).map(phase => ({ phase, outcome: 'failed', recovery: null, passing: null })),
+    phase_issues: [
+      ...(r.open ?? []).map(phase => ({ phase, outcome: 'failed', recovery: null, passing: null })),
+      ...(r.known ?? []).map(phase => ({ phase, outcome: 'failed', recovery: null, passing: null, accepted: accepted(phase) })),
+    ],
   }
 }
 
@@ -66,13 +86,13 @@ const RUNS: Record<string, unknown[]> = {
   ],
   cw: [
     { run: { run_id: 'compact-1', scan: scanId(day0), kind: 'compact', status: 'succeeded', started_ts: day0 + 12 * HOUR }, secs: 600, cost_usd: 0.05, failed_at: null, phase_issues: [] },
-    run('cw', { day: 0, hour: 1, hours: 1.53, cost: 0.9, open: ['warm-cache'], thread: true }),
-    run('cw', { day: 1, hour: 1, hours: 1.63, cost: 0.97, open: ['warm-cache'], thread: true }),
-    run('cw', { day: 2, hour: 15, hours: 1.7, cost: 1.05, manual: true, thread: true }),
-    run('cw', { day: 2, hour: 9, hours: 1.72, cost: 1.02, manual: true, thread: true }),
-    run('cw', { day: 2, hour: 1, hours: 1.75, cost: 0.99, thread: true }),
+    run('cw', { day: 0, hour: 1, hours: 1.53, cost: 0.9, open: ['warm-cache'], known: KNOWN, thread: true }),
+    run('cw', { day: 1, hour: 1, hours: 1.63, cost: 0.97, open: ['warm-cache'], known: KNOWN, thread: true }),
+    run('cw', { day: 2, hour: 15, hours: 1.7, cost: 1.05, known: KNOWN, manual: true, thread: true }),
+    run('cw', { day: 2, hour: 9, hours: 1.72, cost: 1.02, known: KNOWN, manual: true, thread: true }),
+    run('cw', { day: 2, hour: 1, hours: 1.75, cost: 0.99, known: KNOWN, thread: true }),
     run('cw', { day: 3, hour: 1, hours: 1.78, cost: 1.01, status: 'failed', thread: true }),
-    run('cw', { day: 4, hour: 1, hours: 1.58, cost: 0.1, thread: true }),
+    run('cw', { day: 4, hour: 1, hours: 1.58, cost: 0.1, known: KNOWN, thread: true }),
     ...days(7).flatMap(day => [
       ...(day === 11 ? [run('cw', { day, hour: 13, hours: 1.66, cost: 0.98, manual: true, thread: true })] : []),
       run('cw', { day, hour: 1, hours: 1.5 + (day % 4) * 0.06, cost: 0.92 + (day % 3) * 0.03, open: day === 9 ? ['probe'] : undefined, thread: true }),
@@ -115,7 +135,7 @@ const HEALTH: Record<string, unknown> = {
 /** Each request the fleet makes, by URL: what the deployment answers, or `null` for a 403. */
 export const ANSWERS: Record<string, unknown> = Object.fromEntries(FLEET.flatMap(d => [
   [`${d.url}/api/health`, HEALTH[d.name]],
-  [`${d.url}/api/scan-runs?emoji=1`, { configured: true, runs: RUNS[d.name] }],
+  [`${d.url}/api/scan-runs?emoji=1`, { configured: true, runs: RUNS[d.name], ...(d.name === 'cw' ? { accepted: CW_ACCEPTED } : {}) }],
   [`${d.url}/api/series?store=meta`, META[d.name] ?? null],
   [`${d.url}/api/series`, PRIMARY[d.name] ?? null],
 ]))

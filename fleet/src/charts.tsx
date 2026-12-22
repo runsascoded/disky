@@ -2,7 +2,8 @@
  *  the last 7 or 30 UTC days, one trace per deployment in its colour. Hovering (or, on a touch screen, tapping) reads out
  *  the nearest point; clicking it (a second tap) opens its run's `/scans/<run>` page.
  *  - `/meta` store size and the primary store's objects and bytes: the newest scan per day, log y.
- *  - Scan duration: each run (hollow: a step issue left open, or it failed).
+ *  - Scan duration: each run (hollow: a step issue left open, or it failed; a run whose only issues are accepted ones,
+ *    `known`, is filled: its gap is stated once, specs/accepted-issues.md).
  *  - Cost: a row per deployment on its own scale, a bar per UTC day stacked from its runs, scheduled under hand-started.
  *  - Scan age: a row per deployment on its own scale (one scans every few hours, another daily, and overlaid they'd hide
  *    each other), how old its newest finished scan was at each moment (`ageSpans`) against its usual limit then, solid
@@ -561,7 +562,7 @@ export function Charts({ doc }: { doc: FleetDoc }) {
         <LinePanel title="objects (primary store)" note={missing(ds.filter((_, k) => !objs[k].pts.length).map(d => d.name), 'n/a')} series={objs} log fmtTick={fmtCount} from={from} to={to} />
         <LinePanel
           title="scan duration"
-          keys={<span className="keys"><i className="pt" /> ok <i className="pt hollow" /> issue open / failed</span>}
+          keys={<span className="keys"><i className="pt" /> ok / known <i className="pt hollow" /> issue open / failed</span>}
           note={missing(ds.filter((_, k) => !dur[k].pts.length).map(d => d.name), 'no scans')}
           series={dur} log={false} fmtTick={v => `${v}h`} from={from} to={to}
         />

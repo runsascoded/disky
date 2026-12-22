@@ -10,7 +10,7 @@ const doc = (...starters: (string | undefined)[]): FleetDoc => ({
   days: 30,
   deployments: [{
     name: 'a', url: 'https://a.test', color: '#000000', health: null, last: null, meta: null, objects: null, errors: {},
-    runs: starters.map((e, i) => ({ run_id: `r${i}`, scan: 's', status: 'succeeded', trigger: 'manual', started: NOW, secs: 1, cost_usd: 1, failed_at: null, open_issues: [], ...(e ? { trigger_emoji: e } : {}) })),
+    runs: starters.map((e, i) => ({ run_id: `r${i}`, scan: 's', status: 'succeeded', trigger: 'manual', started: NOW, secs: 1, cost_usd: 1, failed_at: null, open_issues: [], known_issues: [], ...(e ? { trigger_emoji: e } : {}) })),
   }],
 })
 const env = { DISKY_SLACK_BOT_TOKEN: 'xoxb-test' } as Env

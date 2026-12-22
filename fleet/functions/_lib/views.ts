@@ -12,7 +12,7 @@ import { type Outcome, runOutcome } from './runOutcome.js'
 
 /** Each outcome's colour, per theme (`@disk-tree/pages-kit/og/frame`, shared with the deployment status card). */
 export { OUTCOME_COLOR }
-const OUTCOME_LABEL: [Outcome, string][] = [['ok', 'ok'], ['issues', 'open issue'], ['failed', 'failed'], ['running', 'running'], ['cancelled', 'cancelled']]
+const OUTCOME_LABEL: [Outcome, string][] = [['ok', 'ok'], ['known', 'known issue'], ['issues', 'open issue'], ['failed', 'failed'], ['running', 'running'], ['cancelled', 'cancelled']]
 
 const frame = (theme: Theme, h: number, body: string[]): string => {
   const P = THEMES[theme]
@@ -33,7 +33,8 @@ const header = (theme: Theme, title: string, now: number): string[] => {
 const runEnd = (r: FleetRun, now: number): number => (runOutcome(r) === 'running' ? now : r.started! + (r.secs ?? 0))
 
 /** Each deployment's runs in the card's week (`WINDOW_DAYS`) as bars from start to end, one row per deployment, a run
- *  that overlaps an earlier one on a lane of its own; coloured by outcome (`runOutcome`: a cancel is grey, never red). */
+ *  that overlaps an earlier one on a lane of its own; coloured by outcome (`runOutcome`: a cancel is grey, never red; a
+ *  run with only known issues a muted green, never the issues colour). */
 export function timelineSvg(doc: FleetDoc, theme: Theme): string {
   const P = THEMES[theme]
   const C = OUTCOME_COLOR[theme]

@@ -1,8 +1,8 @@
 /**
  * The fleet card (`/og/fleet.png`, specs/disky-oa-dev.md): three stacked panels over the last week, one trace per
- * deployment in its colour — the `/meta` store's size (log y), each scan's duration (a filled dot: ok; hollow: a step
- * issue still open, or the run failed) and each scan's cost — each trace labelled at its latest point in a right
- * gutter. Designed at `CARD_W` (phone width: Slack shows it about 340 px wide) and rasterized at `ZOOM`.
+ * deployment in its colour — the `/meta` store's size (log y), each scan's duration (a filled dot: ok, or only accepted
+ * issues; hollow: a step issue still open, or the run failed) and each scan's cost — each trace labelled at its latest
+ * point in a right gutter. Designed at `CARD_W` (phone width: Slack shows it about 340 px wide) and rasterized at `ZOOM`.
  *
  * It sits on its own opaque background, so it reads the same in Slack's light and dark themes; `theme: 'light'` is for
  * a page that follows the viewer's scheme. Each deployment's line is drawn in its own colour over a halo (the panel's

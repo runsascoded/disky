@@ -8,12 +8,12 @@
  * The wire types below are the fields read from each route's answer (`site/functions/api/health.ts`,
  * `api/scan-runs/[[path]].ts`, `api/series.ts`, `api/quotas.ts`), nothing more.
  */
-import { CARD_RUNS, familySeconds, type SpanIn } from './deployCard.js'
+import { CARD_RUNS, familySeconds, isKnown, openIssues, type SpanIn } from './deployCard.js'
 import type { Env } from './env.js'
-import type { CostDay, FleetDeployment, FleetDoc, FleetMeta, FleetQuotas, FleetRun, MetaPoint, ObjPoint, QuotaPool } from './fleetTypes.js'
+import type { Acceptance, CostDay, FleetDeployment, FleetDoc, FleetMeta, FleetQuotas, FleetRun, MetaPoint, ObjPoint, QuotaPool } from './fleetTypes.js'
 import { RHYTHM } from './freshness.js'
 
-export type { CostDay, FleetDeployment, FleetDoc, FleetHealth, FleetMeta, FleetQuotas, FleetRun, MetaPoint, QuotaPool } from './fleetTypes.js'
+export type { Acceptance, CostDay, FleetDeployment, FleetDoc, FleetHealth, FleetMeta, FleetQuotas, FleetRun, MetaPoint, QuotaPool } from './fleetTypes.js'
 
 export interface Deployment {
   name: string
@@ -47,7 +47,12 @@ export function parseFleet(raw: string | undefined): Deployment[] {
 // ── what each route answers (the fields read) ─────────────────────────────
 
 interface HealthWire { freshness: { newest_scan: string | null; newest_scan_age: number | null }; gaps: Record<string, number> }
-interface IssueWire { phase: string; recovery: unknown; passing?: unknown }
+/** An acceptance covering an issue (specs/accepted-issues.md, "Wire"): `since` epoch s; `by` null for a public reader. */
+interface AcceptedWire { id: number; since: number; why: string; ref?: string | null; by?: string | null }
+/** `accepted`: absent (or null) when no acceptance covers it, or from a site that predates acceptances. */
+interface IssueWire { phase: string; recovery: unknown; passing?: unknown; accepted?: AcceptedWire | null }
+/** A row of the store's acceptances (the list's top-level `accepted`, newest first). */
+interface AcceptanceWire extends AcceptedWire { phase: string; created?: number; ended: number | null; ended_run?: string | null; ended_by?: string | null }
 export interface RunWire {
   run: {
     run_id: string; scan: string; kind: string; status: string; started_ts: number | null; trigger?: string | null
@@ -66,7 +71,8 @@ export interface RunWire {
   /** Its phases' spans (`PhaseSpan`: seconds from the run's start), what the deployment card's bars split by. */
   spans?: SpanIn[]
 }
-interface RunsWire { configured: boolean; runs: RunWire[] }
+/** `accepted`: every acceptance of the store (`[]` without the table); absent from a site that predates them. */
+interface RunsWire { configured: boolean; runs: RunWire[]; accepted?: AcceptanceWire[] }
 /** `/api/series`' points: `bytes` (specs/descriptive-field-names.md §3d), or `b` from a deployment whose site predates the
  *  rename. Drop `b` once every deployment serves `bytes` (the spec's follow-up list). */
 interface SeriesWire { points: { date: string; bytes?: number; b?: number; objects?: number; o?: number }[] }
@@ -110,23 +116,40 @@ export function oneLine(raw: string): string {
   return s.length <= ERROR_MAX ? s : `${s.slice(0, ERROR_MAX - 1)}…`
 }
 
+/** Who, as the fleet shows them (specs/accepted-issues.md, "Names shown"): an address's local part, a grant's name. */
+export const shownBy = (by: string | null | undefined): string | null => (by ? by.split('@')[0] : null)
+
+/** An acceptance as the document keeps it, of `phase`. */
+const acceptance = (phase: string, a: AcceptedWire): Acceptance =>
+  ({ id: a.id, phase, since: a.since, why: a.why, ref: a.ref ?? null, by: shownBy(a.by) })
+
+/** The store's open acceptances (no end yet), in the list's order (newest first). */
+export const openAcceptances = (rows: readonly AcceptanceWire[]): Acceptance[] =>
+  rows.filter(a => a.ended == null).map(a => acceptance(a.phase, a))
+
 /** A run as the document keeps it; `split`: with its `familySeconds` (the newest `CARD_RUNS` runs' only, which the card
- *  draws), when its site listed its phases. */
-export const fleetRun = (s: RunWire, split = false): FleetRun => ({
-  run_id: s.run.run_id,
-  scan: s.run.scan,
-  status: s.run.status,
-  trigger: s.run.trigger === 'schedule' || s.run.trigger === 'manual' ? s.run.trigger : null,
-  started: s.run.started_ts,
-  secs: s.secs,
-  cost_usd: s.cost_usd,
-  failed_at: s.failed_at,
-  open_issues: s.phase_issues.filter(i => !i.recovery && !i.passing).map(i => i.phase),
-  ...(s.run.thread_url !== undefined ? { thread_url: s.run.thread_url } : {}),
-  ...(s.run.trigger === 'manual' && s.run.trigger_emoji && SLACK_EMOJI.test(s.run.trigger_emoji) ? { trigger_emoji: s.run.trigger_emoji } : {}),
-  ...(s.run.status === 'failed' && s.run.error && oneLine(s.run.error) ? { error: oneLine(s.run.error) } : {}),
-  ...(split && s.spans?.length ? familySeconds(s.spans, s.secs, s.run.status) : {}),
-})
+ *  draws), when its site listed its phases. Its open and known issues are the deployment card's (`openIssues`,
+ *  `isKnown`), so the two read a run the same way. */
+export const fleetRun = (s: RunWire, split = false): FleetRun => {
+  const known = s.phase_issues.filter(isKnown)
+  return {
+    run_id: s.run.run_id,
+    scan: s.run.scan,
+    status: s.run.status,
+    trigger: s.run.trigger === 'schedule' || s.run.trigger === 'manual' ? s.run.trigger : null,
+    started: s.run.started_ts,
+    secs: s.secs,
+    cost_usd: s.cost_usd,
+    failed_at: s.failed_at,
+    open_issues: openIssues(s.phase_issues),
+    known_issues: known.map(i => i.phase),
+    ...(known.length ? { known: known.map(i => acceptance(i.phase, i.accepted!)) } : {}),
+    ...(s.run.thread_url !== undefined ? { thread_url: s.run.thread_url } : {}),
+    ...(s.run.trigger === 'manual' && s.run.trigger_emoji && SLACK_EMOJI.test(s.run.trigger_emoji) ? { trigger_emoji: s.run.trigger_emoji } : {}),
+    ...(s.run.status === 'failed' && s.run.error && oneLine(s.run.error) ? { error: oneLine(s.run.error) } : {}),
+    ...(split && s.spans?.length ? familySeconds(s.spans, s.secs, s.run.status) : {}),
+  }
+}
 
 /** When the deployment's cron started a scan, newest first: since `since`, and at least the newest `RHYTHM + 1`. No-op
  *  runs count: the cron ran. */
@@ -222,6 +245,7 @@ export async function readDeployment(d: Deployment, env: Env, now: number, nRuns
       out.last = out.runs[0] ?? null
       out.scheduled = scheduledStarts(r.runs, since)
       out.cost_daily = costDaily(r.runs, now)
+      out.accepted = openAcceptances(r.accepted ?? [])
     }, e => { out.errors.runs = why(e) }),
     getJson<SeriesWire>(f, `${d.url}/api/series?store=meta`, token).then(s => {
       out.meta = fleetMeta(s.points, now)
@@ -260,7 +284,7 @@ const colo = (): Cache | null => (typeof caches === 'undefined' ? null : (caches
  *  by the deployment list and run count, so a config change reads anew. */
 export async function fleetDoc(env: Env, opts: { fresh?: boolean; waitUntil?: (p: Promise<unknown>) => void } = {}, f: Fetcher = fetch): Promise<FleetDoc> {
   const cache = colo()
-  const key = new Request(`https://fleet.cache/v5/${encodeURIComponent(env.FLEET_JSON ?? '')}/${runsOf(env)}`)
+  const key = new Request(`https://fleet.cache/v6/${encodeURIComponent(env.FLEET_JSON ?? '')}/${runsOf(env)}`)
   if (cache && !opts.fresh) {
     const hit = await cache.match(key)
     if (hit) return hit.json() as Promise<FleetDoc>

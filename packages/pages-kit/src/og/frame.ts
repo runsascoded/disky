@@ -13,10 +13,12 @@ export const THEMES: Record<Theme, Palette> = {
   light: { bg: '#ffffff', panel: '#f6f6f3', ink: '#1a1a19', ink2: '#45443e', ink3: '#6b6a62', grid: '#e2e1da', border: '#d9d8d0' },
 }
 
-/** Each outcome's colour, per theme: the fleet page's `--ok` / `--warn` / `--bad` / `--accent`, and a grey for a cancel. */
+/** Each outcome's colour, per theme: the fleet page's `--ok` / `--warn` / `--bad` / `--accent` / `--known`, and a grey
+ *  for a cancel. A known run's (only accepted issues) is `ok`'s green muted toward the grey: fine, apart from what's
+ *  already known, and never the issues colour. */
 export const OUTCOME_COLOR: Record<Theme, Record<Outcome, string>> = {
-  dark: { ok: '#4ade80', issues: '#e3b341', failed: '#f26b6b', running: '#6ea2f5', cancelled: '#8b8a80' },
-  light: { ok: '#1f8a4c', issues: '#a86200', failed: '#c62828', running: '#2f6fd6', cancelled: '#8b8a80' },
+  dark: { ok: '#4ade80', issues: '#e3b341', known: '#7ab488', failed: '#f26b6b', running: '#6ea2f5', cancelled: '#8b8a80' },
+  light: { ok: '#1f8a4c', issues: '#a86200', known: '#4d7759', failed: '#c62828', running: '#2f6fd6', cancelled: '#8b8a80' },
 }
 
 /** `#rrggbb` mixed toward `toward` (`#rrggbb`) by `f` ∈ [0, 1]. */

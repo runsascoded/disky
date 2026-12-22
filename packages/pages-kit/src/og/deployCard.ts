@@ -8,8 +8,9 @@
  * (a) Its last runs as bars, newest on the right: height is the run's duration, stacked by step family (`phaseFamily`, as
  * `/scans` groups phases), each second of the run's clock shared equally among the families running then (`familySeconds`),
  * so a bar's segments sum to its duration and a step running beside another shows as half its time, never hidden. Each bar
- * is capped or outlined by its outcome (`runOutcome`: a step issue still open, failed, cancelled, running), a step that
- * failed in it is hatched, and a manual run has a person mark under it. The point: which step is growing, or flaky.
+ * is capped or outlined by its outcome (`runOutcome`: a step issue still open, only accepted ones (a muted cap), failed,
+ * cancelled, running), a step that failed in it is hatched, and a manual run has a person mark under it. The point: which
+ * step is growing, or flaky.
  * (b) Under it, a strip of 4 sparklines over 30 days, each with its current value and 7-day change: the primary store's
  * bytes and objects, and each clean run's cost and duration.
  *
@@ -102,6 +103,8 @@ export interface CardRun {
   secs: number | null
   cost_usd: number | null
   open_issues: string[]
+  /** The phases whose issue an acceptance covers (`knownIssues`: known, not open); absent: none. */
+  known_issues?: string[]
   /** `familySeconds`' families; absent: not read (the bar is drawn whole, unsplit). */
   families?: [string, number][]
   bad?: [string, StepState][]
@@ -144,13 +147,26 @@ export interface RunIn {
   run: { scan: string; kind: string; status: string; started_ts: number | null; trigger?: string | null }
   secs: number | null
   cost_usd: number | null
-  phase_issues: { phase: string; recovery: unknown; passing?: unknown }[]
+  phase_issues: IssueIn[]
   /** Its phases (`PhaseSpan`), what the bars split by. */
   spans?: SpanIn[]
 }
 
-/** The phases whose issue is still open: no later attempt or run did its work, and no later run's same check passed. */
-export const openIssues = (issues: RunIn['phase_issues']): string[] => issues.filter(i => !i.recovery && !i.passing).map(i => i.phase)
+/** A run's phase issue as `/api/scan-runs` serves it: `accepted` when an acceptance covers it (specs/accepted-issues.md:
+ *  `{ id, since, why, ref, by }`; absent or null when none does, or from a site that predates acceptances). */
+export interface IssueIn { phase: string; recovery: unknown; passing?: unknown; accepted?: unknown }
+
+/** An issue no later attempt or run did the work of, and no later run's same check passed. */
+const unresolved = (i: IssueIn): boolean => !i.recovery && !i.passing
+/** An unresolved issue an acceptance covers: a known gap, not an open issue. */
+export const isKnown = (i: IssueIn): boolean => unresolved(i) && !!i.accepted
+/** An unresolved issue no acceptance covers. */
+export const isOpen = (i: IssueIn): boolean => unresolved(i) && !i.accepted
+
+/** The phases whose issue is still open: unresolved and not accepted. */
+export const openIssues = (issues: readonly IssueIn[]): string[] => issues.filter(isOpen).map(i => i.phase)
+/** The phases whose issue is unresolved but accepted (`known_issues`). */
+export const knownIssues = (issues: readonly IssueIn[]): string[] => issues.filter(isKnown).map(i => i.phase)
 
 /** A store's scan runs (`/api/scan-runs`' `runs`, newest first) as the card draws them, as the fleet document keeps
  *  them (`fleet.ts` `readDeployment`): the scan runs that did something (no `nop`), those started in the last
@@ -159,16 +175,20 @@ export function cardRuns(runs: readonly RunIn[], now: number, max = 200): CardRu
   const since = now - HISTORY_DAYS * DAY
   return runs.filter(s => s.run.kind === SCAN_KIND && s.run.status !== 'nop')
     .filter((s, i) => i === 0 || (s.run.started_ts ?? 0) >= since).slice(0, max)
-    .map((s, i) => ({
-      scan: s.run.scan,
-      status: s.run.status,
-      trigger: s.run.trigger === 'schedule' || s.run.trigger === 'manual' ? s.run.trigger : null,
-      started: s.run.started_ts,
-      secs: s.secs,
-      cost_usd: s.cost_usd,
-      open_issues: openIssues(s.phase_issues),
-      ...(i < CARD_RUNS && s.spans?.length ? familySeconds(s.spans, s.secs, s.run.status) : {}),
-    }))
+    .map((s, i) => {
+      const known = knownIssues(s.phase_issues)
+      return {
+        scan: s.run.scan,
+        status: s.run.status,
+        trigger: s.run.trigger === 'schedule' || s.run.trigger === 'manual' ? s.run.trigger : null,
+        started: s.run.started_ts,
+        secs: s.secs,
+        cost_usd: s.cost_usd,
+        open_issues: openIssues(s.phase_issues),
+        ...(known.length ? { known_issues: known } : {}),
+        ...(i < CARD_RUNS && s.spans?.length ? familySeconds(s.spans, s.secs, s.run.status) : {}),
+      }
+    })
 }
 
 /** A store's sizes (`/api/series`' root `points`, each at its scan's time `t`, epoch s) as the card draws them, as the
@@ -376,7 +396,7 @@ function keyItems(bars: Bar[], hued: string[], theme: Theme, mode: BarMode): Ite
     }
   } else {
     const O = OUTCOME_COLOR[theme]
-    for (const [o, label] of [['ok', 'clean'], ['issues', 'open issue'], ['failed', 'failed'], ['cancelled', 'cancelled'], ['running', 'running']] as const) {
+    for (const [o, label] of [['ok', 'clean'], ['issues', 'open issue'], ['known', 'known issue'], ['failed', 'failed'], ['cancelled', 'cancelled'], ['running', 'running']] as const) {
       if (bars.some(b => b.outcome === o)) items.push({ swatch: O[o], label })
     }
   }
@@ -467,12 +487,13 @@ function drawBars(out: string[], c: DeployCardInput, bars: Bar[], hued: string[]
         yb -= h
       }
     }
-    // the outcome: a cap for an open issue; an outline (and cap) for a failure; dashed for a cancel or a run still going
+    // the outcome: a cap for an open issue (a muted one for only known issues); an outline (and cap) for a failure; dashed
+    // for a cancel or a run still going
     const capY = top - 4
-    if (b.outcome === 'issues' || b.outcome === 'failed' || b.outcome === 'running') {
+    if (b.outcome === 'issues' || b.outcome === 'known' || b.outcome === 'failed' || b.outcome === 'running') {
       out.push(`<rect x="${r1(x0 - 1)}" y="${r1(capY)}" width="${r1(bw + 2)}" height="2.6" rx="0.8" fill="${O[b.outcome]}"/>`)
     }
-    if (mode === 'family' && b.outcome !== 'ok' && b.outcome !== 'issues') {
+    if (mode === 'family' && b.outcome !== 'ok' && b.outcome !== 'issues' && b.outcome !== 'known') {
       const dash = b.outcome === 'failed' ? '' : ' stroke-dasharray="2 1.6"'
       out.push(`<rect x="${r1(x0 - 0.6)}" y="${r1(top - 0.6)}" width="${r1(bw + 1.2)}" height="${r1(base - top + 1.2)}" fill="none" stroke="${O[b.outcome]}" stroke-width="1.2"${dash}/>`)
     }
@@ -487,8 +508,8 @@ function drawBars(out: string[], c: DeployCardInput, bars: Bar[], hued: string[]
   return dateY
 }
 
-/** The marks' key (open issue, failed, step failed, cancelled, running, manual; then, unless `note` is false, what the
- *  family key's times are), in rows of 14 from `y`, wrapping at `right`: the y under it. */
+/** The marks' key (open issue, known issue, failed, step failed, cancelled, running, manual; then, unless `note` is false,
+ *  what the family key's times are), in rows of 14 from `y`, wrapping at `right`: the y under it. */
 function drawMarks(out: string[], c: DeployCardInput, bars: Bar[], y: number, right: number, note = true): number {
   const P = THEMES[c.theme]
   const O = OUTCOME_COLOR[c.theme]
@@ -498,6 +519,7 @@ function drawMarks(out: string[], c: DeployCardInput, bars: Bar[], y: number, ri
   const key = (draw: string, label: string) => { keys.push([draw, label]) }
   if (mode === 'family') {
     if (bars.some(b => b.outcome === 'issues')) key(`<rect x="{x}" y="{y}" width="9" height="2.6" rx="0.8" fill="${O.issues}"/>`, 'open issue')
+    if (bars.some(b => b.outcome === 'known')) key(`<rect x="{x}" y="{y}" width="9" height="2.6" rx="0.8" fill="${O.known}"/>`, 'known issue')
     if (bars.some(b => b.outcome === 'failed')) key(`<rect x="{x}" y="{y}" width="9" height="8" fill="none" stroke="${O.failed}" stroke-width="1.2"/>`, 'failed')
     if (bars.some(b => b.segs.some(s => s.failed))) key(`<rect x="{x}" y="{y}" width="9" height="8" fill="url(#fail)"/>`, 'step failed')
     if (bars.some(b => b.outcome === 'cancelled')) key(`<rect x="{x}" y="{y}" width="9" height="8" fill="none" stroke="${O.cancelled}" stroke-width="1.2" stroke-dasharray="2 1.6"/>`, 'cancelled')

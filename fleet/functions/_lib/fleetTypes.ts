@@ -14,8 +14,15 @@ export interface FleetRun {
   /** The run's cost with its downstream jobs', null when none was recorded. */
   cost_usd: number | null
   failed_at: string | null
-  /** The phases whose issue is still open: no later attempt or run did its work, and no later run's same check passed. */
+  /** The phases whose issue is still open: no later attempt or run did its work, no later run's same check passed, and no
+   *  acceptance covers it. */
   open_issues: string[]
+  /** The phases whose issue is unresolved as `open_issues`' but accepted (specs/accepted-issues.md): known, not open; the
+   *  rule's input (`runOutcome`: only these, `known`). */
+  known_issues: string[]
+  /** Each known issue's acceptance, its `phase` the issue's own (one per `known_issues` entry, in order); absent when
+   *  there are none. */
+  known?: Acceptance[]
   /** The Slack permalink of the run's reply in `#<deployment>-admin`; absent or null when it has none (or the deployment's
    *  `/api/scan-runs` predates it). */
   thread_url?: string | null
@@ -32,6 +39,25 @@ export interface FleetRun {
   /** The families with a step that didn't finish clean, and how (beside `families`). */
   bad?: [string, StepState][]
 }
+
+/** An acceptance (specs/accepted-issues.md): a known gap in one phase, shown once as a range rather than once per run,
+ *  as a deployment's `/api/scan-runs` answers it. */
+export interface Acceptance {
+  /** Its row's id in the deployment's `accepted_issues`. */
+  id: number
+  /** A step's phase (or family, e.g. `list`), or `schedule` for a paused cron. */
+  phase: string
+  /** Epoch s the gap began (it may be dated back). */
+  since: number
+  why: string
+  /** A spec path or URL. */
+  ref: string | null
+  /** Who accepted it, as shown: an address's local part, a grant's name; null when the deployment didn't say. */
+  by: string | null
+}
+
+/** The phase an acceptance of a paused cron names. */
+export const SCHEDULE = 'schedule'
 
 /** How a step family's worst phase ended, when not clean. */
 export type StepState = 'running' | 'cancelled' | 'failed'
@@ -144,6 +170,9 @@ export interface FleetDeployment {
   cost_daily?: CostDay[]
   /** Its storage quotas (`/api/quotas`); null when they couldn't be read. */
   quotas?: FleetQuotas | null
+  /** Its open acceptances (no end yet), newest first: a step's known gap, or `SCHEDULE`'s paused cron. Empty from a
+   *  deployment that has none (or whose site predates them); absent when its runs couldn't be read. */
+  accepted?: Acceptance[]
   /** Why a part is missing: `health`, `runs`, `meta`, `objects`, `quotas`. */
   errors: Partial<Record<'health' | 'runs' | 'meta' | 'objects' | 'quotas', string>>
 }

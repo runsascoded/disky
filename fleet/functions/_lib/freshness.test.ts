@@ -1,6 +1,6 @@
 /** How fresh a deployment is, exactly, for each shape its runs take (times in hours before `NOW`). */
 import { describe, expect, it } from 'vitest'
-import type { FleetDeployment, FleetRun } from './fleetTypes'
+import type { Acceptance, FleetDeployment, FleetRun } from './fleetTypes'
 import { ageSpans, cronOf, cronWords, freshness, freshWords, usualAge, usualWords } from './freshness'
 import { NOW } from './testFleet'
 
@@ -8,8 +8,9 @@ const H = 3600
 type O = Partial<FleetRun> & { h?: number }
 /** A run that started `ago` hours before `NOW` and took `h` (default 2). */
 const run = (ago: number, { h = 2, ...o }: O = {}): FleetRun =>
-  ({ run_id: `r${ago}`, scan: `s${ago}`, status: 'succeeded', trigger: 'schedule', started: NOW - ago * H, secs: h * H, cost_usd: 1, failed_at: null, open_issues: [], ...o })
+  ({ run_id: `r${ago}`, scan: `s${ago}`, status: 'succeeded', trigger: 'schedule', started: NOW - ago * H, secs: h * H, cost_usd: 1, failed_at: null, open_issues: [], known_issues: [], ...o })
 const ISSUES = { status: 'succeeded', open_issues: ['egress'] }
+const KNOWN = { status: 'succeeded', known_issues: ['bucket-check'] }
 const FAILED = { status: 'failed', failed_at: 'index' }
 const RUNNING = { status: 'running', secs: null }
 
@@ -49,13 +50,15 @@ describe('freshness', () => {
     ])
   })
 
-  it('counts from the newest run that finished (with or without an issue open), not one running or failed', () => {
+  it('counts from the newest run that finished (with or without an issue open, or a known one), not one running or failed', () => {
     expect([
       read(dep([run(1, ISSUES), ...daily(25)])),
+      read(dep([run(1, KNOWN), ...daily(25)])),
       read(dep([run(1, FAILED), ...daily(25)])),
       read(dep([run(1, RUNNING), ...daily(25)])),
       read(dep([run(1, { status: 'cancelled' }), ...daily(25)])),
     ]).toEqual([
+      ['s1', '1h old · normal', 'usually under 29h'],
       ['s1', '1h old · normal', 'usually under 29h'],
       ['s25', '25h old · normal', 'usually under 29h'],
       ['s25', '25h old · normal', 'usually under 29h'],
@@ -115,6 +118,29 @@ describe('the cron', () => {
       [90, null, null],
       [null, null, null],
       [null, null, null],
+    ])
+  })
+
+  it('a pause accepted (an open `schedule` acceptance, specs/accepted-issues.md) is known: said as such, the acceptance kept for its why; a step\'s acceptance, or one not yet begun, isn\'t the cron\'s', () => {
+    const acc = (phase: string, since: number): Acceptance => ({ id: 7, phase, since, why: 'paused until a key per run lands', ref: 'specs/cw-key-per-run.md', by: 'ada' })
+    const paused = acc('schedule', NOW - 90 * H)
+    const at = (accepted: Acceptance[], cron = every(24, 90)) => { const c = cronOf({ ...cron, accepted }, NOW); return [c?.known ?? null, cronWords(c, NOW)] }
+    expect([
+      at([paused]),
+      at([acc('bucket-check', NOW - 90 * H)]),
+      at([acc('schedule', NOW + H)]),
+      at([]),
+      // accepted but not overdue: nothing to say
+      at([paused], every(24, 8)),
+      // overdue within a day: the time, as for any pause
+      at([paused], every(6, 8)),
+    ]).toEqual([
+      [paused, 'schedule paused since 11-03 (known)'],
+      [null, 'no scheduled run since 11-03'],
+      [null, 'no scheduled run since 11-03'],
+      [null, 'no scheduled run since 11-03'],
+      [paused, null],
+      [paused, 'schedule paused since 11-07 06:00 (known)'],
     ])
   })
 })

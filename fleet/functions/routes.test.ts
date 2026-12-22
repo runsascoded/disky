@@ -211,7 +211,7 @@ describe('POST /api/fleet/slack', () => {
       slackCalls,
     ]).toEqual([
       [502, { error: 'no post to update: bind FLEET_KV, or post one with `?new=1` and set SLACK_FLEET_TS to its ts' }],
-      ['dry', 'disky fleet: gcs finished; cw finished · 1 open: warm-cache; hf finished; r2 finished', true, ['section', 'section', 'section', 'section', 'section', 'context']],
+      ['dry', 'disky fleet: gcs finished; cw finished · 1 open: warm-cache · 3 known; hf finished; r2 finished', true, ['section', 'section', 'section', 'section', 'section', 'context']],
       // the refused run read the workspace's custom emoji (answered with an error: written as they are); the dry run, nothing
       [{ method: 'emoji.list', body: {} }],
     ])

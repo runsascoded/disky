@@ -17,7 +17,7 @@ const DAY = 86400
 const t = (iso: string) => Date.parse(iso) / 1000
 const texts = (svg: string) => [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(m => m[1])
 const run = (o: Partial<FleetRun>): FleetRun =>
-  ({ run_id: 'r', scan: '2026-11-07', status: 'succeeded', trigger: 'schedule', started: NOW - 7 * H, secs: 1800, cost_usd: null, failed_at: null, open_issues: [], ...o })
+  ({ run_id: 'r', scan: '2026-11-07', status: 'succeeded', trigger: 'schedule', started: NOW - 7 * H, secs: 1800, cost_usd: null, failed_at: null, open_issues: [], known_issues: [], ...o })
 const dep = (name: string, o: Partial<FleetDeployment>): FleetDeployment =>
   ({ name, url: `https://${name}.test`, color: '#4C5FF0', health: null, last: null, runs: [], meta: null, objects: null, errors: {}, ...o })
 
@@ -45,17 +45,19 @@ const mini: FleetDoc = {
 const partial = dep('c', { cost_daily: [{ t: t('2026-10-20T00:00Z'), usd: 2 }, { t: t('2026-11-02T00:00Z'), usd: 1 }] })
 
 describe('the timeline', () => {
-  it('a row per deployment, each run a bar by outcome (a cancel grey, never red), an overlapping run on its own lane; runs before the week left out', () => {
-    const svg = timelineSvg(mini, 'dark')
+  it('a row per deployment, each run a bar by outcome (a cancel grey, never red; only known issues a muted green, never the issues colour), an overlapping run on its own lane; runs before the week left out', () => {
+    // r6: its only issue accepted (specs/accepted-issues.md)
+    const known = run({ run_id: 'r6', known_issues: ['bucket-check'], started: t('2026-11-02T08:00Z'), secs: H })
+    const svg = timelineSvg({ ...mini, deployments: [{ ...mini.deployments[0], runs: [...A_RUNS, known] }, mini.deployments[1]] }, 'dark')
     // the 9-px bars (the key's swatches first, at y 43): their y (the lane) and colour
     const bars = [...svg.matchAll(/<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="9" rx="2" fill="(#[0-9a-f]{6})"\/>/g)].map(m => [m[1], m[2]])
     expect([texts(svg), bars]).toEqual([
-      ['disky fleet · scan runs', '2026-11-07 14:00 UTC', 'ok', 'open issue', 'failed', 'running', 'cancelled',
+      ['disky fleet · scan runs', '2026-11-07 14:00 UTC', 'ok', 'known issue', 'open issue', 'failed', 'running', 'cancelled',
         '11/1', '11/2', '11/3', '11/4', '11/5', '11/6', '11/7', 'a', 'b', 'runs n/a'],
       [
-        ['43', '#4ade80'], ['43', '#e3b341'], ['43', '#f26b6b'], ['43', '#6ea2f5'], ['43', '#8b8a80'],
-        // by start: r3 failed, r1 ok, r2 (overlapping r1) on the second lane, r5 cancelled, r4 running
-        ['69', '#f26b6b'], ['69', '#4ade80'], ['82', '#e3b341'], ['69', '#8b8a80'], ['69', '#6ea2f5'],
+        ['43', '#4ade80'], ['43', '#7ab488'], ['43', '#e3b341'], ['43', '#f26b6b'], ['43', '#6ea2f5'], ['43', '#8b8a80'],
+        // by start: r6 known, r3 failed, r1 ok, r2 (overlapping r1) on the second lane, r5 cancelled, r4 running
+        ['69', '#7ab488'], ['69', '#f26b6b'], ['69', '#4ade80'], ['82', '#e3b341'], ['69', '#8b8a80'], ['69', '#6ea2f5'],
       ],
     ])
   })

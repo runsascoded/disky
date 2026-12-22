@@ -8,7 +8,7 @@ import { NOW } from './testFleet'
 
 const H = 3600
 const run = (o: Partial<FleetRun>): FleetRun =>
-  ({ run_id: 'r', scan: '2026-11-07', status: 'succeeded', trigger: 'schedule', started: NOW - 7 * H, secs: 1800, cost_usd: 0.13, failed_at: null, open_issues: [], ...o })
+  ({ run_id: 'r', scan: '2026-11-07', status: 'succeeded', trigger: 'schedule', started: NOW - 7 * H, secs: 1800, cost_usd: 0.13, failed_at: null, open_issues: [], known_issues: [], ...o })
 const dep = (name: string, o: Partial<FleetDeployment>): FleetDeployment =>
   ({ name, url: `https://${name}.test`, color: '#000000', health: { newest_scan: '2026-11-07', newest_scan_age: 7 * H, gaps: 0 }, last: null, runs: [], meta: null, objects: null, errors: {}, ...o })
 const meta = (now: number, d7: number | null) => ({ now, d1: null, d7, daily: [] })
@@ -128,10 +128,44 @@ describe('a cancelled run', () => {
       ['*<https://k.test|k>*  :stop_sign::x:', '*<https://w.test|w>*  :large_orange_diamond:'],
       [
         'FLEET_EMOJI: not a JSON object',
-        'FLEET_EMOJI: unknown key "cancel" (keys: ok, warn, failed, running, cancelled)',
+        'FLEET_EMOJI: unknown key "cancel" (keys: ok, warn, failed, running, cancelled, known)',
         'FLEET_EMOJI.ok: not a :shortcode: ("yes")',
       ],
       false,
+    ])
+  })
+})
+
+describe('a run whose only issues are accepted ones (specs/accepted-issues.md)', () => {
+  const lines = (ds: FleetDeployment[], emoji = DEFAULT_EMOJI) => (fleetMessage({ ...doc, deployments: ds }, 'https://fleet.test/fleet', emoji).blocks as { type: string; text?: { text: string } }[])
+    .slice(1, -1).map(b => b.text!.text)
+  const acc = (id: number, phase: string, day: string) => ({ id, phase, since: Date.parse(`${day}T00:00Z`) / 1000, why: 'stopgap key', ref: null, by: 'ada' })
+  const KNOWN = [acc(2, 'bucket-check', '2026-10-28'), acc(3, 'lifecycle', '2026-10-30')]
+  const known = run({ known_issues: KNOWN.map(a => a.phase), known: KNOWN })
+  const both = run({ run_id: 'r-2', open_issues: ['dups'], known_issues: KNOWN.map(a => a.phase), known: KNOWN })
+
+  it('is ☑️, its line saying how many are known and since when; one with an open issue too stays ⚠️, naming only the open one', () => {
+    expect([
+      DEFAULT_EMOJI.known,
+      lines([dep('k', { last: known, runs: [known, both, run({ run_id: 'r-3' })] })]),
+      fleetMessage({ ...doc, deployments: [dep('k', { last: both, runs: [both] })] }, 'https://fleet.test/fleet').text,
+    ]).toEqual([
+      ':ballot_box_with_check:',
+      ['*<https://k.test|k>*  :ballot_box_with_check::warning::white_check_mark:  <https://k.test/scans/r|2026-11-07> · finished · 2 known since 10-28 · 30m · $0.13 · <https://k.test/meta|/meta> n/a · <https://k.test/scans|scans>'],
+      'disky fleet: k finished · 1 open: dups · 2 known',
+    ])
+  })
+
+  it('in its deployment\'s reply: ☑️ and no reason (the gap is stated once, not once per run); with an open one, only that one; `known` overrides its emoji', () => {
+    const d = { url: 'https://d.test' }
+    expect([
+      runLine(d, known),
+      runLine(d, both),
+      runLine(d, known, parseEmoji('{"known": ":heavy_check_mark:"}')),
+    ]).toEqual([
+      ':ballot_box_with_check: :alarm_clock: <https://d.test/scans/r|11/07 07:00Z> · 30m 00s',
+      ':warning: :alarm_clock: <https://d.test/scans/r-2|11/07 07:00Z> · 30m 00s · phase issues: dups',
+      ':heavy_check_mark: :alarm_clock: <https://d.test/scans/r|11/07 07:00Z> · 30m 00s',
     ])
   })
 })

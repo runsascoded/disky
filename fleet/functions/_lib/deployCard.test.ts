@@ -1,6 +1,6 @@
 /** A deployment's status card (`deployCard.ts`): its reductions as specs, and the card's text over a small fixture. */
 import { describe, expect, it } from 'vitest'
-import { type CardRun, barModel, deployCardInput, deployCardSvg, deployOgSvg, familySeconds, fmtDelta, fmtDur, fmtTick, hiOf, IDLE, OG_H, OG_W, OG_ZOOM, OTHER, stripModel } from './deployCard'
+import { type CardRun, barModel, cardRuns, deployCardInput, deployCardSvg, deployOgSvg, familySeconds, fmtDelta, fmtDur, fmtTick, hiOf, IDLE, knownIssues, OG_H, OG_W, OG_ZOOM, openIssues, OTHER, type RunIn, stripModel } from './deployCard'
 import type { FleetDeployment } from './fleetTypes'
 
 const DAY = 86400
@@ -75,6 +75,46 @@ describe('barModel', () => {
   })
 })
 
+describe('accepted issues (specs/accepted-issues.md)', () => {
+  const accepted = { id: 2, since: NOW - 9 * DAY, why: 'stopgap key', ref: null, by: 'ada' }
+  const issue = (phase: string, o: object = {}) => ({ phase, recovery: null, passing: null, ...o })
+  const wire = (scan: string, ago: number, issues: RunIn['phase_issues']): RunIn =>
+    ({ run: { scan, kind: 'scan', status: 'succeeded', started_ts: NOW - ago, trigger: 'schedule' }, secs: 100, cost_usd: 1, phase_issues: issues })
+  // `d`'s accepted issue was recovered: resolved, neither
+  const issues = [issue('a', { accepted }), issue('b'), issue('c', { accepted: null }), issue('d', { accepted, recovery: { run_id: 'x' } })]
+  const KNOWN_RUN: CardRun = { scan: 'k', status: 'succeeded', trigger: 'schedule', started: NOW - DAY / 2, secs: 90, cost_usd: 1, open_issues: [], known_issues: ['a'], families: [[IDLE, 10], ['list', 80]], bad: [] }
+
+  it('an issue an acceptance covers is known, not open; a run carries `known_issues` only when it has some', () => {
+    expect([
+      openIssues(issues), knownIssues(issues),
+      cardRuns([wire('x', 60, issues), wire('y', 120, [issue('a', { accepted })]), wire('z', 180, [])], NOW).map(r => [r.scan, r.open_issues, 'known_issues' in r ? r.known_issues : 'absent']),
+    ]).toEqual([
+      ['b', 'c'], ['a'],
+      [['x', ['b', 'c'], ['a']], ['y', [], ['a']], ['z', [], 'absent']],
+    ])
+  })
+
+  it('a run with only known issues is `known`: a muted cap, keyed as a known issue (not an open one); in outcome mode its own colour', () => {
+    const runs = [...RUNS, KNOWN_RUN]
+    const svg = deployCardSvg({ name: 'cw', color: '#4C5FF0', theme: 'dark', now: NOW, runs, points: POINTS })
+    const caps = [...svg.matchAll(/<rect [^>]*height="2\.6" rx="0\.8" fill="(#[0-9a-f]{6})"\/>/g)].map(m => m[1])
+    const outcomeKey = [...deployCardSvg({ name: 'cw', color: '#4C5FF0', theme: 'light', now: NOW, runs, points: POINTS, mode: 'outcome' })
+      .matchAll(/<text[^>]*font-size="10\.5"[^>]*>([^<]*)<\/text>/g)].map(m => m[1])
+    expect([
+      barModel({ runs, now: NOW }).bars.map(b => [b.scan, b.outcome]),
+      [...svg.matchAll(/<text[^>]*font-size="9\.5"[^>]*>([^<]*)<\/text>/g)].map(m => m[1]).filter(t => /issue|failed|running|manual/.test(t)),
+      caps,
+      outcomeKey,
+    ]).toEqual([
+      [['a', 'ok'], ['b', 'issues'], ['k', 'known'], ['c', 'running']],
+      ['open issue', 'known issue', 'step failed', 'running', 'manual'],
+      // b's (issues), k's (known), c's (running), then the key's two swatches
+      ['#e3b341', '#7ab488', '#6ea2f5', '#e3b341', '#7ab488'],
+      ['clean', 'open issue', 'known issue', 'running'],
+    ])
+  })
+})
+
 describe('stripModel', () => {
   it('the store now and over 7 days; clean runs\' 7-day medians against the 7 days before', () => {
     const runs: CardRun[] = [
@@ -128,7 +168,7 @@ describe('the card', () => {
 describe('a fleet deployment\'s card', () => {
   const dep: FleetDeployment = {
     name: 'gcs', url: 'https://gcs.test', color: '#EA4335', health: null, last: null, meta: null, errors: {},
-    runs: [{ run_id: 'b', scan: 'b', status: 'succeeded', trigger: 'manual', started: NOW - DAY, secs: 120, cost_usd: 3, failed_at: null, open_issues: [], families: [[IDLE, 10], ['list', 110]], bad: [] }],
+    runs: [{ run_id: 'b', scan: 'b', status: 'succeeded', trigger: 'manual', started: NOW - DAY, secs: 120, cost_usd: 3, failed_at: null, open_issues: [], known_issues: [], families: [[IDLE, 10], ['list', 110]], bad: [] }],
     objects: [{ scan: 's1', t: NOW - 8 * DAY, objects: 1000, bytes: 2e12 }, { scan: 's2', t: NOW - DAY, objects: 1100, bytes: null }],
   }
   it('its runs as the document keeps them, its primary store\'s daily sizes as points', () => {
