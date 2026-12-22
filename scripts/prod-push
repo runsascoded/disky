@@ -64,7 +64,13 @@ done
 say "release run $run"
 ghws "$run" >> "$log" 2>&1 || { say "PROD-RELEASE-FAIL $run"; tail -20 "$log"; exit 1; }
 
-# 3. Prod serves it
-served=$(build "$prod")
+# 3. Prod serves it: a release's last step finishes seconds before its host does (hf, 12-22: 6 s after, still the old
+# build; serving it 45 s later), so this asks for up to 2 minutes
+served=
+for _ in $(seq 1 12); do
+  served=$(build "$prod")
+  [ "$served" = "$S" ] && break
+  sleep 10
+done
 [ "$served" = "$S" ] || { say "PROD-NOT-SERVING ($prod serves ${served:-nothing})"; exit 1; }
 say "PROD-OK $run"
