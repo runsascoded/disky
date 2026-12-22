@@ -69,11 +69,11 @@ Accepted runs still count in the run's record and on `/scans` (filter `known`). 
 
 ## cw, the first use
 
-Once it ships, accept four phases since cw moved to the OpenBao stopgap key:
-- `bucket-check`, since 12/09
-- `lifecycle`, since 12/09
-- `soft-delete`, since 12/09
-- `schedule`, since 12/07
+Once it ships, accept four phases since cw moved to the OpenBao stopgap key, each from its first run with the issue (cw's run history; a date alone would auto-end `lifecycle` at once, since runs 12-09 to 12-11 had none):
+- `bucket-check`, since 2026-12-08T16:58:42Z
+- `soft-delete`, since 2026-12-09T13:21:19Z
+- `lifecycle`, since 2026-12-12T03:19:34Z
+- `schedule`, since 2026-12-07T18:03:45Z (the newest scheduled run's start, the default)
 
 Why: scans run on the 12 h OpenBao stopgap key (`specs/cw-key-per-run.md`). That key fails ListBuckets with AccessDenied, which is what bucket-check reports. Lifecycle and soft-delete fail every run too, most likely from that key's lifecycle and versioning reads. The cron stays paused until a key per run lands.
 
@@ -121,7 +121,7 @@ At most one open acceptance per `(store, phase)`: a second accept is refused (40
 - a step: the earliest finished run of the store with `started_ts >= since_ts` that has a phase matching `a.phase` which did its work (`phaseDid`; for a check step, `checkPassed`) and no issue for it. `ended_ts` = that run's `started_ts`, `ended_run` its id.
 - `schedule`: the earliest run of kind `scan` with `trigger = 'schedule'` and `started_ts > since_ts`.
 
-Defaults for `since` when none is given (UI and CLI): a step, the start of the oldest run in its current unbroken streak of that issue; `schedule`, the newest scheduled scan run's start (strict `>` above keeps it from ending the acceptance).
+Defaults for `since` when none is given (UI and CLI): a step, the start of the oldest run in its current unbroken streak of that issue, where only a run whose matching phase did its work breaks the streak and a run that never reached the phase (failed earlier) neither breaks nor extends it; `schedule`, the newest scheduled scan run's start (strict `>` above keeps it from ending the acceptance).
 
 **Wire** (`/api/scan-runs`, list and detail):
 - each `phase_issues[]` entry an acceptance covers gets `accepted: { id, since, why, ref, by }` (`since` = `since_ts`);
