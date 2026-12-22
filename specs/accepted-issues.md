@@ -1,5 +1,7 @@
 # Accepted issues: a known gap stated once, not once per run
 
+**Status:** built on `cloud` (site, `nominal` + `dt-cloud issues`, fleet). Rollout: each deployment merges `cloud`, Ryan OKs `site/migrations/accepted-issues.sql` per database, then cw records its first acceptances (below). "As built" at the end records where the build refines the design.
+
 Ryan, 2026-12-21, about cw's `#cw-admin` runs thread and the fleet card: every cw run since about 12/09 reads ⚠️ "phase issues: bucket-check, lifecycle, soft-delete", and the fleet card adds "3 open" in orange and "no scheduled run since 12-07". Nobody is fixing those, and nobody needs to yet. That doesn't show how much of cw works, and it trains readers to skip ⚠️. A known, accepted gap that lasts weeks or months should be shown once, as a date range, not once per scan as if each were new.
 
 ## What is already shown once, and what isn't
@@ -138,6 +140,22 @@ Defaults for `since` when none is given (UI and CLI): a step, the start of the o
 **Writes.**
 - Routes (`requireAdmin`): `POST /api/scan-runs/accepted` `{ phase, why, since?, ref? }` → 201 the row; `DELETE /api/scan-runs/accepted/<id>` → ends it by hand (`ended_ts` now, `ended_by`), 200 the row; each an activity event. Rows in `gates.test.ts`, `usage.ts`, and blocked for path-restricted links.
 - CLI `dt-cloud issues accept -p PHASE -w WHY [-s SINCE] [-r REF] [-b BY]`, `issues end ID [-b BY]`, `issues list [-a]`: straight to the deployment's D1 over the HTTP API (`index_footer._d1_query`, `$D1_DB_ID`), the authority a deployment's session already holds; agent tokens can't carry the routes' admin scope. `-b` defaults to `$DT_TRIGGER_BY`.
+
+## As built
+
+- **CLI `since`:** `-s` is required for a step; only `schedule` defaults (the newest top-level scheduled scan run's start). A step's streak start would mean re-implementing the site's `phaseDid` / `phaseIssues` in Python. `-s` takes an ISO date (UTC midnight) or time, or a scan id (its earliest top-level run's start; a timed scan id naming no run is an error). The site's Accept… does default a step's `since` (the streak rule above).
+- **Site:**
+  - Auto-end and the default `since` look only at a store's top-level runs (the rows `/scans` lists); a recovery is already an issue's `recovered`.
+  - `GET /api/scan-runs` persists an end it derives; a failed write is logged and retried on the next load, the derived end served meanwhile.
+  - Accept… sits beside a run's open step issue (not a failed run's own failed phase), for admins; `schedule` is accepted through the CLI or the route.
+  - The route checks: `phase` a phase some run of the store recorded (by name or family) or `schedule`, ≤ 128 chars; `why` required, ≤ 1000; `ref` a spec path or an http(s) URL, ≤ 500; `since` a past epoch second. `by` / `ended_by` are the caller's address, else the grant's name. Activity kind `admin`.
+  - `usage.ts` and `restrict.ts` already cover `/api/scan-runs/*` by prefix.
+- **`nominal`:**
+  - The OP's Known line is in `nominal`'s issue lines above the OP (`op_issues`, where the channel messages' links are); the site's month-op mirror (`admin/monthOp.ts`) carries the `known` grade, the counts line (`· N known`) and the status line.
+  - Week lines: `☑️ accepted: <phases> · <why> (<ref>) · by ryan 12/21` before the run an acceptance starts at, `✅ <phase> working again` before the run that ended one, `ℹ️ <phase> no longer accepted · ended by …` for a hand end. An acceptance dated before the report's earliest run gets no start line. Closed months stay frozen; an open month's replies re-render as silent edits.
+  - An accepted issue's channel message is edited once to its ☑️ form; an accepted issue without a message gets none; warnings about it don't post at the top level (`defers_warning`). On its end: struck, `✅ working again since <run>`, or deleted when it has no replies.
+  - Emoji vocab: `run.known` (+ `run.known.schedule`, `run.known.manual`). Deployments using `badges` would need `run-known-*` images; none does.
+- **Fleet:** dates in the fleet's own style (`3 known since 12-09`, `schedule paused since 12-07 (known)`, the cron's last scheduled start); a known run's colour is a muted green; the deploy card's `known_issues` is present only when non-empty; an accepted pause doesn't soften the scan-age line.
 
 ## Decisions (Ryan, 2026-12-22)
 
