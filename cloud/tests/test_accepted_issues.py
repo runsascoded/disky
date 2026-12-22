@@ -6,25 +6,8 @@ import pytest
 from click.testing import CliRunner
 
 from dt_cloud import accepted_issues as AI
+from dt_cloud.d1_schema import table_ddl
 from dt_cloud.scan_runs import SqliteSink
-
-#: The contract's table (specs/accepted-issues.md), until `site/schema.sql` carries it (recipe `accepted-issues`)
-DDL = """
-CREATE TABLE IF NOT EXISTS accepted_issues (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  store TEXT NOT NULL,
-  phase TEXT NOT NULL,
-  since_ts INTEGER NOT NULL,
-  why TEXT NOT NULL,
-  ref TEXT,
-  accepted_by TEXT NOT NULL,
-  created_ts INTEGER NOT NULL,
-  ended_ts INTEGER,
-  ended_run TEXT,
-  ended_by TEXT
-);
-CREATE INDEX IF NOT EXISTS accepted_issues_store ON accepted_issues (store, phase);
-"""
 
 
 def ts(iso: str) -> int:
@@ -36,10 +19,10 @@ NOW = ts('2026-12-21T18:00')
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
-    """A D1 stand-in: the scan-run tables (from `site/schema.sql`) with cw-like runs, and the acceptances' table."""
+    """A D1 stand-in: the scan-run tables and the acceptances' (from `site/schema.sql`), with cw-like runs."""
     path = tmp_path / 'd1.sqlite'
     sink = SqliteSink(path)
-    sink.con.executescript(DDL)
+    sink.con.executescript(table_ddl(('accepted_issues',)))
     runs = [('r1', 'primary', '2026-12-08T0700', None, 'schedule', '2026-12-08T07:00'),
             ('r2', 'primary', '2026-12-09T0700', None, 'schedule', '2026-12-09T07:02'),
             ('r2b', 'primary', '2026-12-09T0700', 'r2', None, '2026-12-09T06:00'),
