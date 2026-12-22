@@ -83,7 +83,7 @@ def q(v: object) -> str:
 
 def require_table(db: Db) -> None:
     if not db.query(f"SELECT name FROM sqlite_master WHERE type = 'table' AND name = '{TABLE}'"):
-        raise SystemExit(f"issues: not set up: the database has no `{TABLE}` table (apply site/migrations/accepted-issues.sql)")
+        raise SystemExit(f"issues: not set up: the database has no `{TABLE}` table (recipe `accepted-issues`)")
 
 
 def who(by: str | None) -> str:

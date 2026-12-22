@@ -29,7 +29,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ADMIN_GRANT_REFUSED, type Env, gateFor, identify } from './_lib/auth'
 import { DEPLOYMENT_GATES, DEPLOYMENT_RESTRICTED, DEPLOYMENT_ROUTES } from './_lib/gatesDeployment'
 import { hideScope, restrictGate } from './_lib/restrict'
-import { sqliteD1, withAdminEmails, withLedger } from './_lib/testD1'
+import { sqliteD1, withAcceptedIssues, withAdminEmails, withLedger } from './_lib/testD1'
 
 // The card renderer's wasm (`og/serve.ts`): nothing here draws a card.
 vi.mock('./_lib/og/vendor/resvg.wasm', () => ({ default: new Uint8Array() }))
@@ -576,6 +576,7 @@ async function world(mode: Mode): Promise<World> {
   const { db, raw } = await sqliteD1()
   withAdminEmails(raw)
   withLedger(raw)
+  withAcceptedIssues(raw)
   const env = {
     BASE_SCOPE: 'gcs', SESSION_SECRET: 'gates-test-secret', STAFF_DOMAIN, DB: db,
     // The index store "configured": the scan-reading routes check it before their gate.

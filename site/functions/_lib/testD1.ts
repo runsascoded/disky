@@ -119,6 +119,14 @@ export function withAdminEmails(raw: Sqlite): void {
   raw.exec('CREATE TABLE admin_emails (email TEXT PRIMARY KEY, note TEXT, who TEXT NOT NULL, ts INTEGER NOT NULL, github TEXT)')
 }
 
+/** Accepted issues' table (specs/accepted-issues.md), for its tests while its recipe is held
+ * (`migrations/held/accepted-issues.sql`, #135): created as the recipe makes it; nothing once the schema carries it. */
+const ACCEPTED_ISSUES_SQL = (await load<{ readFileSync(file: URL, encoding: 'utf8'): string }>('node:fs')).readFileSync(
+  new URL('../../migrations/held/accepted-issues.sql', (import.meta as ImportMeta & { url: string }).url), 'utf8')
+export function withAcceptedIssues(raw: Sqlite): void {
+  if (!tables(raw).includes('accepted_issues')) raw.exec(ACCEPTED_ISSUES_SQL)
+}
+
 /** "Run a scan"'s table (`scan_dispatch`, `_lib/scanDispatch.ts`), for its tests on a branch whose schema doesn't
  * carry it yet: created as the recipe (`migrations/scan-dispatch.sql`) makes it. */
 export const SCAN_DISPATCH_DDL = `

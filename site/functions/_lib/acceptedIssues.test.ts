@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onRequestGet as getRoute } from '../api/scan-runs/[[path]]'
 import { onRequestDelete as delRoute, onRequestPost as postRoute } from '../api/scan-runs/accepted/[[id]]'
 import { loadScanRuns, type ScanRunDetail, type ScanRunsList, withoutStarters } from './scanRuns'
-import { type Sqlite, sqliteD1 } from './testD1'
+import { type Sqlite, sqliteD1, withAcceptedIssues } from './testD1'
 import type { Acceptance } from '../../src/scanRunsModel'
 
 const T = (iso: string) => Date.parse(iso) / 1000
+/** A D1 holding the schema and the acceptances' table (its recipe is held: `withAcceptedIssues`). */
+const d1 = async () => { const r = await sqliteD1(); withAcceptedIssues(r.raw); return r }
 const NOW = T('2026-12-22T12:00:00Z')
 const ADMIN = 'admin@example.com'
 
@@ -66,7 +68,7 @@ afterEach(() => { vi.restoreAllMocks() })
 
 describe('loading', () => {
   it('covers the runs started from `since` on, the first inclusive; a family\'s covers its members; an ended one up to its end', async () => {
-    const { db, raw } = await sqliteD1()
+    const { db, raw } = await d1()
     seed(raw)
     insAccepted(raw, 'lifecycle', T(D12))
     insAccepted(raw, 'soft-delete', T(D09) + 1)
@@ -92,7 +94,7 @@ describe('loading', () => {
   })
 
   it('a step\'s acceptance ends at the first run whose step worked (a check\'s: passed in full), written back; the end outlives that run', async () => {
-    const { db, raw } = await sqliteD1()
+    const { db, raw } = await d1()
     seed(raw)
     insAccepted(raw, 'lifecycle', T(D12))
     insAccepted(raw, 'probe', T(D12))
@@ -119,14 +121,14 @@ describe('loading', () => {
   })
 
   it('a schedule acceptance ends at the first scheduled scan run strictly after `since`; a manual run doesn\'t end it', async () => {
-    const { db, raw } = await sqliteD1()
+    const { db, raw } = await d1()
     seed(raw)
     insAccepted(raw, 'schedule', T(D12))
     insAccepted(raw, 'schedule', T(D20), { store: 'other' })
     expect((await list(db)).accepted.map(a => [a.phase, a.ended])).toEqual([['schedule', null]])
     insRun(raw, 'd20', D20, { status: 'failed' })
     expect((await list(db)).accepted.map(a => [a.phase, a.ended, a.ended_run])).toEqual([['schedule', T(D20), 'd20']])
-    const { raw: raw2, db: db2 } = await sqliteD1()
+    const { raw: raw2, db: db2 } = await d1()
     seed(raw2)
     insRun(raw2, 'd20', D20)
     insAccepted(raw2, 'schedule', T(D20))
@@ -136,7 +138,6 @@ describe('loading', () => {
   it('a D1 without the table reads as no acceptances: the runs grade as before', async () => {
     const { db, raw } = await sqliteD1()
     seed(raw)
-    raw.exec('DROP TABLE accepted_issues')
     const l = await list(db)
     expect([l.accepted, graded(l)]).toEqual([[], [
       ['d18', [['lifecycle', null], ['soft-delete', null]]],
@@ -156,7 +157,7 @@ describe('loading', () => {
 
 describe('POST /api/scan-runs/accepted', () => {
   it('accepts a phase since its current streak\'s start by default (201), noting it; a second open one of the phase is a 409', async () => {
-    const { db, raw } = await sqliteD1()
+    const { db, raw } = await d1()
     seed(raw)
     const ok = await post(db, { phase: 'lifecycle', why: 'CAIOS refuses the lifecycle read.', ref: 'specs/cw-key-per-run.md' })
     const row = { id: 1, phase: 'lifecycle', since: T(D12), why: 'CAIOS refuses the lifecycle read.', ref: 'specs/cw-key-per-run.md', by: ADMIN, created: NOW, ended: null, ended_run: null, ended_by: null }
@@ -172,7 +173,7 @@ describe('POST /api/scan-runs/accepted', () => {
   })
 
   it('refuses a bad field, a phase no run has, and a phase with nothing to date it from', async () => {
-    const { db, raw } = await sqliteD1()
+    const { db, raw } = await d1()
     seed(raw)
     const bodies: unknown[] = [
       null, { why: 'x' }, { phase: 'lifecycle' }, { phase: 'lifecycle', why: '  ' }, { phase: 'life cycle!', why: 'x' },
@@ -199,7 +200,7 @@ describe('POST /api/scan-runs/accepted', () => {
   })
 
   it('a schedule acceptance defaults to the newest scheduled scan run\'s start', async () => {
-    const { db, raw } = await sqliteD1()
+    const { db, raw } = await d1()
     seed(raw)
     const r = await post(db, { phase: 'schedule', why: 'cron paused while the key rotates' })
     expect([r.status, r.body.since, r.body.ended]).toEqual([201, T(D12), null])
@@ -208,7 +209,6 @@ describe('POST /api/scan-runs/accepted', () => {
   it('answers 503 without the table', async () => {
     const { db, raw } = await sqliteD1()
     seed(raw)
-    raw.exec('DROP TABLE accepted_issues')
     const msg = 'accepted issues are not set up on this deployment (no accepted_issues table: recipe accepted-issues)'
     expect([await post(db, { phase: 'lifecycle', why: 'x' }), await del(db, '1')]).toEqual([
       { status: 503, body: { error: msg }, activity: null }, { status: 503, body: { error: msg }, activity: null },
@@ -218,7 +218,7 @@ describe('POST /api/scan-runs/accepted', () => {
 
 describe('DELETE /api/scan-runs/accepted/<id>', () => {
   it('ends an open acceptance now, by its caller (200, noted); an ended one is a 409, another store\'s or none a 404, a bad id a 400', async () => {
-    const { db, raw } = await sqliteD1()
+    const { db, raw } = await d1()
     seed(raw)
     insAccepted(raw, 'lifecycle', T(D12))
     insAccepted(raw, 'soft-delete', T(D09), { store: 'other' })
@@ -240,7 +240,7 @@ describe('DELETE /api/scan-runs/accepted/<id>', () => {
   })
 
   it('an acceptance that already ended on its own is a 409, its own end kept', async () => {
-    const { db, raw } = await sqliteD1()
+    const { db, raw } = await d1()
     seed(raw)
     insAccepted(raw, 'lifecycle', T(D12))
     insRun(raw, 'd20', D20)
