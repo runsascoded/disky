@@ -23,7 +23,7 @@ D1 table `accepted_issues`, created by recipe `site/migrations/accepted-issues.s
 - `phase`: a step name, or `schedule` for a paused cron
 - `since_ts`, `why`
 - `ref`: optional; a spec path or URL
-- `by`, `created_ts`
+- `accepted_by` (`by` is an SQL keyword), `created_ts`
 - `ended_ts`, `ended_run`, `ended_by`
 
 A row covers one phase from `since_ts` until it ends. It can be dated back, so the gap's real start (12/09) is what gets shown.
@@ -31,7 +31,7 @@ A row covers one phase from `since_ts` until it ends. It can be dated back, so t
 **Who records it:**
 - `/scans`, for admins: an open issue gets an **Accept…** control asking for why and an optional ref. Each accepted row gets **End**.
 - Routes: `POST /api/scan-runs/accepted` and `DELETE /api/scan-runs/accepted/<id>` (requireAdmin).
-- CLI: `dt-cloud issues accept -p PHASE -w WHY [-s SINCE] [-r REF]`, `issues end ID`, `issues list`, all over the site, for an agent acting on Ryan's say-so. Each accept and each end is an activity event.
+- CLI: `dt-cloud issues accept -p PHASE -w WHY [-s SINCE] [-r REF]`, `issues end ID`, `issues list`, for an agent acting on Ryan's say-so, straight to the deployment's D1 (see the contract below). Each accept and each end through the site is an activity event; the row itself records who and when either way.
 
 **How it ends on its own:** the first finished run in which the phase has no issue ends the acceptance (`ended_run`). A later failure of that phase is then a fresh ⚠️. A forgotten acceptance can't hide a regression months later. Only the phase being gone long enough to work again closes it.
 
@@ -91,6 +91,53 @@ Real failures stay ❌. Examples are 12/08's and 12/18's `list_source` failures.
 - Site: `scanRunsModel` `issueState` / `runOutcome` for `accepted` / `known`, and the gates row for the two routes in `gates.test.ts`.
 - Fleet: `runOutcome` / `runWords` / `cronWords` for `known_issues` and accepted `schedule`.
 - pages-kit: `runOutcome` parity.
+
+## Implementation contract
+
+What the three parts (site, `nominal` + CLI, fleet) share. Where this refines §1–3, this wins.
+
+**Table** (recipe `site/migrations/accepted-issues.sql`, `site/schema.sql` regenerated with it):
+```sql
+CREATE TABLE IF NOT EXISTS accepted_issues (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  store TEXT NOT NULL,
+  phase TEXT NOT NULL,          -- a step's phase name (or family, e.g. `list`), or `schedule`
+  since_ts INTEGER NOT NULL,    -- the gap's start, epoch s (may be dated back)
+  why TEXT NOT NULL,
+  ref TEXT,                     -- a spec path or URL
+  accepted_by TEXT NOT NULL,    -- who (an address, or a grant's name); `by` is an SQL keyword
+  created_ts INTEGER NOT NULL,
+  ended_ts INTEGER,             -- auto: the ending run's started_ts; by hand: when it was ended
+  ended_run TEXT,               -- auto: the run whose phase worked again
+  ended_by TEXT                 -- by hand: who ended it
+);
+CREATE INDEX IF NOT EXISTS accepted_issues_store ON accepted_issues (store, phase);
+```
+At most one open acceptance per `(store, phase)`: a second accept is refused (409 / exit 1). A database without the table (recipe not applied) reads as no acceptances anywhere, and the writes refuse with "not set up".
+
+**Coverage.** Acceptance `a` covers run `r` when `r.store = a.store`, `a.since_ts <= r.started_ts`, and `a.ended_ts` is null or `r.started_ts < a.ended_ts`. It covers an issue of `r` whose phase matches `a.phase` (`phaseOf(a.phase, issue.phase)`: equal, or the issue's phase family).
+
+**Ending on its own** (site, computed when `/api/scan-runs` loads, then persisted: `UPDATE … SET ended_ts, ended_run WHERE id = ? AND ended_ts IS NULL`, so an end survives the ending run's retirement):
+- a step: the earliest finished run of the store with `started_ts >= since_ts` that has a phase matching `a.phase` which did its work (`phaseDid`; for a check step, `checkPassed`) and no issue for it. `ended_ts` = that run's `started_ts`, `ended_run` its id.
+- `schedule`: the earliest run of kind `scan` with `trigger = 'schedule'` and `started_ts > since_ts`.
+
+Defaults for `since` when none is given (UI and CLI): a step, the start of the oldest run in its current unbroken streak of that issue; `schedule`, the newest scheduled scan run's start (strict `>` above keeps it from ending the acceptance).
+
+**Wire** (`/api/scan-runs`, list and detail):
+- each `phase_issues[]` entry an acceptance covers gets `accepted: { id, since, why, ref, by }` (`since` = `since_ts`);
+- the list answer gets top-level `accepted: Acceptance[]`, every row of the store, newest first: `{ id, phase, since, why, ref, by, created, ended, ended_run, ended_by }` (null where none), `[]` without the table;
+- `by` / `ended_by` are dropped (null) for a public viewer, as `trigger_by` is.
+
+**Names shown:** an address shows as its local part (`ryan`), a grant as its name.
+
+**Grading.**
+- Site `issueState`: `recovered`, then `passing`, then **`accepted`**, then the rest as now. `runOutcome` of a succeeded run with issues: `incomplete` > `search behind` > `deferred` > `passing since` > `partial` > **`known`** > `recovered`. `STATUS_FILTERS` gains `{ key: 'known', … }`.
+- Python `nominal`: an issue with `accepted` counts like `TOLERATED` (`issues()` drops it); `grade` is **`known`** for a run that would be `clean` but carries accepted issues; `V.OUTCOMES` gains `known` (stock ☑️ `:ballot_box_with_check:`). A `known` run keeps the clean streak and thread, under its own mark.
+- pages-kit `og/runOutcome`: `Outcome` gains `'known'`; input `{ status, open_issues, known_issues? }`; `open_issues` non-empty → `issues`, else `known_issues` non-empty → `known`, else `ok`. Fleet `known_issues` = phases of issues with `accepted` and no `recovery` / `passing`; `open_issues` excludes them.
+
+**Writes.**
+- Routes (`requireAdmin`): `POST /api/scan-runs/accepted` `{ phase, why, since?, ref? }` → 201 the row; `DELETE /api/scan-runs/accepted/<id>` → ends it by hand (`ended_ts` now, `ended_by`), 200 the row; each an activity event. Rows in `gates.test.ts`, `usage.ts`, and blocked for path-restricted links.
+- CLI `dt-cloud issues accept -p PHASE -w WHY [-s SINCE] [-r REF] [-b BY]`, `issues end ID [-b BY]`, `issues list [-a]`: straight to the deployment's D1 over the HTTP API (`index_footer._d1_query`, `$D1_DB_ID`), the authority a deployment's session already holds; agent tokens can't carry the routes' admin scope. `-b` defaults to `$DT_TRIGGER_BY`.
 
 ## Decisions (Ryan, 2026-12-22)
 
