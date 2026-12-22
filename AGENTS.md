@@ -21,7 +21,7 @@ Audit incoming parent changes and outgoing shared fixes when resuming work, befo
 1. **Scan** — the scheduled scan (06:00 / 18:00) already publishes one: `disk-tree capture` of `/` → the Batch ingest → the site's path index in R2. For a fresh one now, the menu bar's **Scan now** (or `disky scan now`); ~15 min end to end. (A local `disk-tree index /Users/ryan` blob still works, `-C` to force fresh, but nothing schedules it any more.)
 2. **Find the weight** — `disk-tree du -p r2://disk-tree/listing/laptop /Users/ryan -d1` (the newest path index in R2, ~3–7 s; needs `AWS_PROFILE=m3` + `DISK_TREE_R2_ENDPOINT_URL`, and `-p` can be `$DISK_TREE_PATH_INDEX`; without `-p` it reads a scan blob) (heaviest children per level, no re-walk; `-d` depth, `-n` top-N, `-a` files too). Descend into the fat nodes.
 3. **Find the *real* win** — `disk-tree overcount PATH` (apparent vs `exclusive` = bytes only this subtree holds, i.e. what a delete actually frees) and `disk-tree reclaim PATH…` (true freed bytes for a keep-set, via extent intersection). macOS-only.
-4. **Audit repos** — `disk-tree repos ROOT` before deleting code dirs: `recoverable` = clean tree + all branches pushed to a remote; `DELETABLE` also needs zero untracked. `-r` filters to recoverable, `-m` a size floor.
+4. **Audit repos** — `disk-tree repos ROOT` before deleting code dirs: `recoverable` = clean tree + all branches pushed to a remote; `DELETABLE` also needs zero untracked. `-r` filters to recoverable, `-m` a size floor. Worktrees: `disk-tree worktrees ROOT…` (`GC` = holds nothing unique; anything with unique content is reviewed case by case and its project's session told, never removed by rule).
 5. **Delete, with confirmation** (see Safety) — then re-scan the touched paths to confirm the space actually came back.
 
 ## The reflink caveat — reported size ≠ freed bytes
@@ -446,6 +446,14 @@ disk-tree repos ROOT      # Delete-safety audit of git repos under ROOT (cleanup
                           # github/gitlab remote. `recoverable` = clean tree + all branches hosted;
                           # DELETABLE also requires zero untracked. `-r` filters to recoverable,
                           # `-m` sets a size floor (default 200M), `-j` for JSON
+
+disk-tree worktrees ROOT… # The linked worktrees of the repos under ROOTs (`-d` levels deep), and what removing each
+                          # loses: `GC` = clean, nothing untracked, no ignored file a tool doesn't rebuild (deps/build
+                          # dirs like `node_modules`, `.venv`, `dist` are; `-r NAME` adds one) or that differs from the
+                          # main worktree's copy, HEAD on a branch, not locked, no process working in it; else `REVIEW`
+                          # with the reasons, which include a Claude session there within `-i` days (default 7). Its
+                          # branch survives a removal, so unpushed commits on a branch aren't a reason. `-x` adds what
+                          # removing each frees, and what its rebuilt dirs alone free; `-g` GC only, `-j` JSON
 
 disk-tree overcount URI   # How much URI's apparent size overstates physical bytes (APFS clones +
                           # hardlinks). Per top-level child: apparent vs `exclusive`
