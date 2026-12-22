@@ -271,6 +271,8 @@ const SHARED_ROUTES: Record<string, Case[]> = {
   // "Cancel" on a running scan: an admin cancels its head and every job of its scan (`_lib/scanCancel.ts`).
   'api/scan-runs/cancel.ts': [post('/api/scan-runs/cancel', 'admin')],
   'api/scan-runs/[[path]].ts': [get('/api/scan-runs', 'viewer')],
+  // Accepted issues (specs/accepted-issues.md): an admin accepts a phase's issues as a known gap, or ends an acceptance.
+  'api/scan-runs/accepted/[[id]].ts': [post('/api/scan-runs/accepted', 'admin'), del('/api/scan-runs/accepted/1', 'admin')],
   // The status card's signed URL, for the run thread head (`dt_cloud.nominal`): the runs and sizes `/api/scan-runs` and
   // `/api/series` serve, as an image.
   'api/scan-runs/card-url.ts': [get('/api/scan-runs/card-url', 'viewer')],

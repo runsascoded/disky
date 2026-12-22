@@ -1,7 +1,13 @@
 // /api/scan-runs[/:run_id] — what each scan job did (specs/done/scan-runs-ui.md):
 //
-//   GET /api/scan-runs[?store=<key>]          { configured, runs: RunSummary[], project, meta, dispatch }     viewer
+//   GET /api/scan-runs[?store=<key>]          { configured, runs: RunSummary[], accepted: Acceptance[], project, meta, dispatch }  viewer
 //   GET /api/scan-runs/:run_id[?store=<key>]  { ...ScanRunDetail, dag, cost, project, meta }         viewer
+//
+// `accepted` (specs/accepted-issues.md): every acceptance of the store, newest first (`[]` without the table); each
+// `phase_issues[]` entry one covers carries it as `accepted: { id, since, why, ref, by }`, and grades as such (a
+// succeeded run whose open issues are all accepted is `known`). Who accepted or ended one (`by`, `ended_by`) is null for
+// a public viewer, as `trigger_by` is absent. `POST /api/scan-runs/accepted` and `DELETE /api/scan-runs/accepted/<id>`
+// (`accepted/[[id]].ts`) write them.
 //
 // `cost`: the run's compute report by job (`snapshots/cost/runs/<scan>/<run>.json`, the `run-cost` step's, read through
 // the served store; specs/scan-cost-by-stage.md), or null where none was written. Compute only: public where the

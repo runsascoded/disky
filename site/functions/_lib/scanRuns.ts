@@ -2,29 +2,35 @@
 // The three tables are small (a row per job run, its phases, its outputs), so
 // each request reads a store's rows whole and derives the views in
 // `src/scanRunsModel.ts`. A D1 without the migration (`0016_scan_runs.sql`)
-// answers `configured: false` rather than 500.
+// answers `configured: false` rather than 500. The store's acceptances (`accepted_issues`, `acceptedIssues.ts`) come
+// with them, their own ends derived and written back as they load, and grade the issues they cover.
 import type { D1Database } from '@cloudflare/workers-types'
 import {
-  byRunTime, failedAt, isScanProducer, liveUntil, outputIndex, type OutputDelta, phaseSpans, type PhaseSpan, runSecs, type RunSummary, type ScanRun,
+  type Acceptance, byRunTime, failedAt, isScanProducer, liveUntil, outputIndex, type OutputDelta, phaseSpans, type PhaseSpan, runSecs, type RunSummary, type ScanRun,
   type ScanRunOutput, type ScanRunPhase, type PhaseIssue, type PhaseRecovery, phaseIssues, phaseRecoveries, summarize, withDeltas,
 } from '../../src/scanRunsModel.js'
 import type { Dag, RunDagRow } from '../../src/runDag.js'
+import { loadAccepted, withEnds } from './acceptedIssues.js'
 
-export interface ScanRunRows { runs: ScanRun[]; phases: ScanRunPhase[]; outputs: ScanRunOutput[] }
+/** A store's rows; `accepted`: its acceptances, newest first (`[]` without the `accepted_issues` table). */
+export interface ScanRunRows { runs: ScanRun[]; phases: ScanRunPhase[]; outputs: ScanRunOutput[]; accepted?: Acceptance[] }
 
-/** A store's rows, or null when the tables don't exist. */
+/** A store's rows, or null when the tables don't exist. Its acceptances' own ends are derived and written back here
+ *  (`withEnds`), so every reader of the runs (the list, a run, /health, the cards, the month's OP) grades by the same. */
 export async function loadScanRuns(db: D1Database, store: string): Promise<ScanRunRows | null> {
+  let rows: ScanRunRows
   try {
-    const [runs, phases, outputs] = await db.batch([
+    const [[runs, phases, outputs], accepted] = await Promise.all([db.batch([
       db.prepare('SELECT * FROM scan_runs WHERE store = ?').bind(store),
       db.prepare('SELECT p.* FROM scan_run_phases p JOIN scan_runs r ON r.run_id = p.run_id WHERE r.store = ? ORDER BY p.run_id, p.seq').bind(store),
       db.prepare('SELECT o.* FROM scan_run_outputs o JOIN scan_runs r ON r.run_id = o.run_id WHERE r.store = ? ORDER BY o.run_id, o.key').bind(store),
-    ])
-    return { runs: runs.results as ScanRun[], phases: phases.results as ScanRunPhase[], outputs: outputs.results as ScanRunOutput[] }
+    ]), loadAccepted(db, store)])
+    rows = { runs: runs.results as ScanRun[], phases: phases.results as ScanRunPhase[], outputs: outputs.results as ScanRunOutput[], accepted: accepted ?? [] }
   } catch (e) {
     if (/no such table/i.test(String((e as Error).message ?? e))) return null
     throw e
   }
+  return { ...rows, accepted: await withEnds(db, rows.accepted!, rows.runs, rows.phases) }
 }
 
 /** A Slack emoji name as the broker answers it: nothing else is passed on. */
@@ -55,11 +61,15 @@ export async function withStarterEmoji(
   }
 }
 
-/** The rows a viewer may see: a public (anonymous) viewer gets no run's starter (`trigger_by`, an address) and no link to
- * where it was reported (`thread_url`, the deployment's internal Slack). */
+/** The rows a viewer may see: a public (anonymous) viewer gets no run's starter (`trigger_by`, an address), no link to
+ * where it was reported (`thread_url`, the deployment's internal Slack), and no one who accepted or ended an acceptance
+ * (`by`, `ended_by`: null). */
 export function withoutStarters(rows: ScanRunRows | null, id: { via: 'session' | 'grant' | 'public' }): ScanRunRows | null {
   if (!rows || id.via !== 'public') return rows
-  return { ...rows, runs: rows.runs.map(({ trigger_by: _, thread_url: __, ...r }) => r) }
+  return {
+    ...rows, runs: rows.runs.map(({ trigger_by: _, thread_url: __, ...r }) => r),
+    ...(rows.accepted ? { accepted: rows.accepted.map(a => ({ ...a, by: null, ended_by: null })) } : {}),
+  }
 }
 
 /** The run's pipeline DAG (the engine-neutral graph its head stored), or null: a one-VM run, or no `scan_run_dags`. */
@@ -73,10 +83,13 @@ export async function loadDag(db: D1Database, runId: string): Promise<RunDagRow 
   }
 }
 
-export interface ScanRunsList { configured: boolean; runs: RunSummary[] }
+/** The list: the store's runs (each issue an acceptance covers carrying it), and every acceptance of the store, newest
+ *  first. */
+export interface ScanRunsList { configured: boolean; runs: RunSummary[]; accepted: Acceptance[] }
 
 export const scanRunsList = (rows: ScanRunRows | null, now: number): ScanRunsList =>
-  rows ? { configured: true, runs: summarize(rows.runs, rows.phases, rows.outputs, now) } : { configured: false, runs: [] }
+  rows ? { configured: true, runs: summarize(rows.runs, rows.phases, rows.outputs, now, rows.accepted ?? []), accepted: rows.accepted ?? [] }
+    : { configured: false, runs: [], accepted: [] }
 
 export interface ScanRunDetail {
   run: ScanRun
@@ -113,7 +126,7 @@ export function scanRunDetail(rows: ScanRunRows, id: string, now: number): ScanR
     siblings: heads.filter(r => r.scan === run.scan && r.run_id !== id).sort(byRunTime),
     prev_scan: i > 0 ? scans[i - 1] : null,
     next_scan: i >= 0 && i < scans.length - 1 ? scans[i + 1] : null,
-    phase_issues: phaseIssues(run, rows.runs, rows.phases),
+    phase_issues: phaseIssues(run, rows.runs, rows.phases, rows.accepted ?? []),
     recoveries: phaseRecoveries(run, rows.runs, rows.phases, now),
   }
 }

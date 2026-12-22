@@ -323,7 +323,117 @@ export interface PhaseRecovery { run: ScanRun; phases: ScanRunPhase[]; secs: num
  * on a check's issue only (`StepFailure.checks`): the first later run whose same check passed (null: none has, or
  * `recovery` re-checked this scan). That run checked the site as it then stood, not this scan again, so it is no
  * recovery. */
-export interface PhaseIssue { phase: string; outcome: string; recovery: ScanRun | null; passing?: ScanRun | null; reason?: string; attempts?: number; detail?: string }
+export interface PhaseIssue { phase: string; outcome: string; recovery: ScanRun | null; passing?: ScanRun | null; reason?: string; attempts?: number; detail?: string; accepted?: IssueAcceptance }
+
+/** An acceptance (specs/accepted-issues.md: D1 `accepted_issues`, one store's rows) as `/api/scan-runs` serves it: a known
+ * gap in one phase (a step's phase, a family such as `list`, or `SCHEDULE`: a paused cron) since `since` (epoch s, may be
+ * dated back), why, an optional `ref` (a spec path or URL), who accepted it (`by`: an address or a grant's name; null for
+ * a public viewer) and when (`created`). `ended` (epoch s) once it ended: on its own (`ended_run`, the run whose phase
+ * worked again: `acceptanceEnd`), or by hand (`ended_by`, null for a public viewer); all three null while open. */
+export interface Acceptance {
+  id: number
+  phase: string
+  since: number
+  why: string
+  ref: string | null
+  by: string | null
+  created: number
+  ended: number | null
+  ended_run: string | null
+  ended_by: string | null
+}
+
+/** What an issue an acceptance covers carries of it (`PhaseIssue.accepted`). */
+export type IssueAcceptance = Pick<Acceptance, 'id' | 'since' | 'why' | 'ref' | 'by'>
+
+/** An acceptance's phase for a paused cron: no step's, so it covers no phase issue; it ends at the next scheduled scan. */
+export const SCHEDULE = 'schedule'
+
+/** Whether acceptance `a` covers `run`: `a.since <= run.started_ts`, and `run.started_ts < a.ended` while it has ended (the
+ * run that ended it is never covered). A run with no start is never covered. The store is the caller's: `a` and `run` are
+ * of one store's rows. */
+export const acceptanceCovers = (a: Pick<Acceptance, 'since' | 'ended'>, run: Pick<ScanRun, 'started_ts'>): boolean =>
+  run.started_ts != null && a.since <= run.started_ts && (a.ended == null || run.started_ts < a.ended)
+
+/** The acceptance covering `run`'s issue in `phase` (`acceptanceCovers`, and `phaseOf(a.phase, phase)`: its phase, or its
+ * family's), as the issue carries it; an acceptance of the phase itself before one of its family. Undefined when none. */
+export function acceptanceOf(accepted: readonly Acceptance[], run: Pick<ScanRun, 'started_ts'>, phase: string): IssueAcceptance | undefined {
+  const a = accepted.filter(a => phaseOf(a.phase, phase) && acceptanceCovers(a, run)).sort((x, y) => Number(x.phase !== phase) - Number(y.phase !== phase) || x.since - y.since || x.id - y.id)[0]
+  return a && { id: a.id, since: a.since, why: a.why, ref: a.ref, by: a.by }
+}
+
+/** A phase row as `phaseStanding` reads it: a recorded phase, or a summary's span (`spanEntry`). */
+export type PhaseEntry = Pick<ScanRunPhase, 'phase' | 'status' | 'note' | 'finished_ts'>
+
+/** A summary's span as a `PhaseEntry`: a span exists only for a started phase, and a closed one has an end; a step a
+ * cancel stopped reads as the failed step it was recorded as (in its cancelled run, `phaseStatus` makes it no issue). */
+export const spanEntry = (s: Pick<PhaseSpan, 'phase' | 'status' | 'note' | 'end'>): PhaseEntry =>
+  ({ phase: s.phase, status: s.status === 'cancelled' ? 'failed' : s.status, note: s.note, finished_ts: s.status === 'running' ? null : s.end })
+
+/** A phase that leaves its run an issue (`phaseIssues`' own): failed (in its run: a step a cancel stopped isn't), skipped,
+ * behind or deferred. */
+const isIssuePhase = (p: Pick<ScanRunPhase, 'status' | 'note'>, run: Pick<ScanRun, 'status'>): boolean =>
+  phaseStatus(p, run) === 'failed' || phaseSkip(p) != null || phaseBehind(p) != null || phaseDeferred(p) != null
+
+/** How `run` stands on `phase` (a step's phase, or a family): `issue` when one of its matching phases is an issue
+ * (`isIssuePhase`), else `worked` when one did its work (`phaseDid`; a check's: `checkPassed`), else null: it never ran
+ * it (it failed or was cancelled before that step, or hasn't reached it yet), which neither starts nor breaks a streak,
+ * nor ends an acceptance. */
+export function phaseStanding(phase: string, entries: readonly PhaseEntry[], run: Pick<ScanRun, 'status'>): 'issue' | 'worked' | null {
+  const mine = entries.filter(p => phaseOf(phase, p.phase))
+  if (mine.some(p => isIssuePhase(p, run))) return 'issue'
+  return mine.some(p => (stepFailure(p.phase)?.checks ? checkPassed : phaseDid)(p)) ? 'worked' : null
+}
+
+/** A run beside its phases, as `phaseStanding` reads them: one of a store's orchestrating runs (what /scans lists, a run
+ * whose parent is recorded being none: a listing fan-out, a phase recovery) with its recorded phases (`runEntries`, the
+ * Functions') or its summary's spans (`summaryEntries`, the page's). */
+export interface RunEntries { run: ScanRun; entries: readonly PhaseEntry[] }
+
+/** `runs`' orchestrating runs (`summarize`'s rows) with their recorded phases. */
+export function runEntries(runs: readonly ScanRun[], phases: readonly ScanRunPhase[]): RunEntries[] {
+  const by = new Map<string, ScanRunPhase[]>()
+  for (const p of phases) by.set(p.run_id, [...(by.get(p.run_id) ?? []), p])
+  return runs.filter(r => !r.parent || !runs.some(p => p.run_id === r.parent)).map(run => ({ run, entries: by.get(run.run_id) ?? [] }))
+}
+
+/** A run list's rows (`summarize`'s) with their spans as phases. */
+export const summaryEntries = (rows: readonly Pick<RunSummary, 'run' | 'spans'>[]): RunEntries[] =>
+  rows.map(r => ({ run: r.run, entries: r.spans.map(spanEntry) }))
+
+/** Where an open acceptance ends on its own (specs/accepted-issues.md, the contract's "Ending on its own"), or null while
+ * nothing has ended it:
+ * - a step: the earliest finished run started at or after `since` whose standing on the phase is `worked` (`phaseStanding`:
+ *   a matching phase did its work, or passed its check in full, and none is an issue);
+ * - `SCHEDULE`: the earliest `scan` run the schedule started (`trigger = 'schedule'`) strictly after `since`, whatever
+ *   became of it.
+ * `ended` is that run's start, `ended_run` its id. */
+export function acceptanceEnd(a: Pick<Acceptance, 'phase' | 'since'>, rows: readonly RunEntries[]): { ended: number; ended_run: string } | null {
+  const after = rows.filter(r => r.run.started_ts != null && r.run.started_ts >= a.since).sort((x, y) => byRunTime(x.run, y.run))
+  const first = a.phase === SCHEDULE
+    ? after.find(r => r.run.kind === 'scan' && r.run.trigger === 'schedule' && r.run.started_ts! > a.since)
+    : after.find(r => r.run.status !== 'running' && phaseStanding(a.phase, r.entries, r.run) === 'worked')
+  return first ? { ended: first.run.started_ts!, ended_run: first.run.run_id } : null
+}
+
+/** Where an acceptance of `phase` starts when none is given (the contract's defaults; the Accept… dialog's and the route's):
+ * - a step: the start of the oldest run in its current unbroken streak, read newest first: a run with an issue in it
+ *   (`phaseStanding` `issue`) extends the streak, one where it worked ends it, and one that never ran it (a run that
+ *   failed before that step, one still on its way) neither extends nor breaks it. Null when its newest run that ran it
+ *   worked: no issue to accept;
+ * - `SCHEDULE`: the newest scheduled `scan` run's start (`acceptanceEnd`'s strict `>` keeps that run from ending it), null
+ *   when the schedule has started none. */
+export function defaultSince(phase: string, rows: readonly RunEntries[]): number | null {
+  const newest = rows.filter(r => r.run.started_ts != null).sort((a, b) => byRunTime(b.run, a.run))
+  if (phase === SCHEDULE) return newest.find(r => r.run.kind === 'scan' && r.run.trigger === 'schedule')?.run.started_ts ?? null
+  let since: number | null = null
+  for (const r of newest) {
+    const s = phaseStanding(phase, r.entries, r.run)
+    if (s === 'worked') break
+    if (s === 'issue') since = r.run.started_ts
+  }
+  return since
+}
 
 /** A soft step's failure as its step declares it (`dt_cloud.scan_steps.Step`): what it `leaves` short, whether it is a
  * `side` step (the scan's data and serving are whole without it), whether a later run's same step `converges` it
@@ -339,15 +449,23 @@ export const stepFailure = (phase: string): StepFailure | undefined =>
   (Object.hasOwn(STEP_FAILURES, phase) ? (STEP_FAILURES as Record<string, StepFailure>)[phase] : undefined)
 
 /** Where an issue stands: `recovered` (a later attempt or run did its work), `passing` (a check failed, and the same
- * check has passed in a later run: the site passes since, which doesn't show this scan did), `behind` (only search lags
- * the scan), `deferred` (a compaction held the store append; a later run's takes the scan), `side` (a side step failed
- * and stays failed: the scan's data and serving are whole), or `incomplete` (the scan's data or serving is short; a
- * failed check no later run has passed). */
-export type IssueState = 'recovered' | 'passing' | 'behind' | 'deferred' | 'side' | 'incomplete'
-export function issueState(i: Pick<PhaseIssue, 'phase' | 'outcome' | 'recovery' | 'passing'>): IssueState {
-  return i.recovery ? 'recovered' : i.passing ? 'passing' : i.outcome === BEHIND ? 'behind' : i.outcome === DEFERRED ? 'deferred'
+ * check has passed in a later run: the site passes since, which doesn't show this scan did), `accepted` (its phase was
+ * a known, accepted gap when the run started: `PhaseIssue.accepted`), `behind` (only search lags the scan), `deferred`
+ * (a compaction held the store append; a later run's takes the scan), `side` (a side step failed and stays failed: the
+ * scan's data and serving are whole), or `incomplete` (the scan's data or serving is short; a failed check no later run
+ * has passed). */
+export type IssueState = 'recovered' | 'passing' | 'accepted' | 'behind' | 'deferred' | 'side' | 'incomplete'
+export function issueState(i: Pick<PhaseIssue, 'phase' | 'outcome' | 'recovery' | 'passing' | 'accepted'>): IssueState {
+  return i.recovery ? 'recovered' : i.passing ? 'passing' : i.accepted ? 'accepted' : i.outcome === BEHIND ? 'behind' : i.outcome === DEFERRED ? 'deferred'
     : stepFailure(i.phase)?.side ? 'side' : 'incomplete'
 }
+
+/** Who accepted or ended an acceptance, as shown: an address's local part (`ada` for `ada@example.com`), a grant's
+ * name as it is; null (a public viewer's) stays null. */
+export const whoShown = (by: string | null): string | null => (by && by.includes('@') ? by.slice(0, by.indexOf('@')) : by)
+
+/** A UTC day (`2026-12-09`), for an acceptance's `since` in a sentence. */
+export const utcDay = (ts: number): string => new Date(ts * 1000).toISOString().slice(0, 10)
 
 /** What happened to an issue's phase, in a few words: `failed`, `failed 2x`, `timed out`, `skipped: <reason>` (the
  * recorded reason, without its `skipped (kind):` head), `search behind`, `deferred`. */
@@ -363,10 +481,12 @@ export function issueLeaves(i: Pick<PhaseIssue, 'phase' | 'outcome' | 'recovery'
   return i.recovery || i.passing || i.outcome === BEHIND || i.outcome === DEFERRED ? undefined : stepFailure(i.phase)?.leaves
 }
 
-/** Where an open issue goes from here: search catches up with the index; a converging step's work comes with a later
- * run's same step, unless its store's append passed the scan over (`PASSED_OVER`); a check is not redone, and reads
- * `passing since` once a later run's passes; any other is not retried. */
-export function issueNext(i: Pick<PhaseIssue, 'phase' | 'outcome' | 'detail'>): string {
+/** Where an open issue goes from here: an accepted one is a known gap until its step works again (or someone ends the
+ * acceptance); search catches up with the index; a converging step's work comes with a later run's same step, unless its
+ * store's append passed the scan over (`PASSED_OVER`); a check is not redone, and reads `passing since` once a later
+ * run's passes; any other is not retried. */
+export function issueNext(i: Pick<PhaseIssue, 'phase' | 'outcome' | 'detail' | 'accepted'>): string {
+  if (i.accepted) return `Accepted as a known gap since ${utcDay(i.accepted.since)}: ${i.accepted.why.replace(/[.\s]+$/, '')}. The acceptance ends when a run's ${i.phase} step works again.`
   if (i.outcome === BEHIND) return 'Search catches up when the static name index appends this scan.'
   if (i.outcome === DEFERRED) return `A later run's ${i.phase} step appends this scan once the compaction has published.`
   if (PASSED_OVER.test(i.detail ?? '')) return 'Not retried: the store appends in scan order and is past this scan. A rebuild or backfill of the store adds it.'
@@ -400,23 +520,29 @@ export function phaseDeferred(p: Pick<ScanRunPhase, 'status' | 'note'>): string 
 export const DEFERRED = 'deferred'
 /** A run's outcome when its worst issue is a failed check that has passed since (`issueState`'s `passing`). */
 export const PASSING = 'passing since'
+/** A run's outcome when its only open issues are accepted ones (`issueState`'s `accepted`): fine, apart from what's known. */
+export const KNOWN = 'known'
 
 /** What a run came to. A succeeded run with issues reads as its worst open one (`issueState`): `incomplete` (the scan's
  * data or serving is short, or a check failed and hasn't passed since: the one to look at), else `search behind`, else
  * `deferred` (a compaction held its store append), else `passing since` (a check failed; the same check has passed in a later run), else `partial` (only side steps failed),
- * else `recovered` (every issue's work was done since). Otherwise its status (`nop` as `no-op`). */
+ * else `known` (its open issues are all accepted ones), else `recovered` (every issue's work was done since). Otherwise
+ * its status (`nop` as `no-op`): a failed run stays failed, whatever was accepted. */
 export function runOutcome(run: Pick<ScanRun, 'status'>, issues: readonly PhaseIssue[] = []): string {
   if (run.status === 'succeeded' && issues.length) {
     const states = new Set(issues.map(issueState))
-    return states.has('incomplete') ? 'incomplete' : states.has('behind') ? BEHIND : states.has('deferred') ? DEFERRED : states.has('passing') ? PASSING : states.has('side') ? 'partial' : 'recovered'
+    return states.has('incomplete') ? 'incomplete' : states.has('behind') ? BEHIND : states.has('deferred') ? DEFERRED : states.has('passing') ? PASSING
+      : states.has('side') ? 'partial' : states.has('accepted') ? KNOWN : 'recovered'
   }
   return run.status === 'nop' ? 'no-op' : run.status
 }
 
 /** The steps behind an outcome: an `incomplete` run's steps that left the scan short, a `passing since` run's failed
- * checks, a `partial` run's failed side steps, a `recovered` run's recovered ones; none for any other outcome. */
+ * checks, a `partial` run's failed side steps, a `known` run's accepted ones, a `recovered` run's recovered ones; none
+ * for any other outcome. */
 export function outcomeSteps(issues: readonly PhaseIssue[], outcome: string): string[] {
-  const state: IssueState | null = outcome === 'incomplete' ? 'incomplete' : outcome === PASSING ? 'passing' : outcome === 'partial' ? 'side' : outcome === 'recovered' ? 'recovered' : null
+  const state: IssueState | null = outcome === 'incomplete' ? 'incomplete' : outcome === PASSING ? 'passing' : outcome === 'partial' ? 'side'
+    : outcome === KNOWN ? 'accepted' : outcome === 'recovered' ? 'recovered' : null
   return state ? issues.filter(i => issueState(i) === state).map(i => i.phase) : []
 }
 
@@ -426,7 +552,8 @@ export function passingSince(issues: readonly PhaseIssue[]): ScanRun | null {
 }
 
 /** A run's status in two pieces, the chip's heavy and light ink: `runOutcome` and its steps (`partial` / `warm-cache`,
- * `recovered` / `static-names, digest`; past two steps, the first and a count: `warm-cache +2`; no steps, no tail). A
+ * `known` / `lifecycle, soft-delete`, `recovered` / `static-names, digest`; past two steps, the first and a count:
+ * `warm-cache +2`; no steps, no tail). A
  * `passing since` run reads as what failed and since when: `probe failed` / `passing since <scan>` (`passingSince`'s;
  * `search behind` when its probe only read that). */
 export function outcomeParts(run: Pick<ScanRun, 'status'>, issues: readonly PhaseIssue[] = []): { head: string; tail: string | null } {
@@ -438,34 +565,38 @@ export function outcomeParts(run: Pick<ScanRun, 'status'>, issues: readonly Phas
 }
 
 /** `outcomeParts` as one line: `partial · warm-cache`, `recovered · static-names, digest`, `partial · warm-cache +2`,
- * `probe failed · passing since 2026-10-25T0702`; `succeeded`. */
+ * `known · bucket-check +2`, `probe failed · passing since 2026-10-25T0702`; `succeeded`. */
 export function runOutcomeLabel(run: Pick<ScanRun, 'status'>, issues: readonly PhaseIssue[] = []): string {
   const { head, tail } = outcomeParts(run, issues)
   return tail ? `${head} · ${tail}` : head
 }
 
-/** Why a run is short, one line per open issue (not recovered, nor a check passing since): `<phase> <skip clause>`
- * for a skip (its recorded reason), `<phase> <outcome>` for a failure. */
+/** Why a run is short, one line per open issue (not recovered, nor a check passing since, nor accepted): `<phase>
+ * <skip clause>` for a skip (its recorded reason), `<phase> <outcome>` for a failure. */
 export function partialReasons(issues: readonly PhaseIssue[]): string[] {
-  return issues.filter(i => i.recovery == null && !i.passing).map(i => `${i.phase} ${i.reason ?? i.outcome}`)
+  return issues.filter(i => i.recovery == null && !i.passing && !i.accepted).map(i => `${i.phase} ${i.reason ?? i.outcome}`)
 }
 
-/** `runOutcome`, a short one with its reasons: `incomplete: static-names skipped (busy): …`, `partial: warm-cache failed`;
- * a `passing since` one as its label (`probe failed · passing since <scan>`). */
+/** `runOutcome`, a short one with its reasons (its open issues', never an accepted one's): `incomplete: static-names
+ * skipped (busy): …`, `partial: warm-cache failed`; a `known` one with its accepted phases (`known: bucket-check,
+ * lifecycle`); a `passing since` one as its label (`probe failed · passing since <scan>`). */
 export function runOutcomeLine(run: Pick<ScanRun, 'status'>, issues: readonly PhaseIssue[] = []): string {
   const outcome = runOutcome(run, issues)
   if (outcome === PASSING) return runOutcomeLabel(run, issues)
+  if (outcome === KNOWN) return `${KNOWN}: ${outcomeSteps(issues, KNOWN).join(', ')}`
   return outcome === 'partial' || outcome === 'incomplete' || outcome === BEHIND || outcome === DEFERRED ? `${outcome}: ${partialReasons(issues).join('; ')}` : outcome
 }
 
 /** /scans' status filter (`?st=<key>`): each choice's label and the outcomes it keeps. `attention` is the runs to look
- * at (failed, or published short), apart from a `partial` run, whose scan is whole, and a `passing since` one, whose
- * failed check has passed in a later run; a `cancelled` run (stopped on purpose) is never one to look at. */
+ * at (failed, or published short), apart from a `partial` run, whose scan is whole, a `passing since` one, whose failed
+ * check has passed in a later run, and a `known` one, whose issues are all accepted; a `cancelled` run (stopped on
+ * purpose) is never one to look at. */
 export const STATUS_FILTERS: readonly { key: string; label: string; outcomes: readonly string[] }[] = [
   { key: 'attention', label: 'needs attention (failed, incomplete)', outcomes: ['failed', 'incomplete'] },
   { key: 'succeeded', label: 'succeeded', outcomes: ['succeeded'] },
   { key: 'partial', label: 'partial (a side step failed)', outcomes: ['partial'] },
   { key: 'passing', label: 'passing since (a check failed, and has passed since)', outcomes: [PASSING] },
+  { key: 'known', label: 'known (only accepted issues)', outcomes: [KNOWN] },
   { key: 'incomplete', label: 'incomplete', outcomes: ['incomplete'] },
   { key: 'behind', label: BEHIND, outcomes: [BEHIND] },
   { key: 'deferred', label: 'deferred (a compaction held the append)', outcomes: [DEFERRED] },
@@ -493,13 +624,13 @@ function failureDetail(note: string | null): string | undefined {
 }
 
 /** A phase that did its work: closed, not failed, skipped, behind or deferred. */
-const phaseDid = (p: ScanRunPhase): boolean =>
+const phaseDid = (p: Pick<ScanRunPhase, 'status' | 'note' | 'finished_ts'>): boolean =>
   p.finished_ts != null && phaseStatus(p) === 'done' && phaseSkip(p) == null && phaseBehind(p) == null && phaseDeferred(p) == null
 
 /** A check that passed in full: it did its work, and its verdict (`n passed, n skipped (reason), n failed`: the
  * probe's) skipped nothing. A pass that skipped requests (the search's, beside a skipped static-names) is no pass of
  * the check that failed on them. */
-const checkPassed = (p: ScanRunPhase): boolean => phaseDid(p) && !/(?:^|,\s*)[1-9]\d* skipped\b/.test(p.note ?? '')
+const checkPassed = (p: Pick<ScanRunPhase, 'status' | 'note' | 'finished_ts'>): boolean => phaseDid(p) && !/(?:^|,\s*)[1-9]\d* skipped\b/.test(p.note ?? '')
 
 /** The first other run of `run`'s kind and store, for its scan or a later one, whose phase `p.phase` started after `p`
  * ended and `did` its work (`phaseDid`; a check: `checkPassed`); null when none has. */
@@ -523,9 +654,10 @@ const convergedBy = (run: ScanRun, p: ScanRunPhase, runs: readonly ScanRun[], ph
 const passingBy = (run: ScanRun, p: ScanRunPhase, runs: readonly ScanRun[], phases: readonly ScanRunPhase[], recovery: ScanRun | null): { passing?: ScanRun | null } =>
   (stepFailure(p.phase)?.checks ? { passing: recovery ? null : laterDone(run, p, runs, phases, checkPassed) } : {})
 
-/** The run's issues, one per phase (its last attempt's; `attempts` counts a phase's failed ones). */
-export function phaseIssues(run: ScanRun, runs: readonly ScanRun[], phases: readonly ScanRunPhase[]): PhaseIssue[] {
-  const own = phases.filter(p => p.run_id === run.run_id && (phaseStatus(p, run) === 'failed' || phaseSkip(p) != null || phaseBehind(p) != null || phaseDeferred(p) != null))
+/** The run's issues, one per phase (its last attempt's; `attempts` counts a phase's failed ones), each an acceptance of
+ * its store's covers carrying it (`accepted`: `acceptanceOf`). */
+export function phaseIssues(run: ScanRun, runs: readonly ScanRun[], phases: readonly ScanRunPhase[], accepted: readonly Acceptance[] = []): PhaseIssue[] {
+  const own = phases.filter(p => p.run_id === run.run_id && isIssuePhase(p, run))
   const last = new Map<string, ScanRunPhase>()
   for (const p of own) last.set(p.phase, p)
   return [...last.values()].map(p => {
@@ -533,15 +665,17 @@ export function phaseIssues(run: ScanRun, runs: readonly ScanRun[], phases: read
       a.phase === p.phase && phaseDid(a) && p.finished_ts != null && a.finished_ts! > p.finished_ts))
     const recovery = retries.at(-1)?.run ?? convergedBy(run, p, runs, phases)
     const passing = passingBy(run, p, runs, phases, recovery)
+    const acc = acceptanceOf(accepted, run, p.phase)
+    const known = acc ? { accepted: acc } : {}
     if (phaseStatus(p) !== 'failed') {
       const skip = phaseSkip(p), deferred = phaseDeferred(p)
-      return skip != null ? { phase: p.phase, outcome: 'skipped', recovery, ...passing, reason: skip }
-        : deferred != null ? { phase: p.phase, outcome: DEFERRED, recovery, ...passing, reason: deferred }
-          : { phase: p.phase, outcome: BEHIND, recovery, ...passing, reason: phaseBehind(p)! }
+      return skip != null ? { phase: p.phase, outcome: 'skipped', recovery, ...passing, reason: skip, ...known }
+        : deferred != null ? { phase: p.phase, outcome: DEFERRED, recovery, ...passing, reason: deferred, ...known }
+          : { phase: p.phase, outcome: BEHIND, recovery, ...passing, reason: phaseBehind(p)!, ...known }
     }
     const attempts = own.filter(a => a.phase === p.phase && phaseStatus(a) === 'failed').length
     const detail = failureDetail(p.note)
-    return { phase: p.phase, outcome: phaseOutcome(p), recovery, ...passing, ...(attempts > 1 ? { attempts } : {}), ...(detail ? { detail } : {}) }
+    return { phase: p.phase, outcome: phaseOutcome(p), recovery, ...passing, ...(attempts > 1 ? { attempts } : {}), ...(detail ? { detail } : {}), ...known }
   })
 }
 
@@ -644,7 +778,8 @@ export function scanRunOf(rows: readonly RunSummary[], scan: string): ScanRun | 
   return runs.find(r => r.status === 'succeeded') ?? runs[0]
 }
 
-export function summarize(runs: readonly ScanRun[], phases: readonly ScanRunPhase[], outputs: readonly ScanRunOutput[], now: number): RunSummary[] {
+/** /scans' rows, newest first; each issue an acceptance of the store's covers carries it (`phaseIssues`). */
+export function summarize(runs: readonly ScanRun[], phases: readonly ScanRunPhase[], outputs: readonly ScanRunOutput[], now: number, accepted: readonly Acceptance[] = []): RunSummary[] {
   const index = outputIndex(runs, outputs)
   const kids = new Map<string, ScanRun[]>()
   for (const r of runs) if (r.parent) kids.set(r.parent, [...(kids.get(r.parent) ?? []), r])
@@ -661,7 +796,7 @@ export function summarize(runs: readonly ScanRun[], phases: readonly ScanRunPhas
         run, secs: runSecs(run, now), spans: phaseSpans(run, byRun.get(run.run_id) ?? [], liveUntil(run, now)),
         out_bytes: sum(tops.map(o => o.bytes)), delta_bytes: sum(tops.map(o => o.delta_bytes)),
         downstream: ks.length, cost_usd: sum(costs), failed_at: failedAt(run, byRun.get(run.run_id) ?? []),
-        phase_issues: phaseIssues(run, runs, phases),
+        phase_issues: phaseIssues(run, runs, phases, accepted),
       }
     })
 }

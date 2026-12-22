@@ -5,7 +5,8 @@ import {
   type ScanRunPhase, manualScans, scanRunOf, structureOf, summarize, withDeltas, runOutcome, runOutcomeLine, phaseDeferred, phaseSkip, overlappingFailures, runTasks, taskLogsHref,
   isMaintenance, liveness, LOST_S, maintStore, phaseStatus, processingSecs, QUIET_S, issueLeaves, issueNext, issueState, issueWhat, outcomeParts, outcomeSteps, passingSince, runOutcomeLabel, statusMatches,
   stepFailure, STATUS_FILTERS, typicalScanSecs, aboutDur, jobTarget, reasonJob,
-  type PhaseIssue,
+  type PhaseIssue, type Acceptance, acceptanceCovers, acceptanceEnd, acceptanceOf, defaultSince, KNOWN, partialReasons, phaseStanding, runEntries, SCHEDULE,
+  summaryEntries, whoShown,
 } from './scanRunsModel'
 
 export const run = (o: Partial<ScanRun> & Pick<ScanRun, 'run_id' | 'scan'>): ScanRun => ({
@@ -522,16 +523,16 @@ describe('a succeeded run\'s issues, by what their steps declare (`scanSteps.jso
       'the serving probe failed: some of this scan\'s views may not load', undefined,
     ])
   })
-  it('the status filter\'s choices: `needs attention` keeps failed and incomplete runs, never a harmless partial nor a check passing since', () => {
+  it('the status filter\'s choices: `needs attention` keeps failed and incomplete runs, never a harmless partial, a check passing since, nor a known run', () => {
     expect(STATUS_FILTERS.map(f => [f.key, f.label])).toEqual([
       ['attention', 'needs attention (failed, incomplete)'], ['succeeded', 'succeeded'], ['partial', 'partial (a side step failed)'],
-      ['passing', 'passing since (a check failed, and has passed since)'],
+      ['passing', 'passing since (a check failed, and has passed since)'], ['known', 'known (only accepted issues)'],
       ['incomplete', 'incomplete'], ['behind', 'search behind'], ['deferred', 'deferred (a compaction held the append)'],
       ['recovered', 'recovered'], ['failed', 'failed'], ['running', 'running'], ['nop', 'no-op'], ['cancelled', 'cancelled'],
     ])
-    const outcomes = ['succeeded', 'partial', 'passing since', 'incomplete', 'search behind', 'deferred', 'recovered', 'failed', 'running', 'no-op', 'cancelled']
-    expect(['', 'attention', 'partial', 'passing', 'behind', 'deferred', 'nop', 'cancelled', 'bogus'].map(k => outcomes.filter(o => statusMatches(k, o)))).toEqual([
-      outcomes, ['incomplete', 'failed'], ['partial'], ['passing since'], ['search behind'], ['deferred'], ['no-op'], ['cancelled'], [],
+    const outcomes = ['succeeded', 'partial', 'passing since', 'known', 'incomplete', 'search behind', 'deferred', 'recovered', 'failed', 'running', 'no-op', 'cancelled']
+    expect(['', 'attention', 'partial', 'passing', 'known', 'behind', 'deferred', 'nop', 'cancelled', 'bogus'].map(k => outcomes.filter(o => statusMatches(k, o)))).toEqual([
+      outcomes, ['incomplete', 'failed'], ['partial'], ['passing since'], ['known'], ['search behind'], ['deferred'], ['no-op'], ['cancelled'], [],
     ])
   })
   it('a cancelled run (stopped on purpose) is its own outcome, never a failure: no failed step, not one to look at', () => {
@@ -698,5 +699,162 @@ describe('maintenance runs (compactions, merges: `dt_cloud.maint_runs`)', () => 
     const rows = summarize([scanRun, compact, merged], phases, [], 10_000)
     expect(scanRunOf(rows, '2026-10-20T0700')?.run_id).toBe('scan-1')
     expect(scanRunOf(summarize([compact], phases, [], 10_000), '2026-10-20T0700')).toBeUndefined()
+  })
+})
+
+describe('accepted issues (specs/accepted-issues.md)', () => {
+  const T = (iso: string) => Date.parse(iso) / 1000
+  const acc = (o: Partial<Acceptance> & Pick<Acceptance, 'id' | 'phase' | 'since'>): Acceptance =>
+    ({ why: 'known', ref: null, by: 'admin@example.com', created: o.since, ended: null, ended_run: null, ended_by: null, ...o })
+  const known = (a: Acceptance) => ({ id: a.id, since: a.since, why: a.why, ref: a.ref, by: a.by })
+  const A = acc({ id: 1, phase: 'lifecycle', since: T('2026-12-12T07:00:00Z'), why: 'CAIOS refuses the lifecycle read.', ref: 'specs/cw-key-per-run.md' })
+  const issue = (name: string, o: Partial<PhaseIssue> = {}): PhaseIssue => ({ phase: name, outcome: 'failed', recovery: null, ...o })
+  const later = run({ run_id: 'c', scan: '2026-10-08', started_ts: 3000, finished_ts: 3600 })
+  const ok = (run_id: string, name: string, seq: number, at: number, note: string | null = null): ScanRunPhase => ({ ...phase(run_id, name, seq, at, at + 60), note })
+  const bad = (run_id: string, name: string, seq: number, at: number): ScanRunPhase => ({ ...phase(run_id, name, seq, at, at + 60), status: 'failed', note: 'failed (exit 1)' })
+
+  it('an accepted issue reads `accepted`, after recovered and passing since, before every open state', () => {
+    const a = { accepted: known(A) }
+    expect([
+      issueState(issue('lifecycle', a)), issueState(issue('warm-cache', a)), issueState(issue('interval-store', a)),
+      issueState({ phase: 'probe', outcome: 'search behind', recovery: null, ...a }),
+      issueState(issue('lifecycle', { ...a, recovery: later })), issueState(issue('probe', { ...a, passing: later })),
+    ]).toEqual(['accepted', 'accepted', 'accepted', 'accepted', 'recovered', 'passing'])
+  })
+
+  it('a run whose open issues are all accepted is `known`; one new issue beside an accepted one grades as that issue', () => {
+    const a = { accepted: known(A) }
+    const cases: PhaseIssue[][] = [
+      [issue('lifecycle', a), issue('soft-delete', a)],
+      [issue('lifecycle', a), issue('interval-store')],
+      [issue('lifecycle', a), issue('warm-cache')],
+      [issue('lifecycle', a), issue('digest', { recovery: later })],
+      [issue('lifecycle', a), issue('probe', { passing: later })],
+      [issue('bucket-check', a), issue('lifecycle', a), issue('soft-delete', a)],
+    ]
+    expect(cases.map(c => [runOutcome(RUNS[2], c), outcomeSteps(c, runOutcome(RUNS[2], c)), outcomeParts(RUNS[2], c), runOutcomeLabel(RUNS[2], c), runOutcomeLine(RUNS[2], c)])).toEqual([
+      [KNOWN, ['lifecycle', 'soft-delete'], { head: KNOWN, tail: 'lifecycle, soft-delete' }, 'known · lifecycle, soft-delete', 'known: lifecycle, soft-delete'],
+      ['incomplete', ['interval-store'], { head: 'incomplete', tail: 'interval-store' }, 'incomplete · interval-store', 'incomplete: interval-store failed'],
+      ['partial', ['warm-cache'], { head: 'partial', tail: 'warm-cache' }, 'partial · warm-cache', 'partial: warm-cache failed'],
+      [KNOWN, ['lifecycle'], { head: KNOWN, tail: 'lifecycle' }, 'known · lifecycle', 'known: lifecycle'],
+      ['passing since', ['probe'], { head: 'probe failed', tail: 'passing since 2026-10-08' }, 'probe failed · passing since 2026-10-08', 'probe failed · passing since 2026-10-08'],
+      [KNOWN, ['bucket-check', 'lifecycle', 'soft-delete'], { head: KNOWN, tail: 'bucket-check +2' }, 'known · bucket-check +2', 'known: bucket-check, lifecycle, soft-delete'],
+    ])
+    // A failed run stays failed, whatever was accepted.
+    expect([runOutcome(RUNS[1], [issue('lifecycle', a)]), runOutcomeLabel(RUNS[1], [issue('lifecycle', a)])]).toEqual(['failed', 'failed'])
+    expect(partialReasons([issue('lifecycle', a), issue('interval-store'), issue('soft-delete', { reason: 'skipped: no bucket' })]))
+      .toEqual(['interval-store failed', 'soft-delete skipped: no bucket'])
+  })
+
+  it('an accepted issue still says what it leaves short; its next is the acceptance: since when, why, and when it ends', () => {
+    const i = issue('lifecycle', { accepted: known(A) })
+    expect([issueLeaves(i), issueNext(i)]).toEqual([
+      "the buckets' lifecycle rules not recorded for this scan: its Bucket lifecycle section has none",
+      "Accepted as a known gap since 2026-12-12: CAIOS refuses the lifecycle read. The acceptance ends when a run's lifecycle step works again.",
+    ])
+    expect([whoShown('admin@example.com'), whoShown('fleet dashboard'), whoShown(null)]).toEqual(['admin', 'fleet dashboard', null])
+  })
+
+  it('covers a run from `since` (inclusive) until `ended` (exclusive); never a run with no start', () => {
+    const a = { since: 100, ended: 200 }
+    expect([99, 100, 199, 200].map(t => acceptanceCovers(a, { started_ts: t }))).toEqual([false, true, true, false])
+    expect([acceptanceCovers({ since: 100, ended: null }, { started_ts: 10 ** 9 }), acceptanceCovers({ since: 100, ended: null }, { started_ts: null })]).toEqual([true, false])
+  })
+
+  it('a family\'s acceptance covers its members; the member\'s own wins where both cover; schedule covers no phase', () => {
+    const fam = acc({ id: 1, phase: 'list', since: 50 }), own = acc({ id: 2, phase: 'list b1', since: 100 }), sched = acc({ id: 3, phase: SCHEDULE, since: 0 })
+    const all = [fam, own, sched]
+    expect([
+      acceptanceOf(all, { started_ts: 150 }, 'list b1'), acceptanceOf(all, { started_ts: 75 }, 'list b1'), acceptanceOf(all, { started_ts: 150 }, 'list b2'),
+      acceptanceOf(all, { started_ts: 150 }, 'index'), acceptanceOf(all, { started_ts: 25 }, 'list b2'),
+    ]).toEqual([known(own), known(fam), known(fam), undefined, undefined])
+  })
+
+  it('a run\'s issues carry the acceptance covering them; the run\'s other issues and other runs\' don\'t', () => {
+    const at = A.since
+    const r = run({ run_id: 'r', scan: '2026-12-12', started_ts: at, finished_ts: at + 3600 })
+    const before = run({ run_id: 'q', scan: '2026-12-11', started_ts: at - 86400, finished_ts: at - 86400 + 3600 })
+    const ph = [bad('r', 'lifecycle', 0, at + 10), bad('r', 'soft-delete', 1, at + 20), bad('q', 'lifecycle', 0, at - 86400 + 10)]
+    expect(phaseIssues(r, [r, before], ph, [A])).toEqual([
+      { phase: 'lifecycle', outcome: 'failed', recovery: null, accepted: known(A) },
+      { phase: 'soft-delete', outcome: 'failed', recovery: null },
+    ])
+    expect(phaseIssues(before, [r, before], ph, [A])).toEqual([{ phase: 'lifecycle', outcome: 'failed', recovery: null }])
+  })
+
+  // cw's runs, 12-08 to 12-18: `lifecycle` worked through 12-09 and has failed since 12-12; `soft-delete` worked on 12-08
+  // and has failed since 12-09. The 12-18 13:22Z manual run failed at `import`, before either step ran.
+  const cw = (() => {
+    const day = (id: string, iso: string, o: Partial<ScanRun> = {}) => run({ run_id: id, scan: iso.slice(0, 10), started_ts: T(iso), finished_ts: T(iso) + 7200, trigger: 'schedule', ...o })
+    const runs = [
+      day('d08', '2026-12-08T07:00:00Z'), day('d09', '2026-12-09T07:00:00Z'), day('d12', '2026-12-12T07:00:00Z'), day('d17', '2026-12-17T07:00:00Z'),
+      day('m18', '2026-12-18T13:22:00Z', { trigger: 'manual', status: 'failed', failed_phase: 'import', finished_ts: T('2026-12-18T13:40:00Z') }),
+      day('d18', '2026-12-18T14:39:00Z', { trigger: 'manual' }),
+      run({ run_id: 'd18-list', scan: '2026-12-18', kind: 'listing', parent: 'd18', started_ts: T('2026-12-18T14:40:00Z'), finished_ts: T('2026-12-18T15:00:00Z') }),
+    ]
+    const at = (id: string) => runs.find(r => r.run_id === id)!.started_ts! + 3600
+    const phases = [
+      ok('d08', 'lifecycle', 0, at('d08')), ok('d08', 'soft-delete', 1, at('d08')),
+      ok('d09', 'lifecycle', 0, at('d09')), bad('d09', 'soft-delete', 1, at('d09')),
+      bad('d12', 'lifecycle', 0, at('d12')), bad('d12', 'soft-delete', 1, at('d12')),
+      bad('d17', 'lifecycle', 0, at('d17')), bad('d17', 'soft-delete', 1, at('d17')),
+      ok('m18', 'list', 0, at('m18') - 3000), bad('m18', 'import', 1, at('m18') - 2000),
+      bad('d18', 'lifecycle', 0, at('d18')), bad('d18', 'soft-delete', 1, at('d18')),
+    ]
+    return { runs, phases }
+  })()
+
+  it('a step\'s default since is its current streak\'s oldest run; a run that never reached the step neither extends nor breaks it', () => {
+    const rows = runEntries(cw.runs, cw.phases)
+    expect(rows.map(r => r.run.run_id)).toEqual(['d08', 'd09', 'd12', 'd17', 'm18', 'd18'])
+    expect(rows.map(r => [r.run.run_id, phaseStanding('lifecycle', r.entries, r.run), phaseStanding('soft-delete', r.entries, r.run)])).toEqual([
+      ['d08', 'worked', 'worked'], ['d09', 'worked', 'issue'], ['d12', 'issue', 'issue'], ['d17', 'issue', 'issue'], ['m18', null, null], ['d18', 'issue', 'issue'],
+    ])
+    expect(['lifecycle', 'soft-delete', 'list', 'index', SCHEDULE].map(p => defaultSince(p, rows))).toEqual([
+      T('2026-12-12T07:00:00Z'), T('2026-12-09T07:00:00Z'), null, null, T('2026-12-17T07:00:00Z'),
+    ])
+    // The page reads the same from the list's spans.
+    const page = summaryEntries(summarize(cw.runs, cw.phases, [], T('2026-12-19T00:00:00Z')))
+    expect(['lifecycle', 'soft-delete', 'list', 'index', SCHEDULE].map(p => defaultSince(p, page))).toEqual([
+      T('2026-12-12T07:00:00Z'), T('2026-12-09T07:00:00Z'), null, null, T('2026-12-17T07:00:00Z'),
+    ])
+  })
+
+  it('a step\'s acceptance ends at the first finished run from `since` on whose step worked; a check\'s at the first that passed in full', () => {
+    const t20 = T('2026-12-20T07:00:00Z')
+    const fixed = [run({ run_id: 'd20', scan: '2026-12-20', started_ts: t20, finished_ts: t20 + 7200, trigger: 'schedule' })]
+    const running = [run({ run_id: 'r19', scan: '2026-12-19', status: 'running', started_ts: t20 - 86400, finished_ts: null })]
+    const both = runEntries([...cw.runs, ...running, ...fixed], [...cw.phases, ok('r19', 'lifecycle', 0, t20 - 80000), ok('d20', 'lifecycle', 0, t20 + 3600)])
+    expect([
+      acceptanceEnd({ phase: 'lifecycle', since: T('2026-12-12T07:00:00Z') }, runEntries(cw.runs, cw.phases)),
+      acceptanceEnd({ phase: 'lifecycle', since: T('2026-12-12T07:00:00Z') }, both),
+      // d08 worked, but before `since`.
+      acceptanceEnd({ phase: 'soft-delete', since: T('2026-12-09T07:00:00Z') }, both),
+      acceptanceEnd({ phase: 'lifecycle', since: t20 + 1 }, both),
+    ]).toEqual([null, { ended: t20, ended_run: 'd20' }, null, null])
+
+    const probe = (id: string, at: number, note: string, status: 'done' | 'failed' = 'done') => [run({ run_id: id, scan: id, started_ts: at, finished_ts: at + 600 }), { ...ok(id, 'probe', 0, at + 60, note), status }] as const
+    const checks = [probe('p1', 1000, 'failed (exit 1), 8 passed, 0 skipped, 2 failed', 'failed'), probe('p2', 2000, '10 passed, 2 skipped (search), 0 failed'), probe('p3', 3000, '12 passed, 0 skipped, 0 failed')]
+    const rows = runEntries(checks.map(c => c[0]), checks.map(c => c[1]))
+    expect(rows.map(r => phaseStanding('probe', r.entries, r.run))).toEqual(['issue', null, 'worked'])
+    expect(acceptanceEnd({ phase: 'probe', since: 1000 }, rows)).toEqual({ ended: 3000, ended_run: 'p3' })
+
+    // A family's: only a run where none of its members is an issue.
+    const fam = [run({ run_id: 'f1', scan: 'f1', started_ts: 1000 }), run({ run_id: 'f2', scan: 'f2', started_ts: 2000 })]
+    const famRows = runEntries(fam, [ok('f1', 'list b1', 0, 1100), bad('f1', 'list b2', 1, 1100), ok('f2', 'list b1', 0, 2100), ok('f2', 'list b2', 1, 2100)])
+    expect(acceptanceEnd({ phase: 'list', since: 0 }, famRows)).toEqual({ ended: 2000, ended_run: 'f2' })
+  })
+
+  it('a schedule acceptance ends at the first scheduled scan run strictly after `since`, whatever became of it', () => {
+    const rows = runEntries(cw.runs, cw.phases)
+    const t20 = T('2026-12-20T07:00:00Z')
+    const resumed = runEntries([...cw.runs, run({ run_id: 'd20', scan: '2026-12-20', status: 'failed', started_ts: t20, finished_ts: t20 + 60, trigger: 'schedule' }),
+      run({ run_id: 'l21', scan: '2026-12-21', kind: 'listing', started_ts: t20 + 86400, trigger: 'schedule' })], cw.phases)
+    expect([
+      acceptanceEnd({ phase: SCHEDULE, since: T('2026-12-17T07:00:00Z') }, rows),
+      acceptanceEnd({ phase: SCHEDULE, since: T('2026-12-17T07:00:00Z') - 1 }, rows),
+      acceptanceEnd({ phase: SCHEDULE, since: T('2026-12-17T07:00:00Z') }, resumed),
+      acceptanceEnd({ phase: SCHEDULE, since: t20 }, resumed),
+    ]).toEqual([null, { ended: T('2026-12-17T07:00:00Z'), ended_run: 'd17' }, { ended: t20, ended_run: 'd20' }, null])
   })
 })
