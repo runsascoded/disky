@@ -72,7 +72,8 @@ def _norm(note: str | None, store_dir) -> str | None:
 
 def test_compaction_record_due(interval_store, tmp_path, monkeypatch):
     """Due: started on the generation's newest scan, then `read`, `due`, `fold` → `sorts` (the interval fold's hook moves
-    it on), `upload`, `pointer`, `prune`; finished `succeeded`, its gen naming the new generation."""
+    it on), `verify` (the content check), `upload`, `pointer`, `prune`; finished `succeeded`, its gen naming the new
+    generation."""
     monkeypatch.setattr(ar, "NOTE_S", 1e12)  # no throttled progress notes: a deterministic call list
     rec = FakeRecorder()
     doc = ar.run_compaction(Store(str(interval_store)), ic.compactor(RG), "g", interval_store, tmp_path / "w",
@@ -80,7 +81,7 @@ def test_compaction_record_due(interval_store, tmp_path, monkeypatch):
     assert doc["compact"]["gen"] == "g.c001"
     assert rec.calls == [
         ("start", DATES[3], "interval-store/g"),
-        *_phases("read", "due", "fold", "sorts", "upload", "pointer", "prune"),
+        *_phases("read", "due", "fold", "sorts", "verify", "upload", "pointer", "prune"),
         ("finish", "succeeded", None, "interval-store/g → g.c001"),
     ]
     assert {k: _norm(v, interval_store) for k, v in rec.notes.items()} == {
@@ -88,6 +89,7 @@ def test_compaction_record_due(interval_store, tmp_path, monkeypatch):
         "due": "every 2s: 2 scans past the base (1 runs: L1)",
         "fold": "3 ranges, <n> rows in <s>; work disk peak <GiB>, RSS peak <GiB>",
         "sorts": "4 scans; <n> rows; <n> versions; 3 sorts; work disk peak <GiB>, RSS peak <GiB>",
+        "verify": "pass: 3 ranges, 1 tables, 3 answer digests, 4 scans in <s>",
         "upload": "<n> files, <GiB> to <store>/interval-store/g.c001/ in <s>",
         "pointer": "g/successor.json → g.c001; CURRENT.json → g.c001",
         "prune": "g: <n> objects, <GiB> kept (0h old)",
@@ -114,7 +116,7 @@ def test_compaction_record_superseded(interval_store, tmp_path, monkeypatch):
     assert (sup.startswith(f"manifests/{DATES[4]}"), doc["predecessors"]) == (True, [])
     assert rec.calls == [
         ("start", DATES[3], "interval-store/g"),
-        *_phases("read", "due", "fold", "sorts", "upload", "pointer"),
+        *_phases("read", "due", "fold", "sorts", "verify", "upload", "pointer"),
         ("finish", "nop", None, f"interval-store/g (superseded: {sup}, not published)"),
     ]
     assert rec.notes["pointer"] == f"superseded: {sup} landed on g during the fold; g.c001 deleted, not published"

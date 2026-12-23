@@ -42,6 +42,7 @@ import pyarrow.parquet as pq
 
 from . import append_runner as ar
 from . import interval_append as ia
+from . import interval_compact_verify as icv
 from .interval_churn import has_churn, with_churn
 from .interval_level import LEVEL_FLAG, leveled, record_level
 from . import interval_store as ist
@@ -478,8 +479,8 @@ def fold_gen(gen_dir: Path, out: Path, work: Path, *, gen: str, runs: list[dict]
 def compact_gen(gen_dir: Path, out: Path, work: Path, *, gen: str, new_gen: str, level: int | None, rg_rows: int = ist.SERVED_RG,
                 threads: int = 4, mem: str = "4GB", jobs: int = 1, rule: dict | None = None) -> dict:
     """The generation `gen` (its base and the newest manifest's runs, in `gen_dir`) folded into the new generation
-    `new_gen` in `out` (`fold`), and `compaction.json` (its rule: `rule`, `append_runner.compaction_doc`'s; else
-    `{"level": level}`). Returns a summary. (The published path is `append_runner.compact_store` with `compactor()`.)"""
+    `new_gen` in `out` (`fold`), checked against `gen` (`interval_compact_verify`: its marker in `out`; a failure raises),
+    and `compaction.json` (its rule: `rule`, `append_runner.compaction_doc`'s; else `{"level": level}`). Returns a summary. (The published path is `append_runner.compact_store` with `compactor()`.)"""
     t0 = monotonic()
     store = LocalRunStore(gen_dir, work / "lease", gen)
     base = store.read_json("scans.json")
@@ -488,11 +489,15 @@ def compact_gen(gen_dir: Path, out: Path, work: Path, *, gen: str, new_gen: str,
         raise SystemExit(f"{gen}: no runs to compact")
     runs = store.read_json(newest)["runs"]
     got = fold(gen_dir, out, work, gen=gen, new_gen=new_gen, runs=runs, rg_rows=rg_rows, threads=threads, mem=mem, jobs=jobs)
+    check = icv.compaction_hook(gen_dir, out, work, gen=gen, new=new_gen, manifest=newest, threads=threads, mem=mem, jobs=jobs)
+    if not check["pass"]:
+        raise SystemExit(f"compact {gen} → {new_gen}: {check['failure']}")
     comp = {"from": gen, "manifest": newest, "runs": [r["key"] for r in runs], "base_scans": len(base["scans"]), "scans": got["scans"],
             **(rule if rule is not None else {"level": level})}
     (out / COMPACTION).write_text(json.dumps(comp, indent=1) + "\n")
     s = round(monotonic() - t0, 1)
-    return {"from": gen, "gen": new_gen, "runs": comp["runs"], "scans": got["scans"], "rows": got["rows"], "sorts": got["sorts"], "s": s}
+    return {"from": gen, "gen": new_gen, "runs": comp["runs"], "scans": got["scans"], "rows": got["rows"], "sorts": got["sorts"], "verify": check["note"],
+            "s": s}
 
 
 def fold(gen_dir: Path, out: Path, work: Path, *, gen: str, new_gen: str, runs: list[dict], rg_rows: int = ist.SERVED_RG, threads: int = 4,
@@ -508,12 +513,13 @@ def fold(gen_dir: Path, out: Path, work: Path, *, gen: str, new_gen: str, runs: 
 
 
 def compactor(rg_rows: int = ist.SERVED_RG) -> ar.Compactor:
-    """The interval store's plug into the shared compaction (`append_runner.compact_store`): `fold`, the publish order
-    (data, then `scans.json`, the generation's liveness marker), predecessors pruned after the grace."""
+    """The interval store's plug into the shared compaction (`append_runner.compact_store`): `fold`, its content check
+    before anything is published (`interval_compact_verify`), the publish order (data, then `scans.json`, the
+    generation's liveness marker), predecessors pruned after the grace once their successor is verified."""
     from .interval_local import publish_order, publish_tier, reads
 
     return ar.Compactor(prefix=PREFIX, fold=lambda *a, **kw: fold(*a, **kw, rg_rows=rg_rows), publish_order=publish_order, last=("scans.json",),
-                        keep=reads, publish_tier=publish_tier)
+                        keep=reads, publish_tier=publish_tier, verify=icv.compaction_hook, gate=icv.gate)
 
 
 def due(gen_dir: Path, policy: ar.Policy | int | None) -> str | None:
@@ -535,5 +541,6 @@ def carry_markers(store: Store, old: str, into: str, files: Iterable[str] | None
 
 def prune_predecessors(store: Store, gen: str, *, now: float, grace_s: float = ar.GRACE_S, dry_run: bool = False,
                        only: Collection[str] | None = None, log: Callable[[str], None] = err) -> list[dict]:
-    """`append_runner.prune_predecessors` over this store."""
-    return ar.prune_predecessors(store, PREFIX, gen, now=now, grace_s=grace_s, dry_run=dry_run, only=only, log=log)
+    """`append_runner.prune_predecessors` over this store: a predecessor goes only once its successor's content check
+    passed and names it (`interval_compact_verify.gate`)."""
+    return ar.prune_predecessors(store, PREFIX, gen, now=now, grace_s=grace_s, dry_run=dry_run, only=only, gate=icv.gate, log=log)

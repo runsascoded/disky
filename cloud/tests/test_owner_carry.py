@@ -17,6 +17,7 @@ from dt_cloud import append_runner as ar
 from dt_cloud import index_footer as fx
 from dt_cloud import interval_append as ia
 from dt_cloud import interval_compact as ic
+from dt_cloud import interval_compact_verify as icv
 from dt_cloud import interval_store as ist
 from dt_cloud.blobstore import Store
 from dt_cloud.owner_carry import OwnerCarry, tag
@@ -347,11 +348,11 @@ def test_without_the_setting_the_job_and_the_generation_are_what_they_were(d1, t
     carried_dir, carried = _world(tmp_path / "carried")
     ar.run_compaction(carried, ic.compactor(RG), "g", carried_dir, tmp_path / "carried" / "w", carry=carry(), **compact_kw())
     # A scan's entry names its source's path, under each world's own `tmp_path`; a served sort's sidecar records its
-    # wall time (`s`), compared without it.
+    # wall time (`s`), compared without it; the content check its seconds and time.
     gen_of = lambda d: d / ist.PREFIX / "g.c001"  # noqa: E731
-    timed = lambda k: k.startswith("served/") and k.endswith(".json")  # noqa: E731
+    timed = lambda k: (k.startswith("served/") and k.endswith(".json")) or k == icv.MARKER  # noqa: E731
     bytes_of = lambda d: {k: v for k, v in ar.md5s(gen_of(d)).items() if k != "scans.json" and not timed(k)}  # noqa: E731
-    sidecars = lambda d: {k: {f: x for f, x in json.loads((gen_of(d) / k).read_text()).items() if f != "s"}  # noqa: E731
+    sidecars = lambda d: {k: {f: x for f, x in json.loads((gen_of(d) / k).read_text()).items() if f not in ("s", *(("time",) if k == icv.MARKER else ()))}  # noqa: E731
                           for k in ar.md5s(gen_of(d)) if timed(k)}
     assert bytes_of(carried_dir) == bytes_of(plain_dir)
     assert sidecars(carried_dir) == sidecars(plain_dir)

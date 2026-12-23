@@ -116,7 +116,7 @@ def test_add_compacts_every_two_to_the_level_scans(run):
         "level": LEVEL}
     # The compacted generation is a base: no runs, no manifests.
     assert sorted(p.name for p in (root / "g.c002").iterdir()) == sorted(
-        ["compaction.json", "pv", "pvl", "ranges.json", "rd", "scans.json", "served", *(["sv", "svt"] if run["owned"] else [])])
+        ["compaction-verify.json", "compaction.json", "pv", "pvl", "ranges.json", "rd", "scans.json", "served", *(["sv", "svt"] if run["owned"] else [])])
 
 
 @pytest.mark.parametrize("gen,through", [("g.c001", DATES[5]), ("g.c002", DATES[9])])
@@ -250,10 +250,13 @@ def test_an_interrupted_compaction_is_redone(run, tmp_path):
 
 
 def _timeless(gen: Path) -> dict[str, bytes]:
-    """A generation's files, each served sort's record (`served/<sort>.json`) without its seconds (`s`)."""
+    """A generation's files, each served sort's record (`served/<sort>.json`) without its seconds (`s`), the content
+    check's (`compaction-verify.json`) without its seconds and time."""
     out = files(gen)
     for k in [k for k in out if k.startswith("served/") and k.endswith(".json") and k != "served/stats.json"]:
         out[k] = json.dumps({**json.loads(out[k]), "s": None}, sort_keys=True).encode()
+    if (k := "compaction-verify.json") in out:
+        out[k] = json.dumps({**json.loads(out[k]), "s": None, "time": None}, sort_keys=True).encode()
     return out
 
 

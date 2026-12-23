@@ -15,6 +15,7 @@ from click.testing import CliRunner
 from conftest import tree_mem
 from dt_cloud import append_runner as ar
 from dt_cloud import interval_compact as ic
+from dt_cloud import interval_compact_verify as icv
 from dt_cloud import interval_local as il
 from dt_cloud import interval_store as ist
 from dt_cloud.blobstore import Store
@@ -84,10 +85,11 @@ def _copy(stores: dict, dst: Path) -> Path:
 
 def _gen_files(d: Path) -> dict[str, bytes]:
     """A generation's files but its compaction record, each served sort's record without its seconds (`s`, a wall time
-    that rounds to 0.1 on a loaded machine)."""
+    that rounds to 0.1 on a loaded machine), the content check's without its seconds and time."""
     out = {p.relative_to(d).as_posix(): p.read_bytes() for p in sorted(d.rglob("*")) if p.is_file() and p.name != ar.COMPACTION}
     for k in [k for k in out if k.startswith("served/") and k.endswith(".json") and k != "served/stats.json"]:
         out[k] = json.dumps({**json.loads(out[k]), "s": None}, sort_keys=True).encode()
+    out[icv.MARKER] = json.dumps({**json.loads(out[icv.MARKER]), "s": None, "time": None}, sort_keys=True).encode()
     return out
 
 

@@ -8,7 +8,9 @@ ones, and deletes the rest whose newest write is older than the grace (a reader 
 - `-t interval-store`: kept are `CURRENT.json`'s generation and its successors, plus `-k`. `-l` (the scan step's mode)
   narrows the candidates to the current one's lineage (what it was compacted or backfilled from): superseded by
   construction. Without `-l`, every other generation is a candidate (a rebuild's predecessor): review the dry run, and
-  `-k` any the site pins (`INTERVAL_STORE_GEN`). A lineage generation's parity markers move to the current one first
+  `-k` any the site pins (`INTERVAL_STORE_GEN`). A compaction's predecessor is kept until its successor's content check
+  passed and names it (`interval_compact_verify.gate`: `compaction not content-verified`), and that successor with it
+  (`needed to verify <it>`). A lineage generation's parity markers move to the current one first
   (`carry_markers`), and it keeps its `successor.json` (the forwarding record), as a prune does.
 - `-t static-names`: kept are the `-k` generations, required: the job can't see which one each site reads
   (`STATIC_GEN`, per store and per env: a dev stack may read a newer one than prod), so the caller names them all; and
@@ -28,6 +30,7 @@ from click import Choice, IntRange, command, option
 
 from . import append_runner as ar
 from . import interval_compact as ic
+from . import interval_compact_verify as icv
 from . import interval_store as ist
 from .blobstore import Store, store_url
 from .static_names import err
@@ -74,8 +77,15 @@ def plan(store: Store, kind: str, keep: list[str], *, lineage_only: bool, grace_
             key = lineage_record(store, child)
             cutovers[parent] = store.mtimes(f'{prefix}/{child}').get(key, now)
         cur = newest
+    dirs = gen_dirs(store, prefix)
+    # A compaction's predecessor goes only once its successor's content check passed and names it, and its successor
+    # stays while it waits (a check reads both).
+    live = {g for g, fs in dirs.items() if any(k != f"{prefix}/{g}/{ar.SUCCESSOR}" for k in fs)}
+    compacted = {p: s for p, s in icv.successors(store, prefix, dirs).items() if p in live} if kind == "interval-store" else {}
+    verdict = {p: icv.gate(store, prefix, p, s) for p, s in compacted.items()}
+    compacted_into = {s: p for p, s in compacted.items()}
     out = []
-    for g, files in sorted(gen_dirs(store, prefix).items()):
+    for g, files in sorted(dirs.items()):
         # a compacted generation keeps its forwarding record (`add -g <it>` follows it), in both stores
         files = {k: n for k, n in files.items() if k != f"{prefix}/{g}/{ar.SUCCESSOR}"}
         if not files:
@@ -89,6 +99,10 @@ def plan(store: Store, kind: str, keep: list[str], *, lineage_only: bool, grace_
             rec.update(action="keep", reason="current" if g == cur or (kind == "interval-store" and g not in keep) else "kept (-k)")
         elif lineage_only and g not in line:
             rec.update(action="keep", reason="not in the current generation's lineage (-l)")
+        elif verdict.get(g) is not None:
+            rec.update(action="keep", reason=verdict[g])
+        elif (p := compacted_into.get(g)) is not None and verdict[p] is not None:
+            rec.update(action="keep", reason=f"needed to verify {p} ({verdict[p]})")
         elif now - mt < grace_s:
             rec.update(action="keep", reason=f"written {round((now - mt) / 3600)}h ago (grace {round(grace_s / 3600)}h)")
         else:

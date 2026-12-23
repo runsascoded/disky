@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from dt_cloud import interval_compact_verify as icv
 from dt_cloud import scan_retire as sr
 from dt_cloud import store_gen_gc as gc
 from dt_cloud.blobstore import Store
@@ -32,6 +33,12 @@ def test_collects_completed_migration_parent_preserving_alias_and_parity(store, 
     store.write_text(key, '{"from":"old"}')
     os.utime(store.uri(key), (1, 1))
     assert sr.lineage(store, 'new') == ['new', 'old']
+    if record == 'compaction.json':
+        # a compaction's parent stays until the compaction's content check passes and names it
+        assert [(r['gen'], r['action'], r['reason']) for r in gc.run(store, P, [], lineage_only=True, now=NOW, grace_s=100, execute=True)] == [
+            ('new', 'keep', 'current'), ('old', 'keep', icv.REASON), ('unlinked', 'keep', "not in the current generation's lineage (-l)"),
+        ]
+        store.write_text(f'{P}/new/{icv.MARKER}', json.dumps({'from': 'old', 'pass': True}))
     calls = []
     monkeypatch.setattr(gc.ic, 'carry_markers', lambda s, old, new: calls.append((old, new)) or 0)
     records = gc.run(store, P, [], lineage_only=True, now=NOW, grace_s=100, execute=True)

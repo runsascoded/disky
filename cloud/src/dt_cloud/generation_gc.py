@@ -14,6 +14,8 @@ from uuid import uuid4
 from click import Choice, IntRange, command, option
 
 from . import append_runner as ar
+from . import interval_compact_verify as icv
+from . import interval_store as ist
 from .blobstore import Store
 from .static_names import err
 from .store_gen_gc import GRACE_S, gen_dirs
@@ -75,6 +77,11 @@ def plan(
         for pin in list(protected):
             if s.exists(f'{prefix}/{pin}/{ar.SUCCESSOR}'):
                 protected.add(ar.chain(s, prefix, pin)[-1])
+    # Interval-store generations each copy holds that were compacted into another (`{successor: predecessor}`): a
+    # successor stays while its predecessor's content check fails (the check reads both).
+    compacted_into = [{s.read_json(f'{prefix}/{g}/{ar.SUCCESSOR}')['gen']: g for g, fs in inventory.items()
+                       if f'{prefix}/{g}/{ar.SUCCESSOR}' in fs and len(fs) > 1} if prefix == ist.PREFIX else {}
+                      for s, inventory in zip(stores, inventories)]
     records = []
     for gen in names:
         files = [{k: n for k, n in d.get(gen, {}).items() if k != f'{prefix}/{gen}/{ar.SUCCESSOR}'} for d in inventories]
@@ -83,7 +90,7 @@ def plan(
         reason = 'current' if gen == current else 'pinned or candidate input' if gen in protected else None
         cutovers = []
         if reason is None:
-            for s in stores:
+            for s, into in zip(stores, compacted_into):
                 chain = ar.chain(s, prefix, gen)
                 if len(chain) < 2 or chain[-1] != current:
                     reason = 'no published forwarding chain to current in every copy'
@@ -96,11 +103,18 @@ def plan(
                     if s.exists(marker) and s.read_json(marker).get('from') != old:
                         reason = 'successor publication not verified'
                         break
+                    if old == gen and prefix == ist.PREFIX and (why := icv.gate(s, prefix, old, new)) is not None:
+                        # an interval-store predecessor: its successor's content check, in this copy
+                        reason = why
+                        break
                     if old == gen:
                         cutovers.extend(s.mtimes(f'{prefix}/{old}').values())
                         if s.exists(marker):
                             cutovers.append(s.mtimes(f'{prefix}/{new}').get(marker, now))
                 if reason:
+                    break
+                if (p := into.get(gen)) is not None and (why := icv.gate(s, prefix, p, gen)) is not None:
+                    reason = f'needed to verify {p} ({why})'
                     break
         retired_at = max(cutovers) if cutovers else None
         if reason is None and now - retired_at < grace_s:

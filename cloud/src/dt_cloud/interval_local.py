@@ -635,7 +635,7 @@ def prune_cmd(gen, grace_s, as_json, dry_run, store_root) -> None:
               f"{len(doc['folded']['runs'])} folded runs: {doc['objects']:,} objects, {doc['bytes']:,} B")
         for p in doc["predecessors"]:
             print(f"  generation {p['gen']} → {p['into']} ({p['age_s']:,} s ago): {p['objects']:,} objects, {p['bytes']:,} B, "
-                  + ("due" if p["due"] else "kept"))
+                  + ("due" if p["due"] else f"kept ({p['held']})" if "held" in p else "kept"))
         for r in doc["folded"]["runs"]:
             print(f"  folded {r['key']}: {r['objects']:,} objects, {r['bytes']:,} B")
         print(f"  manifests kept: {', '.join([*doc['folded']['grace'], *([doc['folded']['manifest']] if doc['folded']['manifest'] else [])]) or 'none'}")

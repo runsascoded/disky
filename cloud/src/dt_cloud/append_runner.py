@@ -2675,14 +2675,17 @@ def carry_markers(store, prefix: str, old: str, into: str, files: Iterable[str] 
 
 def prune_predecessors(store, prefix: str, gen: str, *, now: float, grace_s: float = GRACE_S, dry_run: bool = False,
                        only: Collection[str] | None = None, retire: Callable[[str], int] | None = None,
-                       log: Callable[[str], None] = err) -> list[dict]:
+                       gate: Callable[..., str | None] | None = None, log: Callable[[str], None] = err) -> list[dict]:
     """Each generation `gen` was compacted from (its `compaction.json`'s `from`, and theirs while unpruned), deleted from
     `store` once its successor's `compaction.json` is `grace_s` old — but for its `successor.json` — unless the pointer
-    names it. One record per predecessor still holding files: `{gen, into, objects, bytes, age_s, due, deleted}` (`into`:
-    the generation compacted from it; `due`: past the grace, not current and (given `only`, a plan checked earlier) in
-    `only`, so deleted unless `dry_run`: a generation the plan didn't name is never deleted, whatever changed). `retire`
-    (`owner_carry`): called with each generation about to go, first, so a failure leaves its files for the next prune to
-    find (`owner_rows`: what it deleted)."""
+    names it or `gate` holds it. One record per predecessor still holding files: `{gen, into, objects, bytes, age_s, due,
+    deleted}` (`into`: the generation compacted from it; `due`: past the grace, not current, not held and (given `only`,
+    a plan checked earlier) in `only`, so deleted unless `dry_run`: a generation the plan didn't name is never deleted,
+    whatever changed), and `held`: why `gate(store, prefix, old, into)` keeps it (`Compactor.gate`; the interval store's:
+    its successor's content check, `interval_compact_verify.gate`), or that the generation compacted into it is held so
+    (`needed to verify <it>`: a check of that compaction reads both). Every verdict is taken before anything is deleted.
+    `retire` (`owner_carry`): called with each generation about to go, first, so a failure leaves its files for the next
+    prune to find (`owner_rows`: what it deleted)."""
     # The chain first (a pruned generation's `compaction.json` goes with it), newest first, to the first pruned one.
     found = []
     g = gen
@@ -2693,13 +2696,19 @@ def prune_predecessors(store, prefix: str, gen: str, *, now: float, grace_s: flo
             break
         found.append((g, old, store.mtimes(f"{prefix}/{g}")[key], files))
         g = old
+    verdict = {old: gate(store, prefix, old, g) for g, old, _, _ in found} if gate is not None else {}
+    compacted_into = {g: old for g, old, _, _ in found}
     out = []
     cur = current(store, prefix)
     for g, old, mt, files in found:
         age = now - mt
         planned = only is None or old in only
-        go = age >= grace_s and old != cur and planned
-        rec = {"gen": old, "into": g, "objects": len(files), "bytes": sum(files.values()), "age_s": round(age), "due": go, "deleted": 0}
+        held = verdict.get(old)
+        if held is None and (p := compacted_into.get(old)) is not None and verdict.get(p) is not None:
+            held = f"needed to verify {p} ({verdict[p]})"
+        go = age >= grace_s and old != cur and planned and held is None
+        rec = {"gen": old, "into": g, "objects": len(files), "bytes": sum(files.values()), "age_s": round(age), "due": go, "deleted": 0,
+               **({"held": held} if held is not None else {})}
         if go and not dry_run:
             if retire is not None:
                 rec["owner_rows"] = retire(old)
@@ -2707,7 +2716,8 @@ def prune_predecessors(store, prefix: str, gen: str, *, now: float, grace_s: flo
             rec["deleted"] = store.delete(sorted(files))
         log(f"prune {old} (compacted into {g} {round(age)}s ago): {len(files)} objects, {rec['bytes']:,} B "
             + ("deleted" if go and not dry_run else "would be deleted" if go else f"kept (grace {grace_s:.0f}s" + (", current" if old == cur else "")
-                                                                                   + ("" if planned else ", not in the plan") + ")"))
+                                                                                   + ("" if planned else ", not in the plan")
+                                                                                   + (f", {held}" if held is not None else "") + ")"))
         out.append(rec)
     return out
 
@@ -2768,6 +2778,13 @@ class Compactor:
     #: Whether `fold` takes `source`: the generation's store URL (`store.uri(<prefix>/<gen>)`), to copy what it reads many
     #: times onto the work disk around `gen_dir` (a bucket mount).
     source: bool = False
+    #: The new generation checked against the old before anything is published: `verify(gen_dir, out, work, *, gen, new,
+    #: manifest, threads, mem, jobs, log)` → `{pass, note, failure}`, writing its marker into `out` (published with the
+    #: generation). A failure publishes nothing (`compact_store`). None: unchecked.
+    verify: Callable[..., dict] | None = None
+    #: Whether a predecessor may leave the store (`prune_predecessors`): `gate(store, prefix, old, into)` → None, or why
+    #: it stays (its successor `into` isn't verified). None: no condition but the grace.
+    gate: Callable[..., str | None] | None = None
 
 
 #: Files hashed at a time for `compaction.json`'s md5s (hashlib releases the GIL over each 1 MiB block).
@@ -2869,6 +2886,16 @@ def compact_store(store, c: Compactor, gen: str, gen_dir: Path, work: Path, *, p
         progress.end(f"failed: {type(e).__name__}: {e}", failed=True)
         raise
     progress.end(f"{fold_note(summary)}; work disk peak {disk.take()} GiB, RSS peak {rss_peak_gb()} GiB")
+    if c.verify is not None:
+        # Before anything of `new` is published (and before `compaction.json`'s md5s: the marker is one of its files).
+        with phase(rec, "verify") as ph:
+            check = c.verify(gen_dir, out, work, gen=gen, new=new, manifest=manifest, threads=threads, mem=mem, jobs=jobs, log=log)
+            ph.note = check["note"]
+            if not check["pass"]:
+                if not promote:
+                    store.delete(sorted(store.listing(new_prefix)))  # the candidate's record, all of it there is
+                raise SystemExit(f"compact {gen} → {new}: {check['failure']}; nothing published, {CURRENT} unchanged (the check: {out})")
+        summary["verify"] = check["note"]
     comp = {"from": gen, "manifest": manifest, "runs": [r["key"] for r in runs], "base_scans": base_scans,
             "scans": len(json.loads((out / "scans.json").read_text())["scans"]), **compaction_doc(policy, why), **({} if promote else {"candidate": True})}
     if c.md5s:
@@ -3120,8 +3147,9 @@ def compact_generation(store, c: Compactor, gen: str, mount: Path, work: Path, *
         if c.prune and promote and not doc["compact"].get("superseded"):
             with phase(rec, "prune") as ph:
                 doc["predecessors"] = prune_predecessors(store, c.prefix, doc["compact"]["gen"], now=time.time() if now is None else now, grace_s=grace_s,
-                                                           retire=carry.retire if carry is not None else None, log=log)
-                ph.note = "; ".join(f"{p['gen']}: {p['objects']} objects, {gib(p['bytes'])} " + ("deleted" if p["deleted"] else f"kept ({round(p['age_s'] / 3600)}h old)")
+                                                           retire=carry.retire if carry is not None else None, gate=c.gate, log=log)
+                ph.note = "; ".join(f"{p['gen']}: {p['objects']} objects, {gib(p['bytes'])} "
+                                    + ("deleted" if p["deleted"] else f"kept ({round(p['age_s'] / 3600)}h old" + (f", {p['held']}" if "held" in p else "") + ")")
                                     for p in doc["predecessors"]) or "no predecessor holds files"
     except BaseException as e:
         rec.finish("failed", error=f"{type(e).__name__}: {e}")
