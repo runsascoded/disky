@@ -184,6 +184,15 @@ dt-cloud interval-store add [-g GEN] -L LAYOUT -s SCANS -o STORE  # Append every
                           # (`COMPACTING`) without appending, a deferral the next `add` catches up
                           # `interval-store mirror -o STORE [-g GEN] -w DIR`: `add`'s read alone (what it mirrors of the generation;
                           # off R2/S3, like GCS, every file in 64 MiB ranged slices over 32 workers, its slowest slice logged)
+dt-cloud interval-store verify-compaction -o STORE -g GEN [-F ROOT] [-i I -n N]  # A compaction checked against its
+                          # predecessor (`interval_compact_verify.py`, specs/compaction-verify.md): per key range the
+                          # predecessor's fold (base + folded runs, one row per version identity, its own SQL) vs GEN's range
+                          # files (rows, sum/xor of row hashes, the first differing rows), answer digests Σ h·(W(vt)−W(vf))
+                          # mod 2^64 over every range file and served sort, the roster → `GEN/compaction-verify.json`. Every
+                          # compaction runs it before publishing (a failure publishes nothing, exits nonzero); a predecessor
+                          # leaves the store (`add`'s prune, `prune`, `store-gc`, `generation-gc`) only once its successor's
+                          # marker passes and names it (else `compaction not content-verified`; the successor stays too).
+                          # `-F`: the predecessor held at another root, laid out as itself; `-i`/`-n`: ranges over tasks
 dt-cloud interval-store backfill-attribution -O NEW -o STORE [-s ROOT]  # The roster attribution table
                           # (specs/attr-interval-table.md): each scan's `attribution.parquet` (`path-index -a` writes it
                           # beside the sorts; key `(depth, path)`, change columns `user`, `source`, `evidence`) versioned
