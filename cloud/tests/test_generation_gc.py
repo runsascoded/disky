@@ -16,12 +16,14 @@ def world(tmp_path):
     for s in stores:
         s.write_text(f'{P}/CURRENT.json', '{"gen":"g2"}')
         s.write_text(f'{P}/g2/scans.json', '{"scans":[{"id":"s1"}]}')
-        s.write_text(f'{P}/g2/compaction.json', '{"from":"g1","files":{"data":"hash","scans.json":"hash"}}')
+        s.write_text(f'{P}/g2/compaction.json', '{"from":"g1","files":{"compaction-verify.json":"hash","data":"hash","scans.json":"hash"}}')
         for gen in ('g0', 'g1', 'g2', 'meta', 'src', 'unlinked'):
             s.write_text(f'{P}/{gen}/data', 'abc')
         for gen, successor in (('g0', 'g1'), ('g1', 'g2')):
             s.write_text(f'{P}/{gen}/successor.json', '{"gen":"' + successor + '"}')
         s.write_text(f'{P}/g1/compaction.json', '{"from":"g0"}')
+        for gen, old in (('g1', 'g0'), ('g2', 'g1')):  # each compaction content-verified (static_compact_verify)
+            s.write_text(f'{P}/{gen}/compaction-verify.json', '{"from":"' + old + '","pass":true}')
         for key in s.listing(P):
             os.utime(s.uri(key), (1, 1))
     return stores
@@ -38,9 +40,9 @@ def test_collects_only_forwarded_predecessors_and_keeps_tombstones(tmp_path):
     assert [(r['gen'], r['action']) for r in records] == [
         ('g0', 'delete'), ('g1', 'delete'), ('g2', 'keep'), ('meta', 'keep'), ('src', 'keep'), ('unlinked', 'keep'),
     ]
-    assert [[c['deleted'] for c in r['copies']] for r in records if r['action'] == 'delete'] == [[1, 1], [2, 2]]
+    assert [[c['deleted'] for c in r['copies']] for r in records if r['action'] == 'delete'] == [[1, 1], [3, 3]]
     expected = [f'{P}/{key}' for key in [
-        'CURRENT.json', 'g0/successor.json', 'g1/successor.json', 'g2/compaction.json', 'g2/data', 'g2/scans.json',
+        'CURRENT.json', 'g0/successor.json', 'g1/successor.json', 'g2/compaction-verify.json', 'g2/compaction.json', 'g2/data', 'g2/scans.json',
         'meta/data', 'src/data', 'unlinked/data',
     ]]
     assert [sorted(s.listing(P)) for s in stores] == [expected, expected]

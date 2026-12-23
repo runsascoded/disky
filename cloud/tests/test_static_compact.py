@@ -19,6 +19,7 @@ from click.testing import CliRunner
 
 from dt_cloud import append_runner as ar
 from dt_cloud import static_compact as sk
+from dt_cloud import static_compact_verify as scv
 from dt_cloud import static_drill as sd
 from dt_cloud import static_local as sl
 from dt_cloud import static_measure as sme
@@ -43,9 +44,9 @@ def _compact(store: Path, work: Path, *extra: str) -> dict:
 
 
 #: What a compacted generation has that a build doesn't (its record, its manifests, the runs appended to it since and
-#: their carried catalog counts, its successor record), and the catalog's `meta.json`
+#: their carried catalog counts, its successor record, its content check's marker), and the catalog's `meta.json`
 #: (its `s`: seconds, which no two builds share either), compared apart.
-OWN = ("compaction.json", "manifests/", "catalog/meta.json", "deltas/", "state/", ar.SUCCESSOR)
+OWN = ("compaction.json", "manifests/", "catalog/meta.json", "deltas/", "state/", ar.SUCCESSOR, scv.MARKER)
 
 
 def _md5s(d: Path) -> dict[str, str]:
@@ -1503,7 +1504,7 @@ def test_a_seed_through_the_spills_carries_the_finished_measured_ranges(tmp_path
 def test_a_compactions_record_phases_its_fold_drill_and_anchors(world, tmp_path, monkeypatch):
     """A static compaction's run on /scans: the fold's record phases `fold` (intervals, shards, catalog), `drill` and
     `anchors` (the fold's `done` hook moves it on), each ended done (`fold`'s and `drill`'s notes naming their parts'
-    seconds), before `upload`."""
+    seconds), then `verify` (its content check's one line), before `upload`."""
     from dt_cloud.blobstore import Store
     from test_maint_runs import FakeRecorder
 
@@ -1518,11 +1519,14 @@ def test_a_compactions_record_phases_its_fold_drill_and_anchors(world, tmp_path,
         ar.run_compaction(Store(str(store)), sk.compactor(), "g", store, tmp_path / "w", policy=1, force=True, log=lambda m: None, rec=rec)
     begun = [c[1] for c in rec.calls if c[0] == "begin"]
     fold = begun[begun.index("fold"):begun.index("upload") + 1]
-    ended = [c for c in rec.calls if c[0] == "end" and c[1] in ("fold", "drill", "anchors")]
-    # the last of them ends with the fold's summary (`compact_store`), the others with their parts' seconds
+    ended = [c for c in rec.calls if c[0] == "end" and c[1] in ("fold", "drill", "anchors", "verify")]
+    # the last of the fold's ends with its summary (`compact_store`), the others with their parts' seconds
     parts = {p: [x for x in re.findall(r"(?:^|; )([a-z/-]+) [\d.]+s", rec.notes[p]) if "/" not in x] for p in ("fold", "drill")}
-    assert (fold, ended, parts) == (["fold", "drill", "anchors", "upload"], [("end", p, "done") for p in ("fold", "drill", "anchors")],
-                                    {"fold": ["intervals", "shards", "catalog"], "drill": ["drill"]})
+    verify = re.sub(r"\d[\d,.]*", "N", rec.notes["verify"])
+    assert (fold, ended, parts, verify) == (["fold", "drill", "anchors", "verify", "upload"],
+                                            [("end", p, "done") for p in ("fold", "drill", "anchors", "verify")],
+                                            {"fold": ["intervals", "shards", "catalog"], "drill": ["drill"]},
+                                            "pass: N ranges, N suffix rows, N cells, N long + N short members' roots, N scans in Ns")
 
 
 def test_heavy_chunks_combine_in_parts_to_the_same_generation(world, tmp_path, monkeypatch):

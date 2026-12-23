@@ -15,7 +15,6 @@ from click import Choice, IntRange, command, option
 
 from . import append_runner as ar
 from . import interval_compact_verify as icv
-from . import interval_store as ist
 from .blobstore import Store
 from .static_names import err
 from .store_gen_gc import GRACE_S, gen_dirs
@@ -77,10 +76,11 @@ def plan(
         for pin in list(protected):
             if s.exists(f'{prefix}/{pin}/{ar.SUCCESSOR}'):
                 protected.add(ar.chain(s, prefix, pin)[-1])
-    # Interval-store generations each copy holds that were compacted into another (`{successor: predecessor}`): a
-    # successor stays while its predecessor's content check fails (the check reads both).
+    # Generations each copy holds that were compacted into another (`{successor: predecessor}`): a successor stays while
+    # its predecessor's content check fails (the check reads both). Both stores' compactions are checked
+    # (`interval_compact_verify`, `static_compact_verify`), behind one marker and one gate.
     compacted_into = [{s.read_json(f'{prefix}/{g}/{ar.SUCCESSOR}')['gen']: g for g, fs in inventory.items()
-                       if f'{prefix}/{g}/{ar.SUCCESSOR}' in fs and len(fs) > 1} if prefix == ist.PREFIX else {}
+                       if f'{prefix}/{g}/{ar.SUCCESSOR}' in fs and len(fs) > 1}
                       for s, inventory in zip(stores, inventories)]
     records = []
     for gen in names:
@@ -103,8 +103,8 @@ def plan(
                     if s.exists(marker) and s.read_json(marker).get('from') != old:
                         reason = 'successor publication not verified'
                         break
-                    if old == gen and prefix == ist.PREFIX and (why := icv.gate(s, prefix, old, new)) is not None:
-                        # an interval-store predecessor: its successor's content check, in this copy
+                    if old == gen and (why := icv.gate(s, prefix, old, new)) is not None:
+                        # a predecessor: its successor's content check, in this copy
                         reason = why
                         break
                     if old == gen:

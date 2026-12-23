@@ -14,8 +14,9 @@ ones, and deletes the rest whose newest write is older than the grace (a reader 
   (`carry_markers`), and it keeps its `successor.json` (the forwarding record), as a prune does.
 - `-t static-names`: kept are the `-k` generations, required: the job can't see which one each site reads
   (`STATIC_GEN`, per store and per env: a dev stack may read a newer one than prod), so the caller names them all; and
-  `static-names/CURRENT.json`'s generation (a compaction's pointer) with its successors. A compacted generation keeps
-  its `successor.json` (the forwarding record) in both stores.
+  `static-names/CURRENT.json`'s generation (a compaction's pointer) with its successors. A compaction's predecessor
+  is kept until its successor's content check passed and names it (`static_compact_verify`, the same gate), and that
+  successor with it. A compacted generation keeps its `successor.json` (the forwarding record) in both stores.
 
 A dry run (the default) prints what would go; `-x` deletes. Each line: the generation, objects, bytes, newest write, and
 `delete` / `kept (…)`. Directories without a root `scans.json` generation marker stay held: source caches and
@@ -81,7 +82,7 @@ def plan(store: Store, kind: str, keep: list[str], *, lineage_only: bool, grace_
     # A compaction's predecessor goes only once its successor's content check passed and names it, and its successor
     # stays while it waits (a check reads both).
     live = {g for g, fs in dirs.items() if any(k != f"{prefix}/{g}/{ar.SUCCESSOR}" for k in fs)}
-    compacted = {p: s for p, s in icv.successors(store, prefix, dirs).items() if p in live} if kind == "interval-store" else {}
+    compacted = {p: s for p, s in icv.successors(store, prefix, dirs).items() if p in live}
     verdict = {p: icv.gate(store, prefix, p, s) for p, s in compacted.items()}
     compacted_into = {s: p for p, s in compacted.items()}
     out = []

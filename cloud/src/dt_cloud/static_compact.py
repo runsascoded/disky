@@ -1541,12 +1541,15 @@ def compactor(chunk_rows: int = sl.CHUNK_ROWS, checkpoint: str | None = None, st
     `checkpoint`: the folds' checkpoint root (`fold`). `stage`: the drill's roots staged on the work disk (`STAGE_MODES`;
     from the store, given as the fold's `source`). `fanout`, `anchor_fanout`, `fold_fanout`: its drill measurement's,
     base anchors' and drill fold's helper tasks (`fold`). `keep`: the new generation's `K` (`fold_gen`). `prebuilt`: adopt a
-    fold done elsewhere instead (`prebuilt_fold`)."""
+    fold done elsewhere instead (`prebuilt_fold`). Every compaction is checked against its predecessor before anything is
+    published (`static_compact_verify.compaction_hook`: a failure publishes nothing)."""
+    from .static_compact_verify import compaction_hook
+
     folder = prebuilt_fold(prebuilt) if prebuilt else (lambda *a, **kw: fold(*a, **kw, chunk_rows=chunk_rows, checkpoint=checkpoint, stage=stage, fanout=fanout,
                                                                                          anchor_fanout=anchor_fanout, fold_fanout=fold_fanout, keep=keep))
     return ar.Compactor(prefix=PREFIX, fold=folder,
                         publish_order=sl.publish_order, last=("scans.json", "catalog/meta.json", "drill/meta.json", f"{an.ANCHORS}/meta.json"),
-                        prune=False, md5s=True, keep=reads, publish_tier=sl.publish_tier, source=True)
+                        prune=False, md5s=True, keep=reads, publish_tier=sl.publish_tier, source=True, verify=compaction_hook)
 
 
 #: What the fold never reads of the base: the anchored search (rebuilt), the parity markers. (Its measurement,

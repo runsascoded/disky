@@ -42,6 +42,7 @@ def test_a_forwarding_record_does_not_publish_a_cache_directory(tmp_path):
     contents = {
         'static-names/CURRENT.json': b'{"gen":"live"}\n',
         'static-names/live/scans.json': b'{"scans":[]}\n',
+        'static-names/live/compaction-verify.json': b'{"from":"old","pass":true}\n',  # old's compaction checked
         'static-names/old/scans.json': b'{"scans":[]}\n',
         'static-names/old/successor.json': b'{"gen":"live"}\n',
         'static-names/src/successor.json': b'{"gen":"live"}\n',

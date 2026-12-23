@@ -4332,6 +4332,8 @@ _static_names.add_command(_static_local_build)
 _static_names.add_command(_static_local_add)
 from .static_compact import compact_cmd as _static_compact  # noqa: E402
 _static_names.add_command(_static_compact)
+from .static_compact_verify import verify_compaction_cmd as _static_verify_compaction  # noqa: E402
+_static_names.add_command(_static_verify_compaction)
 main.add_command(_static_names)
 
 from .diff_check import diff_check_cmd as _diff_check  # noqa: E402
