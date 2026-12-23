@@ -131,7 +131,9 @@ Back-test every surviving predecessor/successor pair (#136, 12-23), oldest first
 
 - **r2 (done 12-23, at 879babdbe):** all five surviving pairs pass. Main: `2026-10-15r2b.c002 → c003`, `c003 → c004`, `c004 → c005` (one Batch job, `oa-r2-static-verify-20261223a`; every part compared, `anchored: both`, digests equal, 0 roots differing or orphaned). Meta: `2026-10-15metab → .c001 → .c002`. Markers at `static-names/<gen>/compaction-verify.json`. `2026-10-15r2b → .c001` can't be checked (`.c001` isn't intact): `2026-10-15r2b` stays held (r2 runs no static `store-gc` step today).
 - **hf, cw:** no surviving pair. Their predecessors had already been collected (cw's base and `c001`–`c004` are `successor.json` stubs; hf keeps only its `-k` roots and current generations), so their current generations stay unverified, as #136 accepts.
-- **gcs:** any static predecessor still in its store, read in place through its bucket mount; pending its session's report.
+- **gcs (done 12-23, at 879babdbe):** the main lineage (`2026-10-08c` → `c001` … `c004`) has no surviving pair: only the pinned base and the current `c004` hold files. The meta store's two pairs, kept only in its R2 copy, both pass: `2026-10-18metab → .c001` (5.7 s) and `.c001 → .c002` (6.6 s), from a 1-task Batch job that downloaded them (about 0.15 GiB each). gcs's static compactions ran 2.37 h and 2.42 h on n2-highmem-48 (11-16, 11-27), so the estimated 30–60 min check fits under `LONG_RUN_S` (16 h); the next is due about 01-19.
+
+Every surviving pair on every deployment has now passed.
 
 The older pairs predate parts of today's layout; the check skips a part neither side has, and says so in the marker (below).
 
