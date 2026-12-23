@@ -514,6 +514,9 @@ def check_kind(con, tiers: list[Tier], succ: Path, kind: str, meta: dict) -> tup
                 failures.append(f"drill long: {DIGESTS} isn't the roots' digests for {int(n):,} members")
         else:
             doc["digests"] = None
+            # an older base may have none (built before them); a fold over a base that has them writes them
+            if tiers[0].file(DIGESTS) is not None:
+                failures.append(f"drill long: the successor has no {DIGESTS}, its predecessor's base has one")
     for t in ("__scv_a", "__scv_known", "__scv_sa", "__scv_u", "__scv_cmp"):
         con.execute(f"DROP TABLE {t}")
     return doc, failures

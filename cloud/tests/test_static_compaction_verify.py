@@ -313,6 +313,13 @@ def test_anchored_search_lost_fails(pristine, tmp_path):
                                                           "predecessor only", None)
 
 
+def test_digests_lost_fails(pristine, tmp_path):
+    """The new generation lost `drill/digests-long.parquet` while its predecessor's base has one: it fails, naming it."""
+    assert (pristine["store"] / sn.PREFIX / "g" / scv.DIGESTS).is_file()
+    m = _failing(pristine, tmp_path, _after(lambda out: (out / scv.DIGESTS).unlink()))
+    assert (m["failures"], m["drill"]["long"]["digests"]) == ([f"drill long: the successor has no {scv.DIGESTS}, its predecessor's base has one"], None)
+
+
 # ── verify-compaction: a compaction that already happened ─────────────────
 
 
