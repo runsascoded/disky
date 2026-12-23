@@ -1,6 +1,6 @@
 # Compaction verification: no predecessor goes until its successor is checked
 
-**Status:** phase 1 built on `cloud` (2026-12-23): the check (`interval_compact_verify.py`), run in every interval-store compaction before anything is published, `dt-cloud interval-store verify-compaction` for compactions that already happened, and the gate in `prune_predecessors`, `store-gc` and `generation-gc`. Not deployed. Phases 2 and 3: spec. Raised by pyrmts with Ryan (r2's retired inputs); #136 in `specs/open-questions.md` holds the parts that need Ryan's say (the interim pause, the input sample, accepting already-collected compactions). Phase 1 needs no go: it only makes deletion stricter.
+**Status:** phase 1 built on `cloud` (2026-12-23): the check (`interval_compact_verify.py`), run in every interval-store compaction before anything is published, `dt-cloud interval-store verify-compaction` for compactions that already happened, and the gate in `prune_predecessors`, `store-gc` and `generation-gc`. Not deployed; its first real-data run passed (r2's `2026-11-08r2v.c003` → `c004`, 12-23). Phase 2: spec. Phase 3 (static names): designed below, being built. Raised by pyrmts with Ryan (r2's retired inputs); #136 in `specs/open-questions.md` holds the parts that need Ryan's say (the interim pause, the input sample, accepting already-collected compactions). Phase 1 needs no go: it only makes deletion stricter.
 
 ## The gap
 
@@ -18,7 +18,7 @@ Where each deployment stands (profiles on each branch, 12-23):
 | gcs | sorts, layer-2, raw listings (`layer1`), caches; keep 2 | pruned by the append 1 h after each compaction | `store-gc`, 3-day grace, GCS + R2 copies | past the newest 2 scans, the current generation alone, 1 h after each compaction |
 | cw | sorts, layer-2; raw listings kept | pruned by the append, 1 h | `store-gc`, 3-day grace | rebuildable from raw listings (an index step) |
 | hf | sorts, layer-2; raw listings kept | pruned by the append, 1 h | `store-gc`, since 10-19 | as cw |
-| r2 | sorts; raw listings kept from 11-10 (30 scans' shards deleted 11-11) | pruned by the append, 1 h; `2026-11-08r2v.c003` (current `c004`'s predecessor) copied to a hold before its prune | no `store-gc` step | scans before 11-10 live in the store alone; `c004` is checkable against the held `c003` (`verify-compaction -F`) |
+| r2 | sorts; raw listings kept from 11-10 (30 scans' shards deleted 11-11) | pruned by the append, 1 h; `2026-11-08r2v.c003` (current `c004`'s predecessor) copied to a hold before its prune | no `store-gc` step | scans before 11-10 live in the store alone; `c004` checked against the held `c003` on 12-23 (`verify-compaction -F`): pass, marker in `c004` |
 | m3 | per-scan sorts past the newest 7 (`retire`, profile `m3.yml`) | pruned by the append, 1 h | none | what `retire` leaves of each scan; not checked here |
 
 ## Phase 1: check each compaction against its predecessor
@@ -44,7 +44,9 @@ Neither `interval_compact.prune_predecessors` nor `generation_gc` deletes a pred
 
 ### Backfill
 
-For every compaction whose predecessor still exists, run `verify-compaction`, oldest first. With the append pruning each predecessor 1 h after its compaction, that is at most the newest compaction per deployment, plus any predecessor held elsewhere: r2's `c003` → `c004` with `-F <hold>`, and any kept by #136's pause. A compaction whose predecessor is already gone gets no marker. It stays unverified and is listed as such in this spec, per deployment (#136 (3)).
+For every compaction whose predecessor still exists, run `verify-compaction`, oldest first. With the append pruning each predecessor 1 h after its compaction, that is at most the newest compaction per deployment, plus any predecessor held elsewhere: r2's `c003` → `c004` with `-F <hold>`, and any kept by #136's pause. A compaction whose predecessor is already gone gets no marker.
+
+- **r2, `2026-11-08r2v.c003` → `c004` (12-23), the first run on real data:** the r2 session ran `verify-compaction -o r2://oa-r2-usage-index -g 2026-11-08r2v.c004 -F r2://oa-r2-usage-index/holds/interval-store/2026-11-08r2v.c003/` from r2's merge of `13e62fa12`. It passed with no failures in 81.3 s: 8 key ranges (2.7–6.0 s each, one 23.8 s), the `pvl` tables equal in every range, the answer digests `pv`, `pvl`, `pvl-id` and `rd` equal across every relation (served sorts included), the roster 187 = 187. The marker is `interval-store/2026-11-08r2v.c004/compaction-verify.json`. It stays unverified and is listed as such in this spec, per deployment (#136 (3)).
 
 ### As built
 
@@ -77,7 +79,53 @@ Retire deletes raw listings on gcs today, and may elsewhere later. Before deleti
 
 ## Phase 3: static names
 
-The same fold and roster check for `static_compact` generations, and the gate in `generation_gc` for them. A static-name generation only indexes names that are paths in the interval store, so losing one breaks search but not history.
+A static-names compaction (`static_compact.fold_gen`) folds a generation's base and its newest manifest's runs into `<gen>.c<NNN>`. A static-name generation only indexes names that are paths in the interval store, so losing one breaks search but not history; but a generation is collected 3 days after it is superseded (`store-gc`, `generation-gc`), and a wrong one is served as soon as a reader follows the pointer. Phase 3 checks each such compaction against its predecessor before anything of it is published, and gates collection on that check, as phase 1 does for the interval store.
+
+### What is compared
+
+The predecessor is its base plus the runs of the manifest that `compaction.json` names (never the fold's own list, so a run the fold left out shows in every component below). Everything is compared by statements of the check's own: none of the fold's SQL, `merge_shards`, `merge_catalogs` or `fold_drill`. Most components are folds that only deduplicate (one row per key, the smallest `vt`; or the newest tier's row), compared as multisets. The drill's roots are a fold per member across each tier's class map; its rollups and measurements are measured again, not folded.
+
+1. **Roster and layout.** The successor's `scans.json` lists the predecessor's base scans, then the folded runs' scans (each `deltas/<id>/scans.json`): the same ids and stamps in order (phase 1's `roster`). `ranges.json` is the predecessor's. The successor's own manifest lists no runs.
+2. **Versions (`cintervals/`), per key range.** The predecessor's fold: the base's `cintervals/r####` plus every folded scan's `deltas/<id>/cdelta/r####` (`op` dropped), one row per `(depth, path, usr, vf)` with the smallest `vt` (`GROUP BY` + `arg_min`). It is compared with the successor's range file as phase 1 does: rows, sum and xor of `hash(row)`, and on a mismatch the first `EXCEPT ALL` rows each way.
+3. **Suffix shards (`sx/`).** Tens of billions of rows on gcs, too many to group by key. They don't need it, because each tier's row is either a key new to the stack or a restatement of a key an earlier tier holds open. The base's rows are all new. A run's row with `vf` at or after the run's first scan was opened within the run, so it is new. A run's row with an earlier `vf` closes a version the stack holds open (its `vt` set). The fold keeps the smallest `vt`, so the folded multiset's digest is a sum over the tiers' rows: `+h(r)` for a new key, `h(r) − h(r with vt open)` for a restatement (xor alike), and rows counted for new keys only. That is one streaming pass per tier, grouped by the suffix's first three characters (`p3`), against the successor's shards grouped the same way. They must be equal per `p3`, and the first differing `p3`s are named with both sides' rows. A predecessor tier that breaks the premise (a restated key not held open) sums to something no correct fold produces, so the check fails: a false alarm, never a false pass.
+   - **Histogram (`chist/`):** its rows per `p3`, summed over the ranges, equal the successor's suffix rows per `p3` (what the next compaction plans its shards from).
+   - **Shard plan and sidecar:** every shard file's `p3`s lie in its `shards.json` `[lo, hi)`; `sidecar.parquet`'s rows, offset and length per row group are the shard footers', and its `s` range per file is the rows'.
+4. **Name index (`names/`), where the generation has anchored search.** The compaction rebuilds it from the folded versions; it never reads the base's, and a read from the R2 copy doesn't mirror it. So the successor's name rows are compared, as a multiset, with one row per successor version at depth ≥ 1, `s = '/' || lower(last path segment)` (those versions checked in 2).
+5. **Catalog.** Cells: the predecessor's tiers' `catalog/cells.parquet`, the newest tier's row per `(q, bucket, vf)` as a reader resolves them (`arg_max` over the tier), against the successor's `cells.parquet`: an exact multiset, with the first `EXCEPT ALL` rows each way on a mismatch. That covers every member's header and every answer cell. Members: the long members the predecessor's tiers know (each tier's `drill/aliases.parquet` keys and long headers) are the successor's `catalog/members.parquet` (the census over its new shards), its long headers, and its `drill/aliases.parquet` keys.
+6. **Drill roots** (`drill/{long,short}/roots/`). A reader serves member `m` the combined rows (smallest `vt` per `(path, usr, vf)`) of each tier's rows under `canon_i(m)`: the tier's `aliases.parquet`, or `m` itself where it doesn't list it (a short literal is its own). The check sums instead of combining, as for the shards. Per tier `i` and key `c`, `A_i(c) = (n, h1, h2)` over its rows. A row is a new key if its `vf` is at or after the tier's first scan, or if `c` is new in the tier: in no earlier tier's alias keys, long headers or roots, a member first seen there, whose roots are its whole history. Otherwise it restates a root held open. `h1` is `static_roots.ROW_HASH` and `h2` is `hash(ROW_HASH, 'x')`, the build's digest of a root set, so the successor's recorded digests compare too. Per member, the expected `Σ_i A_i(canon_i(m))` is compared with `A'(canon'(m))` over the successor's roots under its aliases. That takes one streaming `GROUP BY q` per tier and kind on each side; the sums per member run over about members × tiers rows. Also:
+   - the successor's `digests-long.parquet` is each member's actual digest (the next compaction derives its classes from it);
+   - every successor root lies under a `q` some member reads.
+
+   **What this establishes, and what it can't.** Every member's root set, as a reader assembles it, is the predecessor's (to hash collisions), so every answer drawn from roots (a filtered view at any path, on any scan) is the predecessor's, and the recorded digests are true. It doesn't derive the rollups (`drill/*/rollups` and their indexes), `roots-measure/`, `state/dcount-*` or `anchors/` again. These are measurements of the roots and names that the compaction makes afresh (`finish_drill`, the incremental measure, `build_base_anchors`). They legitimately differ from the predecessor's tiers: heaviness is sticky, a run restates a header in full, `K` may change. An independent check would measure every root again, which is the build's work (hours on gcs). For them the check is structural: every file each `meta.json` lists is there. A sampled reader-level check (a few members' rollups at heavy directories against their roots) is a follow-up.
+7. **Older generations.** A part neither side has is skipped, and named in the marker. A predecessor base with `anchors/meta.json` requires the successor's `names/` and `anchors/meta.json`. A successor with anchored search its base lacked fails, since a compaction never adds it (only a rebuild does). A successor without `digests-long.parquet` (compacted before digests) skips that comparison. A tier without `aliases.parquet` reads every member as its own class.
+
+### Where it runs
+
+It runs inside the compaction, before anything is published, as in phase 1. `static_compact.compactor` sets `Compactor.verify`, so every static compaction checks: `static-names add` (in-process), `static-names compact`, the Batch compaction (`static_merge compact`, its fan-outs included) and a race's adopted fold (`compact --prebuilt`). That is the place because:
+
+- both generations are at hand (the successor on the work disk, the predecessor mirrored or mounted);
+- a failure publishes nothing: no successor record, no `CURRENT.json` move, no R2 copy;
+- the check reads only what the fold reads of the predecessor (`static_compact.reads`), so a read from the R2 copy mirrors nothing more.
+
+A separate step that only gated collection was rejected: a bad generation would be published, and served once a pointer or a pin moved to it.
+
+For compactions that already happened: `dt-cloud static-names verify-compaction -o STORE -g GEN [-F ROOT]`. It reads the predecessor at `static-names/<from>/` or, with `-F`, at a root laid out as the generation itself. It mirrors what it reads of both into `-w`, or reads in place when the store (or root) is a local dir or a bucket mount. It writes the same marker, `static-names/GEN/compaction-verify.json`, and never moves a pointer. There is no `-i`/`-n`: phase 1 splits by key range, but here the drill sums per member across tiers and the shards per `p3`, and one task fits the cost below.
+
+### Cost (estimated, not measured)
+
+- **r2:** a generation of 0.57 GiB and 28.7 M suffix rows takes seconds.
+- **gcs:** the 12-09 `c004` base held `sx` 193 GB, long roots 289 GB, short roots 121 GB and `cintervals` about 5 GB, and a compaction folds 16–64 scans' runs. The check reads the predecessor's shards and roots once (about 600 GB, over gcsfuse on the Batch compaction: about 20 min at the 550 MB/s one copy measured) and the successor's once from local SSD, hashing each row once or twice. That is an estimated 30–60 min on the fold's VM, against hours for the fold. The `verify` phase's note gives the real figure on each deployment's first compaction.
+- **A lever, not taken:** the base's recorded `digests-long.parquet` could stand in for its roots (about 410 GB not read), at the price of trusting a file the previous compaction wrote.
+
+### The gate
+
+`store-gc -t static-names` and `generation-gc` (the static prefix) keep a static-names predecessor (`compaction not content-verified`) until its successor's marker passes and names it. They also keep that successor meanwhile (`needed to verify <it>`). Every verdict is taken before anything is deleted, with phase 1's `gate`, `verdict` and `successors` over the `static-names` prefix. Static compactions prune nothing themselves (`prune=False`).
+
+On rollout, every existing static predecessor is held until `verify-compaction` writes its successor's marker. One whose successor is gone can't be verified and stays held until someone decides (#136 (3)).
+
+### Backfill
+
+r2's static store keeps `2026-10-15r2b`, `.c002`, `.c003` and `.c004`, with `.c005` current. So `c002 → c003`, `c003 → c004` and `c004 → c005` are checkable with the predecessor in the store (no `-F`); r2's session runs them once this lands. `2026-10-15r2b → .c001` isn't, since `.c001` isn't intact: `2026-10-15r2b` stays held (r2 runs no static `store-gc` step today).
 
 ## Tests
 
