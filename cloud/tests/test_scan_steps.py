@@ -1266,11 +1266,45 @@ def test_static_names_one_machine(tmp_path, env, monkeypatch, has_gen, has_succe
     S.static_names(c, None)
     w = "<tmp>/t/dt-scan/2026-10-16T1200"
     tail = ["-x", "16,8"] if sub == ["build"] else []
-    keys = ["static-names/2026-10-15hf/scans.json", *([] if has_gen else ["static-names/2026-10-15hf/successor.json"])]
+    keys = ["static-names/2026-10-15hf/successor.json", *([] if has_successor else ["static-names/2026-10-15hf/scans.json"])]
     current = f" -u {pointer}" if pointer else ""
     assert (asked, c.sh_impl.calls) == ([("r2://r2b", key) for key in keys], [" ".join([
         "dt-cloud static-names", *sub, "-g 2026-10-15hf -L listing/{id}/index/{gen}/path-index.parquet -s r2://r2b",
         f"-o r2://r2b -w {w}/static-names -p {threads or 4}{current} -M 8GB", *tail])])
+
+
+STRANDED = S.STATIC_PIN_STRANDED.format(gen="2026-10-15hf")
+
+
+@pytest.mark.parametrize("store, pointer, before, after, ended", [
+    # a secondary lineage with no pointer: the run whose compaction forwards `gen` alerts, and every later one notes it
+    ("meta", None, False, True, [("alert", "warn", f"store meta: {STRANDED}"), ("end", "static-names", 0, {"note": STRANDED})]),
+    ("meta", None, True, True, [("end", "static-names", 0, {"note": STRANDED})]),
+    ("meta", None, False, False, [("end", "static-names", 0, {"note": "overlapped"})]),
+    # its own pointer (`current_key`), or the primary's lineage (`static-names/CURRENT.json`): a compaction strands nothing
+    ("meta", "static-names/meta-CURRENT.json", False, True, [("end", "static-names", 0, {"note": "overlapped"})]),
+    ("primary", None, False, True, [("end", "static-names", 0, {"note": "overlapped"})]),
+])
+def test_static_names_one_machine_alerts_a_stranded_pin(tmp_path, env, monkeypatch, store, pointer, before, after, ended):
+    """A secondary store's lineage without `current_key` is served by a `STATIC_GEN` pin on `gen`: once `gen` has a
+    `successor.json` the pin serves a generation nothing appends to (r2 till 2026-10-29, gcs and cw till their meta
+    stores took `current_key`). The run that forwards it warns; later runs' notes say so."""
+    monkeypatch.setattr(S.Ctx, "nproc", property(lambda self: 4))
+    def store_has(self, root, key):
+        return True if key.endswith("scans.json") else after if self.sh_impl.calls else before
+    monkeypatch.setattr(S.Ctx, "store_has", store_has)
+    env.update(**BATCH, R2_ENDPOINT="https://r2.example.org", R2_BUCKET="r2b", R2_ACCESS_KEY_ID="k", R2_SECRET_ACCESS_KEY="s")
+    profile = hf_profile()
+    if pointer:
+        profile["options"]["static-names"]["current_key"] = pointer
+    c = ctx(tmp_path, env, **({"store": store, "skip": ["interval-store", "warm-cache", "probe"]} if store != "primary" else {}), **profile)
+    phases = []
+    c.run.begin = lambda name: phases.append(("begin", name))
+    c.run.end = lambda name, rc=0, **kw: phases.append(("end", name, rc, kw))
+    c.run.alert = lambda level, msg: phases.append(("alert", level, msg))
+    S.static_names(c, None)
+    assert [x.split()[2] for x in c.sh_impl.calls] == ["add"]
+    assert phases == [("begin", "static-names"), *ended]
 
 
 def test_static_names_profile_checks():
@@ -2000,6 +2034,19 @@ def test_store_gc_coordinates_static_copies_and_declares_secondary_pins(tmp_path
     assert c.sh_impl.calls == [
         'dt-cloud store-gc -t interval-store -l -G 259200 -x -o r2://idx',
         'dt-cloud generation-gc -t static-names -o gs://data -k meta -c r2://idx -s scratch -G 259200 -x',
+    ]
+
+
+def test_store_gc_collects_a_secondary_lineage_by_its_own_pointer(tmp_path, env):
+    """A meta store's profile: `static_current_key` is its lineage's pointer (`generation-gc -u`), and with no interval
+    store of its own named, only the static lineage is collected: `$R2_ARCHIVE` holds the primary's interval store."""
+    c = ctx(tmp_path, {**env, "R2_ARCHIVE": "r2://idx"}, store="meta", skip=["interval-store", "warm-cache", "probe"], steps=['store-gc'], options={**NL_OPTS, 'store-gc': {
+        'static_store': 'r2://idx', 'static_current_key': 'static-names/meta-CURRENT.json', 'static_gens': ['2026-01-01meta'],
+        'scratch': 'scratch', 'execute': True,
+    }})
+    S.store_gc(c, None)
+    assert c.sh_impl.calls == [
+        'dt-cloud generation-gc -t static-names -o r2://idx -k 2026-01-01meta -u static-names/meta-CURRENT.json -s scratch -x',
     ]
 
 

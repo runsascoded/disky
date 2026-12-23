@@ -2,6 +2,11 @@
 
 Unlike the manual `store-gc` sweep, an automatic run only removes generations whose forwarding chain
 reaches every copy's current generation. Unknown directories, candidates and explicit pins stay.
+
+A store may hold more than one lineage under one prefix (a deployment's primary static index beside its meta store's).
+Each run collects one: the lineage whose pointer it reads (`<prefix>/CURRENT.json`, or `-u` another lineage's own
+`<prefix>/<name>CURRENT.json`, which that lineage's `add -u` publishes). Every other lineage's generations stay, since
+their chains don't reach this one's current, and every pointer's generation is protected.
 """
 from __future__ import annotations
 
@@ -20,9 +25,20 @@ from .static_names import err
 from .store_gen_gc import GRACE_S, gen_dirs
 
 
-def snapshot(stores: list[Store], prefix: str) -> tuple[str, dict]:
-    """All copies have the same current base, its scan roster and its completed publication record."""
-    pointers = [s.read_json(f'{prefix}/{ar.CURRENT}') for s in stores]
+def pointer_key(prefix: str, current_key: str | None = None) -> str:
+    """The lineage's pointer: `current_key` (a sibling of `<prefix>/CURRENT.json`, so every lineage's run sees it as a
+    named pointer and protects its generation), else `<prefix>/CURRENT.json`."""
+    if current_key is None:
+        return f'{prefix}/{ar.CURRENT}'
+    head, _, name = current_key.partition('/')
+    if head != prefix or '/' in name or not name.endswith(ar.CURRENT):
+        raise ValueError(f'{current_key}: a lineage pointer is `{prefix}/<name>{ar.CURRENT}`')
+    return current_key
+
+
+def snapshot(stores: list[Store], prefix: str, current_key: str | None = None) -> tuple[str, dict]:
+    """All copies have the same current base (`pointer_key`'s), its scan roster and its completed publication record."""
+    pointers = [s.read_json(pointer_key(prefix, current_key)) for s in stores]
     if any(p != pointers[0] for p in pointers[1:]):
         raise RuntimeError(f'{prefix}: current pointers disagree across copies; nothing collected')
     gen = pointers[0]['gen']
@@ -58,8 +74,9 @@ def plan(
     *,
     now: float,
     grace_s: float = GRACE_S,
+    current_key: str | None = None,
 ) -> tuple[dict, list[dict]]:
-    current, state = snapshot(stores, prefix)
+    current, state = snapshot(stores, prefix, current_key)
     inventories = [gen_dirs(s, prefix) for s in stores]
     names = sorted(set().union(*(d.keys() for d in inventories)))
     protected = {current, *pins}
@@ -136,8 +153,9 @@ def collect(
     execute: bool = False,
     check: Callable[[], None] = lambda: None,
     audit: Callable[[dict], None] | None = None,
+    current_key: str | None = None,
 ) -> list[dict]:
-    state, records = plan(stores, prefix, pins, now=now, grace_s=grace_s)
+    state, records = plan(stores, prefix, pins, now=now, grace_s=grace_s, current_key=current_key)
     if audit is not None:
         # Persist the exact plan before the first delete; a failed/partial execution can be reconstructed.
         audit({'state': state, 'generations': records, 'execute': execute, 'at': now, 'grace_s': grace_s})
@@ -146,7 +164,7 @@ def collect(
         if execute and rec['action'] == 'delete':
             err(json.dumps({'generation': rec}, sort_keys=True))
             check()
-            if snapshot(stores, prefix)[1] != state:
+            if snapshot(stores, prefix, current_key)[1] != state:
                 raise RuntimeError(f'{prefix}: publication changed during GC; stopped before deleting {rec["gen"]}')
             for s, expected in zip(stores, files):
                 actual = {k: n for k, n in s.listing(f'{prefix}/{rec["gen"]}').items() if k != f'{prefix}/{rec["gen"]}/{ar.SUCCESSOR}'}
@@ -167,6 +185,7 @@ def collect(
 @option('-o', '--out', 'root', required=True, help='Primary store URL or local directory')
 @option('-s', '--scratch', help='GCS scratch bucket holding the builders’ coordinator and compaction leases; required to execute')
 @option('-t', '--kind', type=Choice(['static-names', 'interval-store']), required=True)
+@option('-u', '--current-key', help='Collect the lineage this pointer names (`<kind>/<name>CURRENT.json`, a second lineage\'s own, as its `add -u` publishes) instead of `<kind>/CURRENT.json`\'s')
 @option('-x', '--execute', is_flag=True, help='Delete verified predecessors (default: plan only)')
 def command_cmd(
     copies: tuple[str, ...],
@@ -175,10 +194,12 @@ def command_cmd(
     root: str,
     scratch: str | None,
     kind: str,
+    current_key: str | None,
     execute: bool,
 ) -> None:
     if execute and not scratch:
         raise ValueError('executing generation GC requires --scratch to coordinate with builders')
+    pointer_key(kind, current_key)
     stores = [Store(r) for r in dict.fromkeys((root, *copies))]
     audit_key = f'{kind}/gc/{int(time.time())}-{uuid4().hex}/plan.json' if execute else None
 
@@ -187,7 +208,7 @@ def command_cmd(
         err(f'generation-gc audit: gs://{scratch}/{audit_key}')
 
     try:
-        records = _collect_leased(stores, kind, pins, grace_s, execute, scratch, audit)
+        records = _collect_leased(stores, kind, pins, grace_s, execute, scratch, audit, current_key)
     except ar.Busy as e:
         # a builder (an append or a compaction) holds the store: nothing collected; the next run retries
         err(f'generation-gc {kind}: {e}: nothing collected')
@@ -197,7 +218,7 @@ def command_cmd(
 
 
 def _collect_leased(stores: list[Store], kind: str, pins: tuple[str, ...], grace_s: int, execute: bool, scratch: str | None,
-                    audit: Callable[[dict], None]) -> list[dict]:
+                    audit: Callable[[dict], None], current_key: str | None = None) -> list[dict]:
     """`collect`, holding the builders' coordinator and compaction leases when ``execute`` (`ar.Busy` when either is held)."""
     with ExitStack() as stack:
         checks = []
@@ -210,4 +231,4 @@ def _collect_leased(stores: list[Store], kind: str, pins: tuple[str, ...], grace
                 check()
 
         return collect(stores, kind, list(pins), now=time.time(), grace_s=grace_s, execute=execute,
-                       check=check_leases, audit=audit if execute else None)
+                       check=check_leases, audit=audit if execute else None, current_key=current_key)

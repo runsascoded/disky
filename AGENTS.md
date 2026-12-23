@@ -158,7 +158,9 @@ python -m dt_cloud.static_merge race -i IMAGE [-a] [-t STEP]  # Race the running
                           # publishes it (cancel the rival first); `-a`: the race does that itself if it finishes first. A
                           # generation that moved on meanwhile refuses the loser's fold (`prebuilt_fold`). `-x` prints the spec
 dt-cloud generation-gc -t KIND -o STORE -k PIN…  # Collect verified compaction predecessors: plans by default, `-x -s SCRATCH` executes
-                          # (protocol, receipts, grace and pins: `specs/done/generation-gc-and-r2-copy.md`)
+                          # (protocol, receipts, grace and pins: `specs/done/generation-gc-and-r2-copy.md`). One lineage a run:
+                          # `CURRENT.json`'s, or `-u KIND/<name>CURRENT.json` a second lineage's own pointer (a meta store's
+                          # `static-names add -u`; store-gc's `static_current_key`); every other lineage's generations stay
 dt-cloud interval-store migrate-object-version -g OLD -O NEW -o STORE  # Adopt string object versions without raw listings:
                           # fold existing ranges/runs; native GCS generations become exact strings, unknowns stay NULL.
                           # `-R` names borrowed source ranges. Source and CURRENT stay unchanged pending verification/cutover.

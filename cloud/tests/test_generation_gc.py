@@ -64,6 +64,60 @@ def test_pins_named_pointers_and_candidate_inputs_are_protected(tmp_path):
     ]
 
 
+def two_lineages(tmp_path):
+    """`world` plus a second lineage under the same prefix (a meta store's: `m0` compacted into `m1`), with its own
+    pointer, `meta-CURRENT.json`."""
+    stores = world(tmp_path)
+    for s in stores:
+        s.write_text(f'{P}/meta-CURRENT.json', '{"gen":"m1"}')
+        s.write_text(f'{P}/m1/scans.json', '{"scans":[{"id":"t1"}]}')
+        s.write_text(f'{P}/m1/compaction.json', '{"from":"m0","files":{"compaction-verify.json":"hash","data":"hash","scans.json":"hash"}}')
+        s.write_text(f'{P}/m1/compaction-verify.json', '{"from":"m0","pass":true}')
+        s.write_text(f'{P}/m0/successor.json', '{"gen":"m1"}')
+        for gen in ('m0', 'm1'):
+            s.write_text(f'{P}/{gen}/data', 'abc')
+        for key in s.listing(P):
+            os.utime(s.uri(key), (1, 1))
+    return stores
+
+
+def test_each_lineage_is_collected_by_its_own_pointer(tmp_path):
+    """The primary's run (`CURRENT.json`) leaves the meta lineage alone: `m1` is a named pointer's, and `m0`'s chain ends
+    there, not at the primary's current. The meta lineage's run (`-u meta-CURRENT.json`) collects `m0` and leaves the
+    primary's generations alone, for the same reasons the other way round."""
+    stores = two_lineages(tmp_path)
+    assert actions(stores) == [
+        ('g0', 'delete', None), ('g1', 'delete', None), ('g2', 'keep', 'current'),
+        ('m0', 'keep', 'no published forwarding chain to current in every copy'),
+        ('m1', 'keep', 'pinned or candidate input'), ('meta', 'keep', 'pinned or candidate input'),
+        ('src', 'keep', 'no published forwarding chain to current in every copy'),
+        ('unlinked', 'keep', 'no published forwarding chain to current in every copy'),
+    ]
+    key = f'{P}/meta-CURRENT.json'
+    assert actions(stores, current_key=key) == [
+        ('g0', 'keep', 'no published forwarding chain to current in every copy'),
+        ('g1', 'keep', 'no published forwarding chain to current in every copy'),
+        ('g2', 'keep', 'pinned or candidate input'),
+        ('m0', 'delete', None), ('m1', 'keep', 'current'), ('meta', 'keep', 'pinned or candidate input'),
+        ('src', 'keep', 'no published forwarding chain to current in every copy'),
+        ('unlinked', 'keep', 'no published forwarding chain to current in every copy'),
+    ]
+    records = gc.collect(stores, P, ['meta'], now=NOW, grace_s=100, execute=True, current_key=key)
+    assert [(r['gen'], r['action'], [c.get('deleted') for c in r['copies']]) for r in records if r['action'] == 'delete'] == [
+        ('m0', 'delete', [1, 1]),
+    ]
+    assert [sorted(k for k in s.listing(P) if k.startswith(f'{P}/m0/')) for s in stores] == [[f'{P}/m0/successor.json']] * 2
+
+
+@pytest.mark.parametrize('key', ['interval-store/meta-CURRENT.json', f'{P}/meta/CURRENT.json', f'{P}/meta.json', 'meta-CURRENT.json'])
+def test_a_lineage_pointer_is_a_sibling_of_current(tmp_path, key):
+    """`-u` names `<kind>/<name>CURRENT.json`: a sibling of the primary's pointer, so each lineage's run sees every other
+    lineage's pointer as named and protects its generation."""
+    with pytest.raises(ValueError) as e:
+        gc.pointer_key(P, key)
+    assert str(e.value) == f'{key}: a lineage pointer is `{P}/<name>CURRENT.json`'
+
+
 def test_grace_uses_cutover_in_each_copy_and_does_not_restart_for_older_ancestors(tmp_path):
     stores = world(tmp_path)
     os.utime(stores[1].uri(f'{P}/g2/compaction.json'), (NOW, NOW))

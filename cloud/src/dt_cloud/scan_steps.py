@@ -1172,7 +1172,11 @@ def static_names(ctx: Ctx, arg: str | None) -> None:
     every scan in the data store after the generation's newest, read at the layer-2 layout's `path` sorts, appended to
     the generation in `store`, default `$R2_ARCHIVE`); `build` (+ `build_args`) when the store has no such generation.
     `mem` is its DuckDB memory limit (`-M`), `threads` its DuckDB threads (`-p`; default `Ctx.nproc`, which `$DT_NPROC`
-    sets where the cgroup can't say).
+    sets where the cgroup can't say). A secondary store's lineage (a meta store's) without `current_key` is served only by
+    a `STATIC_GEN` pin on `gen`: once a compaction forwards `gen` (its `successor.json`) the pin serves a generation no
+    scan is appended to (r2 until 2026-10-29; gcs and cw after their first meta compactions). The run whose compaction
+    strands it alerts (warn), and each later run's note says so (`STATIC_PIN_STRANDED`): set `current_key`, and the
+    site's `STATIC_CURRENT_KEY`.
 
     `options.static-names.compact_cmd` (argv): a due compaction is deferred (`runs add -D`) to this command, run here only
     when one was (a coordinator job of its own: the fold takes hours); `merge: false` instead skips the merge stage."""
@@ -1193,9 +1197,16 @@ def static_names(ctx: Ctx, arg: str | None) -> None:
                 *(["-u", ctx.opt("static-names", "current_key")] if ctx.opt("static-names", "current_key") else []),
                 *(["-M", ctx.opt("static-names", "mem")] if ctx.opt("static-names", "mem") else [])]
         with ctx.phase("static-names", note="overlapped"):
-            sub = (["add", *args] if ctx.store_has(store, f"static-names/{gen}/scans.json") or ctx.store_has(store, f"static-names/{gen}/successor.json")
+            forwarded = f"static-names/{gen}/successor.json"
+            was_forwarded = ctx.store_has(store, forwarded)
+            sub = (["add", *args] if was_forwarded or ctx.store_has(store, f"static-names/{gen}/scans.json")
                    else ["build", *args, *ctx.opt("static-names", "build_args", [])])
             ctx.sh(["dt-cloud", "static-names", *sub], fatal=False, warn=f"static-names {sub[0]} failed for {ctx.scan}")
+            pinned = not ctx.profile.primary and not ctx.opt("static-names", "current_key")
+            if pinned and (was_forwarded or ctx.store_has(store, forwarded)):
+                ctx.note = STATIC_PIN_STRANDED.format(gen=gen)
+                if not was_forwarded:
+                    ctx.run.alert("warn", f"store {ctx.profile.store}: {ctx.note}")
         return
     from .append_runner import BUSY, BUSY_OUT_VAR, NOT_NEXT
 
@@ -1857,33 +1868,45 @@ def retire(ctx: Ctx, arg: str | None) -> None:
                    warn=f"retire failed on {root} (its per-scan files stay; the next run retries)")
 
 
+#: The one-machine static-names path's note (and, the run it happens, warn alert) when a secondary store's lineage, with
+#: no pointer of its own (`current_key`), has had `gen` compacted: a site pinning `STATIC_GEN` to it serves a stale index.
+STATIC_PIN_STRANDED = ("static index generation {gen} was compacted, and this lineage publishes no pointer (current_key): "
+                       "a site pinning STATIC_GEN={gen} serves a stale index")
+
+
 #: `store-gc`'s note when a builder (this scan's append, or a compaction it started) holds the static-names store: GC
 #: never deletes under one, and the next scan's run retries, so it's no failure and no alert.
 STATIC_GC_DEFERRED = "static cleanup deferred: a builder holds the static-names store's lease (the next scan retries)"
 
 
 @step("store-gc", core=False, soft=True, options={"execute": bool, "grace": int, "store": str, "copies": list, "static_gens": list,
-                                              "static_store": str, "static_copies": list, "scratch": str},
+                                              "static_store": str, "static_copies": list, "static_current_key": str, "scratch": str},
       side=True, converges=True, leaves="superseded store generations not collected")
 def store_gc(ctx: Ctx, arg: str | None) -> None:
     """Superseded interval-store generations (`dt-cloud store-gc -l`): what the current generation was compacted or
     backfilled from, past the grace (`grace` seconds, default 3 days), its parity markers moved first; on the interval
     store (`store`, default the interval-store step's, else `$R2_ARCHIVE`) and on `$R2_ARCHIVE` when that's another
     copy. Off unless the profile lists it in `steps`; a dry run unless `execute: true`. Explicit `copies` overrides the
-    archive copy. Optional `static_gens` names every live static lineage root: cleanup protects each root and its
-    newest successor, plus the native current pointer, before collecting older generations past the grace."""
+    archive copy (on the primary store's profile only: a secondary store's names its `store`, or has only a static
+    lineage to collect). Optional `static_gens` names every live static lineage root: cleanup protects each root and its
+    newest successor, plus the native current pointer, before collecting older generations past the grace.
+    `static_current_key`: collect the static lineage that pointer names (`generation-gc -u`; a secondary store's
+    `static-names.current_key`, e.g. a meta store beside the primary's index) instead of `static-names/CURRENT.json`'s."""
     if ctx.reproc:
         err("store-gc off under REPROC")
         return
     archive = ctx.env.get("R2_ARCHIVE")
-    store = ctx.opt("store-gc", "store") or ctx.opt("interval-store", "store") or archive
-    if not store:
-        err("store-gc: no interval store (options.store-gc.store, options.interval-store.store or R2): nothing collected")
+    # `$R2_ARCHIVE` is the deployment's serving bucket, where the primary store's interval store is copied; a secondary
+    # store's (a meta store's) isn't there, so its profile names its own `store`, or collects only its static lineage
+    fallback = archive if ctx.profile.primary else None
+    store = ctx.opt("store-gc", "store") or ctx.opt("interval-store", "store") or fallback
+    if not store and not ctx.opt("store-gc", "static_store"):
+        err("store-gc: no interval store (options.store-gc.store, options.interval-store.store or R2) and no static_store: nothing collected")
         return
     args = ["-t", "interval-store", "-l", *(["-G", ctx.opt("store-gc", "grace")] if ctx.opt("store-gc", "grace") is not None else []),
             *(["-x"] if ctx.opt("store-gc", "execute") else [])]
     with ctx.phase("store-gc", note=None if ctx.opt("store-gc", "execute") else "dry run"):
-        for root in dict.fromkeys(r for r in [store, *ctx.opt("store-gc", "copies", [archive])] if r):
+        for root in dict.fromkeys(r for r in ([store, *ctx.opt("store-gc", "copies", [fallback])] if store else []) if r):
             ctx.sh(["dt-cloud", "store-gc", *args, "-o", root], fatal=False, warn=f"store-gc failed on {root} (the generations stay)")
         if ctx.opt("store-gc", "static_store"):
             from .append_runner import BUSY
@@ -1891,13 +1914,14 @@ def store_gc(ctx: Ctx, arg: str | None) -> None:
             static = ["dt-cloud", "generation-gc", "-t", "static-names", "-o", ctx.opt("store-gc", "static_store"),
                       *(a for g in ctx.opt("store-gc", "static_gens", []) for a in ("-k", g)),
                       *(a for root in ctx.opt("store-gc", "static_copies", []) for a in ("-c", root)),
+                      *(["-u", ctx.opt("store-gc", "static_current_key")] if ctx.opt("store-gc", "static_current_key") else []),
                       *(["-s", ctx.opt("store-gc", "scratch")] if ctx.opt("store-gc", "scratch") else []),
                       *(["-G", ctx.opt("store-gc", "grace")] if ctx.opt("store-gc", "grace") is not None else []),
                       *(["-x"] if ctx.opt("store-gc", "execute") else [])]
             ctx.sh(static, fatal=False, warn="coordinated static generation cleanup failed (the generations stay)", allowed_codes=(BUSY,))
             if ctx.last is not None and ctx.last.returncode == BUSY:
                 ctx.note = STATIC_GC_DEFERRED
-        elif ctx.opt("store-gc", "static_gens") and archive:
+        elif ctx.opt("store-gc", "static_gens") and fallback:
             static = ["-t", "static-names", *(a for g in ctx.opt("store-gc", "static_gens") for a in ("-k", g)),
                       *(["-x"] if ctx.opt("store-gc", "execute") else [])]
             ctx.sh(["dt-cloud", "store-gc", *static, "-o", archive], fatal=False,
