@@ -28,9 +28,11 @@ beforeEach(async () => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-/** The route's status and body, and the Slack methods it called, for `id` as `token` (none: signed out). */
+/** The route's status and body, and the Slack calls it made (`<method> <content type> <body>`), for `id` as `token`
+ *  (none: signed out). */
 async function call(token: string | null, id: string = ID): Promise<[number, unknown, string[]]> {
-  const fetched = vi.fn(async (input: string | URL | Request) => {
+  const fetched = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    void init
     const url = String(input instanceof Request ? input.url : input)
     return url.startsWith('https://slack.com/api/conversations.info') ? Response.json(slack) : new Response('not found', { status: 404 })
   })
@@ -39,17 +41,20 @@ async function call(token: string | null, id: string = ID): Promise<[number, unk
     request: new Request(`${ORIGIN}/api/slack-channel?id=${encodeURIComponent(id)}`, { headers: token ? { authorization: `Bearer ${token}` } : {} }),
     env: env as never,
   } as never)
-  const calls = fetched.mock.calls.map(([input]) => {
+  const calls = fetched.mock.calls.map(([input, init]) => {
     const url = String(input instanceof Request ? input.url : input)
-    return /^https:\/\/slack\.com\/api\/([\w.]+)/.exec(url)?.[1] ?? url
+    const type = new Headers(init?.headers).get('content-type')
+    return `${/^https:\/\/slack\.com\/api\/([\w.]+)/.exec(url)?.[1] ?? url} ${type} ${String(init?.body)}`
   })
   return [r.status, await r.json(), calls]
 }
+/** The one call the route makes: `conversations.info` with `channel` form-encoded (Slack ignores a read method's JSON). */
+const INFO = `conversations.info application/x-www-form-urlencoded channel=${ID}`
 
 describe('/api/slack-channel', () => {
   it('answers the channel’s name, asking Slack once per isolate', async () => {
     expect([await call(admin), await call(admin)]).toEqual([
-      [200, { id: ID, name: 'hf-usage' }, ['conversations.info']],
+      [200, { id: ID, name: 'hf-usage' }, [INFO]],
       [200, { id: ID, name: 'hf-usage' }, []],
     ])
     expect(warn.mock.calls).toEqual([])
@@ -58,8 +63,8 @@ describe('/api/slack-channel', () => {
   it('with a token lacking the scope, answers no name, says so, and asks again next time', async () => {
     slack = { ok: false, error: 'missing_scope', needed: 'channels:read', provided: 'chat:write' }
     expect([await call(admin), await call(admin)]).toEqual([
-      [200, { id: ID, name: null }, ['conversations.info']],
-      [200, { id: ID, name: null }, ['conversations.info']],
+      [200, { id: ID, name: null }, [INFO]],
+      [200, { id: ID, name: null }, [INFO]],
     ])
     expect(warn.mock.calls).toEqual([
       [`slack-channel: conversations.info ${ID} failed (conversations.info: missing_scope); it shows as its ID`],

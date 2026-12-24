@@ -27,7 +27,8 @@ export async function channelName(token: string | undefined, id: string): Promis
   const have = names.get(id)
   if (have !== undefined) return have
   try {
-    const r = await new SlackClient({ token }).api('conversations.info', { channel: id }) as { channel?: { name?: unknown } }
+    // form-encoded: Slack's read methods ignore a JSON body's arguments (`channel` would go unsent)
+    const r = await new SlackClient({ token }).api('conversations.info', { channel: id }, { form: true }) as { channel?: { name?: unknown } }
     const name = r.channel?.name
     if (typeof name !== 'string' || !name) throw new Error('no name in the answer')
     names.set(id, name)
