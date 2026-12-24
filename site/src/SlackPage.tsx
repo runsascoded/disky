@@ -431,11 +431,14 @@ function ThreadStyle({ b }: { b: PreviewBundle }) {
 /** A dry run's rewrite plan (`/api/digest-reapply/<job>/plan`) in thrds' review: each message before and after, and the
  *  selected edits checked (re-read, nothing written) or applied in place, 10 to a request. */
 export function Review({ job, permalink, channel }: { job: string; permalink: string | null; channel: string }) {
-  const channelLabel = useChannelLabel(channel)
   const plan = useQuery({
     queryKey: ['digest-reapply', job, 'plan'], staleTime: Infinity, retry: false,
     queryFn: () => getJson<{ path: string; plan: RewritePlan }>(`/api/digest-reapply/${job}/plan`),
   })
+  // every channel the plan names, so the review's thread heads read `#name` too (the ID on hover)
+  const labels = useChannelLabels([channel, ...(plan.data?.plan.actions.map(a => a.channel) ?? [])])
+  const channelLabel = labels[channel] ?? channel
+  const channelName = (id: string) => (labels[id] && labels[id] !== id ? labels[id] : undefined)
   // the workspace's custom emoji (`/api/slack-emoji`: name → image URL), so `:runway-3:` shows as Slack draws it; until
   // it answers (or when it can't read them), each shows as its name
   const emoji = useQuery({
@@ -461,7 +464,7 @@ export function Review({ job, permalink, channel }: { job: string; permalink: st
     <div className="slack-review">
       <p className="dim">Review: {plan.data.path.split(' · ').map(x => (x === channel ? channelLabel : x)).join(' · ')}. Check re-reads the selected messages and writes nothing; apply edits them in place, refusing any that changed since this preview.</p>
       {error && <p className="err">{error}</p>}
-      <PlanView plan={plan.data.plan} outcomes={outcomes} onCheck={run('check')} onApply={run('apply')} emoji={emoji.data?.emoji}
+      <PlanView plan={plan.data.plan} outcomes={outcomes} onCheck={run('check')} onApply={run('apply')} emoji={emoji.data?.emoji} channelName={channelName}
         messageHref={a => workspace ? `${workspace}/archives/${a.channel}/p${a.ts.replace('.', '')}${a.thread_ts ? `?thread_ts=${a.thread_ts}&cid=${a.channel}` : ''}` : undefined} />
     </div>
   )
