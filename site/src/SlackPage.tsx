@@ -1,6 +1,6 @@
 import { postRewrite, type RewriteOutcome, type RewritePlan } from '@open-athena/thrds'
 import { PlanView } from '@open-athena/thrds/plan-view'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { stringParam, useUrlState } from 'use-prms'
@@ -136,6 +136,31 @@ function Op({ text, plotReq, live }: { text: string; plotReq: Record<string, unk
       ))}
     </div>
   )
+}
+
+const CHANNEL_ID = /^[CG][A-Z0-9]{6,}$/
+
+/** Channels as the page names them: `#name` (`/api/slack-channel`, the bot's `conversations.info`), or the ID while that
+ *  loads or when Slack can't say. */
+function useChannelLabels(ids: string[]): Record<string, string> {
+  const uniq = [...new Set(ids)]
+  const qs = useQueries({
+    queries: uniq.map(id => ({
+      queryKey: ['slack-channel', id], enabled: CHANNEL_ID.test(id), staleTime: Infinity, retry: false,
+      queryFn: () => getJson<{ name: string | null }>(`/api/slack-channel?id=${encodeURIComponent(id)}`),
+    })),
+  })
+  return Object.fromEntries(uniq.map((id, i) => {
+    const name = qs[i]?.data?.name
+    return [id, name ? `#${name}` : id]
+  }))
+}
+const useChannelLabel = (id: string): string => useChannelLabels([id])[id] ?? id
+
+/** A channel in running text: `#name`, or its ID in code until the name is known. */
+function Channel({ id }: { id: string }) {
+  const label = useChannelLabel(id)
+  return label === id ? <code>{id}</code> : <span className="slack-channel">{label}</span>
 }
 
 /** A reply as Slack shows it: its sender (name + avatar, or emoji icon) over its body. */
@@ -405,7 +430,8 @@ function ThreadStyle({ b }: { b: PreviewBundle }) {
 
 /** A dry run's rewrite plan (`/api/digest-reapply/<job>/plan`) in thrds' review: each message before and after, and the
  *  selected edits checked (re-read, nothing written) or applied in place, 10 to a request. */
-export function Review({ job, permalink }: { job: string; permalink: string | null }) {
+export function Review({ job, permalink, channel }: { job: string; permalink: string | null; channel: string }) {
+  const channelLabel = useChannelLabel(channel)
   const plan = useQuery({
     queryKey: ['digest-reapply', job, 'plan'], staleTime: Infinity, retry: false,
     queryFn: () => getJson<{ path: string; plan: RewritePlan }>(`/api/digest-reapply/${job}/plan`),
@@ -433,7 +459,7 @@ export function Review({ job, permalink }: { job: string; permalink: string | nu
   if (!plan.data) return <p className="loading">Loading the plan…</p>
   return (
     <div className="slack-review">
-      <p className="dim">Review: {plan.data.path}. Check re-reads the selected messages and writes nothing; apply edits them in place, refusing any that changed since this preview.</p>
+      <p className="dim">Review: {plan.data.path.split(' · ').map(x => (x === channel ? channelLabel : x)).join(' · ')}. Check re-reads the selected messages and writes nothing; apply edits them in place, refusing any that changed since this preview.</p>
       {error && <p className="err">{error}</p>}
       <PlanView plan={plan.data.plan} outcomes={outcomes} onCheck={run('check')} onApply={run('apply')} emoji={emoji.data?.emoji}
         messageHref={a => workspace ? `${workspace}/archives/${a.channel}/p${a.ts.replace('.', '')}${a.thread_ts ? `?thread_ts=${a.thread_ts}&cid=${a.channel}` : ''}` : undefined} />
@@ -446,6 +472,7 @@ export function Review({ job, permalink }: { job: string; permalink: string | nu
 function Reapply({ b, form }: { b: PreviewBundle; form: Form }) {
   const qc = useQueryClient()
   const [channel, setChannel] = useState(b.channel)
+  const channelLabel = useChannelLabel(channel)
   const [kind, setKind] = useState<'op' | 'days' | 'thread'>('op')
   const [from, setFrom] = useState(`${b.month}-01`)
   const [to, setTo] = useState(`${b.month}-01`)
@@ -477,7 +504,7 @@ function Reapply({ b, form }: { b: PreviewBundle; form: Form }) {
       <h2>Re-apply</h2>
       <p className="dim">Re-renders exactly the chosen messages of {b.month}'s thread (no new replies, no alert) (a dry run in the site where it converges the digest, else a Batch job, ~2 min), then lists them for review below: pick the edits to apply, each re-checked against the message first. A whole-thread run converges as the cron does.</p>
       <div className="slack-controls">
-        <label>channel <input className="wide" value={channel} onChange={e => setChannel(e.target.value.trim())} /></label>
+        <label>channel <input className="wide" value={channel} onChange={e => setChannel(e.target.value.trim())} />{channelLabel !== channel && <> {channelLabel}</>}</label>
         <label>what <select value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
           <option value="op">the OP</option><option value="days">replies of days…</option><option value="thread">the whole thread</option></select></label>
         {kind === 'days' && <>
@@ -486,14 +513,14 @@ function Reapply({ b, form }: { b: PreviewBundle; form: Form }) {
         </>}
         <label><input type="checkbox" checked={underForm} onChange={e => setUnderForm(e.target.checked)} /> under the form's settings above (else the live ones)</label>
         <button disabled={go.isPending} onClick={() => go.mutate(true)}>preview (dry run)</button>
-        {kind === 'thread' && <ArmedButton label="converge" confirm={`converge the whole thread in ${channel}?`} disabled={go.isPending} onClick={() => go.mutate(false)} />}
+        {kind === 'thread' && <ArmedButton label="converge" confirm={`converge the whole thread in ${channelLabel}?`} disabled={go.isPending} onClick={() => go.mutate(false)} />}
       </div>
       {go.error && <p className="err">{go.error.message}</p>}
       {runs.data && runs.data.runs.length > 0 && (
         <ul className="slack-runs">
           {runs.data.runs.map(r => (
             <li key={r.job_id}><button className={job === r.job_id ? 'on' : ''} onClick={() => setJob(r.job_id)}>{when(r.ts)}</button>
-              {' '}{r.dry_run ? 'preview' : <b>apply</b>} {r.target} in <code>{r.channel}</code>
+              {' '}{r.dry_run ? 'preview' : <b>apply</b>} {r.target} in <Channel id={r.channel} />
               {(r.params !== null || r.quota_marks !== null) && <> under <code>{r.params || '(defaults)'}</code> / <code>{r.quota_marks}</code></>}
               {r.variant !== null && <> as <code>{r.variant}</code></>} · {r.actor}</li>
           ))}
@@ -502,7 +529,7 @@ function Reapply({ b, form }: { b: PreviewBundle; form: Form }) {
       {job && detail.data && <div className="slack-run">
         <p className="dim"><code>{job}</code>: {detail.data.status ?? 'status unknown'}{!DONE.includes(detail.data.status ?? '') && ' …'}</p>
         {detail.data.status === 'SUCCEEDED' && detail.data.run.dry_run && detail.data.run.target !== 'thread' ? <>
-          <Review job={job} permalink={b.permalink} />
+          <Review job={job} permalink={b.permalink} channel={detail.data.run.channel} />
           <details><summary>The job's output</summary><pre>{detail.data.output ?? '(none)'}</pre></details>
         </> : <pre>{detail.data.output ?? '(no output yet)'}</pre>}
       </div>}
@@ -525,7 +552,7 @@ function Bundle({ b, cands, setCands }: { b: PreviewBundle; cands: string[]; set
   const repliesMatch = !!rendered && JSON.stringify(rendered) === JSON.stringify(b.replies)
   return <>
     <p className="dim">
-      {b.op_ts ? 'Posted' : 'Never posted: preview only, written'} {b.posted_at} {b.op_ts ? 'to' : 'as'} <code>{b.channel}</code> ({b.variant}){b.permalink && <> · <a href={b.permalink} target="_blank" rel="noreferrer">the thread</a></>}.
+      {b.op_ts ? 'Posted' : 'Never posted: preview only, written'} {b.posted_at} {b.op_ts ? 'to' : 'as'} <Channel id={b.channel} /> ({b.variant}){b.permalink && <> · <a href={b.permalink} target="_blank" rel="noreferrer">the thread</a></>}.
       {posted && <> Rendered under params <code>{posted}</code>.</>}
       {' '}{matches ? 'The site\'s renderer reproduces it exactly.' : <span className="err">The site's renderer no longer reproduces it (the job or the renderer changed since).</span>}
       {rendered && (repliesMatch ? ' Its replies too.' : <span className="err"> The site's renderer no longer reproduces its replies.</span>)}
@@ -638,6 +665,7 @@ export function SlackPage() {
   const [c, setC] = useUrlState('dc', stringParam())
   const list = useQuery({ queryKey: ['digest-preview'], queryFn: () => getJson<Listing>('/api/digest-preview') })
   const key = k ?? list.data?.bundles[0]?.key
+  const channels = useChannelLabels(list.data?.bundles.map(x => x.channel) ?? [])
   const b = useQuery({ queryKey: ['digest-preview', key], enabled: !!key, queryFn: () => getJson<PreviewBundle>(`/api/digest-preview?b=${encodeURIComponent(key!)}`) })
   // a default candidate is `.` in the URL (its params encode empty); no `dc` at all: one default candidate
   const cands = c === undefined ? [''] : c ? c.split(';').map(x => (x === '.' ? '' : x)) : []
@@ -655,7 +683,7 @@ export function SlackPage() {
       {list.data && list.data.bundles.length > 0 && (
         <div className="usage-filters">
           <label>thread <select value={key} onChange={e => setK(e.target.value)}>
-            {list.data.bundles.map(x => <option key={x.key} value={x.key}>{x.month} · {x.channel} · {x.variant}</option>)}
+            {list.data.bundles.map(x => <option key={x.key} value={x.key}>{x.month} · {channels[x.channel] ?? x.channel} · {x.variant}</option>)}
           </select></label>
         </div>
       )}

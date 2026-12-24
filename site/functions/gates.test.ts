@@ -293,6 +293,8 @@ const SHARED_ROUTES: Record<string, Case[]> = {
     get('/api/session-log/sessions/none', 'admin'),
     get('/api/session-log/latency', 'admin'),
   ],
+  // A channel's name, for `/admin/slack` (the gate first; no token answers `name: null` past it).
+  'api/slack-channel.ts': [get('/api/slack-channel?id=C0C9G547AP7', 'admin')],
   // The workspace's custom emoji, for `/admin/slack`'s review (the gate first; no token answers `{emoji: {}}` past it).
   'api/slack-emoji.ts': [get('/api/slack-emoji', 'admin')],
   'api/static-bench.ts': [get('/api/static-bench', 'viewer'), post('/api/static-bench', 'viewer')],
