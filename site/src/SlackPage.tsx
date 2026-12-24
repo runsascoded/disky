@@ -151,18 +151,21 @@ function Reply({ r, changed }: { r: PreviewReply | RenderedReply; changed?: bool
   )
 }
 
-/** The month's replies, newest first: the latest few, the rest behind a toggle. */
-function Replies({ replies, live }: { replies: (PreviewReply | RenderedReply)[]; live?: PreviewReply[] }) {
+/** The month's replies in Slack's order, oldest first (the bundle lists them newest first, `digest.replies_json`): the
+ *  latest few, the earlier ones behind a toggle above them, as Slack collapses a long thread. */
+function Replies({ replies, live, note }: { replies: (PreviewReply | RenderedReply)[]; live?: PreviewReply[]; note?: ReactNode }) {
   const [all, setAll] = useState(false)
-  const shown = all ? replies : replies.slice(0, REPLIES_SHOWN)
+  const ordered = [...replies].reverse()
+  const hidden = all ? 0 : Math.max(0, ordered.length - REPLIES_SHOWN)
   return (
     <div className="slack-replies">
-      <h3>Replies <span className="dim">({replies.length}, newest first)</span></h3>
-      {shown.map(r => {
+      <h3>Replies <span className="dim">({replies.length})</span></h3>
+      {note}
+      {ordered.length > REPLIES_SHOWN && <button onClick={() => setAll(!all)}>{all ? 'fewer' : `${hidden} earlier replies`}</button>}
+      {ordered.slice(hidden).map(r => {
         const l = live?.find(x => x.key === r.key)
         return <Reply key={r.key} r={r} changed={!!live && (l?.username !== r.username || l?.body !== r.body || l?.icon_url !== r.icon_url)} />
       })}
-      {replies.length > REPLIES_SHOWN && <button onClick={() => setAll(!all)}>{all ? 'fewer' : `all ${replies.length}`}</button>}
     </div>
   )
 }
@@ -531,7 +534,7 @@ function Bundle({ b, cands, setCands }: { b: PreviewBundle; cands: string[]; set
       <section className="slack-col live">
         <h2>Live</h2>
         <Op text={b.op} plotReq={b.image} />
-        {b.replies?.length ? <Replies replies={b.replies} /> : null}
+        {b.replies?.length ? <Replies replies={b.replies} note={<p className="dim">As the latest scan renders them. Slack keeps each reply as it was last posted or edited, so one from before a change to the renderer reads differently there until it's re-applied (Re-apply, below).</p>} /> : null}
       </section>
       {cands.map((c, i) => {
         const p = decodeParams(c)
