@@ -161,7 +161,7 @@ function Replies({ replies, live, note }: { replies: (PreviewReply | RenderedRep
     <div className="slack-replies">
       <h3>Replies <span className="dim">({replies.length})</span></h3>
       {note}
-      {ordered.length > REPLIES_SHOWN && <button onClick={() => setAll(!all)}>{all ? 'fewer' : `${hidden} earlier replies`}</button>}
+      {ordered.length > REPLIES_SHOWN && <button onClick={() => setAll(!all)}>{all ? 'fewer' : `${hidden} earlier ${hidden === 1 ? 'reply' : 'replies'}`}</button>}
       {ordered.slice(hidden).map(r => {
         const l = live?.find(x => x.key === r.key)
         return <Reply key={r.key} r={r} changed={!!live && (l?.username !== r.username || l?.body !== r.body || l?.icon_url !== r.icon_url)} />
