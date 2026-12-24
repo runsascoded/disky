@@ -210,8 +210,8 @@ importers:
         specifier: github:Open-Athena/auth#0b9c44c9e8c9599677122fede9645df5d4c57f79
         version: https://codeload.github.com/Open-Athena/auth/tar.gz/0b9c44c9e8c9599677122fede9645df5d4c57f79(@cloudflare/workers-types@5.20261014.1)(@floating-ui/react@0.27.20(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@tanstack/react-query@5.101.4(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vue@3.5.44(typescript@5.9.3))
       '@open-athena/thrds':
-        specifier: github:Open-Athena/thrds#05eb7f86563fc8a016d814ddd7c7d8a36d389d97
-        version: https://codeload.github.com/Open-Athena/thrds/tar.gz/05eb7f86563fc8a016d814ddd7c7d8a36d389d97(react@19.2.8)
+        specifier: github:Open-Athena/thrds#7e8939dd5fa9af1ec677c3e9a75e852e9703a3df
+        version: https://codeload.github.com/Open-Athena/thrds/tar.gz/7e8939dd5fa9af1ec677c3e9a75e852e9703a3df(react@19.2.8)
       '@open-athena/treemap':
         specifier: workspace:*
         version: link:../packages/treemap
@@ -1515,17 +1515,17 @@ packages:
       vue:
         optional: true
 
-  '@open-athena/thrds@https://codeload.github.com/Open-Athena/thrds/tar.gz/05eb7f86563fc8a016d814ddd7c7d8a36d389d97':
-    resolution: {tarball: https://codeload.github.com/Open-Athena/thrds/tar.gz/05eb7f86563fc8a016d814ddd7c7d8a36d389d97}
-    version: 0.2.0-dist.ddac850
-    engines: {node: '>=18'}
-    peerDependencies:
-      react: '>=18'
-
   '@open-athena/thrds@https://codeload.github.com/Open-Athena/thrds/tar.gz/12f4449':
     resolution: {tarball: https://codeload.github.com/Open-Athena/thrds/tar.gz/12f4449}
     version: 0.2.0-dist.c354628
     engines: {node: '>=18'}
+
+  '@open-athena/thrds@https://codeload.github.com/Open-Athena/thrds/tar.gz/7e8939dd5fa9af1ec677c3e9a75e852e9703a3df':
+    resolution: {tarball: https://codeload.github.com/Open-Athena/thrds/tar.gz/7e8939dd5fa9af1ec677c3e9a75e852e9703a3df}
+    version: 0.2.0-dist.d7f4023
+    engines: {node: '>=18'}
+    peerDependencies:
+      react: '>=18'
 
   '@open-athena/thrds@https://codeload.github.com/Open-Athena/thrds/tar.gz/e880960':
     resolution: {tarball: https://codeload.github.com/Open-Athena/thrds/tar.gz/e880960}
@@ -4568,11 +4568,12 @@ snapshots:
       react-dom: 19.2.8(react@19.2.8)
       vue: 3.5.44(typescript@5.9.3)
 
-  '@open-athena/thrds@https://codeload.github.com/Open-Athena/thrds/tar.gz/05eb7f86563fc8a016d814ddd7c7d8a36d389d97(react@19.2.8)':
+  '@open-athena/thrds@https://codeload.github.com/Open-Athena/thrds/tar.gz/12f4449': {}
+
+  '@open-athena/thrds@https://codeload.github.com/Open-Athena/thrds/tar.gz/7e8939dd5fa9af1ec677c3e9a75e852e9703a3df(react@19.2.8)':
     dependencies:
       react: 19.2.8
-
-  '@open-athena/thrds@https://codeload.github.com/Open-Athena/thrds/tar.gz/12f4449': {}
+      yaml: 2.9.1
 
   '@open-athena/thrds@https://codeload.github.com/Open-Athena/thrds/tar.gz/e880960': {}
 
