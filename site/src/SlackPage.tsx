@@ -472,7 +472,14 @@ export function Review({ job, permalink, channel }: { job: string; permalink: st
 function Reapply({ b, form }: { b: PreviewBundle; form: Form }) {
   const qc = useQueryClient()
   const [channel, setChannel] = useState(b.channel)
-  const channelLabel = useChannelLabel(channel)
+  // the name of what's typed, asked for once typing stops, not per keystroke
+  const [settled, setSettled] = useState(channel)
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(channel), 500)
+    return () => clearTimeout(t)
+  }, [channel])
+  const settledLabel = useChannelLabel(settled)
+  const channelLabel = settled === channel ? settledLabel : channel
   const [kind, setKind] = useState<'op' | 'days' | 'thread'>('op')
   const [from, setFrom] = useState(`${b.month}-01`)
   const [to, setTo] = useState(`${b.month}-01`)
