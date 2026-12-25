@@ -2,6 +2,12 @@
 
 Running record of disk-cleanup passes on this Mac. Newest first. Each entry: what was scanned (free space before/after), what was deleted, and the **measured** bytes freed (`reclaim`/`overcount`, not apparent size).
 
+## Pass (2026-12-25): 29.0 GiB free; my month-old scratch +837 MiB
+
+- **Already gone when re-checked (12/25):** shmem's pre-upgrade copy of its 0.3.22 facts DB (`~/.shmem/tmp/upgrade-0.3.56`, 2.63 GiB): the shmem session made it by hand before the 12/20 upgrade (`shmem upgrade` keeps no backup), used it for an old-vs-new eval, and removed it ≈ 12/22 13:12; 16 KiB of logs remain. Homebrew's download cache (2.6 GiB → 43 MB): emptied 12/22 12:53 (its `.cleaned` marker), Homebrew's periodic cleanup or a session's `brew cleanup`; `brew cleanup --prune=all -n` now finds 141 B.
+- **Deleted (Ryan's go):** 1,371 entries of this worktree's `tmp/` untouched for over 30 days, keeping the nine `log.md` cites: **`df` +837 MiB** (biggest: `scan133-local` 296 MiB, `laptop-capture` 145, `syslog-1114-all.txt` 93, `laptop-index{,2}` 139).
+- **`pyrmts`, not moved (its session is working):** 1.12 GiB exclusive, of which ≈ 10 MiB is source. Stale scratch: `tmp/venv312` 267 MiB (65 d), `python/tmp/venv-pa21` ≈ 190 (78 d), `tmp/pip` 96 (94 d), old transcript reads (`read-*.jsonl`, `ctbk-tail-20m.jsonl`) ≈ 90 (90–143 d), `python/tmp/merge-bm` 44 (77 d); `wt/js-shard-validation-and-invalidation` 160 (idle 89 d, 158 of it `node_modules`). Live: `python/.venv` 161, `tmp/venv-pa22` 55 (2 d). No data files.
+
 ## Pass (2026-12-22): 18.6 → 20.0 GiB free; worktree, Playwright, Docker and scratch audits
 
 - **Scans current:** the 12/21 18:02 and 12/22 06:09 captures both ingested. Their `disk_space`: free 27.3 GiB / swap 10.0 at 12/21 18:02, 20.9 / 11.0 at 12/22 06:09; live at 13:00, 18.6 / 13.2 (`sysctl vm.swapusage`), 20.0 / 15.6 at 14:20. Overnight growth, +4.5 GiB apparent (`tmp/du-diff-1221T2302-1222T1109.txt`): `hccs/crashes` +3.38, its three new worktrees (`pltly-bump` 1.38, `homicide-quality` 1.32, `region-stats` 0.61); uv +0.46; Homebrew upgrades (awscli, apache-arrow) net ≈ 0. Since 12/21 06:01 also Claude Code +1.27 (2.1.354 → 2.1.355).
