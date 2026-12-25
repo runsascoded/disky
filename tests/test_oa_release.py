@@ -771,7 +771,7 @@ def test_setup_plan_is_scoped_and_disabled_without_extra_approval_clicks(tmp_pat
     assert loads(result.output) == loads(output.read_text()) == expected
 
 
-def test_live_get_retries_a_transient_404_5xx_or_reset_but_not_another_4xx(monkeypatch):
+def test_live_get_retries_a_transient_404_5xx_or_reset_but_not_another_4xx(monkeypatch, capsys):
     from io import BytesIO
     from urllib.error import HTTPError
     answers = {'https://h/a.js': [404, 500, 'reset', 502, b'42'], 'https://h/b.js': [403, b'never']}
@@ -795,6 +795,35 @@ def test_live_get_retries_a_transient_404_5xx_or_reset_but_not_another_4xx(monke
     with pytest.raises(HTTPError) as error:
         release.live_get('https://h/b.js')
     assert (error.value.code, asked) == (403, ['https://h/a.js'] * 5 + ['https://h/b.js'])
+    assert capsys.readouterr().err.splitlines() == [
+        'https://h/a.js: HTTP 404; again in 10 s (1/30)',
+        'https://h/a.js: HTTP 500; again in 10 s (2/30)',
+        'https://h/a.js: ConnectionResetError; again in 10 s (3/30)',
+        'https://h/a.js: HTTP 502; again in 10 s (4/30)',
+    ]
+
+
+def test_live_get_waits_five_minutes_for_a_new_asset_then_raises(monkeypatch):
+    """A new entry asset 404'd for over 60 s after the build header matched (gcs's dev release 51829502724): `live_get`
+    reads it every 10 s for 5 minutes, as `finish` waits for the build header, then raises the last answer."""
+    from io import BytesIO
+    from urllib.error import HTTPError
+    answers, slept = [], []
+
+    def urlopen(request, timeout):
+        answer = answers.pop(0)
+        if isinstance(answer, int):
+            raise HTTPError(request.full_url, answer, 'status', {}, None)
+        return BytesIO(answer)
+
+    monkeypatch.setattr(release, 'urlopen', urlopen)
+    monkeypatch.setattr(release, 'sleep', slept.append)
+    answers[:] = [404] * 30 + [b'42']
+    assert (release.live_get('https://h/a.js'), slept) == (b'42', [10] * 30)
+    answers[:], slept[:] = [404] * 31 + [b'never'], []
+    with pytest.raises(HTTPError) as error:
+        release.live_get('https://h/a.js')
+    assert (error.value.code, slept, answers) == (404, [10] * 30, [b'never'])
 
 
 def test_build_header_poll_waits_out_a_5xx_a_404_and_a_reset(tmp_path, monkeypatch):

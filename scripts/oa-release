@@ -370,12 +370,15 @@ def begin(output: Path, plan_path: Path, seal_path: Path, source: Path) -> None:
     status(receipt, 'in_progress')
 
 
-#: An entry asset's GET: a 404, a 5xx or a dropped connection is retried this many times, `LIVE_RETRY_S` apart. A fresh
-#: deployment's edge answered an asset 500 for under a minute, and a new asset path 404 for 17 s after the build header
-#: already matched (cw's dev releases, 2026-11-17): entry assets are content-hashed, so a new one can't be a stale path.
-#: Any other 4xx (a 403 from bot rules, a 401) is an answer. "A dropped connection" is any `OSError`: a reset can come
-#: during `read()`, after `urlopen` returned, as a bare `ConnectionResetError` (cw's prod release 44141535596)
-LIVE_RETRIES = 6
+#: An entry asset's GET: a 404, a 5xx or a dropped connection is retried this many times, `LIVE_RETRY_S` apart: 5
+#: minutes, as the build header's wait. A fresh deployment's edge answered an asset 500 for under a minute, and a new
+#: asset path 404 for 17 s after the build header already matched (cw's dev releases, 2026-11-17), and for over 60 s
+#: (gcs's dev release 51829502724, 18:32:14Z to 18:33:15Z; served by 18:36Z): the middleware's `assetMiss`, uncached,
+#: so the edge's asset lookup itself lagged. Entry assets are content-hashed, so a new one can't be a stale path. Any
+#: other 4xx (a 403 from bot rules, a 401) is an answer. "A dropped connection" is any `OSError`: a reset can come
+#: during `read()`, after `urlopen` returned, as a bare `ConnectionResetError` (cw's prod release 44141535596). Each
+#: retry is logged, so a slow one says how long it took.
+LIVE_RETRIES = 30
 LIVE_RETRY_S = 10
 
 
@@ -387,9 +390,12 @@ def live_get(url: str) -> bytes:
         except HTTPError as error:
             if (error.code != 404 and error.code < 500) or attempt == LIVE_RETRIES:
                 raise
-        except OSError:  # `URLError`, and a reset or timeout mid-read
+            read = f'HTTP {error.code}'
+        except OSError as error:  # `URLError`, and a reset or timeout mid-read
             if attempt == LIVE_RETRIES:
                 raise
+            read = type(error).__name__
+        echo(f'{url}: {read}; again in {LIVE_RETRY_S} s ({attempt + 1}/{LIVE_RETRIES})', err=True)
         sleep(LIVE_RETRY_S)
     raise AssertionError('unreachable')
 
