@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { verifySlackSignature, slackPeople, resetSlackPeople } from './slack.js'
+import { verifySlackSignature, slackApi, slackPeople, resetSlackPeople } from './slack.js'
 
 const SECRET = 'test-signing-secret'
 async function sign(ts: string, body: string): Promise<string> {
@@ -31,6 +31,32 @@ describe('verifySlackSignature', () => {
       return verifySlackSignature(SECRET, t, await sign(t, body), body, now)
     }
     expect([await at(-300), await at(300), await at(301), await at(-301)]).toEqual([true, true, false, false])
+  })
+})
+
+describe('slackApi', () => {
+  it('sends each method as Slack documents it: a GET in the query, JSON where the method takes it, else a form', async () => {
+    const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      void input; void init
+      return new Response(JSON.stringify({ ok: true }))
+    })
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      const env = { SLACK_BOT_TOKEN: 'test-a' }
+      await slackApi(env, 'chat.getPermalink', { channel: 'C1', message_ts: '1.000100' })
+      await slackApi(env, 'chat.postMessage', { channel: 'C1', text: 'hi', blocks: [{ type: 'divider' }] })
+      await slackApi(env, 'files.getUploadURLExternal', { filename: 'a.png', length: 3 })
+      // `<HTTP method> <API method>[?query][ <content type> <body>]`
+      expect(fetcher.mock.calls.map(([input, init]) => {
+        const sent = init?.body === undefined ? '' : ` ${new Headers(init.headers).get('content-type')} ${String(init.body)}`
+        return `${init?.method ?? 'GET'} ${String(input).replace('https://slack.com/api/', '')}${sent}`
+      })).toEqual([
+        'GET chat.getPermalink?channel=C1&message_ts=1.000100',
+        'POST chat.postMessage application/json; charset=utf-8 {"channel":"C1","text":"hi","blocks":[{"type":"divider"}]}',
+        'POST files.getUploadURLExternal application/x-www-form-urlencoded filename=a.png&length=3',
+      ])
+      expect(fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))).toEqual(['Bearer test-a', 'Bearer test-a', 'Bearer test-a'])
+    } finally { vi.unstubAllGlobals() }
   })
 })
 

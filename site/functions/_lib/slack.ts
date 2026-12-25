@@ -1,3 +1,4 @@
+import { encodingOf } from '@open-athena/thrds'
 import { Memo, reqOf } from './shared.js'
 
 /**
@@ -25,15 +26,22 @@ export const stagedChannel = (env: SlackEnv): string => env.SLACK_STAGED_CHANNEL
 
 export interface SlackResult { ok: boolean; error?: string; ts?: string; channel?: string; [k: string]: unknown }
 
-/** Call a Web API method with a JSON body. Never throws: `{ ok: false, error }`. */
+/** Call a Web API method, sent as Slack's method reference documents it (thrds' `encodingOf`): a GET method's arguments in
+ *  the query, JSON where the method takes it, else form-encoded. Slack ignores a JSON body's arguments on a method that
+ *  doesn't take JSON (`chat.getPermalink` would get no `channel`). Never throws: `{ ok: false, error }`. */
 export async function slackApi(env: SlackEnv, method: string, body: Record<string, unknown>): Promise<SlackResult> {
   if (!env.SLACK_BOT_TOKEN) return { ok: false, error: 'no SLACK_BOT_TOKEN' }
   try {
-    const r = await fetch(`https://slack.com/api/${method}`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json; charset=utf-8' },
-      body: JSON.stringify(body),
-    })
+    const url = `https://slack.com/api/${method}`
+    const authorization = `Bearer ${env.SLACK_BOT_TOKEN}`
+    const encoding = encodingOf(method)
+    const args = new URLSearchParams(Object.entries(body).flatMap(([k, v]) => v == null ? [] : [[k, typeof v === 'object' ? JSON.stringify(v) : String(v)]])).toString()
+    const r = await fetch(
+      encoding === 'get' ? (args ? `${url}?${args}` : url) : url,
+      encoding === 'get' ? { headers: { authorization } }
+        : encoding === 'form' ? { method: 'POST', headers: { authorization, 'content-type': 'application/x-www-form-urlencoded' }, body: args }
+        : { method: 'POST', headers: { authorization, 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(body) },
+    )
     const j = (await r.json().catch(() => ({ ok: false, error: `http ${r.status}` }))) as SlackResult
     if (!j.ok) console.log(`slack ${method} failed: ${j.error}${j.response_metadata ? ` ${JSON.stringify(j.response_metadata)}` : ''}`)
     return j
