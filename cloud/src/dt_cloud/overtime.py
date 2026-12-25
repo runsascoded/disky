@@ -4,10 +4,9 @@ instead of one point read per scan generation (specs/done/obs-axis-indexing.md
 Phase 1).
 
 The SCD-2 interval consolidation is **pyrmts' gaps-and-islands kernel**
-(`pyrmts.intervals.islands_sql`, the SQL `pyrmts_engine`'s multiscan backend
-runs), copied straight from DuckDB to the parquet, out-of-core: no per-scan
-`scan_digest` (a pure-Python hash, ~3 min a 19M-row shard, that nothing here
-reads) and no Arrow round trip. cw supplies only the glue:
+(`pyrmts.intervals.islands_sql`), copied straight from DuckDB to the parquet,
+out-of-core: no per-scan `scan_digest` (a pure-Python hash, ~3 min a 19M-row
+shard, that nothing here reads) and no Arrow round trip. cw supplies only the glue:
 roll each scan's `path` sort to `(depth, path)` totals of its dir rows (owner
 slices summed away — over-time is `(path)`-granular; object rows, present since
 the path store, are not series) plus a depth-0 fleet-root row, and hand
@@ -322,7 +321,7 @@ def write_over_time_groups(
 # rows for dataset `over-time` and, per row, opens `(key, 'over-time')` from
 # `index_schema` — so a group's manifest `key` is the same scan id its footer
 # was synced under (`index-sync -v over-time … <gid>`): the group's LAST scan.
-# pyrmts owns the table's DDL + row shape (`pyrmts_engine.multiscan_index`);
+# pyrmts owns the table's DDL + row shape (`pyrmts.multiscan_index`);
 # the consumer writes rows over its own D1 HTTP path (`index_footer`).
 MULTISCAN_DATASET = OVER_TIME_VARIANT
 MULTISCAN_TIER = "over-time"
@@ -362,7 +361,7 @@ def sealed_groups(dates: list[str], group_size: int = OVER_TIME_GROUP_SIZE) -> l
 
 def multiscan_row(scans: list[str], *, written_at_ms: int, store: str | None = None) -> dict:
     """The `pyramid_multiscans` row for one sealed group (mirrors
-    `pyrmts_engine.multiscan_index.multiscan_d1_row`): `key` = the group's last
+    `pyrmts.multiscan_index.multiscan_d1_row`): `key` = the group's last
     scan id, `shard_dur` = the group size, period = first..last scan."""
     if not scans:
         raise ValueError("multiscan_row: no scans")
@@ -404,7 +403,7 @@ def sync_manifest(row: dict, db_id: str | None = None) -> None:
     """Write one group's manifest row (the table is pyrmts' DDL, created if
     absent). Called AFTER the group's footer is in `index_schema`: the row is
     what makes the reader open the group, so it is the last thing to land."""
-    from pyrmts_engine.multiscan_index import multiscan_d1_ddl
+    from pyrmts.multiscan_index import multiscan_d1_ddl
 
     from .index_footer import _creds, _d1_query
 

@@ -167,7 +167,6 @@ Keeps: `:latest` pushed to both repositories (the us-east1 mirror that `access-s
  "build_args": {
   "SITE": "build",
   "APT_PACKAGES": "time git",
-  "UV_SYNC_ARGS": "--extra overtime",
   "ENTRYPOINT": "dt-cloud scan-run supervise -- bash job/cw-run.sh"
  },
  "context": [
@@ -226,7 +225,7 @@ Keeps: the minimal context (no site build), `:hf` as the live tag. New: candidat
  "project": "oa-internal-450019",
  "repository": "us-west1-docker.pkg.dev/oa-internal-450019/oa-r2-usage/scan",
  "build_args": {
-  "UV_SYNC_ARGS": "--extra s3 --extra overtime",
+  "UV_SYNC_ARGS": "--extra s3",
   "ENTRYPOINT": "dt-cloud scan-run supervise -- python job/r2-scan run"
  },
  "context": [

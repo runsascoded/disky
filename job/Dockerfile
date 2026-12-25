@@ -6,7 +6,7 @@
 #   SITE           `build`: build the site into `/app/dist` (needs `pnpm-workspace.yaml`, `package.json`,
 #                  `pnpm-lock.yaml`, `packages/` and `site/` in the context); `none` (default): an empty `/app/dist`
 #   APT_PACKAGES   extra Debian packages, space-separated (e.g. `time`, for a gate's peak RSS; `git`, for a `git+https` pin)
-#   UV_SYNC_ARGS   extra `uv sync` args, e.g. `--extra s3 --extra overtime`
+#   UV_SYNC_ARGS   extra `uv sync` args, e.g. `--extra s3 --extra emoji`
 #   ENTRYPOINT     the command the container runs, its args appended (default `dt-cloud`), e.g.
 #                  `dt-cloud scan-run supervise -- bash job/run.sh`
 #   FSB            `build`: compile VM mode's pack writer `fsb` (`bench/full-scan`, `cargo build --release`) into
