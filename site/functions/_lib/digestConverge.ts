@@ -318,7 +318,7 @@ export class Converger {
   }
   async permalink(ts: string): Promise<string | null> {
     if (ts.startsWith('shadow.')) return null
-    const r = await this.d.slack.api('chat.getPermalink', { channel: this.d.channel, message_ts: ts }, { get: true })
+    const r = await this.d.slack.api('chat.getPermalink', { channel: this.d.channel, message_ts: ts })
     return r['permalink'] as string
   }
 
@@ -806,7 +806,7 @@ export class Converger {
     const msgs: ThreadMessage[] = []
     let cursor: string | undefined
     do {
-      const r = await this.d.slack.api('conversations.replies', { channel: this.d.channel, ts: opTs, limit: 200, ...(cursor ? { cursor } : {}) }, { get: true })
+      const r = await this.d.slack.api('conversations.replies', { channel: this.d.channel, ts: opTs, limit: 200, ...(cursor ? { cursor } : {}) })
       msgs.push(...((r['messages'] ?? []) as ThreadMessage[]))
       cursor = (r['response_metadata'] as { next_cursor?: string } | undefined)?.next_cursor || undefined
     } while (cursor)

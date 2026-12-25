@@ -28,8 +28,8 @@ beforeEach(async () => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-/** The route's status and body, and the Slack calls it made (`<method> <content type> <body>`), for `id` as `token`
- *  (none: signed out). */
+/** The route's status and body, and the Slack calls it made (`<HTTP method> <API method>[?query][ <content type> <body>]`),
+ *  for `id` as `token` (none: signed out). */
 async function call(token: string | null, id: string = ID): Promise<[number, unknown, string[]]> {
   const fetched = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     void init
@@ -44,12 +44,14 @@ async function call(token: string | null, id: string = ID): Promise<[number, unk
   const calls = fetched.mock.calls.map(([input, init]) => {
     const url = String(input instanceof Request ? input.url : input)
     const type = new Headers(init?.headers).get('content-type')
-    return `${/^https:\/\/slack\.com\/api\/([\w.]+)/.exec(url)?.[1] ?? url} ${type} ${String(init?.body)}`
+    const sent = init?.body === undefined ? '' : ` ${type} ${String(init.body)}`
+    return `${init?.method ?? 'GET'} ${/^https:\/\/slack\.com\/api\/(.+)$/.exec(url)?.[1] ?? url}${sent}`
   })
   return [r.status, await r.json(), calls]
 }
-/** The one call the route makes: `conversations.info` with `channel` form-encoded (Slack ignores a read method's JSON). */
-const INFO = `conversations.info application/x-www-form-urlencoded channel=${ID}`
+/** The one call the route makes: `conversations.info` as Slack documents it, a GET with `channel` in the query (Slack
+ *  ignores a read method's JSON body, so `channel` would go unsent). */
+const INFO = `GET conversations.info?channel=${ID}`
 
 describe('/api/slack-channel', () => {
   it('answers the channel’s name, asking Slack once per isolate', async () => {

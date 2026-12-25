@@ -189,7 +189,7 @@ export async function planJob(env: DigestJobEnv, by: string, args: PlanArgs, now
 /** `search.messages` under ``token`` (`digest_switch.link_search`), each call counted in the step's budget. */
 function linkSearch(token: string, budget: Budget): LinkSearch {
   const c = new SlackClient({ token, channel: '', maxRetryWaitMs: MAX_WAIT_MS, beforeCall: (method: string) => { if (method !== 'search.messages') throw new Error(`dry run: refused Slack ${method}`); budget.check() } })
-  return async query => ((await c.api('search.messages', { query, count: 20 }, { get: true }))['messages'] as { matches?: LinkMatch[] } | undefined)?.matches ?? []
+  return async query => ((await c.api('search.messages', { query, count: 20 }))['messages'] as { matches?: LinkMatch[] } | undefined)?.matches ?? []
 }
 
 /** Every UTC date of `A..B` (inclusive), or the one of `A` (`digest.day_range`). */
@@ -403,7 +403,7 @@ async function audit(conv: Converger, c: ConvergeConfig, slack: SlackClient, cha
   const thread: Record<string, LiveMessage> = {}
   let cursor: string | undefined
   do {
-    const r = await slack.api('conversations.replies', { channel, ts: st.op_ts, limit: 200, ...(cursor ? { cursor } : {}) }, { get: true })
+    const r = await slack.api('conversations.replies', { channel, ts: st.op_ts, limit: 200, ...(cursor ? { cursor } : {}) })
     for (const m of (r['messages'] ?? []) as LiveMessage[]) thread[m.ts] = m
     cursor = (r['response_metadata'] as { next_cursor?: string } | undefined)?.next_cursor || undefined
   } while (cursor)

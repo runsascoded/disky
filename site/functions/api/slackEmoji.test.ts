@@ -71,7 +71,7 @@ async function call(token: string | null): Promise<[number, unknown, string[]]> 
 describe('/api/slack-emoji', () => {
   it('answers the workspace’s custom emoji, aliases resolved to their target’s image, reading Slack once per isolate', async () => {
     expect([await call(admin), await call(admin)]).toEqual([
-      [200, { emoji: RESOLVED }, ['POST emoji.list']],
+      [200, { emoji: RESOLVED }, ['GET emoji.list']],
       [200, { emoji: RESOLVED }, []],
     ])
     expect(warn.mock.calls).toEqual([])
@@ -85,7 +85,7 @@ describe('/api/slack-emoji', () => {
       await workspaceEmoji('xoxb-test', t0 + EMOJI_TTL_MS - 1),
       await workspaceEmoji('xoxb-test', t0 + EMOJI_TTL_MS),
       calls(),
-    ]).toEqual([RESOLVED, RESOLVED, RESOLVED, ['POST emoji.list', 'POST emoji.list']])
+    ]).toEqual([RESOLVED, RESOLVED, RESOLVED, ['GET emoji.list', 'GET emoji.list']])
   })
 
   it('without a token, answers no emoji and says so once', async () => {
@@ -96,7 +96,7 @@ describe('/api/slack-emoji', () => {
 
   it('with a token lacking `emoji:read`, answers no emoji and says so once per read', async () => {
     slack = { ok: false, error: 'missing_scope', needed: 'emoji:read', provided: 'chat:write' }
-    expect([await call(admin), await call(admin)]).toEqual([[200, { emoji: {} }, ['POST emoji.list']], [200, { emoji: {} }, []]])
+    expect([await call(admin), await call(admin)]).toEqual([[200, { emoji: {} }, ['GET emoji.list']], [200, { emoji: {} }, []]])
     expect(warn.mock.calls).toEqual([['slack-emoji: emoji.list failed (emoji.list: missing_scope); custom emoji show as their names']])
   })
 
