@@ -36,6 +36,12 @@ MARK = "macos"
 BASE_SCOPE = "laptop"
 STAFF_DOMAIN = "runsascoded.com"
 ADMIN_EMAILS = "1"                # the `admin_emails` table grants admin (share links can make an account admin)
+# Sign-in through RAC's broker (`~/c/rac/auth`, its specs/open-broker.md): client `disk-tree`, callbacks on disk.rbw.sh,
+# dev.disk.rbw.sh and localhost:3263; `OA_LOGIN_CLIENT_SECRET` is a Pages secret. Open mode: it asserts any verified
+# address, and this app's policy (`STAFF_DOMAIN`, `allowed_emails`, `ADMIN_EMAILS`) decides who gets in.
+OA_LOGIN_ISSUER = "https://auth.rbw.sh"
+OA_LOGIN_CLIENT_ID = "disk-tree"
+OA_LOGIN_NAME = "rbw.sh"
 SNAPSHOTS_SUBDIR = "laptop"      # snapshots/laptop/ (_lib/shared.ts)
 INDEX_VARIANTS = "path"          # no ownership → no by-user tiers
 STORE_BUCKET = "disk-tree"
@@ -72,4 +78,4 @@ LAPTOP_TUNNEL_URL = "https://disk-files.rbw.sh"
 LAPTOP_FILES_DENY = "Users/*/.ssh/**,Users/*/.aws/**,Users/*/.gnupg/**,Users/*/.config/gcloud/**,Users/*/.kube/**,Users/*/.docker/config.json,Users/*/.netrc,Users/*/Library/Keychains/**,Users/*/Library/Application Support/Google/Chrome/**,Users/*/Library/Application Support/Superhuman/**,Users/*/Library/Cookies/**,**/.env*,**/*.pem,**/*.key,**/*.p12"
 # Secrets (Pages secrets at deploy; `.dev.vars` locally): STORE_ENDPOINT,
 # STORE_ACCESS_KEY_ID, STORE_SECRET_ACCESS_KEY, SESSION_SECRET, LAPTOP_TUNNEL_CLIENT_ID,
-# LAPTOP_TUNNEL_CLIENT_SECRET (`pulumi stack output file_tunnel_client_{id,secret}`, infra/cf).
+# LAPTOP_TUNNEL_CLIENT_SECRET (`pulumi stack output file_tunnel_client_{id,secret}`, infra/cf), OA_LOGIN_CLIENT_SECRET.
