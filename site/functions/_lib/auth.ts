@@ -53,6 +53,9 @@ export interface Env {
   OA_LOGIN_ISSUER?: string
   OA_LOGIN_CLIENT_ID?: string
   OA_LOGIN_CLIENT_SECRET?: string
+  /** What the wall calls that broker ("Sign in with <it>", and its error messages), for a broker that isn't OA's: e.g.
+   *  `rbw.sh` for RAC's at `https://auth.rbw.sh`. Unset: OA, with OA's mark and copy. */
+  OA_LOGIN_NAME?: string
   /** The deployment's preview client at the broker (`<client id>-preview`), set only in the Pages preview environment:
    *  the only client a preview host (`isPreviewHost`) signs in with. Unset there: no `/auth/oa`, no button. */
   OA_LOGIN_PREVIEW_CLIENT_ID?: string

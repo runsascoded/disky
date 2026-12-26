@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { stubBroker } from '../_lib/testBroker'
 import { sqliteD1 } from '../_lib/testD1'
 import { gateFor, type Env } from '../_lib/auth'
 import { OA_HINT_COOKIE, OA_WHO_COOKIE, rememberAccount } from '@disk-tree/pages-kit/oa'
@@ -10,6 +11,8 @@ const { onRequestGet: client } = await import('./oa/client')
 const CONFIGURED = { OA_LOGIN_ISSUER: 'https://login.oa.test/', OA_LOGIN_CLIENT_ID: 'disky-test', OA_LOGIN_CLIENT_SECRET: 'shh' }
 const envOf = async (extra: Partial<Env> = {}): Promise<Env> => ({ DB: (await sqliteD1()).db, SESSION_SECRET: 's'.repeat(32), ...extra }) as Env
 const ctx = (env: Env, url: string) => ({ request: new Request(url), env }) as never
+
+afterEach(() => { vi.unstubAllGlobals() })
 
 describe('"Sign in with OA" (`/auth/oa`, specs/oa-login-rp.md)', () => {
   it('unconfigured (any of issuer / client id / secret unset): no route, no button', async () => {
@@ -37,6 +40,44 @@ describe('"Sign in with OA" (`/auth/oa`, specs/oa-login-rp.md)', () => {
     const q = Object.fromEntries(loc.searchParams)
     expect([r.status, `${loc.origin}${loc.pathname}`, q.client_id, q.redirect_uri, q.response_type, q.scope, q.code_challenge_method, !!q.code_challenge, !!q.nonce, !!q.state, 'hd' in q, 'login_hint' in q])
       .toEqual([302, 'https://login.oa.test/oidc/authorize', 'disky-test', 'https://dev.example.test/auth/oa/callback', 'code', 'openid email profile', 'S256', true, true, true, false, false])
+  })
+
+  it('`OA_LOGIN_NAME` names a broker that isn\'t OA\'s for the button, only where sign-in through it is configured', async () => {
+    const ask = async (extra: Partial<Env>) => (await client(ctx(await envOf(extra), 'https://dev.example.test/auth/oa/client'))).json()
+    expect([
+      await ask({ ...CONFIGURED, OA_LOGIN_NAME: 'rbw.sh' }),
+      await ask({ ...CONFIGURED, OA_LOGIN_CLIENT_SECRET: undefined, OA_LOGIN_NAME: 'rbw.sh' }),
+      await ask(CONFIGURED),
+    ]).toEqual([
+      { enabled: true, brand: 'rbw.sh', google: [] },
+      { enabled: false, google: [] },
+      { enabled: true, google: [] },
+    ])
+  })
+
+  it("the broker only says who someone is; this app's policy says who gets in. Through an open broker (RAC's asserts any verified address): staff and a listed address sign in, an unlisted gmail.com address is refused here with no session, and an unverified one is refused before the policy", async () => {
+    const env = await envOf({ ...CONFIGURED, STAFF_DOMAIN: 'oa.test' })
+    await env.DB!.prepare('INSERT INTO allowed_emails (email, who, ts) VALUES (?, ?, ?)').bind('listed@gmail.test', 'ada@oa.test', 0).run()
+    const signIn = async (email: string, email_verified = true) => {
+      const s = await start(ctx(env, 'https://dev.example.test/auth/oa?next=%2Fscans'))
+      const q = new URL(s.headers.get('location')!).searchParams
+      await stubBroker({ iss: 'https://login.oa.test', aud: CONFIGURED.OA_LOGIN_CLIENT_ID, nonce: q.get('nonce'), email, email_verified })
+      const cookie = s.headers.getSetCookie().map(c => c.split(';')[0]).join('; ')
+      const url = `https://dev.example.test/auth/oa/callback?code=c&state=${encodeURIComponent(q.get('state')!)}`
+      const r = await callback({ request: new Request(url, { headers: { cookie } }), env } as never)
+      return [r.status, r.headers.get('location'), r.headers.getSetCookie().some(c => /^oa_auth=[^;]/.test(c))]
+    }
+    expect([
+      await signIn('ada@oa.test'),
+      await signIn('listed@gmail.test'),
+      await signIn('stranger@gmail.test'),
+      await signIn('ada@oa.test', false),
+    ]).toEqual([
+      [302, '/scans', true],
+      [302, '/scans', true],
+      [302, '/?denied=stranger%40gmail.test', false],
+      [302, '/signin?error=oa%3Ano%20verified%20email', false],
+    ])
   })
 
   it('a failed callback lands on the sign-in page: the broker\'s own `error=` or the adapter\'s, with `oa:<reason>`; `prompt=none`\'s `login_required` with no state to follow, quietly (`_lib/silentSignIn.test.ts`)', async () => {

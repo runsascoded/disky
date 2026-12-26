@@ -4,6 +4,7 @@
  *  `fetch`. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cookieNames, type Env, isPreviewHost, presentsCredentials } from './auth'
+import { stubBroker } from './testBroker'
 import { sqliteD1 } from './testD1'
 
 vi.mock('./og/vendor/resvg.wasm', () => ({ default: new Uint8Array() }))
@@ -195,31 +196,12 @@ describe('`AUTH_HOST_COOKIES`: `__Host-` cookie names on https', () => {
   })
 
   describe('a whole sign-in on a preview host, flag on', () => {
-    const b64u = (b: ArrayBuffer | Uint8Array) => Buffer.from(b as Uint8Array).toString('base64url')
-    const utf8 = (o: unknown) => new TextEncoder().encode(JSON.stringify(o))
-    /** The broker: its JWKS, and a token endpoint that records what it was sent and answers for `aud`. */
-    async function stubBroker(email: string, nonce: string, aud: string) {
-      const { privateKey, publicKey } = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair
-      const jwk = { ...await crypto.subtle.exportKey('jwk', publicKey), kid: 'k1' }
-      const sent: Record<string, string>[] = []
-      vi.stubGlobal('fetch', async (u: string, init?: RequestInit) => {
-        if (String(u).endsWith('/oidc/jwks')) return Response.json({ keys: [jwk] })
-        const body = Object.fromEntries(new URLSearchParams(String(init?.body)))
-        sent.push({ url: String(u), client_id: body.client_id, client_secret: body.client_secret, redirect_uri: body.redirect_uri })
-        const claims = { iss: ISSUER, aud, exp: Math.floor(Date.now() / 1000) + 300, nonce, email, email_verified: true }
-        const head = `${b64u(utf8({ alg: 'RS256', kid: 'k1' }))}.${b64u(utf8(claims))}`
-        const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', privateKey, new TextEncoder().encode(head))
-        return Response.json({ id_token: `${head}.${b64u(sig)}` })
-      })
-      return sent
-    }
-
     it('the preview client trades the code for its own origin\'s callback, and the session is a `__Host-` cookie the gate reads', async () => {
       const env = await envOf({ ...PREVIEW_CLIENT, AUTH_HOST_COOKIES: '1' })
       const start = await call(oaStart as Route, env, `${PREVIEW}/auth/oa?next=%2Fscans`)
       const broker = new URL(start.headers.get('location')!)
       const nonce = start.headers.getSetCookie().map(c => c.split(';')[0])
-      const sent = await stubBroker('a@example.test', broker.searchParams.get('nonce')!, PREVIEW_CLIENT.OA_LOGIN_PREVIEW_CLIENT_ID)
+      const sent = await stubBroker({ iss: ISSUER, aud: PREVIEW_CLIENT.OA_LOGIN_PREVIEW_CLIENT_ID, nonce: broker.searchParams.get('nonce')!, email: 'a@example.test', email_verified: true })
       const cb = await call(oaCallback as Route, env, `${PREVIEW}/auth/oa/callback?code=c&state=${encodeURIComponent(broker.searchParams.get('state')!)}`, { cookie: nonce.join('; ') })
       const set = cb.headers.getSetCookie()
       const session = set.find(c => c.startsWith('__Host-oa_auth='))!

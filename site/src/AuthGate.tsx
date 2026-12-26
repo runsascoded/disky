@@ -26,10 +26,11 @@ function useGoogleClient() {
 }
 
 /** What `/auth/oa/client` says: whether "Sign in with OA" (OA's broker, specs/oa-login-rp.md) is configured here (the
- *  wall then offers it first), the account this browser last signed in as through it, and the Google accounts it
- *  remembers. */
+ *  wall then offers it first), what to call the broker when it isn't OA's (`brand`, `OA_LOGIN_NAME`), the account this
+ *  browser last signed in as through it, and the Google accounts it remembers. */
 interface OaClient {
   enabled: boolean
+  brand?: string
   account?: OaAccount
   google: string[]
 }
@@ -42,7 +43,7 @@ function useOaLogin() {
       const r = await fetch('/auth/oa/client', { credentials: 'include' })
       if (!r.ok) return { enabled: false, google: [] }
       const body = (await r.json()) as Partial<OaClient>
-      return { enabled: body.enabled === true, account: body.account, google: body.google ?? [] }
+      return { enabled: body.enabled === true, brand: body.brand, account: body.account, google: body.google ?? [] }
     },
     staleTime: Infinity,
     retry: false,
@@ -96,7 +97,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
 // whoami (`onSignedIn={forget}`) and Google returns to the current URL. On the
 // standalone `/signin` page (`next` given — the inline "sign in" links from a
 // guest / expired session land there) both paths return to `next` instead.
-function LoginWall({ next, error }: { next?: string; error?: string }) {
+function LoginWall({ next, search }: { next?: string; search?: string }) {
   const forget = useForgetWhoami()
   const navigate = useNavigate()
   const location = useLocation()
@@ -115,6 +116,11 @@ function LoginWall({ next, error }: { next?: string; error?: string }) {
   const back = encodeURIComponent(next ?? window.location.pathname + window.location.search)
   const oaUrl = `/auth/oa?next=${back}`
   const oaOn = oa.data?.enabled === true
+  // A broker that isn't OA's: its name, a plain button (Google's recipe, not OA's taupe) and a neutral mark.
+  const brand = oa.data?.brand
+  const oaLook = brand ? { brand: { name: brand, mark: <KeyMark /> }, variant: 'neutral' as const } : {}
+  // `/signin?error=…`, once `/auth/oa/client` has said what the broker is called (no "OA" flashing first).
+  const error = search !== undefined && !oa.isLoading ? signInError(search, brand) : undefined
   const account = oaOn ? oa.data?.account : undefined
   // The OA button already signs in every Google account remembered here: Google's slot is only "a different account".
   const googleRedundant = !!account && (oa.data?.google ?? []).every(e => e === account.email)
@@ -135,7 +141,7 @@ function LoginWall({ next, error }: { next?: string; error?: string }) {
         <p className="restrict">{wall.restrict}</p>
         {error && <p className="signin-error" role="alert">{error}</p>}
         {oaOn && (
-          <OaSignInButton className="signin-oa" href={oaUrl} account={account} />
+          <OaSignInButton className="signin-oa" href={oaUrl} account={account} {...oaLook} />
         )}
         {app && clientId && (
           <>
@@ -207,5 +213,15 @@ function RememberedAccount({ email }: { email: string }) {
  *  (`?error=`). Same-origin paths only; anything else goes home. */
 export function SignInPage() {
   const { search } = useLocation()
-  return <LoginWall next={signInNext(search)} error={signInError(search)} />
+  return <LoginWall next={signInNext(search)} search={search} />
+}
+
+/** A broker that isn't OA's (`OA_LOGIN_NAME`) has no mark of its own here: a plain key, in the button's ink. */
+function KeyMark() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="7.5" cy="15.5" r="4.5" />
+      <path d="m10.7 12.3 9.8-9.8M16.5 6.5l3 3M14 9l2 2" />
+    </svg>
+  )
 }

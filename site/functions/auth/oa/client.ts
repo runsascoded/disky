@@ -4,7 +4,8 @@
  * the signed `rememberAccount` cookie's address, with its profile's name and face), so the button can say "Continue as
  * …"; and the Google accounts it remembers (`google`, the adapter's hint cookies), so the wall can drop a Google button
  * that would only sign in the same account. Public: it says only that the path exists, and names nobody but the
- * account this browser proved it signed in as (the Google list is the browser's own cookie, echoed).
+ * account this browser proved it signed in as (the Google list is the browser's own cookie, echoed). `brand`: the
+ * broker's name for the button (`OA_LOGIN_NAME`), only where it's configured and isn't OA's.
  */
 import { hintedAccounts, rememberedAccount } from '@disk-tree/pages-kit/oa'
 import { cookieNames, type Ctx, gateFor, json } from '../../_lib/auth.js'
@@ -12,6 +13,7 @@ import { oaLoginConfig } from '../../_lib/oidc.js'
 
 export interface OaClient {
   enabled: boolean
+  brand?: string
   account?: { email: string, name?: string, avatar?: string }
   google: string[]
 }
@@ -23,7 +25,7 @@ const showable = (avatar?: string): string | undefined =>
 export async function onRequestGet({ env, request }: Ctx): Promise<Response> {
   const names = cookieNames(env, request)
   const enabled = oaLoginConfig(env, request) !== null
-  const body: OaClient = { enabled, google: hintedAccounts(request, names.accountHint) }
+  const body: OaClient = { enabled, ...(enabled && env.OA_LOGIN_NAME ? { brand: env.OA_LOGIN_NAME } : {}), google: hintedAccounts(request, names.accountHint) }
   const email = enabled && names.oaWho && env.SESSION_SECRET ? await rememberedAccount(request, names.oaWho, env.SESSION_SECRET) : null
   if (email) {
     const subject = await gateFor(env, request)?.subjectFor(email).catch(() => null)
