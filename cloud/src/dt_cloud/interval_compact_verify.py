@@ -59,6 +59,10 @@ PARTS = "compaction-verify"
 #: Why a predecessor is kept (`gate`).
 REASON = "compaction not content-verified"
 M = 1 << 64
+#: `x mod 2⁶⁴` for a nonnegative `UHUGEINT` `x`, as a mask, never `%`: DuckDB divides 128-bit integers in software, and
+#: a row's three digests took 17 µs of CPU by `%`, 0.3 µs by the mask (DuckDB 1.5.6, 20M rows). By `%`, cw's first check
+#: took 2.2 h of a 3.2 h compaction (2026-12-26).
+MASK = M - 1
 #: Differing rows named per range and table, each way.
 DIFF_ROWS = 5
 #: The versioned tables a fold compares.
@@ -170,14 +174,14 @@ def hx(v: int) -> str:
 def measure(con, rel: str, digests: dict[str, Spec], cols: list[str] | None = None) -> dict:
     """One pass over relation `rel` (SQL): its rows, the versions whose `vf` or `vt` isn't a stamp of the weights
     (`off`), each digest's `D`, and with `cols` the multiset pair over them (`sum`, `xor` of `hash(row)` mod 2⁶⁴)."""
-    dw = f"((b.w::HUGEINT - a.w::HUGEINT + {M}::HUGEINT) % {M}::HUGEINT)::UHUGEINT"
+    dw = f"((b.w::UHUGEINT + {M}::UHUGEINT - a.w::UHUGEINT) & {MASK}::UHUGEINT)"
     exprs = ["count(*)", "count(*) FILTER (WHERE a.w IS NULL OR b.w IS NULL)"]
     if cols is not None:
         h = f"hash({', '.join(f'r.{qi(c)}' for c in cols)})"
         exprs += [f"sum({h}::HUGEINT)", f"bit_xor({h})"]
     for s in digests.values():
         h = f"hash({', '.join(value_sql(c) for c in (*s.key, *s.values))})"
-        term = f"((({h})::UHUGEINT * {dw}) % {M}::UHUGEINT)::HUGEINT"
+        term = f"((({h})::UHUGEINT * {dw}) & {MASK}::UHUGEINT)::UBIGINT"
         exprs.append(f"sum({term})" + (f" FILTER (WHERE {s.where.replace('last_read', 'r.last_read')})" if s.where else ""))
     got = con.execute(f"SELECT {', '.join(exprs)} FROM ({rel}) r LEFT JOIN {W} a ON a.t = r.vf LEFT JOIN {W} b ON b.t = r.vt").fetchone()
     n, off, rest = got[0], got[1], list(got[2:])
