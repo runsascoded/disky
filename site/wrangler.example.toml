@@ -80,6 +80,8 @@ BASE_SCOPE = "my"                           # the scope every viewer needs
 # GOOGLE_CLIENT_ID = "<id>.apps.googleusercontent.com"  # Google sign-in (with the secret below); unset = `/auth/google` 503s
 # OA_LOGIN_ISSUER = "https://login.oa.dev"   # "Sign in with OA" (OA's broker; with the client id + secret); one silent try before the wall; unset = no `/auth/oa`, no button, no try
 # OA_LOGIN_CLIENT_ID = "<client id at the broker>"
+# OA_LOGIN_NAME = "rbw.sh"                    # a broker that isn't OA's (e.g. RAC's `https://auth.rbw.sh`): the button says "Sign in with <it>"
+                                            # (neutral look, a key mark) and errors name it; unset = OA's name, mark and copy
 # PAGES_SUBDOMAIN = "my-deployment.pages.dev"  # the project's pages.dev subdomain (its name, unless Cloudflare suffixed it): `<one label>.<it>` is a
                                             # preview host (a PR's `pr-N`, the `dev` alias, a deployment hash), which signs in with OA's broker
                                             # only through the preview client below, never silently; unset = no host is one
