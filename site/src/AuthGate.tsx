@@ -115,7 +115,9 @@ function LoginWall({ next, search }: { next?: string; search?: string }) {
   // Inside <Gate> (no `next`), back to the page the wall stands in for.
   const back = encodeURIComponent(next ?? window.location.pathname + window.location.search)
   const oaUrl = `/auth/oa?next=${back}`
-  const oaOn = oa.data?.enabled === true
+  // Not inside the app: the broker signs in through Google, which refuses an embedded webview (the hand-off below
+  // covers the app, for any account the policy admits).
+  const oaOn = oa.data?.enabled === true && !app
   // A broker that isn't OA's: its name, a plain button (Google's recipe, not OA's taupe) and a neutral mark.
   const brand = oa.data?.brand
   const oaLook = brand ? { brand: { name: brand, mark: <KeyMark /> }, variant: 'neutral' as const } : {}

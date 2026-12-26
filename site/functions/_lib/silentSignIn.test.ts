@@ -100,6 +100,14 @@ describe('what never gets an attempt', () => {
     const r = await visit(await envOf(), '/', { 'user-agent': 'Slackbot-LinkExpanding 1.0' })
     expect([r.status, r.headers.get('cache-control'), await r.text()]).toEqual([200, 'private, no-store', SHELL])
   })
+  it('disky.app\'s own window (`disky/<version>` in its user agent), which signs in by the browser hand-off; a browser\'s visit still tries', async () => {
+    const env = await envOf()
+    const webkit = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)'
+    expect([
+      outcome(await visit(env, '/scans', { ...NAV, 'user-agent': `${webkit} disky/0.4.2` })),
+      outcome(await visit(env, '/scans', { ...NAV, 'user-agent': `${webkit} Version/26.0 Safari/605.1.15` })),
+    ]).toEqual([WALL, attemptFor('/scans')])
+  })
   it('anything but `GET`', async () => {
     const env = await envOf()
     const got = []

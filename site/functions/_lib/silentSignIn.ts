@@ -23,12 +23,17 @@ const NOT_WALLED = /^\/(api|data|assets|auth|og|a|v1|slack)(\/|$)|^\/(signin|pri
  *  unfurler's card shows (`anonymousPage`, `stampPage`); a person's page on a `shape` or `full` deployment is still walled. */
 const servesAnonymously = (env: Env & PolicyEnv): boolean => !!env.PUBLIC_READ || env.AUTH_MODE === 'public'
 
+/** disky.app's own window: its webview's user agent carries `disky/<version>` (`apps/tauri/src-tauri/src/applink.rs`). */
+const IN_APP = /\bdisky\//
+
 /** The redirect to the broker for this request, or null to serve it as ever. Never on a preview host (`isPreviewHost`):
  *  a PR's unreviewed code signs nobody in unasked (and the broker answers its client's `prompt=none` with
- *  `interaction_required` until the person has clicked through once). */
+ *  `interaction_required` until the person has clicked through once). Nor in disky.app (`IN_APP`), which signs in by
+ *  the browser hand-off: its webview never holds a broker session, so an attempt there is a round trip that can only
+ *  come back empty. */
 export async function silentAttempt(ctx: { request: Request; env: Env & PolicyEnv }): Promise<Response | null> {
   const { request, env } = ctx
-  if (isPreviewHost(env, request)) return null
+  if (isPreviewHost(env, request) || IN_APP.test(request.headers.get('user-agent') ?? '')) return null
   return oa.silentAttempt(request, {
     notWalled: NOT_WALLED,
     anonymous: () => servesAnonymously(env),
