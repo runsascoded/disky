@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { MdHelpOutline } from 'react-icons/md'
 import { HELP_EMPTY, helpReducer, helpTarget } from './helpState'
 import type { HelpEvent, HelpTarget } from './helpState'
@@ -26,8 +26,10 @@ const labelOf = (el: HTMLElement): string => (el.querySelector(':scope > .help-t
  * `aria-describedby`. The wrapper lights up (`help-active`) while it is the
  * control the card is explaining, so the card and its target read as a pair.
  * Nothing floats. `label` names the control in the card's header when its own
- * text doesn't (default: that text). */
-export function Explain({ text, label, children, className }: { text: ReactNode; label?: string; children: ReactNode; className?: string }) {
+ * text doesn't (default: that text). `describe="child"` puts the
+ * `aria-describedby` on the child element instead of the wrapper, for a child
+ * that hands it to what is focused (a toggle option, to its radio). */
+export function Explain({ text, label, children, className, describe = 'wrapper' }: { text: ReactNode; label?: string; children: ReactNode; className?: string; describe?: 'wrapper' | 'child' }) {
   const ctx = useContext(HelpCtx)
   const [on] = useHelpPref()
   const id = useId()
@@ -48,17 +50,18 @@ export function Explain({ text, label, children, className }: { text: ReactNode;
   useEffect(() => {
     if (active && ref.current) send?.({ type: 'update', target: target(ref.current) })
   }, [active, send, target])
+  const onChild = describe === 'child' && isValidElement(children)
   return (
     <span
       ref={ref}
       className={`has-help${active ? ' help-active' : ''}${className ? ` ${className}` : ''}`}
-      aria-describedby={id}
+      aria-describedby={onChild ? undefined : id}
       onPointerEnter={live ? enter : undefined}
       onPointerLeave={live ? leave : undefined}
       onFocus={live ? focus : undefined}
       onBlur={live ? blur : undefined}
     >
-      <span className="help-tgt">{children}</span>
+      <span className="help-tgt">{onChild ? cloneElement(children as ReactElement<{ 'aria-describedby'?: string }>, { 'aria-describedby': id }) : children}</span>
       <span id={id} className="sr-only">{text}</span>
     </span>
   )

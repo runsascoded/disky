@@ -1213,7 +1213,7 @@ body:has(.og) :is(.help-chip, .help-card) { display: none; }
 .diff-head .dh-modes {
   margin-left: auto; align-self: flex-start;
   --tk-tg-pills-gap: 2px; --tk-tg-font-size: 0.75rem; --tk-tg-padding: 1px 7px; --tk-tg-pill-radius: 3px;
-  --tk-tg-bg: transparent; --tk-tg-fg: var(--ink-2); --tk-tg-on-bg: var(--panel); --tk-tg-on-fg: var(--ink); --pill-on-border: var(--line);
+  --tk-tg-bg: transparent; --tk-tg-fg: var(--ink-2); --tk-tg-on-bg: var(--panel); --tk-tg-on-fg: var(--ink); --tk-tg-on-border: var(--line);
 }
 // Movement table (bytes / objects rows): numbers right-aligned in shared
 // columns, so start / − / + / ⊕ / = / Δ line up between the two rows.
@@ -1493,7 +1493,6 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
 
 // The pill toggles (tk-toggle's `look="pills"`): the site's radio strips (chart axes and ranges, table rows, windows,
 // metrics). Zero specificity, so a context's own variables win: set them on the `.tk-tg` itself, which these are on.
-// `--pill-on-border`, unset here, is the picked option's border (default `--ink-3`).
 :where(.tk-tg[data-look="pills"]) {
   --tk-tg-gap: 8px;
   --tk-tg-pills-gap: 4px;
@@ -1505,11 +1504,9 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
   --tk-tg-fg: var(--ink-2);
   --tk-tg-on-bg: var(--s1);
   --tk-tg-on-fg: #fff;
+  --tk-tg-on-border: var(--ink-3);
 }
-.tk-tg[data-look="pills"] .tk-tg-option {
-  line-height: 1.4;
-  &:has(:checked) { border-color: var(--pill-on-border, var(--ink-3)); }
-}
+.tk-tg[data-look="pills"] .tk-tg-option { line-height: 1.4; }
 // The x-range's strip: its presets (a pill toggle), then the fit / reset icons in the pills' look.
 .x-range {
   display: inline-flex; align-items: center; gap: 4px;
@@ -2181,7 +2178,7 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
 // folder part (a drill link) is muted ahead of its last segment.
 .children-tbl .pager.top {
   // The row modes are a pill toggle: the pager's `button` rule doesn't reach its options.
-  .tbl-modes { margin-right: auto; --pill-on-border: var(--s1); --tk-tg-disabled-opacity: 0.45; }
+  .tbl-modes { margin-right: auto; --tk-tg-on-border: var(--s1); --tk-tg-disabled-opacity: 0.45; }
 }
 .children-tbl {
   .worklist .prefix a.dir { color: var(--ink-3); }
@@ -2290,7 +2287,7 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
     // The syntax picker: outlined pills in the card's own colors, the picked one bold
     .tk-tg {
       --tk-tg-gap: 4px; --tk-tg-padding: 0 6px; --tk-tg-pill-radius: 4px;
-      --tk-tg-bg: transparent; --tk-tg-fg: currentColor; --tk-tg-on-bg: transparent; --tk-tg-on-fg: currentColor; --pill-on-border: var(--ink-2);
+      --tk-tg-bg: transparent; --tk-tg-fg: currentColor; --tk-tg-on-bg: transparent; --tk-tg-on-fg: currentColor; --tk-tg-on-border: var(--ink-2);
       --tk-tg-legend-font-size: 1em; --tk-tg-legend-fg: currentColor;
       .tk-tg-option:has(:checked) { font-weight: 600; }
     }
@@ -3043,7 +3040,7 @@ kbd { font: inherit; font-size: 11px; padding: 0 4px; border: 1px solid var(--li
   // Runs per page: the pager's buttons, the picked one bold
   .runs-pg .tk-tg {
     --tk-tg-font-size: 13px; --tk-tg-legend-font-size: 13px; --tk-tg-legend-fg: var(--ink-2); --tk-tg-padding: 3px 12px; --tk-tg-pill-radius: 6px;
-    --tk-tg-fg: var(--ink); --tk-tg-on-bg: var(--panel); --tk-tg-on-fg: var(--ink); --pill-on-border: var(--ink-2);
+    --tk-tg-fg: var(--ink); --tk-tg-on-bg: var(--panel); --tk-tg-on-fg: var(--ink); --tk-tg-on-border: var(--ink-2);
     margin-left: 6px;
     .tk-tg-option { line-height: normal; &:has(:checked) { font-weight: 600; } }
   }
@@ -3109,7 +3106,7 @@ kbd { font: inherit; font-size: 11px; padding: 0 4px; border: 1px solid var(--li
   // A run's metric and area toggles: the run page's outlined buttons, the picked one in ink
   :is(.run-progress, .run-buckets) .graph-controls .tk-tg {
     --tk-tg-gap: 5px; --tk-tg-pills-gap: 5px; --tk-tg-font-size: 13px; --tk-tg-legend-font-size: 13px; --tk-tg-legend-fg: var(--ink-3);
-    --tk-tg-padding: 3px 8px; --tk-tg-pill-radius: 4px; --tk-tg-on-bg: var(--panel); --tk-tg-on-fg: var(--ink); --pill-on-border: var(--ink-2);
+    --tk-tg-padding: 3px 8px; --tk-tg-pill-radius: 4px; --tk-tg-on-bg: var(--panel); --tk-tg-on-fg: var(--ink); --tk-tg-on-border: var(--ink-2);
     .tk-tg-option { line-height: normal; }
   }
   .run-bucket-map { height: 420px; margin: 10px 0 20px; }
