@@ -8,7 +8,7 @@
 import { staticLayout, treemapSvg } from '@open-athena/treemap/svg'
 import { diffBorderWidth, diffCellStyle } from '../../../src/diffStyle.js'
 import type { DiffNode } from '../../../src/diffModel.js'
-import { esc, fmtB, fmtSI, interWidth, niceTicks, spread } from '@disk-tree/pages-kit/og/text'
+import { esc, fmtB, fmtSI, niceTicks, spread, textWidth } from '@disk-tree/pages-kit/og/text'
 
 export { niceTicks, spread }
 
@@ -130,7 +130,7 @@ function changeLines(cs: QuotaMark[] | undefined, d: { from: number; to: number 
   shown.forEach((c, i) => {
     const x = f.X(c.t)
     out.push(`<line x1="${r1(x)}" x2="${r1(x)}" y1="${r1(y0)}" y2="${r1(y0 + h)}" stroke="${INK2}" stroke-width="1.5" stroke-dasharray="5 4"/>`)
-    const right = x + 6 + interWidth(c.label, 11, 600) <= f.left + f.pw
+    const right = x + 6 + textWidth(c.label, 11, 600) <= f.left + f.pw
     out.push(text(right ? x + 6 : x - 6, y0 + h - 7 - 14 * (shown.length - 1 - i), c.label, 11, { fill: INK2, weight: 600, anchor: right ? 'start' : 'end' }))
   })
   return out
@@ -208,7 +208,7 @@ function chartSvg(d: DigestCardInput, x0: number, y0: number, w: number, h: numb
   const ly = Y(tib(last.bytes))
   out.push(`<circle cx="${r1(lx)}" cy="${r1(ly)}" r="4" fill="${S1}"/>`)
   const call = `${(o.call ?? u.fmt)(last.bytes)}${q != null ? ` · ${Math.round((100 * tib(last.bytes)) / q)}%` : ''}`
-  const cw = interWidth(call, 15, 600)
+  const cw = textWidth(call, 15, 600)
   const right = lx + 10 + cw <= left + pw
   out.push(text(right ? lx + 10 : lx - 10, ly + 5, call, 15, { weight: 600, anchor: right ? 'start' : 'end' }))
   return out.join('')
@@ -247,7 +247,7 @@ function countSvg(d: DigestCardInput, x0: number, y0: number, w: number, h: numb
   const pts = d.points
   const vals = pts.map(p => p.objects!)
   let [lo, hi] = yRange(vals, null)
-  const ticks = niceTicks(lo, hi, 4).filter(v => Number.isInteger(v))
+  const ticks = niceTicks(lo, hi, { n: 4 }).filter(v => Number.isInteger(v))
   if (ticks.length) lo = Math.min(lo, ticks[0])
   const f = frame(d, x0, w)
   const { left, pw, X } = f
@@ -272,7 +272,7 @@ function countSvg(d: DigestCardInput, x0: number, y0: number, w: number, h: numb
   const ly = Y(last.objects!)
   out.push(`<circle cx="${r1(lx)}" cy="${r1(ly)}" r="3.5" fill="${COUNT}"/>`)
   const call = `${fmtCount(last.objects!)} objects`
-  const right = lx + 10 + interWidth(call, 13, 600) <= left + pw
+  const right = lx + 10 + textWidth(call, 13, 600) <= left + pw
   out.push(text(right ? lx + 10 : lx - 10, ly + 5, call, 13, { weight: 600, anchor: right ? 'start' : 'end' }))
   return out.join('')
 }
@@ -317,7 +317,7 @@ function diffSection({ root, title }: { root: DiffNode; title: string }, fmt: (b
     width: w, height: MAP_H,
     getSize: n => n.weight, getLabel: label, formatSize: fmt, formatCell: n => fmtSigned(n.delta, fmt),
     colorForCell: n => diffCellStyle(n, 'delta'),
-    measure: (s, px) => interWidth(s, px), vars: VARS, fontFamily: 'Inter',
+    measure: (s, px) => textWidth(s, px), vars: VARS, fontFamily: 'Inter',
     labelPx: 11.5, labelPxSm: 9.5, depthFade: 1, rootFade: 1,
   }))
   out.push('</g>')
@@ -393,7 +393,7 @@ function stackSvg(d: TiersCardInput, x0: number, y0: number, w: number, h: numbe
   const per = UNITS[d.units ?? 'TiB'].bytes
   const pts = d.points
   const top = Math.max(...pts.map(p => sum(p.bytes) / per), 1) * 1.04
-  const ticks = niceTicks(0, top, 4)
+  const ticks = niceTicks(0, top, { n: 4 })
   const hi = Math.max(ticks[ticks.length - 1], top)
   const f = frame(d, x0, w)
   const { left, pw, X } = f
@@ -445,7 +445,7 @@ export function tiersSvg(d: TiersCardInput): string {
     const label = last ? `${name} ${fmt(last.bytes[k])}` : name
     out.push(`<rect x="${r1(x)}" y="${r1(y + 2)}" width="12" height="12" rx="2" fill="${color}"/>`)
     out.push(text(x + 18, y + 13, label, 13, { fill: INK2 }))
-    x += 18 + interWidth(label, 13) + 22
+    x += 18 + textWidth(label, 13) + 22
   }
   y += 16
   if (d.diff) y = diffSection(d.diff, UNITS[units].fmt, y + 14, out)
@@ -515,7 +515,7 @@ export function poolsSvg(d: PoolsCardInput): string {
     const p = s.points[s.points.length - 1]
     return `(${fmtT(p.bytes / unit.bytes)} / ${fmtT((p.quota ?? s.quota) / unit.bytes)})`
   }
-  const labelW = (s: (typeof series)[number]) => interWidth(labelOf(s), 12, 600) + SIZE_GAP + interWidth(sizeOf(s), 11)
+  const labelW = (s: (typeof series)[number]) => textWidth(labelOf(s), 12, 600) + SIZE_GAP + textWidth(sizeOf(s), 11)
   const gutter = loud.length ? Math.max(...loud.map(labelW)) + 14 : 0
   const f = frame(d, PAD, w - gutter)
   const { left, pw, X } = f
@@ -555,7 +555,7 @@ export function poolsSvg(d: PoolsCardInput): string {
       out.push(`<polyline points="${r1(l.x + 4)},${r1(l.y)} ${r1(gx - 6)},${r1(l.y)} ${r1(gx - 2)},${r1(ys[k] - 4)}" fill="none" stroke="${l.s.color}" stroke-opacity="0.6"/>`)
     }
     out.push(text(gx, ys[k], l.label, 12, { fill: l.s.color, weight: 600 }))
-    out.push(text(gx + interWidth(l.label, 12, 600) + SIZE_GAP, ys[k], l.size, 11, { fill: INK3 }))
+    out.push(text(gx + textWidth(l.label, 12, 600) + SIZE_GAP, ys[k], l.size, 11, { fill: INK3 }))
   })
   let y = y0 + h + 30
   const quiet = series.filter(s => s.faint && s.points.length)

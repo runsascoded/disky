@@ -11,7 +11,7 @@
  *
  * An `anon` card (no valid `sig`) has the frame, the deployments' names and colours, and no numbers. Pure and DOM-free.
  */
-import { fmtSI, interWidth, niceTicks, spread } from '@disk-tree/pages-kit/og/text'
+import { fmtSI, niceTicks, spread, textWidth } from '@disk-tree/pages-kit/og/text'
 import { DAY, fmtCount, fmtUsd, md, mix, r1, stamp, text, type Theme, THEMES } from '@disk-tree/pages-kit/og/frame'
 import type { FleetDoc, FleetRun } from './fleetTypes.js'
 
@@ -142,7 +142,7 @@ function yScale(traces: Trace[], log: boolean, y0: number, h: number, count = fa
     return { ticks, Y: v => y0 + h - ((Math.log10(v) - d0) / (d1 - d0)) * h }
   }
   const top = Math.max(...vals) * 1.12 || 1
-  const nt = niceTicks(0, top, 4)
+  const nt = niceTicks(0, top, { n: 4 })
   const hi = Math.max(top, nt[nt.length - 1])
   return { ticks: nt.map(v => [v, v.toLocaleString('en-US')]), Y: v => y0 + h - (v / hi) * h }
 }
@@ -160,7 +160,7 @@ export function fleetSvg(c: CardInput): string {
   const all: PanelSpec[] = full ? panels(c.doc!, from) : ANON_PANELS.map(p => ({ ...p, note: '', traces: [] }))
   const specs = c.only === undefined ? all : [all[c.only]]
   // the gutter fits every panel's labels, so a split card's images share their x axis
-  const labels = all.flatMap(s => s.traces.map(t => interWidth(t.label, 11, 600)))
+  const labels = all.flatMap(s => s.traces.map(t => textWidth(t.label, 11, 600)))
   const gutter = Math.max(40, ...labels) + 12
   const left = PAD + AXIS
   const right = CARD_W - PAD - gutter
@@ -174,12 +174,12 @@ export function fleetSvg(c: CardInput): string {
   for (const d of c.deployments) {
     out.push(`<circle cx="${r1(lx + 5)}" cy="${r1(PAD + 34)}" r="5" fill="${d.color}"/>`)
     out.push(text(lx + 14, PAD + 38, d.name, 12, { fill: P.ink2, weight: 600 }))
-    lx += 14 + interWidth(d.name, 12, 600) + 16
+    lx += 14 + textWidth(d.name, 12, 600) + 16
   }
   if (full) {
     // the dots' key, at the legend's right: `● ok  ○ open issue`, laid out from the right edge
-    const issue = CARD_W - PAD - interWidth('open issue', 11)
-    const ok = issue - 22 - interWidth('ok', 11)
+    const issue = CARD_W - PAD - textWidth('open issue', 11)
+    const ok = issue - 22 - textWidth('ok', 11)
     out.push(`<circle cx="${r1(ok - 8)}" cy="${r1(PAD + 34)}" r="3.2" fill="${P.ink2}"/>`)
     out.push(text(ok, PAD + 38, 'ok', 11, { fill: P.ink3 }))
     out.push(`<circle cx="${r1(issue - 8)}" cy="${r1(PAD + 34)}" r="3.2" fill="${P.panel}" stroke="${P.ink2}" stroke-width="1.6"/>`)
@@ -189,9 +189,9 @@ export function fleetSvg(c: CardInput): string {
   let y = PAD + 52
   for (const s of specs) {
     out.push(text(PAD, y + 12, s.title, 12.5, { fill: P.ink2, weight: 600 }))
-    if (s.note) out.push(text(PAD + interWidth(s.title, 12.5, 600) + 10, y + 12, s.note, 11, { fill: P.ink3 }))
+    if (s.note) out.push(text(PAD + textWidth(s.title, 12.5, 600) + 10, y + 12, s.note, 11, { fill: P.ink3 }))
     if (s.traces.some(t => t.pts.some(p => p.top !== undefined && p.top > p.v))) {
-      const kx = CARD_W - PAD - interWidth('manual runs', 11)
+      const kx = CARD_W - PAD - textWidth('manual runs', 11)
       out.push(`<rect x="${r1(kx - 11)}" y="${r1(y + 3)}" width="6" height="10" rx="1.5" fill="${P.ink2}" fill-opacity="0.45"/>`)
       out.push(text(kx, y + 12, 'manual runs', 11, { fill: P.ink3 }))
     }
@@ -243,7 +243,7 @@ export function fleetSvg(c: CardInput): string {
     } else if (!full) {
       if (s === all[1] || specs.length === 1) {
         const msg = 'sign in to see the fleet'
-        const w = interWidth(msg, 12) + 20
+        const w = textWidth(msg, 12) + 20
         out.push(`<rect x="${r1((left + right - w) / 2)}" y="${r1(y0 + h / 2 - 12)}" width="${r1(w)}" height="24" rx="4" fill="${P.bg}"/>`)
         out.push(text((left + right) / 2, y0 + h / 2 + 4, msg, 12, { fill: P.ink2, anchor: 'middle' }))
       }

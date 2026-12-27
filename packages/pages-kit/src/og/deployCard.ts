@@ -17,7 +17,7 @@
  * Designed at `DEPLOY_W` (Slack shows an image block about 360 px wide on a phone) and rasterized at `DEPLOY_ZOOM`; its own
  * opaque background, `THEMES`' palette and outcome colours (`frame.ts`). Pure and DOM-free.
  */
-import { fmtSI, interWidth } from './text.js'
+import { fmtSI, textWidth } from './text.js'
 import { DAY, fmtCount, fmtUsd, md, mix, OUTCOME_COLOR, type Palette, r1, stamp, text, type Theme, THEMES } from './frame.js'
 import { type Outcome, runOutcome } from './runOutcome.js'
 
@@ -408,15 +408,15 @@ function keyItems(bars: Bar[], hued: string[], theme: Theme, mode: BarMode): Ite
 function drawItems(out: string[], items: Item[], P: Palette, x0: number, y: number, right: number, note?: string): number {
   let x = x0
   for (const it of items) {
-    const w = 12 + interWidth(it.label, 10.5) + (it.strong ? interWidth(it.strong, 10.5, 600) : 0) + 10
+    const w = 12 + textWidth(it.label, 10.5) + (it.strong ? textWidth(it.strong, 10.5, 600) : 0) + 10
     if (x + w - 10 > right && x > x0) { x = x0; y += 15 }
     out.push(`<rect x="${r1(x)}" y="${r1(y + 1)}" width="8" height="8" rx="1.5" fill="${it.swatch}"/>`)
     out.push(text(x + 12, y + 9, it.label, 10.5, { fill: P.ink2 }))
-    if (it.strong) out.push(text(x + 12 + interWidth(it.label, 10.5), y + 9, it.strong, 10.5, { fill: P.ink, weight: 600 }))
+    if (it.strong) out.push(text(x + 12 + textWidth(it.label, 10.5), y + 9, it.strong, 10.5, { fill: P.ink, weight: 600 }))
     x += w
   }
   if (note && items.length) {
-    if (x + interWidth(note, 9.5) > right && x > x0) { x = x0; y += 15 }
+    if (x + textWidth(note, 9.5) > right && x > x0) { x = x0; y += 15 }
     out.push(text(x, y + 9, note, 9.5, { fill: P.ink3 }))
   }
   return y
@@ -429,7 +429,7 @@ function drawHeader(out: string[], c: DeployCardInput, n: number, right: number)
   out.push(`<circle cx="${PAD + 5}" cy="${PAD + 10}" r="5" fill="${c.color}"/>`)
   out.push(text(PAD + 15, PAD + 15, c.name, 16, { fill: P.ink, weight: 600 }))
   const what = c.runsError ? 'scan runs n/a' : 'runs' in win ? `last ${n} scan runs` : `scan runs, last ${win.days} days`
-  out.push(text(PAD + 15 + interWidth(c.name, 16, 600) + 8, PAD + 15, what, 11, { fill: P.ink3 }))
+  out.push(text(PAD + 15 + textWidth(c.name, 16, 600) + 8, PAD + 15, what, 11, { fill: P.ink3 }))
   out.push(text(right, PAD + 15, `${stamp(c.now)} UTC`, 10, { fill: P.ink3, anchor: 'end' }))
 }
 
@@ -530,12 +530,12 @@ function drawMarks(out: string[], c: DeployCardInput, bars: Bar[], y: number, ri
   if (mode === 'family' && note) key('', 'key times: newest run')
   for (const [draw, label] of keys) {
     // wrap to a second line rather than run off the card
-    if (kx > PAD && kx + (draw ? 13 : 0) + interWidth(label, 9.5) > right) { kx = PAD; y += 14 }
+    if (kx > PAD && kx + (draw ? 13 : 0) + textWidth(label, 9.5) > right) { kx = PAD; y += 14 }
     const ky = y + 1
     if (draw) out.push(draw === '{person}' ? person(kx + 4.5, ky, P.ink3) : draw.replace('{x}', String(r1(kx))).replace('{y}', String(r1(ky))))
     const lx = draw ? kx + 13 : kx
     out.push(text(lx, y + 8.5, label, 9.5, { fill: P.ink3 }))
-    kx = lx + interWidth(label, 9.5) + 12
+    kx = lx + textWidth(label, 9.5) + 12
   }
   return keys.length ? y + 14 : y
 }

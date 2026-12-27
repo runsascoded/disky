@@ -24,8 +24,9 @@
     "marked": "^15.0.12",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "tk-toggle": "github:hudcostreets/tk#77924152a428a713bfb8d811630938d6c5316c7b&path:/js/packages/tk-toggle",
-    "tk-tooltip": "github:hudcostreets/tk#77924152a428a713bfb8d811630938d6c5316c7b&path:/js/packages/tk-tooltip"
+    "tk-og": "github:hudcostreets/tk#274915cdd86124816d30d0292027fd6e3a523b74&path:/js/packages/tk-og",
+    "tk-toggle": "github:hudcostreets/tk#274915cdd86124816d30d0292027fd6e3a523b74&path:/js/packages/tk-toggle",
+    "tk-tooltip": "github:hudcostreets/tk#274915cdd86124816d30d0292027fd6e3a523b74&path:/js/packages/tk-tooltip"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261013.1",
