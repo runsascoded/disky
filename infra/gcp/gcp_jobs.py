@@ -910,8 +910,10 @@ class BatchSubmitCron(RunJobCron):
             **kw,
         )
         job = kw["job"]
+        #: Each dispatcher's grant, by name.
+        self.dispatch: dict[str, gcp.cloudrunv2.JobIamMember] = {}
         for who, member in (dispatchers or {}).items():
-            gcp.cloudrunv2.JobIamMember(
+            self.dispatch[who] = gcp.cloudrunv2.JobIamMember(
                 f"{job}-dispatch-{who}",
                 project=kw["project"],
                 location=kw["region"],

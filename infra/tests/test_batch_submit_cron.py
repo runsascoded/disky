@@ -158,7 +158,8 @@ def test_a_dispatcher_may_run_the_job_overriding_only_what_it_names(tmp_path, mo
             (2, "", refusal.replace("${var}", "$DISKY_LABELS")),
         ]
 
-    return c.cron.name.apply(check)
+    # Wait on the grant itself: the cron's name can resolve before the grant reaches the mocks.
+    return pulumi.Output.all(c.cron.name, c.dispatch["site"].name).apply(check)
 
 
 @pulumi.runtime.test
