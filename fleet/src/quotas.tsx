@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FleetDeployment, FleetDoc, QuotaPool } from '../functions/_lib/fleetTypes'
 import { age } from './runs'
+import { Toggle } from 'tk-toggle'
 import { Tip } from './Tip'
 
 /** The table's unit: one across every deployment's pools (CoreWeave states TiB, Hugging Face TB), the reader's choice. */
@@ -127,11 +128,7 @@ export function Quotas({ doc }: { doc: FleetDoc }) {
     <section className="quotas">
       <h2 className="runs-head">
         Quotas
-        <span className="unit-toggle" role="group" aria-label="unit">
-          {(Object.keys(UNITS) as UnitName[]).map(u => (
-            <button key={u} type="button" className={u === unit ? 'on' : ''} aria-pressed={u === unit} onClick={() => setUnit(u)}>{u}</button>
-          ))}
-        </span>
+        <Toggle className="unit-toggle" aria-label="unit" value={unit} onChange={setUnit} options={(Object.keys(UNITS) as UnitName[]).map(u => ({ value: u, label: u }))} />
       </h2>
       {rows.length > 0 && (
         <div className="scroll">

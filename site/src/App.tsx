@@ -38,6 +38,7 @@ import { SectionAnchor } from './SectionAnchor'
 import { barControls } from './pageBar'
 import { LifecycleFold } from './LifecycleFold'
 import { ClassMixTip, SlotTip, Tooltip } from './Tooltip'
+import { Toggle } from './Toggle'
 import { fmtSpan, spanUnits } from './windowSpan'
 import { indexingScans, searchOff } from './defaultScan'
 import { SearchOffNote, SearchOffTip } from './SearchCatchUp'
@@ -928,6 +929,8 @@ function AppContent() {
   const hasAttr = !!meta?.users?.length
   // The page bar's controls, each on what backs it (`pageBar.ts`).
   const bar = barControls({ owners: store.owners, hasAttr, classes: store.prices, readRange: !!readRange })
+  // A `<label>` around the color mode's `<select>`, but not around its toggle's radios (a click on the text would pick one)
+  const ColorCtl = bar.color.length === 2 ? 'span' : 'label'
   const effMode = mapColorMode(modeP, bar.color, lensDefaultMode)
   // The age chart's color axis: an explicit `?ac=` wins; otherwise it follows
   // the map. The read axis needs strata that carry `a` (scans published from
@@ -1417,7 +1420,7 @@ function AppContent() {
           </Tooltip>
         )}
         {bar.color.length > 1 && (
-          <label className="tb-ctl">
+          <ColorCtl className="tb-ctl">
             <span className="lbl">color</span>
             <Explain label={bar.color.length === 2 ? MODE_LABELS[effMode] : undefined} text={
               effMode === 'date' ? <>Object <b>{time.description}</b>, from the bucket listings (a folder’s cell = its newest object). {store.objectsNote}</>
@@ -1431,14 +1434,12 @@ function AppContent() {
             }>
               {/* two modes: a segmented toggle (one click to switch); more: a select */}
               {bar.color.length === 2
-                ? <span className="tb-seg" role="radiogroup" aria-label="Color plots by">
-                    {bar.color.map(m => <button key={m} type="button" role="radio" aria-checked={effMode === m} className={effMode === m ? 'on' : ''} onClick={() => setMode(m)}>{MODE_LABELS[m]}</button>)}
-                  </span>
+                ? <Toggle<ColorMode> className="tb-seg" aria-label="Color plots by" value={effMode} onChange={setMode} options={bar.color.map(m => ({ value: m, label: MODE_LABELS[m] }))} />
                 : <FitSelect className="tb-select" value={effMode} ariaLabel="Color plots by" onChange={e => setMode(e.target.value as ColorMode)}>
                     {bar.color.map(m => <option key={m} value={m}>{MODE_LABELS[m]}</option>)}
                   </FitSelect>}
             </Explain>
-          </label>
+          </ColorCtl>
         )}
         {bar.shade && (
           /* Secondary color axis: a shade *within* each cell's primary color.

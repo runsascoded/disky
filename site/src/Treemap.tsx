@@ -19,6 +19,7 @@ import type { UserIndexEntry } from './colors'
 import { OwnerControls } from './OwnerControls'
 import type { OwnerIndex } from './owners'
 import { ClassMixTip, Tooltip } from './Tooltip'
+import { Toggle } from './Toggle'
 import type { ColorMode, Pricing, TreeNode } from './types'
 import { CLASS_NAMES, classMix, fmtN, fmtUsd, mtimeDay, ratePerByte, unownedBytes } from './types'
 import { SettingsMenu, useBorderStep, useRenderer, useTiling, useTitleSpace } from './prefs'
@@ -617,11 +618,7 @@ export function Treemap({ root, mode, shade = 'none', userIdx, dateRange, readRa
         </span>
         {epochDaysToDate(range.max)}
         <Explain text={SCALE_TIP} label="date scale">
-          <span className="seg date-scale">
-            {DATE_SCALES.map(k => (
-              <button key={k} type="button" className={scale === k ? 'on' : ''} onClick={() => setScale(k)}>{k}</button>
-            ))}
-          </span>
+          <Toggle className="date-scale" aria-label="Date scale" value={scale} onChange={setScale} options={DATE_SCALES.map(k => ({ value: k, label: k }))} />
         </Explain>
       </span>
     )
@@ -650,11 +647,7 @@ export function Treemap({ root, mode, shade = 'none', userIdx, dateRange, readRa
               {gradLi(readRange, 'a')}
               <span className="li">
                 <Explain text={READ_TINT_TIP} label="read color">
-                  <span className="read-tint">
-                    {READ_TINTS.map(k => (
-                      <button key={k} type="button" className={readTint === k ? 'on' : ''} onClick={() => setReadTint(k)}>{k}</button>
-                    ))}
-                  </span>
+                  <Toggle className="read-tint" aria-label="Read color" value={readTint} onChange={setReadTint} options={READ_TINTS.map(k => ({ value: k, label: k }))} />
                 </Explain>
               </span>
             </>

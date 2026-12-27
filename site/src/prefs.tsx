@@ -2,6 +2,7 @@ import { Explain } from './Help'
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import type { Tiling } from '@disk-tree/react'
 import { Tooltip } from './Tooltip'
+import { Toggle } from './Toggle'
 import { BorderStepToggle, TitleSpaceToggle } from '@disk-tree/react'
 import { DEFAULT_STORE } from './stores'
 import { AT_MODES, type AtMode } from './sessionsModel'
@@ -105,11 +106,7 @@ export function SettingsMenu() {
         <Explain text={RENDERER_TIP}>
           <span className="row">
             renderer
-            <span className="seg">
-              {(['dom', 'canvas'] as const).map(k => (
-                <button key={k} type="button" className={r === k ? 'on' : ''} onClick={() => setR(k)}>{k === 'dom' ? 'DOM' : 'canvas'}</button>
-              ))}
-            </span>
+            <Toggle className="seg" aria-label="Renderer" value={r} onChange={setR} options={[{ value: 'dom', label: 'DOM' }, { value: 'canvas', label: 'canvas' }]} />
           </span>
         </Explain>
       </div>

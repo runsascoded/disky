@@ -260,6 +260,12 @@ header .hrow {
     &:disabled { opacity: 0.5; cursor: default; }
   }
 }
+// tk-toggle's toggles: what every one shares (each sets its own size and colors)
+:root {
+  --tk-tg-border: var(--line);
+  --tk-tg-hover-bg: color-mix(in oklab, var(--ink) 8%, transparent);
+  --tk-tg-legend-fg: var(--ink-2);
+}
 // tk-multi-select's list (the axis checklists'), in disky's colors; one block for both themes, since the
 // tokens switch on `:root` itself. `--tk-ms-z`: tk's default (1000) is `--z-modal`, under disky's popovers.
 :root {
@@ -312,13 +318,9 @@ header .hrow {
 
 // A two-option top-bar control (the color mode when a scan has two): both options shown, one click switches.
 .tb-seg {
-  display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
-  button {
-    font: inherit; font-size: 12.5px; font-weight: 600; padding: 2px 7px; cursor: pointer;
-    background: var(--panel); color: var(--ink-3); border: none;
-    &.on { background: var(--line); color: var(--ink); }
-    & + button { border-left: 1px solid var(--line); }
-  }
+  --tk-tg-font-size: 12.5px; --tk-tg-padding: 2px 7px; --tk-tg-radius: 6px;
+  --tk-tg-bg: var(--panel); --tk-tg-fg: var(--ink-3); --tk-tg-on-bg: var(--line); --tk-tg-on-fg: var(--ink);
+  .tk-tg-option { font-weight: 600; }
 }
 
 // The deepest breadcrumb taps open this path card (PathPopover, portaled to
@@ -1157,15 +1159,10 @@ body:has(.og) :is(.help-chip, .help-card) { display: none; }
     font-weight: 600;
   }
 }
-// The legend's pill toggles: the date scale (`log | lin | rank`) and the read lens's tint (`hatch | touch`).
+// The legend's toggles: the date scale (`log | lin | rank`) and the read lens's tint (`hatch | touch`).
 .legend :is(.date-scale, .read-tint) {
-  display: inline-flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden;
-  button {
-    font: inherit; font-size: 10px; padding: 0 5px; cursor: pointer;
-    background: transparent; color: var(--ink-3); border: none;
-    &.on { background: var(--line); color: var(--ink); }
-    & + button { border-left: 1px solid var(--line); }
-  }
+  --tk-tg-font-size: 10px; --tk-tg-padding: 0 5px; --tk-tg-radius: 4px;
+  --tk-tg-fg: var(--ink-3); --tk-tg-on-bg: var(--line); --tk-tg-on-fg: var(--ink);
 }
 
 .dotted {
@@ -2578,13 +2575,9 @@ a.staged-chip {
   .row { display: flex; align-items: center; gap: 8px; cursor: default; }
   label.row { cursor: pointer; }
   .seg {
-    margin-left: auto; display: inline-flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden;
-    button {
-      font: inherit; font-size: 11px; padding: 1px 7px; cursor: pointer;
-      background: transparent; color: var(--ink-3); border: none;
-      &.on { background: var(--line); color: var(--ink); }
-      & + button { border-left: 1px solid var(--line); }
-    }
+    margin-left: auto;
+    --tk-tg-font-size: 11px; --tk-tg-padding: 1px 7px; --tk-tg-radius: 4px;
+    --tk-tg-fg: var(--ink-3); --tk-tg-on-bg: var(--line); --tk-tg-on-fg: var(--ink);
   }
 }
 

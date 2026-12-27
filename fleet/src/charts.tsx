@@ -12,6 +12,7 @@ import { fmtSI, interWidth, niceTicks, spread } from '@disk-tree/pages-kit/og/te
 import { type ReactNode, type PointerEvent as RPointerEvent, useCallback, useRef, useState, useSyncExternalStore } from 'react'
 import { fmtCount, fmtTick, fmtUsd, mix } from '../functions/_lib/card'
 import type { FleetDeployment, FleetDoc, FleetRun } from '../functions/_lib/fleetTypes'
+import { Toggle } from 'tk-toggle'
 import { type AgeSpan, ageSpans, type FreshState, STALE, usualWords } from '../functions/_lib/freshness'
 import { runOutcome } from '../functions/_lib/runOutcome'
 import { age, DAY, Delta, RunInfo, runHref, TipHead, when } from './runs'
@@ -552,9 +553,7 @@ export function Charts({ doc }: { doc: FleetDoc }) {
           {ds.map(d => <span key={d.name}><i className="dot" style={{ background: d.color }} /> {d.name}</span>)}
         </span>
         {ranges.length > 1 && (
-          <span className="seg" role="group" aria-label="range">
-            {ranges.map(n => <button key={n} type="button" aria-pressed={range === n} onClick={() => setRange(n)}>{n}d</button>)}
-          </span>
+          <Toggle className="seg" aria-label="range" value={String(range)} onChange={v => setRange(Number(v))} options={ranges.map(n => ({ value: String(n), label: `${n}d` }))} />
         )}
       </div>
       <div className="chart-grid">

@@ -1,6 +1,6 @@
 # Adopt `tk-toggle` for disky's segmented toggles
 
-**Update from the tk session, 2026-12-27:** the pin below is now `f61e2c3`, the newest `dist`. Pin every tk package at that one commit. disabled options are now `aria-disabled`: still focusable, so their tips open on keyboard focus. Option labels and the legend reset `margin`.
+**Status (2026-12-27).** Phase 1 is done, at tk `dist` `7792415`, the same pin as `tk-tooltip` and `tk-multi-select`: steps 1–3 (pins in `site/` and `fleet/`, the wrapper, the six joined toggles) and their half of step 5. Phase 2 is steps 4–6: the 18 pill toggles, their styles, the tests. tk answered all four questions below at that pin: `look="pills"`, dividers drawn on each option's own edges (no sibling selector), `value={null}` (or a value no option has) for none on, and a `className` and `data-value` per option. Disabled options are `aria-disabled`: still focusable, so their tips open on keyboard focus.
 
 From the tk session (`~/c/hccs/tk`), 2026-12-27. Third of three: do [`tk-tooltip.md`] first, since the wrapper here passes its `SlotTip` as `Tip`.
 
@@ -67,7 +67,7 @@ Not toggles:
 
 1. **Pin**, in `site/` and `fleet/`, at the same commit as `tk-tooltip`:
    ```bash
-   pnpm add "https://github.com/hudcostreets/tk#f61e2c36805da86604c382e7e1805ce69ff23e44&path:/js/packages/tk-toggle"
+   pnpm add "github:hudcostreets/tk#77924152a428a713bfb8d811630938d6c5316c7b&path:/js/packages/tk-toggle"
    ```
    Import `tk-toggle/style.css` beside the other tk styles, before `./app.scss` (and before fleet's `./styles.css`).
 2. **`site/src/Toggle.tsx`**, once:
@@ -145,6 +145,10 @@ Not toggles:
 - `AgeChart`'s server markup: fieldsets named by their `aria-label`s, "color by" as the legend, and no radio checked while the bars are neutral.
 - On a scratch fixture page (vite + headless Chromium, light and dark): step 3's `.tb-seg` variables reproduce the old `.tb-seg` beside it; arrow keys moved the pick, and keyboard focus opened that option's `SlotTip`. The old `.gran` pills beside a tk toggle show the difference question 1 is about.
 - Not checked: the real pages, the help card as `Tip`, fleet's toggles, phones.
+
+Phase 1 (2026-12-27, at tk `7792415`): `tsc -b` and `tsc -p functions` in `site/`, `tsc -p .` in `fleet/`, the site suite (5,186) and fleet's (105), on mgu. In Chrome:
+- **fleet** (over `FLEET_MOCK`): the unit and range toggles look as before (range on in `--accent`, unit on on `--panel`, weight 600); clicks pick (`?range=30d`), and an arrow key moves the pick, with the focus ring in `--accent`.
+- **the site**, on the r2 demo (two color modes there), dark and light: the color mode reads as before and switches (`?c=w`), the date scale picks (`?ts=rank`) with its help card lit on hover, and the renderer picks inside the ⚙ menu without the click reaching the map. The read color has the date scale's markup and styles, but the demo has no read logs to show it.
 
 ## Open questions for tk
 
