@@ -37,7 +37,7 @@ import { sectionInView, useKeepInView } from './keepInView'
 import { SectionAnchor } from './SectionAnchor'
 import { barControls } from './pageBar'
 import { LifecycleFold } from './LifecycleFold'
-import { ClassMixTip, Tooltip } from './Tooltip'
+import { ClassMixTip, SlotTip, Tooltip } from './Tooltip'
 import { fmtSpan, spanUnits } from './windowSpan'
 import { indexingScans, searchOff } from './defaultScan'
 import { SearchOffNote, SearchOffTip } from './SearchCatchUp'
@@ -73,7 +73,7 @@ import { setCurrentScan, useMyUserState, useOwnerIndex, useOwners } from './owne
 import { ledgerRevOf, ownerScope, ownerScopeReady, pageLedgerKey, scopeKeyOf } from './viewScope'
 import { useRegistryLoaded } from './identities'
 import { applyLedger } from './ledgerOverlay'
-import { MultiSelect } from './MultiSelect'
+import { MultiSelect } from 'tk-multi-select'
 import { SiteNav, topbarH } from './SiteNav'
 import { canvasWidth } from './canvas'
 import type { MenuEntry } from './SiteNav'
@@ -1458,9 +1458,17 @@ function AppContent() {
             <span className="lbl">class</span>
             <MultiSelect<ClassAxis>
               label="storage classes"
-              options={CLASS_AXES.map(c => ({ key: c, label: CLASS_NAMES[CLASS_OF[c]], glyph: '●', color: CLASS_COLORS[CLASS_OF[c]], tip: `Only bytes in ${CLASS_NAMES[CLASS_OF[c]]} storage — every size on the page shrinks to that share (objects pro-rated).` }))}
+              items={CLASS_AXES.map(c => ({ value: c, label: CLASS_NAMES[CLASS_OF[c]], color: CLASS_COLORS[CLASS_OF[c]], tip: `Only bytes in ${CLASS_NAMES[CLASS_OF[c]]} storage — every size on the page shrinks to that share (objects pro-rated).` }))}
               selected={classSet ? [...classSet] : CLASS_AXES}
               onChange={setClasses}
+              // Not the `Tooltip` wrapper: its span would sit between the row and its `<label>`
+              Tip={SlotTip}
+              // Each row's name in its class's color, as the button's
+              renderItem={({ item, defaultNode }) => <span className="ms-kind" style={{ color: item.color }}>{defaultNode}</span>}
+              className="tb-select ms-btn"
+              summary={s => s.length === CLASS_AXES.length
+                ? <span className="ms-all">all</span>
+                : s.map(c => <span key={c} className="ms-sel" style={{ color: CLASS_COLORS[CLASS_OF[c]] }}><span className="ms-glyph" aria-hidden>●</span>{CLASS_NAMES[CLASS_OF[c]]}</span>)}
             />
           </span>
         )}

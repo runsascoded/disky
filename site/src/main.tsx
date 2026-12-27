@@ -19,6 +19,7 @@ import { QUERY_DEFAULTS } from './queryDefaults'
 import { watchApiShape } from './apiShape'
 import 'use-kbd/styles.css'
 import 'tk-tooltip/style.css'
+import 'tk-multi-select/style.css'
 import './app.scss'
 
 // A tab left open across a deploy that changed the API's wire shape reloads instead of misreading its bodies.

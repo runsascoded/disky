@@ -1,6 +1,6 @@
 # Adopt `tk-multi-select` for the storage-class picker
 
-**Update from the tk session, 2026-12-27:** the pin below is now `f61e2c3`, the newest `dist`. Pin every tk package at that one commit. the button now sets `background-color`, not the `background` shorthand, so `.tb-select`'s chevron stays on hover. Question 1 is answered.
+**Done (2026-12-27)**, steps 1–5, at tk `dist` `7792415`, the same pin as `tk-tooltip`. tk's later changes answered questions 1 and 2: the button sets `background-color`, so `.tb-select`'s chevron stays on hover, and `renderItem` tints each row's name in its class's color, as disky's did (the swatch is tk's, round). Step 6 (the bucket cut) is left for Ryan to ask for. Question 3 was answered too (`detail`), so step 6 could keep each bucket's count.
 
 From the tk session (`~/c/hccs/tk`), 2026-12-27. Second of three: do [`tk-tooltip.md`] first, since this passes its `SlotTip` as `Tip`.
 
@@ -34,7 +34,7 @@ fleet has none.
 
 1. **Pin**, in `site/`, at the same commit as `tk-tooltip`:
    ```bash
-   pnpm add "https://github.com/hudcostreets/tk#f61e2c36805da86604c382e7e1805ce69ff23e44&path:/js/packages/tk-multi-select"
+   pnpm add "github:hudcostreets/tk#77924152a428a713bfb8d811630938d6c5316c7b&path:/js/packages/tk-multi-select"
    ```
 2. **`main.tsx`**: `import 'tk-multi-select/style.css'` beside `tk-tooltip/style.css`, before `./app.scss`.
 3. **`App.tsx`**: import `MultiSelect` from `tk-multi-select` (line 76), add `SlotTip` to the `./Tooltip` import (line 40), and replace lines 1459–1464:
@@ -45,13 +45,14 @@ fleet has none.
      selected={classSet ? [...classSet] : CLASS_AXES}
      onChange={setClasses}
      Tip={SlotTip}
+     renderItem={({ item, defaultNode }) => <span className="ms-kind" style={{ color: item.color }}>{defaultNode}</span>}
      className="tb-select ms-btn"
      summary={s => s.length === CLASS_AXES.length
        ? <span className="ms-all">all</span>
        : s.map(c => <span key={c} className="ms-sel" style={{ color: CLASS_COLORS[CLASS_OF[c]] }}><span className="ms-glyph" aria-hidden>●</span>{CLASS_NAMES[CLASS_OF[c]]}</span>)}
    />
    ```
-   - `options` → `items`, `key` → `value`. `glyph` goes: `color` draws a swatch.
+   - `options` → `items`, `key` → `value`. `glyph` goes: `color` draws a swatch. `renderItem` wraps the stock label in the class's color.
    - `empty`: the default, `'all'`. Unchecking the last class selects them all again, as disky's did. `setClasses` already maps an empty or a full selection to no `?cl=`. No `defaults`: the default is all.
    - `Tip={SlotTip}`, not the `Tooltip` wrapper: the wrapper's span would come between the row and its `<label>`, and `.tk-ms-panel label { flex: 1 }` would then no longer push "only" to the row's end.
    - `className` goes on the button, so it keeps `.tb-select`'s look and `.ms-btn`'s rules. `summary` keeps the button's colored class names; tk's default would say "All storage classes", "Standard" or "2 storage classes".
@@ -67,6 +68,8 @@ fleet has none.
      --tk-ms-hover: color-mix(in oklab, var(--ink) 8%, transparent);
      --tk-ms-only-bg: color-mix(in oklab, var(--ink) 10%, transparent);
      --tk-ms-muted: var(--ink-2);
+     --tk-ms-divider: var(--line);
+     --tk-ms-font-size: 13.5px;
      --tk-ms-swatch-radius: 50%;
      --tk-ms-filtered: var(--s1);
      --tk-ms-z: var(--z-float);
@@ -74,10 +77,11 @@ fleet has none.
    ```
    - `--tk-ms-radius` is the button's too, but `.tb-select`'s 6px wins: same specificity, later in the cascade.
    - `--tk-ms-z`: tk's default, 1000, is disky's `--z-modal`, under its other popovers.
-   - In `.topbar .ms-btn` (`app.scss:253–261`): delete `&.narrowed`, since `--tk-ms-filtered` draws that border now; `.ms-caret` becomes `.tk-ms-caret`; `.ms-all`, `.ms-sel`, `.ms-glyph` and `&:disabled` stay.
+   - `--tk-ms-font-size` is the list's (disky's menus are 13.5px); `.tb-select`'s 12.5px wins on the button.
+   - In `.topbar .ms-btn` (`app.scss:253–261`): delete `&.narrowed`, since `--tk-ms-filtered` draws that border now; `.ms-caret` becomes `.tk-ms-caret` (at full opacity: tk's is 0.7); `.ms-all`, `.ms-sel`, `.ms-glyph` and `&:disabled` stay.
    - Delete `.ms-pop` and its comment (`app.scss:263–283`).
-   - `.tk-ms-button:hover:not(:disabled)` sets the `background` shorthand, at a higher specificity (0,3,0) than `.tb-select`, so `.tb-select`'s chevron (a `background-image`) disappears while the pointer is over the button. Question 1.
-5. **Looks that change:** rows aren't tinted in their class's color (`--kind`); each has a round swatch in it instead of a tinted ● (question 2). Row padding, the divider under "All storage classes" and the "only" pill are tk's.
+   - `.tk-ms-button:hover` sets `background-color` only, so `.tb-select`'s chevron (a `background-image`) stays.
+5. **Looks that change:** each row has a round swatch in place of a tinted ●, always at full strength (disky's dimmed it while unchecked). Row padding, the divider under "All storage classes" and the "only" pill are tk's, and "only" shows on every row at 600px wide and under.
 6. **Optional: the bucket cut** (`StagedPage.tsx:680–694`). Its `<details>` becomes:
    ```tsx
    <MultiSelect
@@ -113,6 +117,14 @@ fleet has none.
 - With the three specs' trial swaps together, the main bundle grew by 7 KB of JS and 7 KB of CSS, minified.
 - Not checked: the real map page, keyboard use, phones.
 
+Then the change itself (2026-12-27, at tk `7792415`): `tsc -b` and `tsc -p functions`, and the full `site/` suite, on mgu. In Chrome, on a throwaway fixture page that renders the map bar's exact picker under `.topbar` with disky's styles (the r2 demo has no storage classes, so its map has no picker), dark and light:
+- the button keeps `.tb-select`'s look (6px radius, chevron, 12.5px), reads "all", and with one class on reads it in its color, with the filtered border (`--s1`);
+- the list is in disky's panel colors at z 10000, each name in its class's color, a row's tip from `SlotTip`, "All storage classes" disabled while all are on;
+- "only" and a swatch click each select just that class; unchecking the last one selects all again;
+- Enter opens it with focus on the first enabled checkbox, Tab walks checkbox, "only", next row; Escape closes it and returns focus to the button; a click outside closes it, focus staying where the click put it (as disky's did);
+- in a 390px-wide frame, opened at its right edge, the list stays inside (right edge 372 of 386);
+- a click opens neither picker's first-row tip; opened from the keyboard, the first row's tip shows, as it did for disky's.
+
 ## Open questions for tk
 
 1. **`background` on the button.** `.tk-ms-button`'s rules set the `background` shorthand, which resets a `background-image` an app puts on its buttons; disky's `.tb-select` draws its chevron that way. Could they set `background-color`?
@@ -120,4 +132,4 @@ fleet has none.
 3. **Richer labels.** Item labels are strings. disky's bucket list shows each bucket in `<code>` with a dim count beside it. A `detail` per item, or `ReactNode` labels with a string kept for the button and "only"?
 
 [readme]: https://github.com/hudcostreets/tk/tree/main/js/packages/tk-multi-select
-[`tk-tooltip.md`]: done/tk-tooltip.md
+[`tk-tooltip.md`]: tk-tooltip.md

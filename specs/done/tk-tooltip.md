@@ -146,5 +146,5 @@ tk-tooltip doesn't fix it. That spec is about `@open-athena/treemap`'s own float
 What carries over is the approach. tk-tooltip renders into a `FloatingPortal` under `<body>` and places the tip from the target's `getBoundingClientRect()`, which already includes any ancestor's transform. Its tips would land in the right place in a scaled slide, drawn at the page's scale rather than the slide's. That is the fix the treemap spec asks for, done with React's `createPortal` in the treemap. The treemap's `renderTip` slot (its export and fullscreen buttons) could take tk-tooltip's `Tooltip`, but `site/` doesn't turn those buttons on.
 
 [readme]: https://github.com/hudcostreets/tk/tree/main/js/packages/tk-tooltip
-[`tk-multi-select.md`]: ../tk-multi-select.md
+[`tk-multi-select.md`]: tk-multi-select.md
 [`tk-toggle.md`]: ../tk-toggle.md
