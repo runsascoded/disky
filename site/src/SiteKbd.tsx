@@ -4,6 +4,7 @@ import { useSyncExternalStore } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { queryStrategy } from 'use-prms'
 import { LookupModal, Omnibar, SequenceModal, ShortcutsModal, SpeedDial, useActions, type SpeedDialAction } from 'use-kbd'
+import { TitleTooltip } from 'tk-tooltip'
 import { SpeedDialTip } from './Tooltip'
 import { useRegistry } from './identities'
 import { hostPair, otherHostUrl, peerUrl, urlLabel, type Peer } from './hosts'
@@ -186,7 +187,7 @@ export function SiteKbd({ extra = [], placeholder }: {
         },
       ]} />
       <Omnibar placeholder={placeholder} maxResults={15} />
-      <ShortcutsModal />
+      <ShortcutsModal TooltipComponent={TitleTooltip} />
       {/* Key lookup (⌘⇧K, and "Key lookup" in the omnibar): find an action by the keys it's bound to */}
       <LookupModal />
       {/* A pending sequence (`g u`, a count before `j`/`k`): the keys so far and what can follow */}

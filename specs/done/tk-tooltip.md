@@ -1,6 +1,6 @@
 # Adopt `tk-tooltip` in `site/` and `fleet/`
 
-**Update from the tk session, 2026-12-27:** the pin below is now `f61e2c3`, the newest `dist`. Pin every tk package at that one commit. `--tk-tip-z` now defaults to 10000, the same as `--z-float`; keeping `var(--z-float)` is fine.
+**Done (2026-12-27).** Pinned at tk `dist` `7792415` (built from tk `14e97e6`), which also answers this spec's questions 1 and 2 (`pointAt`, `closeDelay`), so fleet's `PointTip`, the run chart's tip and `UserChip`'s card moved too. Nothing renders `.tooltip-content` any more. Question 3 is still tk's. `--tk-tip-z` now defaults to 10000, the same as `--z-float`; disky keeps `var(--z-float)`.
 
 From the tk session (`~/c/hccs/tk`), 2026-12-27. First of three: [`tk-multi-select.md`] and [`tk-toggle.md`] pass this spec's `SlotTip` as their `Tip`, so do this one first.
 
@@ -37,10 +37,10 @@ Keeping the span means none of the 194 call sites change, and every target stays
 | `ShortcutsModal` | `SiteKbd.tsx:189`, no tooltip given | 1 | `TitleTooltip` (step 3) |
 | file-tree's `elide.tooltip` | `RunArtifacts.tsx:43`, `RunBands.tsx:19`, `ObjectPanel.tsx:108` | 3 | Unchanged: they render the wrapper |
 | `MultiSelect.tsx:98` | A tip per item | 1 | [`tk-multi-select.md`] |
-| `UserChip.tsx` | A hover card with links: `right-start`, 120 ms open / 80 ms close, `safePolygon`, role `label` | 14 `<UserChip>`s | Optional, step 7 |
-| `ScansPage.tsx:131` | The run chart's SVG tip, which the chart places at the pointer (`.sr-svgtip.tooltip-content`) | 1 | Nothing yet: question 1 |
+| `UserChip.tsx` | A hover card with links: `right-start`, 120 ms open / 80 ms close, `safePolygon`, role `label` | 14 `<UserChip>`s | `SlotTip` with `closeDelay` (step 7) |
+| `ScansPage.tsx:131` | The run chart's SVG tip, which the chart places at the pointer (`.sr-svgtip.tooltip-content`) | 1 | `AnchorTooltip` at `pointAt(x, y, wrapper)` |
 | `fleet/src/Tip.tsx` `Tip` | Element tips, 60 ms, not interactive | 13 (`Fleet.tsx`, `quotas.tsx`, `charts.tsx`) | tk's `Tooltip` (step 5) |
-| `fleet/src/Tip.tsx` `PointTip` | A tip at a point in an SVG chart | 3 (`charts.tsx`) | Nothing yet: question 1 |
+| `fleet/src/Tip.tsx` `PointTip` | A tip at a point in an SVG chart | 3 (`charts.tsx`) | `AnchorTooltip` at `pointAt(x, y, svg)` |
 
 Not tooltips: `PathPopover`, `FederatedScanPicker`, `SiteNav`'s menus and `ShareDialog` open on a click. The help card (`Explain`, `HelpCard`) isn't shared yet (tk's `specs/initial.md`). The 49 native `title=`s in `site/src` are out of scope.
 
@@ -48,9 +48,9 @@ Not tooltips: `PathPopover`, `FederatedScanPicker`, `SiteNav`'s menus and `Share
 
 1. **Pin**, in `site/` and in `fleet/`:
    ```bash
-   pnpm add "https://github.com/hudcostreets/tk#f61e2c36805da86604c382e7e1805ce69ff23e44&path:/js/packages/tk-tooltip"
+   pnpm add "github:hudcostreets/tk#77924152a428a713bfb8d811630938d6c5316c7b&path:/js/packages/tk-tooltip"
    ```
-   `567bcac` was tk's newest `dist` on 2026-12-27; the dists after it change only `tk-cfw`. Pin `tk-multi-select` and `tk-toggle` at the same commit, and keep `site/` and `fleet/` on one SHA. `pnpm add` re-sorts `site/package.json`'s lists (`@rdub/file-tree`, and `esbuild` / `miniflare` / `wrangler`), which is harmless; or add the line by hand and `pnpm install`. `@floating-ui/react` stays a direct dependency of both (popovers, menus, `PointTip`); pnpm resolves one copy (0.27.20) for both.
+   Pin `tk-multi-select` and `tk-toggle` at the same commit, and keep `site/` and `fleet/` on one SHA. A non-frozen `pnpm install` also re-resolves the `pyrmts` that `pyrmts-cfw` / `pyrmts-react` depend on (a branch ref) to a newer commit; put the lock's old one back, then `pnpm install --frozen-lockfile` to confirm. `pnpm add` re-sorts `site/package.json`'s lists (`@rdub/file-tree`, and `esbuild` / `miniflare` / `wrangler`), which is harmless; or add the line by hand and `pnpm install`. `@floating-ui/react` stays a direct dependency of both (popovers, menus, `PointTip`); pnpm resolves one copy (0.27.20) for both.
 
    **Not `packages/pages-kit`:** it's the Functions' side (cards drawn with resvg, OIDC, the admin thread's post), consumed as TS source with no React or DOM. Each front end pins its own UI packages, as each already pins `@floating-ui/react`.
 2. **`site/src/Tooltip.tsx`**: replace the imports, `OPEN_DELAY`, `TooltipGroup`, `Tooltip` and `SpeedDialTip` (lines 1–126) with the wrapper, and keep `ClassMixTip`:
@@ -100,15 +100,15 @@ Not tooltips: `PathPopover`, `FederatedScanPicker`, `SiteNav`'s menus and `Share
      ```
      `--tk-tip-z` matters: tk's default, 1100, is under disky's popovers and menus (`--z-float`, 10000), so a tip inside the scan picker or a path popover would open behind it. The `::after` rule keeps `.pin-hint`'s look.
    - Rules for what's inside tips start with `.tooltip-content`: `.bb-tip`, `.search-off-tip p`, `.be-tip`, `.copy-hint`, `code.elide-full` (lines 1298–1327), and `.classmix`, nested in the `.tooltip-content` block (1340–1359). Make each `:is(.tk-tip, .tooltip-content) …`: the run chart's SVG tip and `UserChip`'s card keep `.tooltip-content`.
-   - The `.tooltip-content` box rule (1328–1338) stays, for those two. Point it at the variables above (`background: var(--tk-tip-bg)` and so on), so the three can't drift apart.
+   - Done: those two moved to tk as well (the run chart's tip to `AnchorTooltip`, `UserChip` to `SlotTip`), so the `.tooltip-content` box rule went, and the rules for what's inside tips are `.tk-tip …` alone.
    - Delete `.tooltip-content .pin-hint` and `.tooltip-content.pinned` (1299–1300).
    - The `.tt-ref` rules stay, since the wrapper's span keeps the class: lines 237, 241, 1258, 1321, 2626 and 3112, and `usage.scss:26`.
-5. **fleet.** `fleet/src/Tip.tsx`'s `Tip` becomes `export { Tooltip as Tip } from 'tk-tooltip'`, and `PointTip` stays. `fleet/src/main.tsx` imports `tk-tooltip/style.css` before `./styles.css`. In `styles.css`, on `:root`, from `.tip` (lines 83–87): `--tk-tip-bg: var(--tip-bg)`, `--tk-tip-fg: var(--ink)`, `--tk-tip-border: var(--line)`, `--tk-tip-radius: 6px`, `--tk-tip-padding: 6px 9px`, `--tk-tip-font-size: 12.5px`, `--tk-tip-shadow: 0 4px 14px rgb(0 0 0 / 0.18)`, `--tk-tip-max-width: 320px`. Make `.tip .tip-head` and the `.tip .run-info …` rules (88–90) `:is(.tip, .tk-tip) …`; `.tip` itself stays for `PointTip`. The delay goes from 60 ms to 80 ms. A `TooltipGroup` around fleet's root is optional.
+5. **fleet.** `fleet/src/Tip.tsx`'s `Tip` becomes `export { Tooltip as Tip } from 'tk-tooltip'`, and `PointTip` an `AnchorTooltip` at `pointAt(x, y - 4, svg)` (the charts' SVGs have no `viewBox`, so their units are pixels, as before). `newBuild.ts`'s "a tip is open, don't reload" check looks for `.tk-tip`. `fleet/src/main.tsx` imports `tk-tooltip/style.css` before `./styles.css`. In `styles.css`, on `:root`, from `.tip` (lines 83–87): `--tk-tip-bg: var(--tip-bg)`, `--tk-tip-fg: var(--ink)`, `--tk-tip-border: var(--line)`, `--tk-tip-radius: 6px`, `--tk-tip-padding: 6px 9px`, `--tk-tip-font-size: 12.5px`, `--tk-tip-shadow: 0 4px 14px rgb(0 0 0 / 0.18)`, `--tk-tip-max-width: 320px`. `.tip .tip-head` and the `.tip .run-info …` rules (88–90) become `.tk-tip …`, and `.tip` goes. The delay goes from 60 ms to 80 ms. A `TooltipGroup` around fleet's root is optional.
 6. **Tests.**
    - `filterNote.test.ts:21`, `refusedView.test.ts:17` and `RunUndo.test.ts:26`, `:98–100` assert `<span class="tt-ref" tabindex="0">` and `tt-ref pinnable`. The wrapper renders the same markup: they pass unchanged.
    - The `BulkBar`, `MatchActions` and `childrenTableFilter` tests mock `./Tooltip`: unchanged.
    - `e2e/renders.spec.ts` lists the components each commit renders. tk's component is also named `Tooltip` and holds the Floating UI state, so `FIVE_TOOLTIPS`, `TABLE_ONLY` and `BAR_TOOLTIPS_*` should hold. Run it.
-7. **Optional: `UserChip`'s card** (`UserChip.tsx:100–145`) as `<TkTooltip interactive placement="right-start" tipProps={{ className: 'user-card-pop', onClick: e => e.stopPropagation() }} content={<UserCard … />}>` around the `span.user-chip`. Its own delays (120 ms open, 80 ms close) would give way to the group's 80 / 0, and the close delay is what keeps a flush list of chips from flickering as the pointer scans down it. Leave it until tk answers question 2. `e2e/user-card-navigation.spec.ts` covers it.
+7. **`UserChip`'s card** (done, with `delay={120}` and tk's `closeDelay={80}`; inside the root `TooltipGroup` the open delay is the group's 80 ms) (`UserChip.tsx:100–145`) as `<TkTooltip interactive placement="right-start" tipProps={{ className: 'user-card-pop', onClick: e => e.stopPropagation() }} content={<UserCard … />}>` around the `span.user-chip`. Its own delays (120 ms open, 80 ms close) would give way to the group's 80 / 0, and the close delay is what keeps a flush list of chips from flickering as the pointer scans down it. `e2e/user-card-navigation.spec.ts` covers it.
 
 ## Checks
 
@@ -128,11 +128,13 @@ Not tooltips: `PathPopover`, `FederatedScanPicker`, `SiteNav`'s menus and `Share
 - On a scratch fixture page (vite + headless Chromium, light and dark): a plain tip, a pinned `ClassMixTip` with the hint, and `cell` tips swapping by row all render with step 4's variables.
 - Not checked: the real pages, the SpeedDial, z-order over popovers, phones, and the e2e suite.
 
+Then the change itself, at tk `7792415` (2026-12-27): `tsc -b` and `tsc -p functions` in `site/`, `tsc -p .` in `fleet/`, the site suite (5,186) and fleet's (105), on mgu. In Chrome (the site over the public r2 demo, fleet over `FLEET_MOCK`), dark and light: tips render in disky's look from the variables (z 10000, `--panel`, 12px, 420px cap); the filter box's `?` pins (hint, pinned border) and lets go on Esc; the SpeedDial's tip follows the pointer from button to button; a header tip at the right edge stays inside the viewport; a column of `cell` tips swaps at once and takes the whole cell (a throwaway fixture page: the demo has no rows in those tables); the user card's two e2e behaviors by hand on its fixture (focus opens it, its link navigates without filtering; a click on the chip filters); fleet's run-mark tips in fleet's look, and its chart tip just above the hovered point. Not checked: the run chart's tip and a tip inside the scan picker (the demo has no runs, and its picker no tips), phones, and `e2e/renders.spec.ts` (it runs against gcs's data with gcs's token).
+
 ## Open questions for tk
 
-1. **A tip at a point.** fleet's `PointTip` (3 uses) and the run chart's tip (`ScansPage.tsx:131`) place a tip at an (x, y) inside an SVG, much as `@open-athena/treemap`'s float tip follows the pointer. `AnchorTooltip` takes only an `Element`. Could it take a virtual element (`{ getBoundingClientRect, contextElement }`, as Floating UI's `setPositionReference` does)?
-2. **A close delay.** `UserChip` closes its card after 80 ms, so scanning down a flush list of chips doesn't flicker. Does `TooltipGroup`'s instant swap already prevent that, or should `Tooltip` take a close delay?
-3. **Focusable text targets.** tk's own span takes focus only with `cell` or `pinnable`, so a tip on plain text (a number, an ⓘ) can't be reached by keyboard. disky makes every target focusable. Should tk's span always have `tabIndex={0}`, or should there be an option?
+1. **A tip at a point.** Answered by tk `a8db40e`: `pointAt`. fleet's `PointTip` (3 uses) and the run chart's tip (`ScansPage.tsx:131`) place a tip at an (x, y) inside an SVG, much as `@open-athena/treemap`'s float tip follows the pointer. `AnchorTooltip` takes only an `Element`. Could it take a virtual element (`{ getBoundingClientRect, contextElement }`, as Floating UI's `setPositionReference` does)?
+2. **A close delay.** Answered by tk `a8db40e`: `closeDelay`. `UserChip` closes its card after 80 ms, so scanning down a flush list of chips doesn't flicker. Does `TooltipGroup`'s instant swap already prevent that, or should `Tooltip` take a close delay?
+3. **Focusable text targets.** Still open (tk's list). tk's own span takes focus only with `cell` or `pinnable`, so a tip on plain text (a number, an ⓘ) can't be reached by keyboard. disky makes every target focusable. Should tk's span always have `tabIndex={0}`, or should there be an option?
 
 ## How this relates to `treemap-tooltip-transformed-ancestor.md`
 
@@ -144,5 +146,5 @@ tk-tooltip doesn't fix it. That spec is about `@open-athena/treemap`'s own float
 What carries over is the approach. tk-tooltip renders into a `FloatingPortal` under `<body>` and places the tip from the target's `getBoundingClientRect()`, which already includes any ancestor's transform. Its tips would land in the right place in a scaled slide, drawn at the page's scale rather than the slide's. That is the fix the treemap spec asks for, done with React's `createPortal` in the treemap. The treemap's `renderTip` slot (its export and fullscreen buttons) could take tk-tooltip's `Tooltip`, but `site/` doesn't turn those buttons on.
 
 [readme]: https://github.com/hudcostreets/tk/tree/main/js/packages/tk-tooltip
-[`tk-multi-select.md`]: tk-multi-select.md
-[`tk-toggle.md`]: tk-toggle.md
+[`tk-multi-select.md`]: ../tk-multi-select.md
+[`tk-toggle.md`]: ../tk-toggle.md

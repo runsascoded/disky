@@ -79,15 +79,15 @@ main.fleet h1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 
 .o-cancelled { color: var(--ink3); }
 .scroll { overflow-x: auto; }
 
-/* tooltips (`Tip.tsx`) */
-.tip {
-  z-index: 10; max-width: min(320px, calc(100vw - 16px)); padding: 6px 9px; border-radius: 6px;
-  background: var(--tip-bg); color: var(--ink); border: 1px solid var(--line);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); font-size: 12.5px; line-height: 1.45; pointer-events: none;
+/* tooltips (`Tip.tsx`: tk-tooltip's `.tk-tip`) */
+:root {
+  --tk-tip-bg: var(--tip-bg); --tk-tip-fg: var(--ink); --tk-tip-border: var(--line); --tk-tip-radius: 6px;
+  --tk-tip-padding: 6px 9px; --tk-tip-font-size: 12.5px; --tk-tip-line-height: 1.45;
+  --tk-tip-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); --tk-tip-max-width: 320px;
 }
-.tip .tip-head { display: flex; align-items: center; gap: 5px; }
-.tip .run-info > div { white-space: nowrap; }
-.tip .run-info > .words, .tip .run-info.wrap > div, .tip .run-info > .accepted { white-space: normal; }
+.tk-tip .tip-head { display: flex; align-items: center; gap: 5px; }
+.tk-tip .run-info > div { white-space: nowrap; }
+.tk-tip .run-info > .words, .tk-tip .run-info.wrap > div, .tk-tip .run-info > .accepted { white-space: normal; }
 /* accepted gaps (specs/accepted-issues.md): a line per cause, its why in the ink */
 .accepted > div + div { margin-top: 3px; }
 .accepted .why { color: var(--ink); }

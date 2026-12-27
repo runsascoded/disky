@@ -1,23 +1,10 @@
-import {
-  FloatingPortal,
-  autoUpdate,
-  flip,
-  offset,
-  safePolygon,
-  shift,
-  useDismiss,
-  useFloating,
-  useFocus,
-  useHover,
-  useInteractions,
-  useRole,
-} from '@floating-ui/react'
-import { createContext, useContext, useState } from 'react'
+import { createContext, useContext } from 'react'
 import { Link } from 'react-router-dom'
 import type { Ident } from './auth'
 import { Avatar } from './Avatar'
 import { registry } from './identities'
 import { canonIn, defaultName } from './identityRegistry'
+import { SlotTip } from './Tooltip'
 
 // Canonical display for an actor. Assignments carry `who` as an email or a raw
 // id; canonicalize it, then read the deployment's registry (short name + GitHub
@@ -105,41 +92,26 @@ export function UserChip({ who, size = 18, extra, before }: {
    * — so hovering it opens this card too, not a dead zone). */
   before?: React.ReactNode
 }) {
-  const [open, setOpen] = useState(false)
   const avatar = selfAvatar(who, useContext(SelfContext))
-  const { refs, floatingStyles, context } = useFloating({
-    open,
-    onOpenChange: setOpen,
-    // Off to the side, not above: an above-placed card covers the neighboring
-    // rows/chips you're about to hover next (flip handles tight right edges).
-    placement: 'right-start',
-    middleware: [offset(6), flip(), shift({ padding: 8 })],
-    whileElementsMounted: autoUpdate,
-  })
-  const { getReferenceProps, getFloatingProps } = useInteractions([
-    // safePolygon: keep the card open while the cursor travels into it, so its
-    // links stay clickable (the whole point — a mouse-following tip can't be).
-    // Small close delay: rows render flush, so scanning down a list crosses
-    // chip borders constantly — without it the card flickers per row.
-    useHover(context, { delay: { open: 120, close: 80 }, handleClose: safePolygon() }),
-    useFocus(context),
-    useDismiss(context),
-    useRole(context, { role: 'label' }),
-  ])
+  // Off to the side, not above: an above-placed card covers the neighboring rows and chips the pointer moves to next.
+  // `interactive`: the card stays while the pointer travels into it, so its links stay clickable. The close delay: rows
+  // render flush, so scanning down a list crosses chip borders constantly, and without it the card flickers per row.
+  // The card is in a portal but inside this chip in React's tree, so a click in it would reach the row's own handlers.
   return (
-    <>
-      <span className="user-chip" ref={refs.setReference} tabIndex={0} {...getReferenceProps()}>
+    <SlotTip
+      interactive
+      placement="right-start"
+      delay={120}
+      closeDelay={80}
+      tipProps={{ className: 'user-card-pop', onClick: e => e.stopPropagation() }}
+      content={<UserCard who={who} avatar={avatar} extra={extra} />}
+    >
+      <span className="user-chip" tabIndex={0}>
         {before}
         <Avatar src={avatar} github={ghHandle(who)} name={shortName(who)} size={size} />
         {shortName(who)}
       </span>
-      {open && (
-        <FloatingPortal>
-          <div className="tooltip-content user-card-pop" ref={refs.setFloating} style={floatingStyles} {...getFloatingProps({ onClick: e => e.stopPropagation() })}>
-            <UserCard who={who} avatar={avatar} extra={extra} />
-          </div>
-        </FloatingPortal>
-      )}
-    </>
+    </SlotTip>
   )
 }
+

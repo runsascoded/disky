@@ -13,6 +13,7 @@ import { TS_PAD, XOverview } from '@disk-tree/react'
 import { SiteNav } from './SiteNav'
 import { useDocTitle } from './title'
 import { SiteKbd } from './SiteKbd'
+import { AnchorTooltip, pointAt } from 'tk-tooltip'
 import { Tooltip } from './Tooltip'
 import { Explain } from './Help'
 import { RunScanButton } from './RunScan'
@@ -118,17 +119,19 @@ function useBytes(alwaysSuffix = false) {
 }
 
 /** A tip for SVG marks (the HTML `Tooltip` wraps its reference in a span,
- * which SVG can't hold): marks set it on pointer move, the wrapper renders it. */
+ * which SVG can't hold): marks set it on pointer move, at the pointer, and the chart renders `el`. The point is kept
+ * from the chart's wrapper, so the tip stays with the mark as the page scrolls. */
 function useSvgTip() {
-  const [tip, setTip] = useState<{ x: number; y: number; content: ReactNode } | null>(null)
+  const [tip, setTip] = useState<{ x: number; y: number; within: Element; content: ReactNode } | null>(null)
   const on = (content: ReactNode) => ({
     onPointerMove: (e: ReactPointerEvent<SVGElement>) => {
-      const box = (e.currentTarget.ownerSVGElement ?? e.currentTarget).parentElement!.getBoundingClientRect()
-      setTip({ x: e.clientX - box.left, y: e.clientY - box.top, content })
+      const within = (e.currentTarget.ownerSVGElement ?? e.currentTarget).parentElement!
+      const box = within.getBoundingClientRect()
+      setTip({ x: e.clientX - box.left, y: e.clientY - box.top, within, content })
     },
     onPointerLeave: () => setTip(null),
   })
-  const el = tip && <div className="sr-svgtip tooltip-content" style={{ left: tip.x, top: tip.y }}>{tip.content}</div>
+  const el = tip && <AnchorTooltip title={tip.content} anchor={pointAt(tip.x, tip.y - 6, tip.within)} placement="top" />
   return { on, el }
 }
 

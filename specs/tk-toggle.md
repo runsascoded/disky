@@ -154,4 +154,4 @@ Not toggles:
 4. **A class per option** (minor): disky marks the diff span's `current` option, one that isn't a preset. A `className` or `data-*` per option?
 
 [readme]: https://github.com/hudcostreets/tk/tree/main/js/packages/tk-toggle
-[`tk-tooltip.md`]: tk-tooltip.md
+[`tk-tooltip.md`]: done/tk-tooltip.md

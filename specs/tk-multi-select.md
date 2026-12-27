@@ -120,4 +120,4 @@ fleet has none.
 3. **Richer labels.** Item labels are strings. disky's bucket list shows each bucket in `<code>` with a dim count beside it. A `detail` per item, or `ReactNode` labels with a string kept for the button and "only"?
 
 [readme]: https://github.com/hudcostreets/tk/tree/main/js/packages/tk-multi-select
-[`tk-tooltip.md`]: tk-tooltip.md
+[`tk-tooltip.md`]: done/tk-tooltip.md

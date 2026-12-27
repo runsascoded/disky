@@ -63,7 +63,7 @@ if (typeof window !== 'undefined') {
 
 const tab = (): TabState => ({
   hidden: document.hidden,
-  inUse: document.querySelector('.tip, details[open]') !== null,
+  inUse: document.querySelector('.tk-tip, details[open]') !== null,
   idle: (Date.now() - lastInput) / 1000,
 })
 
