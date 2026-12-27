@@ -38,7 +38,7 @@ import { SectionAnchor } from './SectionAnchor'
 import { barControls } from './pageBar'
 import { LifecycleFold } from './LifecycleFold'
 import { ClassMixTip, SlotTip, Tooltip } from './Tooltip'
-import { Toggle } from './Toggle'
+import { ExplainTip, Toggle } from './Toggle'
 import { fmtSpan, spanUnits } from './windowSpan'
 import { indexingScans, searchOff } from './defaultScan'
 import { SearchOffNote, SearchOffTip } from './SearchCatchUp'
@@ -1802,18 +1802,21 @@ function AppContent() {
               </Tooltip>
             )}
             {!startPinned && durationPicks.length > 0 && (
-              <span className="gran spans" role="radiogroup" aria-label="Diff span (back from the after scan)">
-                {durationPicks.map(({ label, ms, scan, current }) => (
-                  <Explain key={label} text={current
+              // Each pick's scan is distinct (`spanPicks`), so the lit one is the pick whose scan is the start
+              <Toggle className="gran spans" look="pills" aria-label="Diff span (back from the after scan)" Tip={ExplainTip}
+                value={durationPicks.find(p => p.scan === diffPrev)?.label ?? null}
+                onChange={v => {
+                  const p = durationPicks.find(p => p.label === v)
+                  if (p && !p.current) setSpan(p.scan === prevScan ? undefined : p.ms)
+                }}
+                options={durationPicks.map(({ label, ms, scan, current }) => ({
+                  value: label,
+                  label,
+                  className: current ? 'current' : undefined,
+                  tip: current
                     ? <>The window now: {fmtS(scan)} → {fmtS(asof)} ({spanUnits(ms).join(' · ')}), not one of the presets</>
-                    : <>Diff over the last {label}: {fmtS(scan)} → {fmtS(asof)}</>}>
-                    <button role="radio" aria-checked={diffPrev === scan} className={`${diffPrev === scan ? 'on' : ''}${current ? ' current' : ''}`}
-                      onClick={() => !current && setSpan(scan === prevScan ? undefined : ms)}>
-                      {label}
-                    </button>
-                  </Explain>
-                ))}
-              </span>
+                    : <>Diff over the last {label}: {fmtS(scan)} → {fmtS(asof)}</>,
+                }))} />
             )}
             {diff && !diffStale ? null : diffErr && !diffStale && /^(404|409)/.test(diffErr.message) ? (
               <span className="tab-note">

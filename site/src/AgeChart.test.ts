@@ -15,13 +15,14 @@ const render = (modes: ColorMode[], onMode?: (mode: ColorMode) => void, mapMode:
     userIdx: new Map(),
   }))
 
-/** The radio groups and their complete ordered choices, including selection. */
+/** The radio groups (tk `Toggle`'s fieldsets) and their complete ordered choices, including selection. Each body must be
+ *  exactly an optional legend and its options, so stray markup inside a group fails the match rather than passing. */
 const controls = (html: string) =>
-  [...html.matchAll(/<span class="gran" role="radiogroup" aria-label="([^"]+)">((?:<span[^>]*>[^<]*<\/span>|<button[^>]*>[^<]*<\/button>)*)<\/span>/g)].map(([, label, body]) => ({
+  [...html.matchAll(/<fieldset aria-label="([^"]+)" class="tk-tg gran" data-look="pills">(?:<legend class="tk-tg-legend">[^<]*<\/legend>)?<div class="tk-tg-options">((?:<label class="tk-tg-option" data-value="[^"]*"><input [^>]*\/>[^<]*<\/label>)*)<\/div><\/fieldset>/g)].map(([, label, body]) => ({
     label,
-    choices: [...body.matchAll(/<button role="radio" aria-checked="(true|false)" class="[^"]*">([^<]*)<\/button>/g)].map(([, checked, text]) => ({
+    choices: [...body.matchAll(/<label class="tk-tg-option" data-value="[^"]*"><input type="radio" name="[^"]*"( checked="")? value="[^"]*"\/>([^<]*)<\/label>/g)].map(([, checked, text]) => ({
       label: text,
-      selected: checked === 'true',
+      selected: !!checked,
     })),
   }))
 

@@ -1,6 +1,7 @@
 import { Tooltip } from './Tooltip'
 import { SectionAnchor } from './SectionAnchor'
 import { Explain } from './Help'
+import { ExplainTip, Toggle } from './Toggle'
 import { TimeSeries, TS_PAD, XOverview } from '@disk-tree/react'
 import type { Annotation, Series as TsSeries } from '@disk-tree/react'
 import { slotColor } from './colors'
@@ -69,14 +70,8 @@ const MANUAL_MARKS: [ManualMark, string][] = [
 
 function ManualMarkToggle({ v, set }: { v: ManualMark; set: (m: ManualMark) => void }) {
   return (
-    <span className="gran" role="radiogroup" aria-label="Manual scans">
-      <span className="lbl">manual scans</span>
-      {MANUAL_MARKS.map(([m, text]) => (
-        <Explain key={m} text={text}>
-          <button role="radio" aria-checked={v === m} className={v === m ? 'on' : ''} onClick={() => set(m)}>{m}</button>
-        </Explain>
-      ))}
-    </span>
+    <Toggle className="gran" look="pills" legend="manual scans" aria-label="Manual scans" Tip={ExplainTip}
+      options={MANUAL_MARKS.map(([m, text]) => ({ value: m, label: m, tip: text }))} value={v} onChange={set} />
   )
 }
 
@@ -85,14 +80,10 @@ function ManualMarkToggle({ v, set }: { v: ManualMark; set: (m: ManualMark) => v
 // root's own movement).
 function LayoutToggle({ v, set }: { v: Layout; set: (l: Layout) => void }) {
   return (
-    <span className="gran" role="radiogroup" aria-label="Roots layout">
-      <span className="lbl">roots</span>
-      {(['stacked', 'lines'] as Layout[]).map(l => (
-        <Explain key={l} text={l === 'stacked' ? 'One band per bucket, stacked to the total; a bucket’s band starts at the first scan that covered it' : 'One line per bucket (the total is in the tooltip — drawn, it would dwarf them)'}>
-          <button role="radio" aria-checked={v === l} className={v === l ? 'on' : ''} onClick={() => set(l)}>{l}</button>
-        </Explain>
-      ))}
-    </span>
+    <Toggle<Layout> className="gran" look="pills" legend="roots" aria-label="Roots layout" Tip={ExplainTip} value={v} onChange={set} options={[
+      { value: 'stacked', label: 'stacked', tip: 'One band per bucket, stacked to the total; a bucket’s band starts at the first scan that covered it' },
+      { value: 'lines', label: 'lines', tip: 'One line per bucket (the total is in the tooltip — drawn, it would dwarf them)' },
+    ]} />
   )
 }
 
@@ -102,14 +93,10 @@ function LayoutToggle({ v, set }: { v: Layout; set: (l: Layout) => void }) {
 // stack's top edge (the total's own movement), clipping the bands below.
 function YFromToggle({ v, set, stacked }: { v: YFrom; set: (y: YFrom) => void; stacked: boolean }) {
   return (
-    <span className="gran" role="radiogroup" aria-label="Y-axis range">
-      <span className="lbl">y-axis</span>
-      {(['zero', 'data'] as YFrom[]).map(y => (
-        <Explain key={y} text={y === 'data' ? (stacked ? 'Zoom the y-range to the top of the stack — the total’s own movement, and which band it came from' : 'Fit the y-range to the data (a small movement in a large total stays visible)') : 'Start the y-axis at zero (honest proportions)'}>
-          <button role="radio" aria-checked={v === y} className={v === y ? 'on' : ''} onClick={() => set(y)}>{y === 'data' ? 'fit' : 'from 0'}</button>
-        </Explain>
-      ))}
-    </span>
+    <Toggle<YFrom> className="gran" look="pills" legend="y-axis" aria-label="Y-axis range" Tip={ExplainTip} value={v} onChange={set} options={[
+      { value: 'zero', label: 'from 0', tip: 'Start the y-axis at zero (honest proportions)' },
+      { value: 'data', label: 'fit', tip: stacked ? 'Zoom the y-range to the top of the stack — the total’s own movement, and which band it came from' : 'Fit the y-range to the data (a small movement in a large total stays visible)' },
+    ]} />
   )
 }
 
@@ -124,14 +111,8 @@ function ValuesToggle({ v, set }: { v: Values; set: (m: Values) => void }) {
     ['pct', '%', 'Growth since each trace’s first shown scan, as a percentage of its size then'],
   ]
   return (
-    <span className="gran" role="radiogroup" aria-label="Y-axis values">
-      <span className="lbl">values</span>
-      {opts.map(([m, label, text]) => (
-        <Explain key={m} text={text}>
-          <button role="radio" aria-checked={v === m} className={v === m ? 'on' : ''} onClick={() => set(m)}>{label}</button>
-        </Explain>
-      ))}
-    </span>
+    <Toggle className="gran" look="pills" legend="values" aria-label="Y-axis values" Tip={ExplainTip}
+      options={opts.map(([m, label, text]) => ({ value: m, label, tip: text }))} value={v} onChange={set} />
   )
 }
 
@@ -144,13 +125,8 @@ function MetricToggle({ v, set }: { v: Metric; set: (m: Metric) => void }) {
     ['objects', 'objects', 'Objects per scan: what listing and indexing time grow with'],
   ]
   return (
-    <span className="gran" role="radiogroup" aria-label="What the chart counts">
-      {opts.map(([m, label, text]) => (
-        <Explain key={m} text={text}>
-          <button role="radio" aria-checked={v === m} className={v === m ? 'on' : ''} onClick={() => set(m)}>{label}</button>
-        </Explain>
-      ))}
-    </span>
+    <Toggle className="gran" look="pills" aria-label="What the chart counts" Tip={ExplainTip}
+      options={opts.map(([m, label, text]) => ({ value: m, label, tip: text }))} value={v} onChange={set} />
   )
 }
 /** A count on an axis whose ticks are `step` apart: `fmtCount`'s K / M / G, with the decimals that tell the ticks apart. */

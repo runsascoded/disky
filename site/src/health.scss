@@ -17,9 +17,10 @@
   .hl-cut code, .hl-err code { color: var(--ink); }
   .hl-win {
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 18px 0 0; font-size: 13px;
-    button {
-      font: inherit; padding: 2px 9px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); cursor: pointer;
-      &.on { background: var(--panel); color: var(--ink); border-color: var(--ink-3); }
+    .tk-tg {
+      --tk-tg-gap: 6px; --tk-tg-pills-gap: 6px; --tk-tg-font-size: 13px; --tk-tg-legend-font-size: 13px; --tk-tg-legend-fg: var(--ink-3);
+      --tk-tg-padding: 2px 9px; --tk-tg-pill-radius: 4px; --tk-tg-bg: var(--surface); --tk-tg-on-bg: var(--panel); --tk-tg-on-fg: var(--ink);
+      .tk-tg-option { line-height: normal; }
     }
   }
   .hl-gauge {

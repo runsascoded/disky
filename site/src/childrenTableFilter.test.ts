@@ -21,7 +21,11 @@ vi.mock('./perf', () => ({ usePerfCommit: () => {} }))
 vi.mock('./units', () => ({ useUnits: () => ({ fmtBytes: (b: number) => `${b} B` }) }))
 vi.mock('use-prms', () => ({ intParam: () => ({}), codeParam: () => ({}), enumParam: () => ({}), useUrlState: () => [20, () => {}] }))
 vi.mock('./largest', () => ({ LARGEST_MAX: 500, LARGEST_STEP: 100, flatRows: () => [], useLargest: () => ({ data: undefined }) }))
-vi.mock('./Tooltip', () => ({ Tooltip: ({ content, children, placement }: { content: ReactNode; children: ReactNode; placement?: string }) => createElement('span', { 'data-tip': typeof content === 'string' ? content : '', 'data-placement': placement }, children) }))
+vi.mock('./Tooltip', () => ({
+  Tooltip: ({ content, children, placement }: { content: ReactNode; children: ReactNode; placement?: string }) => createElement('span', { 'data-tip': typeof content === 'string' ? content : '', 'data-placement': placement }, children),
+  // The table-rows toggle's `Tip` slot: its options as they are
+  SlotTip: ({ children }: { children: ReactNode }) => children,
+}))
 // A filtered row's controls as a marker naming what it acts on; the selection's action records its deps.
 vi.mock('./MatchActions', async () => {
   const { createElement: h } = await import('react')

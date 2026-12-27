@@ -147,4 +147,4 @@ What carries over is the approach. tk-tooltip renders into a `FloatingPortal` un
 
 [readme]: https://github.com/hudcostreets/tk/tree/main/js/packages/tk-tooltip
 [`tk-multi-select.md`]: tk-multi-select.md
-[`tk-toggle.md`]: ../tk-toggle.md
+[`tk-toggle.md`]: tk-toggle.md

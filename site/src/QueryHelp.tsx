@@ -1,6 +1,7 @@
 import { MdHelpOutline } from 'react-icons/md'
 import type { QuerySyntax } from '../functions/_lib/queryAst'
 import { Tooltip } from './Tooltip'
+import { Toggle } from './Toggle'
 
 /** The filter box's help card: the active syntax's `describe()` — a picker
  * over the registered syntaxes, its summary, one row per form with an
@@ -15,10 +16,9 @@ export function QueryHelpCard({ syntaxes, active, onPick }: {
   return (
     <div className="qhelp-card">
       <div className="qhelp-head">
-        <span>Filter syntax:</span>
-        {syntaxes.map(s => onPick
-          ? <button key={s.id} type="button" className={s === active ? 'on' : ''} aria-pressed={s === active} onClick={() => onPick(s.id)}>{s.describe().label}</button>
-          : s === active && <b key={s.id}>{help.label}</b>)}
+        {onPick
+          ? <Toggle look="pills" legend="Filter syntax:" aria-label="Filter syntax" value={active.id} onChange={onPick} options={syntaxes.map(s => ({ value: s.id, label: s.describe().label }))} />
+          : <><span>Filter syntax:</span><b>{help.label}</b></>}
       </div>
       <p>{help.summary}</p>
       <table>

@@ -6,6 +6,7 @@ import type { UserIndexEntry } from './colors'
 import type { AgeRow, ColorMode, Granularity } from './types'
 import type { DayBand } from './dayBand'
 import { MODE_LABELS } from './types'
+import { Toggle } from './Toggle'
 import { useUnits } from './units'
 import { usePerfCommit } from './perf'
 import { listingTime } from './listingTime'
@@ -262,28 +263,16 @@ export function AgeChart({ rows, baseRows, diffLabels, catOrder, mode, mapMode, 
         )}
         <span className="ctl">
           {diff && (
-            <span className="gran" role="radiogroup" aria-label="Snapshot or diff">
-              <button role="radio" aria-checked={!showDiff} className={!showDiff ? 'on' : ''} onClick={() => setDiffOn(false)}>snapshot</button>
-              <button role="radio" aria-checked={showDiff} className={showDiff ? 'on' : ''} onClick={() => setDiffOn(true)}>diff</button>
-            </span>
+            <Toggle className="gran" look="pills" aria-label="Snapshot or diff" value={showDiff ? 'diff' : 'snapshot'} onChange={v => setDiffOn(v === 'diff')}
+              options={[{ value: 'snapshot', label: 'snapshot' }, { value: 'diff', label: 'diff' }]} />
           )}
           {onMode && modes.length > 1 && !showDiff && (
-            <span className="gran" role="radiogroup" aria-label="Color by">
-              <span className="lbl">color by</span>
-              {modes.map(m => (
-                <button key={m} role="radio" aria-checked={fill !== 'neutral' && mode === m} className={fill !== 'neutral' && mode === m ? 'on' : ''} onClick={() => onMode(m)}>
-                  {MODE_LABELS[m]}
-                </button>
-              ))}
-            </span>
+            // A neutral fill (the map's own mode isn't one of these) lights none
+            <Toggle<ColorMode> className="gran" look="pills" legend="color by" aria-label="Color by" value={fill !== 'neutral' ? mode : null} onChange={onMode}
+              options={modes.map(m => ({ value: m, label: MODE_LABELS[m] }))} />
           )}
-          <span className="gran" role="radiogroup" aria-label="Time granularity">
-            {(['month', 'week', 'day'] as Granularity[]).map(g => (
-              <button key={g} role="radio" aria-checked={gran === g} className={gran === g ? 'on' : ''} onClick={() => setGran(g)}>
-                {g}
-              </button>
-            ))}
-          </span>
+          <Toggle<Granularity> className="gran" look="pills" aria-label="Time granularity" value={gran} onChange={setGran}
+            options={(['month', 'week', 'day'] as Granularity[]).map(g => ({ value: g, label: g }))} />
         </span>
       </div>
       <svg viewBox={`${-GUTTER} ${-PAD_T} ${W + GUTTER} ${H + 24 + PAD_T}`} preserveAspectRatio="none" role="img" aria-label={showDiff ? `Bytes changed by ${time.label} ${gran}` : `Bytes by ${time.label} ${gran}`}>

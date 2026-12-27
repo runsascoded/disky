@@ -10,6 +10,7 @@ import type { PyramidTierCoverStatus } from 'pyrmts'
 import { SiteNav } from './SiteNav'
 import { SiteKbd } from './SiteKbd'
 import { Tooltip } from './Tooltip'
+import { Toggle } from './Toggle'
 import { useDocTitle } from './title'
 import {
   type Attempt, type Cell, type Column, COLUMN_LABELS, coverageEvents, dur, type HealthDoc, liveColumns, type MergeState, mergeLine, peakLabel, stackTiers,
@@ -325,9 +326,8 @@ export function HealthPage() {
             <div><dt>last scan job</dt><dd><LastRun /></dd></div>
           </dl>
         </section>
-        <div className="hl-win" role="group" aria-label="Timeline window">
-          <span className="dim">window</span>
-          {WINDOWS.map(([w]) => <button key={w} type="button" className={w === win ? 'on' : undefined} aria-pressed={w === win} onClick={() => setWin(w)}>{w}</button>)}
+        <div className="hl-win">
+          <Toggle look="pills" legend="window" aria-label="Timeline window" value={win} onChange={setWin} options={WINDOWS.map(([w]) => ({ value: w, label: w }))} />
           <span className="hl-legend"><i className="hl-sw present" />present <i className="hl-sw pending" />pending <i className="hl-sw missing" />missing <i className="hl-sw now" />now</span>
         </div>
         {doc.stores.length === 0 && <p className="dim">No append-only store is configured here (<code>STATIC_GEN</code> or <code>INTERVAL_STORE_GEN</code>, with an <code>INDEX_R2</code> binding), so there are no store runs to show; the coverage below is the path index's.</p>}

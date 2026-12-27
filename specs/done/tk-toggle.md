@@ -1,6 +1,6 @@
 # Adopt `tk-toggle` for disky's segmented toggles
 
-**Status (2026-12-27).** Phase 1 is done, at tk `dist` `7792415`, the same pin as `tk-tooltip` and `tk-multi-select`: steps 1–3 (pins in `site/` and `fleet/`, the wrapper, the six joined toggles) and their half of step 5. Phase 2 is steps 4–6: the 18 pill toggles, their styles, the tests. tk answered all four questions below at that pin: `look="pills"`, dividers drawn on each option's own edges (no sibling selector), `value={null}` (or a value no option has) for none on, and a `className` and `data-value` per option. Disabled options are `aria-disabled`: still focusable, so their tips open on keyboard focus.
+**Done (2026-12-27)**, at tk `dist` `7792415`, the same pin as `tk-tooltip` and `tk-multi-select`. Phase 1 (`cf63207b9`): steps 1–3 (pins in `site/` and `fleet/`, the wrapper, the six joined toggles) and their half of step 5. Phase 2: steps 4–6, the 18 pill toggles, their styles, the tests. What changed on the way is under "As built". tk answered all four questions below at that pin: `look="pills"`, dividers drawn on each option's own edges (no sibling selector), `value={null}` (or a value no option has) for none on, and a `className` and `data-value` per option. Disabled options are `aria-disabled`: still focusable, so their tips open on keyboard focus.
 
 From the tk session (`~/c/hccs/tk`), 2026-12-27. Third of three: do [`tk-tooltip.md`] first, since the wrapper here passes its `SlotTip` as `Tip`.
 
@@ -150,7 +150,24 @@ Phase 1 (2026-12-27, at tk `7792415`): `tsc -b` and `tsc -p functions` in `site/
 - **fleet** (over `FLEET_MOCK`): the unit and range toggles look as before (range on in `--accent`, unit on on `--panel`, weight 600); clicks pick (`?range=30d`), and an arrow key moves the pick, with the focus ring in `--accent`.
 - **the site**, on the r2 demo (two color modes there), dark and light: the color mode reads as before and switches (`?c=w`), the date scale picks (`?ts=rank`) with its help card lit on hover, and the renderer picks inside the ⚙ menu without the click reaching the map. The read color has the date scale's markup and styles, but the demo has no read logs to show it.
 
-## Open questions for tk
+Phase 2 (2026-12-27): `tsc -b` and `tsc -p functions`, and the site suite (5,186, with the two tests below rewritten), on mgu. In Chrome, on the r2 demo and `/dev/scan-durations`, dark and light:
+- **The pills** read as `.gran` did (11.5px, `1px 8px`, radius 5px, `--panel` / `--ink-2`, picked in `--s1` with an `--ink-3` border, legends 11.5px `--ink-2`): the size chart's x-range, counts, values, y-axis and roots rows, the diff spans, the table rows (`?tm=f`, a mode's tip on hover).
+- **Keyboard**, the new e2e's steps by hand on `/dev/scan-durations`: focus on "auto break", ArrowRight picks "full" (`?yb=0`, no axis break) and keeps focus; Shift+Tab leaves the group in one step, to the x-range's picked option; Tab comes back to "full"; ArrowLeft restores "auto break" (no `yb`). An option's tip opens on keyboard focus.
+- **Their own looks**, kept by variables: the health page's window (13px, `--surface`, picked on `--panel`; a click picks `7d`), the diff map's area mode (`max | Δ`, transparent, picked on `--panel`), and, on a throwaway fixture in their real wrappers, the run page's metric and area (outlined like its "last hour" buttons) and runs per page (the pager's buttons, picked bold).
+- Not checked in a browser: the age chart (the demo has no ages; `AgeChart.test.ts` parses its three fieldsets), the filter-syntax picker (the demo offers one syntax; `queryHelp.test.ts` asserts its markup), the manual-scan marks (no manual scans on the demo), phones, and the e2e specs themselves (`SCAN_DURATIONS_PREVIEW=1` against a dev server; not run).
+
+## As built
+
+- **One pill look**, `:where(.tk-tg[data-look="pills"])` in `app.scss`: `.gran`'s values as tk's variables, at zero specificity, so a context's own variables win when set on the fieldset (they are set on the `.tk-tg`, since a variable on an ancestor would be shadowed by this rule's). The picked option's border is `--pill-on-border` (default `--ink-3`), a disky variable, since tk's pills take the picked border from `--tk-tg-on-bg`.
+- **Five toggles keep their own looks** rather than taking `.gran`'s, each a set of variables in its context: the health window (`.hl-win .tk-tg`), the filter-syntax picker (`.qhelp-head .tk-tg`: outlined, the card's colors, picked bold), the run page's metric and area (`:is(.run-progress, .run-buckets) .graph-controls .tk-tg`), runs per page (`.runs-pg .tk-tg`), and the diff map's area mode (`.diff-head .dh-modes`). The table rows' picked border stays `--s1`.
+- **13** (color by) uses `value={null}` while the bars are neutral (tk's answer to question 3), not `''`.
+- **15** (x-range): the fit and reset buttons kept `.gran button`'s look in a new `.x-range` rule (the strip's flex, and the icons' panel, border and radius).
+- **16** (diff span): `className: 'current'` on the window's own option (question 4), so `.spans .tk-tg-option.current` keeps its tabular digits and default cursor.
+- **18–23**: `legend`s as planned; 22's options read `bytes` / `objects` under the legend "area" (they were "area: bytes"). 20 without `onPick` keeps today's `<span>Filter syntax:</span><b>…</b>`.
+- **Styles deleted**: `.gran`'s block and its `.lbl` and `button` rules, `.tbl-modes button`, `.diff-mode`, `.hl-win button`, `.qhelp-head button`, the `button` in `.run-buckets .graph-controls`, and `scans.scss`'s `.gran button` rules (`.run-filters`' matched nothing). `.run-progress .graph-controls label` is now `> label`, since the toggle's options are labels too.
+- **Tests**: `AgeChart.test.ts`'s parser (the spec's, attribute order as React renders `checked` before `value`), `queryHelp.test.ts`'s picker markup (the radios' `useId` names normalized), `childrenTableFilter.test.ts`'s `./Tooltip` mock gains `SlotTip`, `scan-durations.spec.ts` finds the y-axis options as radios and asserts `toBeChecked()`, plus the keyboard test.
+
+## Open questions for tk (answered at `7792415`)
 
 1. **Separate pills.** 18 of disky's 24 toggles are separate pills with a gap between them (`.gran` and its look-alikes), not joined buttons. A third `look`, or variables for the gap and each option's own border and radius?
 2. **Dividers when `Tip` wraps.** disky's help card (`Explain`) adds two spans around whatever it explains, so as a `Tip` it separates the labels, and the joined look's `.tk-tg-option + .tk-tg-option` divider no longer matches. None of disky's joined toggles explain each option today, but could the divider be drawn on `.tk-tg-options > * + *`, or should `Tip` be required not to wrap?
@@ -158,4 +175,4 @@ Phase 1 (2026-12-27, at tk `7792415`): `tsc -b` and `tsc -p functions` in `site/
 4. **A class per option** (minor): disky marks the diff span's `current` option, one that isn't a preset. A `className` or `data-*` per option?
 
 [readme]: https://github.com/hudcostreets/tk/tree/main/js/packages/tk-toggle
-[`tk-tooltip.md`]: done/tk-tooltip.md
+[`tk-tooltip.md`]: tk-tooltip.md

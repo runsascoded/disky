@@ -5,6 +5,7 @@ import { type RunBand, useRunFiles } from './plans'
 import { percentOf } from './runChart'
 import { fmtN } from './types'
 import { Tooltip } from './Tooltip'
+import { Toggle } from './Toggle'
 import type { LogSummaryFile, PlanSummaryFile, ProgressFile } from './runs'
 import { StickyTable } from './stickyHead'
 
@@ -63,7 +64,7 @@ export function RunBucketProgress({ planned, dir, live, log, fmtBytes, dry, band
   const fraction = (n: BucketNode) => Math.max(0, Math.min(1, isObjects ? n.deletedObjects / (n.objects || 1) : n.deletedBytes / (n.bytes || 1)))
   const details = (n: BucketNode) => <div className="tip-viewcard"><b>{n.prefix ?? n.name}</b><span className="dim"> · {n.state}</span><div>{percentOf(n.deletedObjects, n.objects)} objects · {percentOf(n.deletedBytes, n.bytes)} bytes {dry ? 'would delete' : 'acknowledged deleted'}</div><div>{fmtN(n.deletedObjects)} / {fmtN(n.objects)} objects · {fmtBytes(n.deletedBytes)} / {fmtBytes(n.bytes)}</div><div className="dim">Hover for details · click a branch to drill</div></div>
   return <section className="run-buckets">
-    <div className="graph-controls"><h3>{deleted ? dry ? 'Predicted prefixes' : 'Deleted prefixes' : 'Bucket completion'}</h3>{['bytes', 'objects'].map(a => <button type="button" className={area === a ? 'on' : ''} key={a} onClick={() => setArea(a)}>area: {a}</button>)}<label>color by <select aria-label="Deletion map colors" value={color} onChange={e => setColor(e.target.value)}>{['prefix', 'bucket', 'completion'].map(c => <option key={c}>{c}</option>)}</select></label></div>
+    <div className="graph-controls"><h3>{deleted ? dry ? 'Predicted prefixes' : 'Deleted prefixes' : 'Bucket completion'}</h3><Toggle look="pills" legend="area" aria-label="Area" value={area ?? 'bytes'} onChange={setArea} options={['bytes', 'objects'].map(a => ({ value: a, label: a }))} /><label>color by <select aria-label="Deletion map colors" value={color} onChange={e => setColor(e.target.value)}>{['prefix', 'bucket', 'completion'].map(c => <option key={c}>{c}</option>)}</select></label></div>
     <p className="dim">{deleted ? `${bands.length} final decision bands. These are logged ${dry ? 'predictions' : 'acknowledgments'}, not a later scan.` : `Colored: ${dry ? 'would delete' : 'acknowledged deleted'} · gray: remainder. Bucket-level totals; skips/failures are not colored. Prefix detail is available after finalization.`}</p>
     <div className="run-bucket-map">
       <Treemap key={deleted ? 'deleted' : 'planned'} root={displayedRoot} getSize={n => isObjects ? n.objects : n.bytes} getChildren={n => n.children} getLabel={n => n.name} getId={n => n.prefix ?? n.name} formatSize={isObjects ? fmtN : fmtBytes} collapseChains

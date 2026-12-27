@@ -1,5 +1,5 @@
-import { Explain } from './Help'
 import { Tooltip } from './Tooltip'
+import { ExplainTip, Toggle } from './Toggle'
 import { fmtRate, fmtSpan, RATE_UNITS, rateUnit } from './windowSpan'
 import { useMemo } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
@@ -197,20 +197,13 @@ function DiffStats({ model }: { model: DiffModel }) {
 function DiffModes({ model }: { model: DiffModel }) {
   const { areaMode, setAreaMode } = model
   return (
-    <div className="dh-modes">
-      {(['max', 'delta'] as const).map(m => (
-        <Explain key={m} text={m === 'max'
-          ? 'Cell area = max(old, new) bytes, with a band for |Δ| — what is there, and how much of it moved'
-          : 'Cell area = |Δ| bytes, colour = Δ as a share of the directory — only the movement'}>
-          <button
-            onClick={e => { e.stopPropagation(); setAreaMode(m) }}
-            className={'diff-mode' + (areaMode === m ? ' on' : '')}
-          >
-            {m === 'max' ? 'max' : 'Δ'}
-          </button>
-        </Explain>
-      ))}
-    </div>
+    // A click on a label also clicks its radio; both bubble through the fieldset, which keeps them off the map
+    <Toggle<AreaMode> className="dh-modes" look="pills" aria-label="Cell area" Tip={ExplainTip} value={areaMode} onChange={setAreaMode}
+      onClick={e => e.stopPropagation()}
+      options={[
+        { value: 'max', label: 'max', tip: 'Cell area = max(old, new) bytes, with a band for |Δ| — what is there, and how much of it moved' },
+        { value: 'delta', label: 'Δ', tip: 'Cell area = |Δ| bytes, colour = Δ as a share of the directory — only the movement' },
+      ]} />
   )
 }
 

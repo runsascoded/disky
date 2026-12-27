@@ -66,8 +66,7 @@
   .shrank { color: var(--shrank); }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .nb { white-space: nowrap; }
-  .run-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 0; font-size: 13px; select { font: inherit; }
-    .gran button { font-size: 13px; padding: 2px 10px; } }
+  .run-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 0; font-size: 13px; select { font: inherit; } }
   .sr-type-scan { --job-ink: var(--s1); }
   .sr-type-access { --job-ink: var(--s5); }
   .sr-type-maintenance { --job-ink: var(--s4); }
@@ -119,7 +118,8 @@
   .sr-chart-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-top: 10px;
     h3 { margin: 0; padding: 0; }
     .gran { font-size: 12px; }
-    .gran button { font-size: inherit; }
+    .tk-tg { --tk-tg-font-size: 12px; }
+    .x-range button.icon { font-size: inherit; }
   }
   .sr-chart-head + p { font-size: 12px; margin: 5px 0; }
   .sr-break-mark { stroke: var(--ink-2); stroke-width: 1.5; fill: none; pointer-events: none; }

@@ -10,6 +10,7 @@ import { stringParam, useUrlState } from 'use-prms'
 import { FaRegCopy } from 'react-icons/fa6'
 import { copyText } from './CopyName'
 import { Tooltip } from './Tooltip'
+import { Toggle } from './Toggle'
 import { ArmedButton } from './ArmedButton'
 import { UserChip } from './UserChip'
 import { TimeCell } from './PrefixTable'
@@ -325,8 +326,8 @@ export function RunsSection({ runs, jobs, configured, jobsError, admin, busy, ac
           <button type="button" disabled={pg === 0} onClick={() => setPage(pg - 1)} aria-label="previous runs">‹</button>
           <span>{from + 1}–{to} of {filtered.length}</span>
           <button type="button" disabled={pg >= pages - 1} onClick={() => setPage(pg + 1)} aria-label="next runs">›</button>
-          <span className="dim">per page</span>
-          {PAGE_SIZES.map(n => <button key={n} type="button" className={n === pageSize ? 'on' : undefined} onClick={() => { setPageSize(n); firstPage() }}>{n === Infinity ? 'all' : n}</button>)}
+          <Toggle look="pills" legend="per page" aria-label="Runs per page" value={String(pageSize)} onChange={v => { setPageSize(Number(v)); firstPage() }}
+            options={PAGE_SIZES.map(n => ({ value: String(n), label: n === Infinity ? 'all' : String(n) }))} />
         </div>
       )}
     </section>

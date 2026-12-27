@@ -1211,7 +1211,9 @@ body:has(.og) :is(.help-chip, .help-card) { display: none; }
 }
 .diff-head .diff-move { align-self: center; }
 .diff-head .dh-modes {
-  display: inline-flex; gap: 2px; margin-left: auto; align-self: flex-start;
+  margin-left: auto; align-self: flex-start;
+  --tk-tg-pills-gap: 2px; --tk-tg-font-size: 0.75rem; --tk-tg-padding: 1px 7px; --tk-tg-pill-radius: 3px;
+  --tk-tg-bg: transparent; --tk-tg-fg: var(--ink-2); --tk-tg-on-bg: var(--panel); --tk-tg-on-fg: var(--ink); --pill-on-border: var(--line);
 }
 // Movement table (bytes / objects rows): numbers right-aligned in shared
 // columns, so start / − / + / ⊕ / = / Δ line up between the two rows.
@@ -1240,17 +1242,6 @@ body:has(.og) :is(.help-chip, .help-card) { display: none; }
 .grew { color: var(--grew); }
 .shrank { color: var(--shrank); }
 // Header quick-link into the "Changes since previous scan" treemap section.
-.diff-mode {
-  cursor: pointer;
-  font-size: 0.75rem;
-  padding: 1px 7px;
-  border-radius: 3px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--ink-2);
-  &.on { background: var(--panel); color: var(--ink); }
-}
-
 .tt-ref { display: inline; }
 // The treemap's slot before any tree has landed: full width at the fetch's
 // aspect (w : 0.6w), pulsing quietly — so the page below doesn't reflow
@@ -1500,24 +1491,32 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
 // Anything with a tooltip behind it: a dotted underline says "hover me".
 .has-tt { text-decoration: underline dotted color-mix(in oklab, var(--ink-2) 60%, transparent); text-underline-offset: 3px; cursor: help; }
 
-// Small radio strips (age chart granularity/axis, size-chart y-range).
-.gran {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  .lbl { color: var(--ink-3); font-size: 11.5px; margin-right: 4px; }
-  button {
-    background: var(--panel);
-    color: var(--ink-2);
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    font: inherit;
-    font-size: 11.5px;
-    line-height: 1.4;
-    padding: 1px 8px;
-    cursor: pointer;
-    &.on { background: var(--s1); border-color: var(--s1); color: #fff; }
-    &:hover:not(.on) { filter: brightness(1.05); }
+// The pill toggles (tk-toggle's `look="pills"`): the site's radio strips (chart axes and ranges, table rows, windows,
+// metrics). Zero specificity, so a context's own variables win: set them on the `.tk-tg` itself, which these are on.
+// `--pill-on-border`, unset here, is the picked option's border (default `--ink-3`).
+:where(.tk-tg[data-look="pills"]) {
+  --tk-tg-gap: 8px;
+  --tk-tg-pills-gap: 4px;
+  --tk-tg-font-size: 11.5px;
+  --tk-tg-legend-font-size: 11.5px;
+  --tk-tg-padding: 1px 8px;
+  --tk-tg-pill-radius: 5px;
+  --tk-tg-bg: var(--panel);
+  --tk-tg-fg: var(--ink-2);
+  --tk-tg-on-bg: var(--s1);
+  --tk-tg-on-fg: #fff;
+}
+.tk-tg[data-look="pills"] .tk-tg-option {
+  line-height: 1.4;
+  &:has(:checked) { border-color: var(--pill-on-border, var(--ink-3)); }
+}
+// The x-range's strip: its presets (a pill toggle), then the fit / reset icons in the pills' look.
+.x-range {
+  display: inline-flex; align-items: center; gap: 4px;
+  button.icon {
+    font: inherit; line-height: 1.4; cursor: pointer;
+    background: var(--panel); color: var(--ink-2); border: 1px solid var(--line); border-radius: 5px;
+    &:hover { filter: brightness(1.05); }
   }
 }
 #over-time h2 .gran { margin-left: 12px; font-weight: 400; vertical-align: middle; }
@@ -2181,13 +2180,8 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
 // The children table's header: its row modes (children | files | folders) left, the pager right. A flat row's
 // folder part (a drill link) is muted ahead of its last segment.
 .children-tbl .pager.top {
-  // The pager's button look stops at the toggle: it keeps the radio strip's (`.gran`).
-  .tbl-modes { margin-right: auto; }
-  .tbl-modes button {
-    font-size: 11.5px; line-height: 1.4; padding: 1px 8px; border-radius: 5px;
-    &.on { background: var(--s1); border-color: var(--s1); color: #fff; }
-    &:disabled { opacity: 0.45; cursor: default; }
-  }
+  // The row modes are a pill toggle: the pager's `button` rule doesn't reach its options.
+  .tbl-modes { margin-right: auto; --pill-on-border: var(--s1); --tk-tg-disabled-opacity: 0.45; }
 }
 .children-tbl {
   .worklist .prefix a.dir { color: var(--ink-3); }
@@ -2293,15 +2287,12 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
     flex-wrap: wrap;
     gap: 4px;
     align-items: center;
-    button {
-      background: none;
-      border: 1px solid var(--line);
-      border-radius: 4px;
-      color: inherit;
-      cursor: pointer;
-      font-size: 11.5px;
-      padding: 0 6px;
-      &.on { border-color: var(--ink-2); font-weight: 600; }
+    // The syntax picker: outlined pills in the card's own colors, the picked one bold
+    .tk-tg {
+      --tk-tg-gap: 4px; --tk-tg-padding: 0 6px; --tk-tg-pill-radius: 4px;
+      --tk-tg-bg: transparent; --tk-tg-fg: currentColor; --tk-tg-on-bg: transparent; --tk-tg-on-fg: currentColor; --pill-on-border: var(--ink-2);
+      --tk-tg-legend-font-size: 1em; --tk-tg-legend-fg: currentColor;
+      .tk-tg-option:has(:checked) { font-weight: 600; }
     }
   }
   table { border-collapse: collapse; margin: 4px 0; }
@@ -2808,7 +2799,7 @@ select.assign-sel {
   &:focus-visible { outline: 1px solid var(--ink-3); outline-offset: 1px; }
 }
 // The window's own length among the duration buttons when it isn't a preset: lit, as the preset it stands in for
-.spans button.current { font-variant-numeric: tabular-nums; cursor: default; }
+.spans .tk-tg-option.current { font-variant-numeric: tabular-nums; cursor: default; }
 // The diff window's length beside its pickers (`fmtSpan`; its tooltip gives other units)
 .d-span {
   margin-left: 8px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap;
@@ -2900,10 +2891,7 @@ kbd { font: inherit; font-size: 11px; padding: 0 4px; border: 1px solid var(--li
 .has-help:has(.info) { border-bottom: none; }
 // Control labels ("owner", "color", "shade", "y-axis", "roots"): dim, but not
 // so dim they vanish next to their value (`owner anyone` was near-invisible).
-.tb-ctl .lbl, .tb-axis .lbl, .gran .lbl { color: var(--ink-2); }
-// Segmented toggles read as buttons: a real border, brighter when on.
-.gran button { border: 1px solid var(--line); }
-.gran button.on { border-color: var(--ink-3); }
+.tb-ctl .lbl, .tb-axis .lbl { color: var(--ink-2); }
 // The map's footer row: totals · ⓘ on the left, the keys (⚙, ⛶, outline
 // key) at the right — the row that used to sit above the map.
 .treemap .hint { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -3052,6 +3040,13 @@ kbd { font: inherit; font-size: 11px; padding: 0 4px; border: 1px solid var(--li
   .stage-batch.emptied .batch-head { opacity: 0.8; }
   .batch-prefix-history { margin: 8px 0 12px 28px; padding-left: 16px; li { margin: 5px 0; overflow-wrap: anywhere; } }
   .runs-pg { flex-wrap: wrap; }
+  // Runs per page: the pager's buttons, the picked one bold
+  .runs-pg .tk-tg {
+    --tk-tg-font-size: 13px; --tk-tg-legend-font-size: 13px; --tk-tg-legend-fg: var(--ink-2); --tk-tg-padding: 3px 12px; --tk-tg-pill-radius: 6px;
+    --tk-tg-fg: var(--ink); --tk-tg-on-bg: var(--panel); --tk-tg-on-fg: var(--ink); --pill-on-border: var(--ink-2);
+    margin-left: 6px;
+    .tk-tg-option { line-height: normal; &:has(:checked) { font-weight: 600; } }
+  }
   .dispatch-confirm-head { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
   .dispatch-confirm-list { margin: 6px 0; padding-left: 18px; li { margin: 3px 0; overflow-wrap: anywhere; } }
   .run-expected .tag { margin-left: 0; }
@@ -3104,13 +3099,19 @@ kbd { font: inherit; font-size: 11px; padding: 0 4px; border: 1px solid var(--li
     > .tt-ref { display: block; }
     .progress-chart { width: 100%; display: block; touch-action: none; user-select: none; path { fill: none; stroke: var(--accent, #4a9eff); stroke-width: 1.5; } line { stroke: var(--line); } text { font-size: 12px; fill: var(--ink-3); } .primary-label { fill: #4a9eff; } .secondary-label { fill: #ecb14f; } path.chart-secondary { stroke: #ecb14f; } path.chart-raw { opacity: .25; stroke-width: 1; } .chart-selection { fill: #4a9eff; opacity: .15; } .chart-cursor { stroke: var(--ink); stroke-dasharray: 3 3; } }
     .graph-window { margin-top: 10px; form, label { display: inline-flex; align-items: center; gap: 5px; } input:not([type=datetime-local]) { width: 75px; } }
-    .graph-controls label { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-3); }
+    .graph-controls > label { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-3); }
     .graph-times { display: flex; justify-content: space-between; color: var(--ink-3); }
     .graph-scale { margin-top: 12px; color: var(--ink-3); }
   }
   .run-artifacts { max-width: 100%; .artifact-path button, td button { background: none; border: 0; padding: 0; color: var(--ink); text-decoration: underline; cursor: pointer; } }
   .run-filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 15px; label { display: inline-flex; align-items: center; gap: 5px; } input { max-width: 240px; } }
-  .run-buckets { margin: 24px 0; .graph-controls { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; h3 { margin: 0 10px 0 0; } button { background: var(--panel); color: var(--ink-2); border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; cursor: pointer; &.on { color: var(--ink); border-color: var(--ink-2); } } } }
+  .run-buckets { margin: 24px 0; .graph-controls { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; h3 { margin: 0 10px 0 0; } } }
+  // A run's metric and area toggles: the run page's outlined buttons, the picked one in ink
+  :is(.run-progress, .run-buckets) .graph-controls .tk-tg {
+    --tk-tg-gap: 5px; --tk-tg-pills-gap: 5px; --tk-tg-font-size: 13px; --tk-tg-legend-font-size: 13px; --tk-tg-legend-fg: var(--ink-3);
+    --tk-tg-padding: 3px 8px; --tk-tg-pill-radius: 4px; --tk-tg-on-bg: var(--panel); --tk-tg-on-fg: var(--ink); --pill-on-border: var(--ink-2);
+    .tk-tg-option { line-height: normal; }
+  }
   .run-bucket-map { height: 420px; margin: 10px 0 20px; }
   .run-buckets select { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 4px; padding: 3px; }
   .run-band-table { overflow-x: auto; td { white-space: nowrap; } }

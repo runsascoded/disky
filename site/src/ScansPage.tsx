@@ -15,6 +15,7 @@ import { useDocTitle } from './title'
 import { SiteKbd } from './SiteKbd'
 import { AnchorTooltip, pointAt } from 'tk-tooltip'
 import { Tooltip } from './Tooltip'
+import { Toggle } from './Toggle'
 import { Explain } from './Help'
 import { RunScanButton } from './RunScan'
 import { CancelScanButton } from './CancelScan'
@@ -349,11 +350,10 @@ export function ScanDurationChart(props: DurationProps) {
     <div className="sr-chart-head" ref={headRef}>
       <h3>End-to-end duration by run</h3>
       <XRangeControls domain={domain} set={setDomain} fit={fit} shown={{ n: range ? xs.filter(x => x >= range[0] && x <= range[1]).length : xs.length, of: xs.length, unit: 'runs' }} />
-      <span className="gran" role="group" aria-label="Y-axis scale">
-        <span className="lbl">y-axis</span>
-        <Tooltip content="Collapse a large empty interval automatically, with a visible axis break. Run ends and phase transitions stay visible."><button type="button" aria-pressed={yb !== '0'} className={yb !== '0' ? 'on' : ''} onClick={() => setYb(undefined)}>auto break</button></Tooltip>
-        <Tooltip content="Show the full linear scale, including empty ranges."><button type="button" aria-pressed={yb === '0'} className={yb === '0' ? 'on' : ''} onClick={() => setYb('0')}>full</button></Tooltip>
-      </span>
+      <Toggle className="gran" look="pills" legend="y-axis" aria-label="Y-axis scale" value={yb === '0' ? 'full' : 'auto'} onChange={v => setYb(v === 'full' ? '0' : undefined)} options={[
+        { value: 'auto', label: 'auto break', tip: 'Collapse a large empty interval automatically, with a visible axis break. Run ends and phase transitions stay visible.' },
+        { value: 'full', label: 'full', tip: 'Show the full linear scale, including empty ranges.' },
+      ]} />
     </div>
     <p className="dim">Includes capture and queue wait. The table shows processing time separately when the queue timing is recorded.</p>
     <DurationStrip {...props} range={range} autoBreak={yb !== '0'} />

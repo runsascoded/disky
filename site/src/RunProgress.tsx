@@ -7,6 +7,7 @@ import { historyPoints, type HistoryPoint, type ProgressSample, runHref } from '
 import { alignedTicks, axisTicks, chartRange, durationLabel, parseDuration, rollingRates, runWindowParam, shiftWindow, zoomWindow } from './runChart'
 import { fmtN } from './types'
 import { Tooltip } from './Tooltip'
+import { Toggle } from './Toggle'
 import { useUnits } from './units'
 import type { PlanSummaryFile } from './runs'
 
@@ -120,7 +121,8 @@ function ProgressChart({ id, live, fmtBytes, planned }: Props) {
   return <section className="run-progress" id="progress">
     <div className="graph-controls">
       <h3>Progress</h3>
-      {metrics.map(m => <Tooltip key={m} content={`Left: ${metricKey[m]} · right: Shift+${metricKey[m]}`}><button type="button" className={metric === m ? 'on' : ''} onClick={() => setMetric(m)}>{metricName(m)}</button></Tooltip>)}
+      <Toggle<Metric> look="pills" aria-label="Metric" value={metric} onChange={setMetric}
+        options={metrics.map(m => ({ value: m, label: metricName(m), tip: `Left: ${metricKey[m]} · right: Shift+${metricKey[m]}` }))} />
       <label>right axis <select aria-label="Right axis" value={secondary ?? 'none'} onChange={e => setSecond(e.target.value)}><option value="none">none</option>{metrics.filter(m => m !== metric).map(m => <option value={m} key={m}>{metricName(m)}</option>)}</select></label>
       <select aria-label="Progress bucket" value={bucket} onChange={e => setBucket(e.target.value)}><option value="">all buckets</option>{buckets.map(b => <option key={b}>{b}</option>)}</select>
       {(isRate(metric) || isRate(secondary)) && <label>average <select aria-label="Rolling rate average" value={smoothing} onChange={e => setSmoothing(Number(e.target.value))}>{[0, 300, 900, 3600].map(n => <option key={n} value={n}>{n ? durationLabel(n) : 'raw'}</option>)}</select></label>}

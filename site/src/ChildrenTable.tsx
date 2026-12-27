@@ -11,6 +11,7 @@ import { OwnerBar, ownerShares } from './OwnerBar'
 import { useStore } from './store'
 import { listingTime } from './listingTime'
 import { Tooltip } from './Tooltip'
+import { Toggle } from './Toggle'
 import { Loading } from './Busy'
 import { elideMid } from './CopyName'
 import { AssignSelect } from './AssignSelect'
@@ -304,19 +305,15 @@ export function ChildrenTable({ node, segs, scheme, bucketSchemes, scan, flatOk 
   const what = mode === 'folders' ? 'folders' : 'files'
   const where = <code>{pathText(schemeOf(segs), segs, true)}</code>
   const modes = (
-    <span className="gran tbl-modes" role="radiogroup" aria-label="Table rows">
-      {MODES.map(([m, label]) => {
-        const tip = m === 'children' ? <>The rows directly in {where}: its folders and files, as the map draws them.</>
+    <Toggle className="gran tbl-modes" look="pills" aria-label="Table rows" value={mode} onChange={setMode}
+      options={MODES.map(([m, label]) => ({
+        value: m,
+        label,
+        disabled: m !== 'children' && !flatOk,
+        tip: m === 'children' ? <>The rows directly in {where}: its folders and files, as the map draws them.</>
           : !flatOk ? <>The largest {m} anywhere below, however deep: not for this view — {scan ? 'a scoped view (lens, owner, class or name filter) lists only what the scope holds' : 'no scan'}, or a scan indexed before objects were listed.</>
-          : <>The largest {m} anywhere below {where}, however deep, biggest first (up to {LARGEST_MAX.toLocaleString('en-US')}).{m === 'folders' ? ' A folder’s bytes include the folders listed inside it.' : ' Sizes are per path: a cloned or hard-linked file is charged in full, so deleting it can free less.'} Other columns sort the rows listed so far.</>
-        return (
-          <Tooltip key={m} content={tip}>
-            <button type="button" role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} disabled={m !== 'children' && !flatOk}
-              onClick={() => setMode(m)}>{label}</button>
-          </Tooltip>
-        )
-      })}
-    </span>
+          : <>The largest {m} anywhere below {where}, however deep, biggest first (up to {LARGEST_MAX.toLocaleString('en-US')}).{m === 'folders' ? ' A folder’s bytes include the folders listed inside it.' : ' Sizes are per path: a cloned or hard-linked file is charged in full, so deleting it can free less.'} Other columns sort the rows listed so far.</>,
+      }))} />
   )
   // A flat mode's state with no rows to show yet (or none at all).
   const flatNote = flat && !shown.length && (

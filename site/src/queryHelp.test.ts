@@ -54,8 +54,16 @@ describe('the filter box’s help card: generated from `describe()`', () => {
       '<p class="qhelp-note">No exclusion; the search index never serves a regex, so big views read slower.</p></div>',
     )
   })
-  it('with `onPick`: a button per registered syntax, the active one pressed', () => {
-    const head = /<div class="qhelp-head">(.*?)<\/div>/.exec(render(simple, () => {}))![1]
-    expect(head).toBe('<span>Filter syntax:</span><button type="button" class="on" aria-pressed="true">simple</button><button type="button" class="" aria-pressed="false">regex</button>')
+  it('with `onPick`: a radio per registered syntax, the active one checked', () => {
+    // The radios' group name is a `useId`, which differs between renders
+    const html = render(simple, () => {}).replace(/ name="[^"]*"/g, ' name="<id>"')
+    const head = /<div class="qhelp-head">(<fieldset .*?<\/fieldset>)<\/div>/.exec(html)![1]
+    expect(head).toBe(
+      '<fieldset aria-label="Filter syntax" class="tk-tg" data-look="pills"><legend class="tk-tg-legend">Filter syntax:</legend>' +
+      '<div class="tk-tg-options">' +
+      '<label class="tk-tg-option" data-value="simple"><input type="radio" name="<id>" checked="" value="simple"/>simple</label>' +
+      '<label class="tk-tg-option" data-value="regex"><input type="radio" name="<id>" value="regex"/>regex</label>' +
+      '</div></fieldset>',
+    )
   })
 })
