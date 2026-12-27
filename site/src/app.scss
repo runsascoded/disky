@@ -284,6 +284,8 @@ header .hrow {
   --tk-ms-z: var(--z-float);
 }
 .tk-ms-panel .ms-kind { white-space: nowrap; }
+// The staged page's bucket cut: a bucket's name, its prefixes and bytes on one line (still capped to the viewport)
+.tk-ms-panel.bucket-cut { --tk-ms-max-width: 40em; }
 // The map's crumb strip is the bar's first row now (App.tsx `crumbs`); the
 // legend / tiling chip / ⛶ keep the map's own bar. Fullscreen has no page
 // bar, so the strip comes back there.
@@ -3043,8 +3045,7 @@ kbd { font: inherit; font-size: 11px; padding: 0 4px; border: 1px solid var(--li
   .close-plan { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 0; }
   .dispatch-buckets {
     font-size: 13px;
-    summary { cursor: pointer; }
-    label { display: block; margin: 2px 0 2px 12px; &.off { opacity: 0.55; } }
+    .tk-ms-button { font-size: 13px; padding: 2px 8px; border-radius: 6px; }
     p { margin: 4px 0 0; }
   }
   // A gesture whose prefixes all went elsewhere: one folded line.

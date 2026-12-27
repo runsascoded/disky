@@ -25,6 +25,7 @@ import { useQuery } from '@tanstack/react-query'
 import { boolParam, stringParam, useUrlState } from 'use-prms'
 import { SiteNav } from './SiteNav'
 import { SiteKbd } from './SiteKbd'
+import { MultiSelect } from 'tk-multi-select'
 import { Tooltip } from './Tooltip'
 import { UndoTerms, useSoftDeleteNow, useSweepSettings } from './SweepSoftDelete'
 import { Treemap } from './Treemap'
@@ -678,19 +679,24 @@ export function StagedPage() {
             <div className="dispatch" id="dispatch">
               <h3>Dispatch</h3>
               {activeRows.length > 0 && CAPS.bucketCut && planBuckets.length > 1 && (
-                <details className="dispatch-buckets" open={!!cut}>
-                  <summary className="dim">limit this run to some buckets{cut ? <> — <b>{onBuckets.length} of {planBuckets.length}</b> checked</> : ''}</summary>
-                  {planBuckets.map(b => {
-                    const e = perBucket.get(b)!
-                    return (
-                      <label key={b} className={bucketsOff.has(b) ? 'off' : undefined}>
-                        <input type="checkbox" checked={!bucketsOff.has(b)} onChange={ev => { setArmed(false); setBucketsOff(s => { const n = new Set(s); if (ev.target.checked) n.delete(b); else n.add(b); return n }) }} />
-                        {' '}<code>{b}</code> <span className="dim">{e.n} {e.n === 1 ? 'prefix' : 'prefixes'}{stats && <> · {fmtBytes(e.b)}</>}</span>
-                      </label>
-                    )
-                  })}
+                <div className="dispatch-buckets">
+                  <span className="dim">limit this run to</span>{' '}
+                  {/* `lock`: the last checked bucket can't be unchecked, which would leave nothing to run */}
+                  <MultiSelect
+                    label="buckets"
+                    empty="lock"
+                    items={planBuckets.map(b => {
+                      const e = perBucket.get(b)!
+                      return { value: b, detail: <>{e.n} {e.n === 1 ? 'prefix' : 'prefixes'}{stats && <> · {fmtBytes(e.b)}</>}</> }
+                    })}
+                    renderItem={({ item }) => <><code className="tk-ms-text">{item.value}</code><span className="tk-ms-detail">{item.detail}</span></>}
+                    selected={onBuckets}
+                    onChange={next => { setArmed(false); setBucketsOff(new Set(planBuckets.filter(b => !next.includes(b)))) }}
+                    summary={s => s.length === planBuckets.length ? 'all buckets' : `${s.length} of ${planBuckets.length} buckets`}
+                    panelProps={{ className: 'bucket-cut' }}
+                  />
                   {cut && <p className="dim">Only the checked buckets are read and swept.</p>}
-                </details>
+                </div>
               )}
               <div className="dispatch-btns">
                 <RunButton off={noRun} className="dry" disabled={busy || !runScan || !runItems.length} onClick={() => dispatch.mutate({ mode: 'dry', date: runScan, sized: date, items: runItems, buckets: cut, machine, expected })}>

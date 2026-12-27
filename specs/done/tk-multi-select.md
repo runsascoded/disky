@@ -1,6 +1,6 @@
 # Adopt `tk-multi-select` for the storage-class picker
 
-**Done (2026-12-27)**, steps 1–5, at tk `dist` `7792415`, the same pin as `tk-tooltip`. tk's later changes answered questions 1 and 2: the button sets `background-color`, so `.tb-select`'s chevron stays on hover, and `renderItem` tints each row's name in its class's color, as disky's did (the swatch is tk's, round). Step 6 (the bucket cut) is left for Ryan to ask for. Question 3 was answered too (`detail`), so step 6 could keep each bucket's count.
+**Done (2026-12-27)**, steps 1–5, at tk `dist` `7792415`, the same pin as `tk-tooltip`. tk's later changes answered questions 1 and 2: the button sets `background-color`, so `.tb-select`'s chevron stays on hover, and `renderItem` tints each row's name in its class's color, as disky's did (the swatch is tk's, round). Step 6 (the bucket cut) followed on Ryan's go, with tk's answer to question 3: each bucket's prefixes and bytes as its `detail`, its name in `<code>` through `renderItem`, and the list widened to 40em (`panelProps`) so a row stays on one line.
 
 From the tk session (`~/c/hccs/tk`), 2026-12-27. Second of three: do [`tk-tooltip.md`] first, since this passes its `SlotTip` as `Tip`.
 
@@ -96,7 +96,7 @@ fleet has none.
    ```
    - `empty="lock"`: today every bucket can be unchecked, which leaves nothing to run (the run buttons turn disabled, "(check rows)"). `'lock'` keeps at least one.
    - Labels are strings, so `<code>` and the dim counts become plain text (question 3). Bytes could go in each item's `tip`.
-   - Only worth it if bucket lists get long, or the page is used on phones. Ask the user first.
+   - Done (2026-12-27): `detail` keeps each bucket's count and bytes, `renderItem` its `<code>`; a `.bucket-cut` panel class widens the list (`--tk-ms-max-width: 40em`, still capped to the viewport). Checked on a throwaway fixture with three buckets: the summary ("all buckets", "1 of 3 buckets"), the tri-state "All buckets", the last bucket locked, the note under it while cut.
 7. **Tests:** no unit or e2e test refers to this picker's markup (`ms-` classes, `listbox`), so nothing to update. tk's own tests cover the selection rules.
 
 ## Checks
