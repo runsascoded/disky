@@ -110,7 +110,23 @@ def test_cli_reports_apparent_shared_and_frees(tmp_path: Path):
     assert d['shared'] == MIB
     assert d['frees'] == MIB
     assert [(row['path'], row['shared'], row['frees'], row['n_files']) for row in d['rows']] == [
-        (str(proj), MIB, d['apparent'] - MIB, 2),
+        (str(proj), MIB, MIB, 2),
+    ]
+
+
+def test_cli_row_counts_clones_within_the_target_once(tmp_path: Path):
+    """Three clones of one file inside the target: `apparent` charges each, deleting them frees the blocks once."""
+    proj = tmp_path / 'proj'
+    src = _write(proj / 'a' / 'app.bin')
+    _clone(src, proj / 'b' / 'app.bin')
+    _clone(src, proj / 'c' / 'app.bin')
+
+    r = _run_dt('reclaim', '-P', '-j', str(proj))
+    assert r.returncode == 0, r.stderr
+    d = json.loads(r.stdout)
+    assert (d['apparent'], d['shared'], d['frees']) == (3 * MIB, 0, MIB)
+    assert [(row['apparent'], row['shared'], row['frees'], row['n_files']) for row in d['rows']] == [
+        (3 * MIB, 0, MIB, 3),
     ]
 
 

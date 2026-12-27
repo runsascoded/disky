@@ -45,11 +45,14 @@ def reclaim_cmd(no_human: bool, as_json: bool, partners: tuple[str, ...], no_def
     rows: list[dict[str, Any]] = []
     for s in rec.subtrees:
         shared = sum(length for _, length in s.extents & shared_set)
+        # Distinct extents, not `apparent`: clones inside the subtree share blocks, which `apparent` charges once per
+        # clone (Chrome's 20 launch clones: 27.9 GiB apparent, 2.2 GiB of distinct blocks).
+        held = sum(length for _, length in s.extents) + s.unmapped
         rows.append({
             'path': s.path,
             'apparent': s.apparent,
             'shared': shared,
-            'frees': s.apparent - shared,
+            'frees': held - shared,
             'n_files': s.n_files,
             'n_errors': s.n_errors,
         })
