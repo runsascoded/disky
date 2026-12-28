@@ -1143,26 +1143,38 @@ def history_rows(readers, terms: list[str]) -> pa.Table:
     })
 
 
+#: `history_table`'s scans per statement. Each holds a file open from bind to the statement's end (a list scan closes the
+#: rest of its files as it finishes them), so this bounds the descriptors the read holds, whatever the terms and files.
+HISTORY_SCANS = 64
+
+
 def history_table(con, dirs: list[str], terms: list[str]) -> pa.Table:
-    """`history_rows` read by DuckDB straight from the suffix files: each tier dir's (`sx/`, `sidecar.parquet`) files whose
-    `s` span meets a literal's range, range-filtered (row groups pruned by their statistics), combined (smallest `vt`)."""
+    """`history_rows` read by DuckDB straight from the suffix files: per literal and tier dir (`sx/`, `sidecar.parquet`),
+    one scan of the files whose `s` span meets the literal's range, range-filtered (row groups pruned by their statistics),
+    `HISTORY_SCANS` scans a statement, combined (smallest `vt`)."""
     tops = [t for t in sorted(set(terms)) if not any(t != u and t.startswith(u) for u in terms)]
-    parts = []
+    scans = []
     for d in dirs:
         side = pq.read_table(f"{d}/sidecar.parquet", columns=["file", "s_min", "s_max"]).to_pylist()
         span: dict[str, list[str]] = {}
         for g in side:
             e = span.setdefault(g["file"], [g["s_min"], g["s_max"]])
             e[0], e[1] = min(e[0], g["s_min"]), max(e[1], g["s_max"])
-        for f, (lo, hi) in sorted(span.items()):
-            for t in tops:
-                if hi >= t and lo < t + "\U0010ffff":
-                    parts.append(f"""SELECT s, depth, path, usr, epoch(vf)::BIGINT AS vf, epoch(vt)::BIGINT AS vt, size, n_files
-                        FROM read_parquet({q(f"{d}/{f}")}) WHERE s >= {q(t)} AND s < {q(t + "\U0010ffff")} AND starts_with(s, {q(t)})""")
-    if not parts:
+        for t in tops:
+            files = [q(f"{d}/{f}") for f, (lo, hi) in sorted(span.items()) if hi >= t and lo < t + "\U0010ffff"]
+            if files:
+                scans.append(f"""SELECT s, depth, path, usr, epoch(vf)::BIGINT AS vf, epoch(vt)::BIGINT AS vt, size, n_files
+                    FROM read_parquet([{', '.join(files)}]) WHERE s >= {q(t)} AND s < {q(t + "\U0010ffff")} AND starts_with(s, {q(t)})""")
+    if not scans:
         return history_rows([], [])
-    return con.execute(f"""SELECT s, any_value(depth)::UTINYINT AS depth, path, usr, vf, min(vt) AS vt, any_value(size) AS size,
-            any_value(n_files) AS n_files FROM ({' UNION ALL '.join(parts)}) GROUP BY s, path, usr, vf ORDER BY s, path, usr, vf""").to_arrow_table()
+    for i in range(0, len(scans), HISTORY_SCANS):
+        part = " UNION ALL ".join(scans[i:i + HISTORY_SCANS])
+        con.execute(f"CREATE OR REPLACE TEMP TABLE history_scans AS {part}" if i == 0 else f"INSERT INTO history_scans {part}")
+    try:
+        return con.execute("""SELECT s, any_value(depth)::UTINYINT AS depth, path, usr, vf, min(vt) AS vt, any_value(size) AS size,
+                any_value(n_files) AS n_files FROM history_scans GROUP BY s, path, usr, vf ORDER BY s, path, usr, vf""").to_arrow_table()
+    finally:
+        con.execute("DROP TABLE history_scans")
 
 
 # ── One scan's run: rollups ────────────────────────────────────────────────

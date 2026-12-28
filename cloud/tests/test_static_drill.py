@@ -574,6 +574,66 @@ def test_history_table_equals_rows(world, tmp_path):
     assert sorted(got.to_pylist(), key=key) == sorted(want.to_pylist(), key=key)
 
 
+def _history_tiers(root: Path, tiers: int, files: int) -> list[str]:
+    """`tiers` suffix tier dirs of `files` one-group files each (`sx/sNNNN.parquet` + `sidecar.parquet`). Every file holds
+    a row under `ant`, `bee` and `beehive` and one outside them (`zzz`), so every file's span meets every term; the second
+    tier repeats the first tier's first `ant` row with an earlier `vt`."""
+    dirs = []
+    for k in range(tiers):
+        d = root / f"tier{k}"
+        (d / "sx").mkdir(parents=True)
+        side = []
+        for i in range(files):
+            vf = 1_700_000_000_000 + (k * files + i) * 1000
+            rows = [(f"{s}{k}{i:04d}", f"p/{s}/{i}", f"u{i % 3}", vf, vf + 86_400_000) for s in ("ant", "bee", "beehive", "zzz")]
+            if k == 1 and i == 0:
+                rows.append(("ant00000", "p/ant/0", "u0", 1_700_000_000_000, 1_700_000_000_000 + 3_600_000))
+            rows.sort()
+            f = f"sx/s{i:04d}.parquet"
+            pq.write_table(pa.table({
+                "s": [r[0] for r in rows], "depth": pa.array([3] * len(rows), pa.uint8()), "path": [r[1] for r in rows],
+                "usr": [r[2] for r in rows], "vf": pa.array([r[3] for r in rows], pa.timestamp("ms", tz="UTC")),
+                "vt": pa.array([r[4] for r in rows], pa.timestamp("ms", tz="UTC")), "size": [len(r[1]) for r in rows],
+                "n_files": [1] * len(rows),
+            }, schema=sn.SX_SCHEMA), d / f)
+            side.append({"file": f, "s_min": rows[0][0], "s_max": rows[-1][0]})
+        pq.write_table(pa.Table.from_pylist(side), d / "sidecar.parquet")
+        dirs.append(str(d))
+    return dirs
+
+
+def test_history_table_bounded_open_files(tmp_path):
+    """New member history over many suffix files stays within a low open-file limit, and still reads exactly each top
+    term's rows (`beehive` within `bee`; `zzz` outside), the smallest `vt` of a row two tiers hold. cw's drill ran out of
+    descriptors with one scan per (file, term) pair, each holding its file open to the statement's end (2026-12-27)."""
+    import subprocess
+    import sys
+
+    dirs = _history_tiers(tmp_path, tiers=2, files=100)
+    out = tmp_path / "history.parquet"
+    code = f"""
+import resource
+import duckdb
+import pyarrow.parquet as pq
+from dt_cloud import static_drill as sd
+resource.setrlimit(resource.RLIMIT_NOFILE, (128, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+sd.HISTORY_SCANS = 3
+con = duckdb.connect(config={{"threads": 4}})
+pq.write_table(sd.history_table(con, {dirs!r}, ["ant", "bee", "beehive"]), {str(out)!r})
+"""
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-1500:]
+    want = []
+    for k in range(2):
+        for i in range(100):
+            vf = 1_700_000_000 + (k * 100 + i)
+            for s in ("ant", "bee", "beehive"):
+                vt = 1_700_000_000 + 3_600 if (k, i, s) == (0, 0, "ant") else vf + 86_400
+                want.append({"s": f"{s}{k}{i:04d}", "depth": 3, "path": f"p/{s}/{i}", "usr": f"u{i % 3}", "vf": vf, "vt": vt,
+                             "size": len(f"p/{s}/{i}"), "n_files": 1})
+    assert pq.read_table(out).to_pylist() == sorted(want, key=lambda r: (r["s"], r["path"], r["usr"], r["vf"]))
+
+
 def _tree(d: Path, drop: set[str] = frozenset({"s"})) -> dict[str, object]:
     """A drill dir's files: bytes, but `meta*.json` parsed, its build times (`s`) dropped."""
     def strip(x):
