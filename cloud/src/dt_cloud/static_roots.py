@@ -28,7 +28,7 @@ import pyarrow.compute  # noqa: F401  (pa.compute)
 import pyarrow.parquet as pq
 from click import IntRange, argument, group, option
 
-from .hex_runs import HexRule, grams_sql, occurs_sql
+from .hex_runs import HexRule, grams_runs_sql, occurs_sql, runs_sql
 from .static_catalog import CHUNK_ROWS, PARENT, first_hit_sql
 from .static_profile import data_bucket, scratch_bucket
 from .static_names import (
@@ -106,7 +106,12 @@ def short_roots(con, versions_sql: str, into: str, agg: bool | str = False, piec
     """Add every one- and two-character literal's first-hit rows among `versions_sql`'s rows `(depth, path,
     usr, vf, vt, size, n_files)` to `into` (as `member_roots`): each distinct character and character pair of
     the lowercase name that the lowercase parent does not contain (`static_catalog.short_events`' rule). In
-    `pieces` passes by `hash(path)` (bounding the unnest's memory; a path's rows are in one piece)."""
+    `pieces` passes by `hash(path)` (bounding the unnest's memory; a path's rows are in one piece).
+
+    The literals are found once per distinct name and per distinct parent (`grams_runs_sql`), and a row's are its
+    name's less its parent's (`static_catalog.delta_events`' way). Per row, the rule's tests (`grams_sql`, then
+    `occurs_sql` of the parent for each literal) took 675 s over cw 12-29's delta (1.74M rows, 42.9M roots; 16
+    threads), the short drill's `delta roots` step; this takes 5.7 s for the same rows."""
     if pieces > 1:
         t0 = monotonic()
         for k in range(pieces):
@@ -115,11 +120,15 @@ def short_roots(con, versions_sql: str, into: str, agg: bool | str = False, piec
                 err(f"{log}: piece {k + 1}/{pieces} in {monotonic() - t0:.1f}s")
         return
     con.execute(f"CREATE TABLE IF NOT EXISTS {into} ({COUNT_COLS if agg == 'count' else RP_COLS if agg else ROOT_COLS})")
-    hit = f"""SELECT g AS q, depth, path, usr, vf, vt, size, n_files FROM (
-            SELECT unnest({grams_sql('l', rule)}) AS g, par, depth, path, usr, vf, vt, size, n_files
-            FROM (SELECT {NAME} AS l, {PARENT} AS par, depth, path, usr, vf, vt, size, n_files FROM ({versions_sql}) WHERE depth >= 1)
-        ) WHERE NOT {occurs_sql('par', 'g', rule)}"""
+    v = f"SELECT {NAME} AS l, {PARENT} AS par, depth, path, usr, vf, vt, size, n_files FROM ({versions_sql}) WHERE depth >= 1"
+    for t, c in (("_srn", "l"), ("_srp", "par")):
+        con.execute(f"""CREATE OR REPLACE TEMP TABLE {t} AS SELECT x, unnest({grams_runs_sql('x', 'runs', rule)}) AS q FROM (
+            SELECT x, {runs_sql('x', rule)} AS runs FROM (SELECT DISTINCT {c} AS x FROM ({v})))""")
+    hit = f"""SELECT h.q, h.depth, h.path, h.usr, h.vf, h.vt, h.size, h.n_files FROM (
+            SELECT n.q, v.par, v.depth, v.path, v.usr, v.vf, v.vt, v.size, v.n_files FROM ({v}) AS v JOIN _srn AS n ON v.l = n.x
+        ) AS h ANTI JOIN _srp AS p ON h.par = p.x AND h.q = p.q"""
     _sink(con, into, hit, agg)
+    con.execute("DROP TABLE _srn; DROP TABLE _srp")
 
 
 # ── Measuring ──────────────────────────────────────────────────────────────
