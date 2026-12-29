@@ -324,6 +324,21 @@ class Progress:
         self.log(f"{self.label} {k + 1}/{self.n}: {self.rows:,} rows in {s:.0f}s (≈{eta:.0f}s left; RSS peak {rss_peak_gb()} GiB)")
 
 
+def insert_rows(con, table: str, rows: list[tuple]) -> None:
+    """`rows` appended to DuckDB table `table` (its columns, in order), as one Arrow table: `executemany` took minutes for a
+    few hundred thousand rows (the probes' and settling's inserts were ~17% of gcs 10-11's short drill, and 131 s of cw
+    12-29's 136 s catalog candidates)."""
+    if not rows:
+        return
+    schema = con.execute(f"SELECT * FROM {table} LIMIT 0").to_arrow_table().schema
+    t = pa.table([pa.array(col, f.type) for col, f in zip(zip(*rows), schema)], schema=schema)
+    con.register("_insert_rows", t)
+    try:
+        con.execute(f"INSERT INTO {table} SELECT * FROM _insert_rows")
+    finally:
+        con.unregister("_insert_rows")
+
+
 def connect(threads: int, mem: str, tmp: str | Path | None):
     """A DuckDB connection with these settings, watched (`heartbeat.watch_duckdb`): a long statement's progress shows in
     the liveness line."""

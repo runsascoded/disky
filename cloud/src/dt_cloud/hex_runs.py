@@ -190,6 +190,63 @@ def grams_sql(l: str, rule: HexRule | None) -> str:
             f" || list_transform(list_filter(range(1, length({l})), lambda p: NOT {dropped_sql(l, 'p', '2', rule)}), lambda p: substring({l}, p, 2))) END)")
 
 
+
+# ── The same tests from a string's runs (once per string, then integer compares) ─────────────────────────────────────
+
+#: `runs_sql`'s type: each run's first and last 1-based positions.
+RUNS = "STRUCT(s INTEGER, e INTEGER)[]"
+
+
+def runs_sql(l: str, rule: HexRule | None) -> str:
+    """SQL: `l`'s runs as `[{s, e}]` (1-based, inclusive): its maximal stretches of at least `min` hex characters, one
+    regex a string (`[]` without a run, or without a rule). A position `p` is inside a run iff `s < p ≤ e`, where
+    `before` = `p − s` and `after` = `e − p + 1`, so the `*_runs_sql` tests compare integers, where `dropped_sql` and
+    `opaque_sql` trim the string on both sides of each position (O(len) a position: cw 12-29's catalog spent 208 s on
+    the grams of its delta's 63K parent paths)."""
+    if rule is None:
+        return f"[]::{RUNS}"
+    rx = f"'[0-9a-f]{{{rule.min},}}'"
+    rs, ps = f"regexp_extract_all({l}, {rx})", f"string_split_regex({l}, {rx})"
+    start = f"(1 + list_sum(list_transform({ps}[1:i], lambda x: length(x))) + coalesce(list_sum(list_transform({rs}[1:i - 1], lambda x: length(x))), 0))"
+    return (f"(CASE WHEN NOT regexp_matches({l}, {rx}) THEN []::{RUNS} ELSE list_transform(range(1, len({rs}) + 1), "
+            f"lambda i: struct_pack(s := {start}::INTEGER, e := ({start} + length({rs}[i]) - 1)::INTEGER)) END)")
+
+
+def _inside(runs: str, p: str, cond: str = "true") -> str:
+    return f"list_filter({runs}, lambda hr: hr.s < {p} AND {p} <= hr.e AND {cond})"
+
+
+def dropped_runs_sql(runs: str, p: str, m: str, rule: HexRule | None) -> str:
+    """SQL: `dropped_sql` from `runs` (`runs_sql`)."""
+    if rule is None:
+        return "false"
+    return f"(len({_inside(runs, p, f'(hr.e - {p} + 1 > {rule.tail} OR ({m}) <= hr.e - {p} + 1)')}) > 0)"
+
+
+def kept_runs_sql(runs: str, p: str, rule: HexRule | None) -> str:
+    """SQL: `kept_sql` from `runs` (`runs_sql`)."""
+    if rule is None:
+        return "true"
+    return f"(len({_inside(runs, p, f'hr.e - {p} + 1 > {rule.tail}')}) = 0)"
+
+
+def drop_len_runs_sql(runs: str, p: str, rule: HexRule | None) -> str:
+    """SQL: at a 1-based `p` that starts a suffix row (`kept_runs_sql`), the longest occurrence the rule drops there, 0
+    for none: an occurrence of length `m` at `p` is dropped iff `m` ≤ it (a kept position inside a run is in its tail,
+    `after` ≤ `tail`, so of `dropped`'s tests only `m ≤ after` is left)."""
+    if rule is None:
+        return "0"
+    return f"coalesce(list_max(list_transform({_inside(runs, p)}, lambda hr: hr.e - {p} + 1)), 0)"
+
+
+def grams_runs_sql(l: str, runs: str, rule: HexRule | None) -> str:
+    """SQL: `grams_sql` from `runs` (`runs_sql`)."""
+    if rule is None:
+        return grams_sql(l, None)
+    return (f"(CASE WHEN len({runs}) = 0 THEN {grams_sql(l, None)} ELSE list_distinct("
+            f"list_transform(list_filter(range(1, length({l}) + 1), lambda p: NOT {dropped_runs_sql(runs, 'p', '1', rule)}), lambda p: substring({l}, p, 1))"
+            f" || list_transform(list_filter(range(1, length({l})), lambda p: NOT {dropped_runs_sql(runs, 'p', '2', rule)}), lambda p: substring({l}, p, 2))) END)")
+
 # ── Anchored terms (`^q`, `q$`, `^q$`; `static_anchors`) ─────────────────────
 
 

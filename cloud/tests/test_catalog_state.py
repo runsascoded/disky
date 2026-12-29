@@ -120,8 +120,8 @@ def test_carried_catalog_equals_refold(chain):
 def test_each_append_names_its_sub_steps(chain):
     """`sc.Steps` through `catalog_delta` and `append`: every append names the same sub-steps in order (each the process's
     stage while it runs; cw 12-27's 33 min catalog named none), the first past the base refolding its counts."""
-    names = ["merge the tiers' catalogs (#)", "previous cells", "candidates (carried)", "xcount write", "members", "long members' events (# members)",
-             "new members' history (#)", "short literals", "cells", "diff against the tiers"]
+    names = ["merge the tiers' catalogs (#)", "previous cells", "candidates (carried)", "xcount write", "members",
+             "the last scan's events (# long members)", "new members' history (#)", "cells", "diff against the tiers"]
     first = ["candidates (refold)" if n == "candidates (carried)" else n for n in names]
     assert [[re.sub(r"\d[\d,]*", "#", n) for n in s["names"]] for s in chain["steps"]] == [first, *[names] * (len(chain["steps"]) - 1)]
 

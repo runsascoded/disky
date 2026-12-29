@@ -31,7 +31,7 @@ from . import heartbeat
 from . import static_names as sn
 from . import static_roots as sr
 from .checkpoint import Checkpoint, code_version, Parts
-from .static_names import CODEC, OPEN, PREFIX, U64, Progress, _batches, err, q
+from .static_names import CODEC, OPEN, PREFIX, U64, Progress, _batches, err, insert_rows, q  # noqa: F401 (`sd.insert_rows`)
 from .static_profile import data_bucket
 from .resource_monitor import heap_snapshot, memory_snapshot, monitor_resources, outside_bytes, resource_stage
 
@@ -133,20 +133,6 @@ ROLLUP_COLS_NAMES = [c.split()[0] for c in ROLLUP_COLS.split(", ")]
 #: `ROLLUP_COLS` as Arrow: a checkpoint's parts of rollup rows (settling's, the newly heavy directories').
 ROLLUP_ARROW = pa.schema([("q", pa.string()), ("dir", pa.string()), ("kind", pa.int8()), ("child", pa.string()), ("vf", pa.int64()),
                           ("b", pa.int64()), ("o", pa.int64())])
-
-
-def insert_rows(con, table: str, rows: list[tuple]) -> None:
-    """`rows` appended to DuckDB table `table` (its columns, in order), as one Arrow table: `executemany` took minutes for a
-    few hundred thousand rows (the probes' and settling's inserts were ~17% of gcs 10-11's short drill)."""
-    if not rows:
-        return
-    schema = con.execute(f"SELECT * FROM {table} LIMIT 0").to_arrow_table().schema
-    t = pa.table([pa.array(col, f.type) for col, f in zip(zip(*rows), schema)], schema=schema)
-    con.register("_insert_rows", t)
-    try:
-        con.execute(f"INSERT INTO {table} SELECT * FROM _insert_rows")
-    finally:
-        con.unregister("_insert_rows")
 
 
 # ── Tiers ──────────────────────────────────────────────────────────────────

@@ -43,10 +43,12 @@ import pyarrow.parquet as pq
 from click import IntRange, argument, group, option
 
 from . import heartbeat as hb
-from .hex_runs import HexRule, first_sql, grams_sql, kept_sql, occurs_sql, rule_json
+from .hex_runs import (
+    HexRule, drop_len_runs_sql, first_sql, grams_runs_sql, grams_sql, kept_runs_sql, occurs_sql, rule_json, runs_sql,
+)
 from .static_profile import data_bucket, scratch_bucket
 from .static_names import (
-    CINTERVAL_SCHEMA, CODEC, NAME, OPEN, PREFIX, SX_SCHEMA, _batches, _download, _task, connect, err, gen_rule, q,
+    CINTERVAL_SCHEMA, CODEC, NAME, OPEN, PREFIX, SX_SCHEMA, _batches, _download, _task, connect, err, gen_rule, insert_rows, q,
     read_json, rss_peak_gb, scan_epoch, upload_tree, write_sorted,
 )
 
@@ -444,11 +446,76 @@ def assemble(con, short_events_glob: str, short_vocab_glob: str, shard_cells_glo
 
 
 def expand_sql(versions_sql: str, rule: HexRule | None = None) -> str:
-    """Suffix rows (≥ 3 characters, depth ≥ 1; under `rule`, the positions it keeps) of `versions_sql`'s rows `(depth,
-    path, t0, t1, size, n_files, sign)`, as `member_events` input."""
+    """Suffix rows (≥ 3 characters, depth ≥ 1; under `rule`, the positions it keeps: each name's runs found once,
+    `runs_sql`) of `versions_sql`'s rows `(depth, path, t0, t1, size, n_files, sign)`, as `member_events` input."""
     return f"""SELECT substring(l, p) AS s, depth, path, t0, t1, size, n_files, sign FROM (
-            SELECT depth, path, t0, t1, size, n_files, sign, l, unnest(generate_series(1, length(l) - 2)) AS p
-            FROM (SELECT *, {NAME} AS l FROM ({versions_sql}) WHERE depth >= 1) WHERE length(l) >= 3) WHERE {kept_sql('l', 'p', rule)}"""
+            SELECT depth, path, t0, t1, size, n_files, sign, l, runs, unnest(generate_series(1, length(l) - 2)) AS p
+            FROM (SELECT *, {runs_sql('l', rule)} AS runs FROM (SELECT *, {NAME} AS l FROM ({versions_sql}) WHERE depth >= 1)) WHERE length(l) >= 3)
+        WHERE {kept_runs_sql('runs', 'p', rule)}"""
+
+
+def _occurring(con, strings: str, rule: HexRule | None, out: str) -> None:
+    """`out` (`k, q`): each string of `strings` (`k, l, runs`: an id, the string, its `runs_sql`) with each member (table
+    `mpre`: the members' prefixes by length, as `member_events` builds it) occurring in it under the rule, once. A member
+    occurs iff it leads a suffix row (`kept_runs_sql`) longer than the row's `drop_len_runs_sql`; level by level over
+    lengths, as `member_events`, carrying only `(k, s, dm)`."""
+    con.execute(f"CREATE OR REPLACE TABLE {out} (k BIGINT, q VARCHAR)")
+    con.execute(f"""CREATE OR REPLACE TABLE wx AS SELECT k, s, dm FROM (
+            SELECT k, substring(l, p) AS s, {drop_len_runs_sql('runs', 'p', rule)}::INTEGER AS dm FROM (
+                SELECT k, l, runs, unnest(generate_series(1, length(l) - 2)) AS p FROM {strings} WHERE length(l) >= 3)
+            WHERE {kept_runs_sql('runs', 'p', rule)}) AS x SEMI JOIN (SELECT p FROM mpre WHERE L = 3) AS w3 ON left(x.s, 3) = w3.p""")
+    top = con.execute("SELECT max(L) FROM mpre").fetchone()[0] or 0
+    for L in range(3, top + 1):
+        con.execute(f"CREATE OR REPLACE TABLE wl AS SELECT p, bool_or(member) AS member FROM mpre WHERE L = {L} GROUP BY p")
+        con.execute(f"CREATE OR REPLACE TABLE wx AS SELECT wx.* FROM wx SEMI JOIN wl ON left(wx.s, {L}) = wl.p")
+        if con.execute("SELECT count(*) FROM wx").fetchone()[0] == 0:
+            break
+        con.execute(f"""INSERT INTO {out} SELECT DISTINCT k, left(s, {L}) FROM wx
+            SEMI JOIN (SELECT p FROM wl WHERE member) AS wm ON left(wx.s, {L}) = wm.p WHERE dm < {L}""")
+        con.execute(f"DELETE FROM wx WHERE length(s) <= {L}")
+    con.execute("DROP TABLE IF EXISTS wx; DROP TABLE IF EXISTS wl")
+
+
+def delta_events(con, versions_sql: str, members: str, rule: HexRule | None = None, out: str = "lev",
+                 short: bool = True) -> None:
+    """From `versions_sql`'s rows `(depth, path, t0, t1, size, n_files, sign)`, one per version: `member_events` of
+    `members` (table `out`) and, with `short`, `short_events` (`sev`) and the opened versions' one- and two-character
+    literals (`svoc`: `q`, as `short_vocab_sql` over them). Equal to those (the events summed per `(q, bucket, t)`, zero
+    sums kept), but computed once per distinct name and per distinct parent instead of once per suffix row: a version's
+    first hits are the literals occurring in its name and not in its parent (`grams_runs_sql`,
+    `_occurring`), so its events are its weight on that set difference. The rows (each `+(size, n_files)` at `t0`, its
+    negation at `t1`) are summed per `(name, parent, bucket, t)` first. A delta's names repeat little but its parents a
+    lot (cw 12-29: 1.74M rows, 1.26M names, 63K parents), and the rule's tests (`first_hit_sql`, `occurs_sql`: a regex a
+    row, and a scan of the parent when a hex literal's first occurrence is dropped) cost far more per row than per
+    distinct string, whose runs are found once (`runs_sql`), each position then tested by integer compares."""
+    con.execute(f"""CREATE OR REPLACE TABLE dpt AS SELECT {NAME} AS l, {PARENT} AS par, {BUCKET} AS bucket, t, sum(sz)::HUGEINT AS sz,
+            sum(nf)::HUGEINT AS nf, bool_or(opened) AS opened FROM (
+            SELECT path, t0 AS t, sign * size AS sz, sign * n_files AS nf, sign > 0 AS opened FROM ({versions_sql}) WHERE depth >= 1
+            UNION ALL SELECT path, t1, -sign * size, -sign * n_files, false FROM ({versions_sql})
+                WHERE depth >= 1 AND t1 IS NOT NULL AND t1 <> {OPEN}
+        ) GROUP BY ALL""")
+    con.execute(f"CREATE OR REPLACE TABLE dnm AS SELECT row_number() OVER () AS k, l, {runs_sql('l', rule)} AS runs FROM (SELECT DISTINCT l FROM dpt)")
+    con.execute(f"CREATE OR REPLACE TABLE dpa AS SELECT row_number() OVER () AS k, par AS l, {runs_sql('par', rule)} AS runs FROM (SELECT DISTINCT par FROM dpt)")
+    con.execute("""CREATE OR REPLACE TABLE dw AS SELECT n.k AS nk, a.k AS pk, bucket, t, sz, nf, opened FROM dpt
+        JOIN dnm AS n USING (l) JOIN dpa AS a ON dpt.par = a.l""")
+    if short:
+        # one- and two-character literals: the name's less the parent's
+        con.execute(f"CREATE OR REPLACE TABLE ng AS SELECT k, unnest({grams_runs_sql('l', 'runs', rule)}) AS q FROM dnm")
+        con.execute(f"CREATE OR REPLACE TABLE pg AS SELECT k, unnest({grams_runs_sql('l', 'runs', rule)}) AS q FROM dpa")
+        con.execute("""CREATE OR REPLACE TABLE sev AS SELECT q, bucket, t, sum(sz)::HUGEINT AS db, sum(nf)::HUGEINT AS dn FROM (
+                SELECT h.* FROM (SELECT dw.*, ng.q FROM dw JOIN ng ON dw.nk = ng.k) AS h ANTI JOIN pg ON h.pk = pg.k AND h.q = pg.q
+            ) GROUP BY q, bucket, t""")
+        con.execute("CREATE OR REPLACE TABLE svoc AS SELECT DISTINCT q FROM ng SEMI JOIN (SELECT nk FROM dw WHERE opened) AS o ON ng.k = o.nk")
+    # members: those occurring in the name less those occurring in the parent
+    con.execute(f"""CREATE OR REPLACE TABLE mpre AS SELECT DISTINCT left(q, L) AS p, L, max(length(q) = L) OVER (PARTITION BY left(q, L)) AS member
+        FROM (SELECT q, unnest(range(3, length(q) + 1)) AS L FROM {members})""")
+    _occurring(con, "dnm", rule, "nm")
+    _occurring(con, "dpa", rule, "pm")
+    con.execute(f"""CREATE OR REPLACE TABLE {out} AS SELECT q, bucket, t, sum(sz)::HUGEINT AS db, sum(nf)::HUGEINT AS dn FROM (
+            SELECT h.* FROM (SELECT dw.*, nm.q FROM dw JOIN nm ON dw.nk = nm.k) AS h ANTI JOIN pm ON h.pk = pm.k AND h.q = pm.q
+        ) GROUP BY q, bucket, t""")
+    for t in ("dpt", "dnm", "dpa", "dw", "ng", "pg", "mpre", "nm", "pm"):
+        con.execute(f"DROP TABLE IF EXISTS {t}")
 
 
 def delta_versions_sql(files: list[str], point: bool) -> str:
@@ -464,11 +531,13 @@ def delta_versions_sql(files: list[str], point: bool) -> str:
 
 class BaseShards:
     """A base generation's suffix shards, read through its sidecar: upper bounds and exact counts of a
-    prefix's range rows, and the range's rows themselves (whole row groups)."""
+    prefix's range rows, and the range's rows themselves (whole row groups). Groups are read a file's at once (one
+    read of its wanted groups), files `jobs` at a time: on Batch the shards are a bucket mount, where each read waits
+    on a round trip (cw 12-29: a catalog's 207 s `members` step, its exact counts read one group at a time)."""
 
-    def __init__(self, root: str, sidecar: pa.Table):
+    def __init__(self, root: str, sidecar: pa.Table, jobs: int = 16):
         side = sidecar.sort_by([("file", "ascending"), ("rg", "ascending")]).to_pylist()
-        self.root, self.groups = root, side
+        self.root, self.groups, self.jobs = root, side, jobs
         self.mins = [g["s_min"] for g in side]
         self.maxs = [g["s_max"] for g in side]
         acc, cum = 0, [0]
@@ -477,6 +546,7 @@ class BaseShards:
             cum.append(acc)
         self.cum = cum
         self.files: dict[str, pq.ParquetFile] = {}
+        self.cols: dict[int, pa.ChunkedArray] = {}
 
     def span(self, key: str) -> tuple[int, int]:
         from bisect import bisect_left
@@ -494,34 +564,62 @@ class BaseShards:
             self.files[file] = pq.ParquetFile(f"{self.root}/{file}")
         return self.files[file]
 
+    def _read(self, groups: list[int], columns: list[str]) -> dict[int, pa.Table]:
+        """Each of `groups` (indices into the sidecar), `columns` only: one read per file, files `jobs` at a time."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        by_file: dict[str, list[int]] = {}
+        for g in sorted(set(groups)):
+            by_file.setdefault(self.groups[g]["file"], []).append(g)
+        for f in by_file:
+            self._pf(f)  # opened here, so the workers only read
+
+        def read(item: tuple[str, list[int]]) -> list[tuple[int, pa.Table]]:
+            f, gs = item
+            t = self.files[f].read_row_groups([self.groups[g]["rg"] for g in gs], columns=columns)
+            out, i = [], 0
+            for g in gs:
+                n = self.groups[g]["rows"]
+                out.append((g, t.slice(i, n)))
+                i += n
+            if i != t.num_rows:
+                raise RuntimeError(f"{f}: {t.num_rows} rows read, the sidecar says {i}")
+            return out
+
+        with ThreadPoolExecutor(max(1, min(self.jobs, len(by_file)))) as ex:
+            return {g: t for part in ex.map(read, by_file.items()) for g, t in part}
+
+    def _edges(self, key: str) -> list[int]:
+        a, b = self.span(key)
+        return sorted({a, b - 1}) if a < b else []
+
+    def prefetch(self, keys: list[str]) -> None:
+        """Decode, at once, the edge groups `exact` reads for `keys` (kept for later calls)."""
+        want = [g for k in keys for g in self._edges(k) if g not in self.cols]
+        self.cols.update({g: t.column("s") for g, t in self._read(want, ["s"]).items()})
+
     def exact(self, key: str) -> int:
-        """The range's rows: the groups strictly inside it whole, the two edge groups decoded (`s` only)."""
+        """The range's rows: the groups strictly inside it whole, the two edge groups decoded (`s` only; kept)."""
+        import pyarrow.compute as pc
+
         a, b = self.span(key)
         if a == b:
             return 0
+        self.prefetch([key])
         n = self.cum[b - 1] - self.cum[a + 1] if b - a > 2 else 0
-        for g in sorted({a, b - 1}):
-            info = self.groups[g]
-            col = self._pf(info["file"]).read_row_group(info["rg"], columns=["s"]).column("s").to_pylist()
-            n += sum(1 for x in col if x.startswith(key))
-        return n
+        return n + sum(pc.sum(pc.starts_with(self.cols[g], pattern=key)).as_py() or 0 for g in self._edges(key))
 
     def rows(self, keys: list[str]) -> pa.Table:
-        """Every row of the row groups spanning any of `keys`' ranges (each group once), sx columns."""
-        want: set[int] = set()
-        for k in keys:
-            a, b = self.span(k)
-            want.update(range(a, b))
-        tables = []
-        for g in sorted(want):
-            info = self.groups[g]
-            tables.append(self._pf(info["file"]).read_row_group(info["rg"], columns=["s", "depth", "path", "vf", "vt", "size", "n_files"]))
-        return pa.concat_tables(tables) if tables else pa.table({f.name: pa.array([], f.type) for f in SX_SCHEMA if f.name != "usr"})
+        """Every row of the row groups spanning any of `keys`' ranges (each group once), sx columns (`usr` too: with `path`
+        and `vf`, a version's identity)."""
+        want = sorted({g for k in keys for a, b in [self.span(k)] for g in range(a, b)})
+        got = self._read(want, ["s", "depth", "path", "usr", "vf", "vt", "size", "n_files"])
+        tables = [got[g] for g in want]
+        return pa.concat_tables(tables) if tables else pa.table({f.name: pa.array([], f.type) for f in SX_SCHEMA})
 
 
 def _insert(con, table: str, rows: list[tuple]) -> None:
-    if rows:
-        con.executemany(f"INSERT INTO {table} VALUES ({', '.join('?' * len(rows[0]))})", rows)
+    insert_rows(con, table, rows)
 
 
 XCOUNT_SCHEMA = pa.schema([pa.field("q", pa.string(), nullable=False), pa.field("n", pa.int64(), nullable=False)])
@@ -607,7 +705,7 @@ def _candidates_refold(con, deltas: list[list[str]], last_rows: str, base: BaseS
             break
         cand += keep
         con.execute("CREATE OR REPLACE TABLE ck (q VARCHAR)")
-        con.executemany("INSERT INTO ck VALUES (?)", [(k,) for k, _, _ in keep])
+        _insert(con, "ck", [(k,) for k, _, _ in keep])
         con.execute(f"CREATE OR REPLACE TABLE xo AS SELECT s, t0 FROM xo SEMI JOIN ck ON left(xo.s, {L}) = ck.q WHERE length(s) > {L}")
         L += 1
     return cand
@@ -639,14 +737,14 @@ def _candidates_carried(con, last: list[str], state: Path, history: list[RunTier
         if new and history:
             rels = _tier_rows(con, history, new, "xh")
             con.execute("CREATE OR REPLACE TABLE ckn (q VARCHAR)")
-            con.executemany("INSERT INTO ckn VALUES (?)", [(k,) for k in new])
+            _insert(con, "ckn", [(k,) for k in new])
             for rel, first in rels:
                 con.execute(f"""INSERT INTO xr SELECT s, true FROM {rel} SEMI JOIN ckn ON left({rel}.s, {L}) = ckn.q
                     WHERE epoch({rel}.vf)::BIGINT >= {first}""")
             _unregister(con, rels)
             fetched += len(new)
         con.execute("CREATE OR REPLACE TABLE ck (q VARCHAR)")
-        con.executemany("INSERT INTO ck VALUES (?)", [(k,) for k, _, _, _ in keep])
+        _insert(con, "ck", [(k,) for k, _, _, _ in keep])
         con.execute(f"CREATE OR REPLACE TABLE xr AS SELECT s, h FROM xr SEMI JOIN ck ON left(xr.s, {L}) = ck.q WHERE length(s) > {L}")
         L += 1
     err(f"xcount: carried ({fetched} prefixes first kept, their history from {len(history)} runs)")
@@ -713,6 +811,7 @@ def append(con, *, prev: Path, base: BaseShards, deltas: list[list[str]], V: int
         write_xcount(con, "xn", state_out, scan, len(deltas))
     step("members")
     prev_rows = dict(con.execute("SELECT q, rows FROM pmem").fetchall())
+    base.prefetch([k for k, _, _ in cand if k not in prev_rows])
     new_members: list[tuple[str, int]] = []
     rows_now: dict[str, int] = {}
     for k, n, nl in cand:
@@ -727,40 +826,41 @@ def append(con, *, prev: Path, base: BaseShards, deltas: list[list[str]], V: int
     con.execute("CREATE OR REPLACE TABLE lmem (q VARCHAR, rows BIGINT)")
     _insert(con, "lmem", [(k, r) for k, r in prev_rows.items() if r >= 0 and k not in rows_now and len(k) >= 3])
     _insert(con, "lmem", list(rows_now.items()))
-    # the last scan's events for existing long members
-    step(f"long members' events ({con.execute('SELECT count(*) FROM lmem').fetchone()[0]:,} members)")
+    # the last scan's events: existing long members' (`lev`), every short literal's (`sev`), the short ones it opens (`svoc`)
+    step(f"the last scan's events ({con.execute('SELECT count(*) FROM lmem').fetchone()[0]:,} long members)")
     point_last = delta_versions_sql(last, point=True)
-    member_events(con, expand_sql(point_last, rule), "lmem", rule=rule)
-    con.execute("CREATE OR REPLACE TABLE lev AS SELECT * FROM ev")
-    # new long members: their whole history
+    delta_events(con, point_last, "lmem", rule)
+    # new long members: their whole history, as versions (one in the shards is `(path, usr, vf)`: its rows in the new
+    # members' ranges, one per occurrence, are it once)
     step(f"new members' history ({len(new_members):,})")
     if new_members:
-        con.register("base_rows", base.rows([k for k, _ in new_members]))
+        keys = [k for k, _ in new_members]
+        con.register("base_rows", base.rows(keys))
+        hist = """SELECT depth, path, epoch(vf)::BIGINT AS t0, epoch(vt)::BIGINT AS t1, size, n_files, 1::BIGINT AS sign FROM (
+                SELECT DISTINCT depth, path, usr, vf, vt, size, n_files FROM base_rows)"""
         if carried:
-            # the runs' rows in the new members' ranges as the deltas' point events, then the last delta's
-            rels = _tier_rows(con, history, [k for k, _ in new_members], "hr")
-            runs = "".join(f""" UNION ALL SELECT s, depth, path, epoch(vf)::BIGINT AS t0, NULL::BIGINT AS t1, size, n_files, 1::BIGINT AS sign
-                    FROM {rel} WHERE epoch(vf)::BIGINT >= {first}
-                UNION ALL SELECT s, depth, path, epoch(vt)::BIGINT AS t0, NULL::BIGINT AS t1, size, n_files, -1::BIGINT AS sign
-                    FROM {rel} WHERE epoch(vt)::BIGINT <> {OPEN}""" for rel, first in rels)
-            hist = f"""{sx_rows_sql('base_rows')}{runs} UNION ALL {expand_sql(point_last, rule)}"""
+            # the runs' versions in the new members' ranges as the deltas' point events, then the last delta's
+            rels = _tier_rows(con, history, keys, "hr")
+            hist += "".join(f""" UNION ALL SELECT depth, path, epoch(vf)::BIGINT, NULL::BIGINT, size, n_files, 1::BIGINT FROM (
+                    SELECT DISTINCT depth, path, usr, vf, size, n_files FROM {rel} WHERE epoch(vf)::BIGINT >= {first})
+                UNION ALL SELECT depth, path, epoch(vt)::BIGINT, NULL::BIGINT, size, n_files, -1::BIGINT FROM (
+                    SELECT DISTINCT depth, path, usr, vf, vt, size, n_files FROM {rel} WHERE epoch(vt)::BIGINT <> {OPEN})""" for rel, first in rels)
+            hist += f" UNION ALL {point_last}"
         else:
             rels = []
-            hist = f"""{sx_rows_sql('base_rows')} UNION ALL {expand_sql(delta_versions_sql([f for d in deltas for f in d], point=True), rule)}"""
-        member_events(con, hist, "nmem", rule=rule)
+            hist += f" UNION ALL {delta_versions_sql([f for d in deltas for f in d], point=True)}"
+        delta_events(con, hist, "nmem", rule, out="ev", short=False)
         con.unregister("base_rows")
         _unregister(con, rels)
     else:
-        con.execute("DELETE FROM ev")
+        con.execute("CREATE OR REPLACE TABLE ev (q VARCHAR, bucket VARCHAR, t BIGINT, db HUGEINT, dn HUGEINT)")
     con.execute("CREATE OR REPLACE TABLE nev AS SELECT * FROM ev")
-    # short literals: the last scan's events, and any first seen
-    step("short literals")
-    short_events(con, point_last, rule)
-    con.execute(f"""CREATE OR REPLACE TABLE amem AS SELECT q, rows FROM lmem UNION ALL SELECT q, rows FROM nmem
-        UNION ALL SELECT q, -1::BIGINT FROM (SELECT q FROM pmem WHERE rows = -1 UNION SELECT q FROM ({short_vocab_sql(delta_versions_sql(last, point=False), rule)}))""")
+    step("cells")
+    # every member: the long ones, and the short ones (any first seen now joins)
+    con.execute("""CREATE OR REPLACE TABLE amem AS SELECT q, rows FROM lmem UNION ALL SELECT q, rows FROM nmem
+        UNION ALL SELECT q, -1::BIGINT FROM (SELECT q FROM pmem WHERE rows = -1 UNION SELECT q FROM svoc)""")
     con.execute("""CREATE OR REPLACE TABLE aev AS SELECT * FROM pev UNION ALL SELECT * FROM lev UNION ALL SELECT * FROM nev
         UNION ALL SELECT q, bucket, t, db, dn FROM sev""")
-    step("cells")
     out.mkdir(parents=True, exist_ok=True)
     rows, index = write_cells(_batches(con, f"SELECT * FROM ({cells_sql('aev', 'amem')}) ORDER BY q, bucket, vf"), out / "cells.parquet")
     pq.write_table(index, out / "index.parquet", compression=CODEC)
@@ -769,7 +869,7 @@ def append(con, *, prev: Path, base: BaseShards, deltas: list[list[str]], V: int
            "s": round(monotonic() - t0, 1)}
     err(f"catalog append: xcount {doc['xcount']} over {len(deltas)} scans, {len(cand):,} candidates, "
         f"{len(new_members)} new members in {doc['s']}s")
-    for t in ("pc", "pmem", "pev", "xo", "xr", "xs", "xn", "ck", "ckn", "nmem", "lmem", "lev", "nev", "amem", "aev", "ev", "sev"):
+    for t in ("pc", "pmem", "pev", "xo", "xr", "xs", "xn", "ck", "ckn", "nmem", "lmem", "lev", "nev", "amem", "aev", "ev", "sev", "svoc"):
         con.execute(f"DROP TABLE IF EXISTS {t}")
     return doc
 

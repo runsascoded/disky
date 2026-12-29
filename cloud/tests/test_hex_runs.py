@@ -5,14 +5,15 @@ against (`hexRuns.test.ts`); this test checks it is exactly what the Python rule
 import json
 import os
 import random
+import re
 from pathlib import Path
 
 import duckdb
 import pytest
 
 from dt_cloud.hex_runs import (
-    HexRule, dropped, first_occurrence, first_sql, grams_sql, hex_affected, kept_positions, kept_sql, occurs, occurs_sql,
-    parse_rule, rule_from_json,
+    HexRule, drop_len_runs_sql, dropped, dropped_runs_sql, first_occurrence, first_sql, grams_runs_sql, grams_sql, hex_affected,
+    kept_positions, kept_runs_sql, kept_sql, occurs, occurs_sql, parse_rule, rule_from_json, runs_sql,
 )
 
 R = HexRule(16, 8)
@@ -140,6 +141,34 @@ def test_sql_equals_python(rule):
     want = {s: sorted({s[p:p + m] for m in (1, 2) for p in range(len(s) - m + 1) if not dropped(s, p, m, rule)}) for s in strs}
     assert sorted(grams) == sorted((s, want[s]) for s in strs)
 
+
+
+@pytest.mark.parametrize("rule", [R, HexRule(16, 0), HexRule(4, 2), None])
+def test_runs_forms_equal_python(rule):
+    """The `*_runs_sql` forms (each string's runs found once, then integer compares) against the Python rule: the runs,
+    the kept positions, `dropped` at every position and length, the drop length at every kept position (`m` is dropped
+    there iff `m` ≤ it) and the grams."""
+    strs = sorted(set(_strings(400, 7) + [n for n, _ in KEPT] + ["é" + H64[:20] + "ü/" + H64[:16], "/" + H64, H64 + "/"]))
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (l VARCHAR)")
+    con.executemany("INSERT INTO t VALUES (?)", [(x,) for x in strs])
+    con.execute(f"CREATE TABLE tr AS SELECT l, {runs_sql('l', rule)} AS runs FROM t")
+    rx = re.compile(f"[0-9a-f]{{{rule.min},}}") if rule else None
+    runs = dict(con.execute("SELECT l, list_transform(runs, lambda r: [r.s, r.e]) FROM tr").fetchall())
+    assert runs == {x: [[m.start() + 1, m.end()] for m in rx.finditer(x)] if rx else [] for x in strs}
+    kept = con.execute(f"""SELECT l, list(p - 1 ORDER BY p) FROM (SELECT l, runs, unnest(generate_series(1, length(l) - 2)) AS p FROM tr
+        WHERE length(l) >= 3) WHERE {kept_runs_sql('runs', 'p', rule)} GROUP BY l""").fetchall()
+    assert sorted(kept) == sorted((x, kept_positions(x, rule)) for x in strs if kept_positions(x, rule))
+    at = con.execute(f"""SELECT l, p - 1, m, {dropped_runs_sql('runs', 'p', 'm', rule)}, {drop_len_runs_sql('runs', 'p', rule)}
+        FROM (SELECT l, runs, unnest(range(1, length(l) + 1)) AS p FROM tr), range(1, 6) AS ms(m)""").fetchall()
+    assert sorted((x, p, m, d) for x, p, m, d, _ in at) == sorted(
+        (x, p, m, dropped(x, p, m, rule)) for x in strs for p in range(len(x)) for m in range(1, 6))
+    ks = {x: set(kept_positions(x, rule)) for x in strs}
+    assert sorted((x, p, m, m <= dm) for x, p, m, _, dm in at if p in ks[x]) == sorted(
+        (x, p, m, dropped(x, p, m, rule)) for x in strs for p in ks[x] for m in range(1, 6))
+    grams = con.execute(f"SELECT l, list_sort({grams_runs_sql('l', 'runs', rule)}) FROM tr").fetchall()
+    assert sorted(grams) == sorted(
+        (x, sorted({x[p:p + m] for m in (1, 2) for p in range(len(x) - m + 1) if not dropped(x, p, m, rule)})) for x in strs)
 
 def cases() -> dict:
     """The shared table for the TS `occurs`: per rule, strings × literals → first occurrence, suffix starts, hex-affected."""

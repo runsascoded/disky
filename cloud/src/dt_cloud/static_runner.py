@@ -407,9 +407,11 @@ class Runner(ar.Runner):
     def drill(self, d: str) -> tuple[str, Callable[[], None]] | None:
         """The run's `drill/` job(s) (None when done): its long and short kinds at once, each on a whole machine. One job
         of two tasks; or, with a `drill-short` machine in the profile (`machines`), two jobs, the short kind on that
-        machine (it needs about a third of the long kind's memory, so a smaller one costs less for the same wall time:
-        the long kind is the run's critical path either way). Done once `meta.json` is there (the second kind to finish
-        joins the two kinds' parts). Drop the `drill-short` machine to go back to one job."""
+        machine. Size it by cores, not memory: the short kind needs about a third of the long kind's memory, but its
+        `delta roots` step is CPU-bound, so a machine with fewer cores makes it the run's critical path (cw 12-29: an
+        n2-highmem-16 instead of an -8 took the short drill from 2090 s to 954 s at a 37 GiB peak, its `delta roots` from
+        1566 s to 713 s over about as many short roots, 46M and 43M rows). Done once `meta.json` is there (the second kind
+        to finish joins the two kinds' parts). Drop the `drill-short` machine to go back to one job."""
         run = f"{self.root}/deltas/{d}"
         if self.exists(f"{run}/drill/meta.json"):
             self.log(f"{d} drill: done")
