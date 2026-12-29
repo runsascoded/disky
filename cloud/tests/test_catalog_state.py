@@ -29,6 +29,19 @@ def _files(d: Path) -> list[str]:
     return sorted(str(f) for f in d.glob("*.parquet"))
 
 
+class _Names(sc.Steps):
+    """`sc.Steps`, keeping each sub-step's name in order."""
+
+    def __init__(self):
+        super().__init__("test")
+        self.names: list[str] = []
+
+    def __call__(self, name: str | None) -> None:
+        if name is not None:
+            self.names.append(name)
+        super().__call__(name)
+
+
 def _bytes(d: Path) -> dict[str, bytes]:
     return {f: (d / f).read_bytes() for f in ("cells.parquet", "index.parquet")}
 
@@ -69,8 +82,11 @@ def chain(request, fixture, tmp_path_factory):  # noqa: F811
             # as `runs catalog` does: the previous scan's state when trusted (the first run past the base has none)
             state, history = sa.carried_inputs(con, tmp / "state", tmp, runs)
             assert (state is None, history is None) == (not steps, not steps)
+            names = _Names()
             step["carried"] = sa.catalog_delta(con, tiers, shards, deltas, V, run / "catalog", tmp / "work" / f"{j}c",
-                                               state=state, history=history, state_out=step["state"], scan=scan["id"])
+                                               state=state, history=history, state_out=step["state"], scan=scan["id"], steps=names)
+            names(None)
+            step["names"] = names.names
             steps.append(step)
             runs.append({"key": key, "first": scan["id"], "last": scan["id"], "level": 0, "scans": [scan["id"]]})
             if len(runs) == MERGE_AFTER:
@@ -99,6 +115,33 @@ def test_carried_catalog_equals_refold(chain):
         assert {k: v for k, v in s["carried"].items() if k != "append"} == {k: v for k, v in s["refold"].items() if k != "append"}
         assert {k: v for k, v in s["carried"]["append"].items() if k not in ("s", "xcount")} == {k: v for k, v in s["refold"]["append"].items() if k not in ("s", "xcount")}
     assert [(s["carried"]["append"]["xcount"], s["refold"]["append"]["xcount"]) for s in steps] == [("refold", "refold"), *[("carried", "refold")] * (len(steps) - 1)]
+
+
+def test_each_append_names_its_sub_steps(chain):
+    """`sc.Steps` through `catalog_delta` and `append`: every append names the same sub-steps in order (each the process's
+    stage while it runs; cw 12-27's 33 min catalog named none), the first past the base refolding its counts."""
+    names = ["merge the tiers' catalogs (#)", "previous cells", "candidates (carried)", "xcount write", "members", "long members' events (# members)",
+             "new members' history (#)", "short literals", "cells", "diff against the tiers"]
+    first = ["candidates (refold)" if n == "candidates (carried)" else n for n in names]
+    assert [[re.sub(r"\d[\d,]*", "#", n) for n in s["names"]] for s in chain["steps"]] == [first, *[names] * (len(chain["steps"]) - 1)]
+
+
+def test_steps_time_each_sub_step(monkeypatch):
+    """`sc.Steps`: each call ends the step running (a stderr line: its seconds, the RSS peak) and names the next as the
+    process's stage, what its liveness line shows; `None` ends the last."""
+    clock = iter([0.0, 2.5, 4.0, 10.5])
+    lines, stages = [], []
+    monkeypatch.setattr(sc, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(sc, "rss_peak_gb", lambda: 1.5)
+    monkeypatch.setattr(sc, "err", lines.append)
+    monkeypatch.setattr(sc.hb, "set_stage", stages.append)
+    steps = sc.Steps("2026-12-27T1134")
+    for name in ("candidates (carried)", "cells", None):
+        steps(name)
+    assert (lines, stages, steps.times) == (
+        ["catalog 2026-12-27T1134: candidates (carried) in 1.5s (RSS peak 1.5 GiB)", "catalog 2026-12-27T1134: cells in 6.5s (RSS peak 1.5 GiB)"],
+        ["catalog: candidates (carried)", "catalog: cells", None],
+        {"candidates (carried)": 1.5, "cells": 6.5})
 
 
 def test_carried_appends_read_history(chain):

@@ -632,19 +632,22 @@ def carried_inputs(con, state_root: Path, gen_dir: Path, runs: list[dict]) -> tu
 
 def catalog_delta(con, tiers: list[Path], base: sc.BaseShards, deltas: list[list[str]], V: int, out: Path, tmp: Path,
                   rule: HexRule | None = None, *, state: Path | None = None, history: list[sc.RunTier] | None = None,
-                  state_out: Path | None = None, scan: str | None = None) -> dict:
+                  state_out: Path | None = None, scan: str | None = None, steps: sc.Steps | None = None) -> dict:
     """A run's catalog: `static_catalog.append` from the merged `tiers` (the base and every live run) and every
     scan's `cdelta` since the base (`deltas`, oldest first, the last = this run's scan), minus what the tiers
     hold: the new cells and the new or changed headers. `state` + `history` (the previous scan's trusted `xcount`,
     the live runs' shards) carry the earlier deltas' counts instead of expanding them; `state_out` gets this scan's
-    (specs/append-open-state.md). The cells are the same either way."""
+    (specs/append-open-state.md). The cells are the same either way. `steps` times each sub-step (`sc.Steps`)."""
+    step = steps or (lambda name: None)
+    step(f"merge the tiers' catalogs ({len(tiers)})")
     prev, full = tmp / "prev", tmp / "full"
     for d in (prev, full):
         if d.exists():
             shutil.rmtree(d)
     merge_catalogs(tiers, prev)
     doc = sc.append(con, prev=prev, base=base, deltas=deltas, V=V, out=full, rule=rule, state=state, history=history,
-                    state_out=state_out, scan=scan)
+                    state_out=state_out, scan=scan, steps=steps)
+    step("diff against the tiers")
     pf, ff = q(str(prev / "cells.parquet")), q(str(full / "cells.parquet"))
     gone = con.execute(f"SELECT count(*) FILTER (WHERE bucket <> ''), count(*) FROM (SELECT * FROM read_parquet({pf}) EXCEPT SELECT * FROM read_parquet({ff}))").fetchone()
     if gone[0]:
@@ -1023,16 +1026,20 @@ def catalog_cmd(bucket, date, gen, mount, mem, threads, refold, scratch, tmp) ->
     side = pq.read_table(f"{mount}/{prefix}/sidecar.parquet")
     con = connect(threads, mem, tmp)
     t0 = monotonic()
+    steps = sc.Steps(date)
+    steps("carried inputs")
     state, history = (None, None) if refold else carried_inputs(con, Path(mount).parent / scratch / prefix / "state", Path(mount) / prefix, runs)
     err(f"catalog {date}: xcount {'carried from ' + days[-2] if state is not None else 'refold'} ({len(days)} scans past the base)")
     out = Path(tmp) / "catalog-run"
     xout = Path(tmp) / "catalog-state"
     meta = catalog_delta(con, tiers, sc.BaseShards(f"{mount}/{prefix}", side), deltas, V, out, Path(tmp) / "catalog-work",
-                         gen_rule_at(bucket, gen), state=state, history=history, state_out=xout, scan=date)
+                         gen_rule_at(bucket, gen), state=state, history=history, state_out=xout, scan=date, steps=steps)
+    steps("upload")
     upload_tree(xout, scratch, f"{prefix}/state/{date}/catalog", last=("xcount.json",))
     shutil.rmtree(xout)
     upload_tree(out, bucket, f"{run}/catalog", last=("meta.json",))
     shutil.rmtree(out)
+    steps(None)
     meta["s"] = round(monotonic() - t0, 1)
     print(json.dumps(meta, indent=1))
 

@@ -42,11 +42,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from click import IntRange, argument, group, option
 
+from . import heartbeat as hb
 from .hex_runs import HexRule, first_sql, grams_sql, kept_sql, occurs_sql, rule_json
 from .static_profile import data_bucket, scratch_bucket
 from .static_names import (
     CINTERVAL_SCHEMA, CODEC, NAME, OPEN, PREFIX, SX_SCHEMA, _batches, _download, _task, connect, err, gen_rule, q,
-    read_json, scan_epoch, upload_tree, write_sorted,
+    read_json, rss_peak_gb, scan_epoch, upload_tree, write_sorted,
 )
 
 CELL_RG = 4096
@@ -652,9 +653,26 @@ def _candidates_carried(con, last: list[str], state: Path, history: list[RunTier
     return cand
 
 
+class Steps:
+    """A catalog's sub-steps, timed: `steps(name)` ends the step running (a stderr line: `catalog <label>: <step> in Ns
+    (RSS peak G GiB)`) and names `name` as the process's stage, which its liveness line shows while it runs (cw 12-27: a
+    33 min catalog whose `[alive]` lines named none); `steps(None)` ends the last. `times`: each step's seconds."""
+
+    def __init__(self, label: str):
+        self.label, self.name, self.t, self.times = label, None, monotonic(), {}
+
+    def __call__(self, name: str | None) -> None:
+        now = monotonic()
+        if self.name is not None:
+            self.times[self.name] = round(now - self.t, 1)
+            err(f"catalog {self.label}: {self.name} in {self.times[self.name]}s (RSS peak {rss_peak_gb()} GiB)")
+        self.name, self.t = name, now
+        hb.set_stage(None if name is None else f"catalog: {name}")
+
+
 def append(con, *, prev: Path, base: BaseShards, deltas: list[list[str]], V: int, out: Path, rule: HexRule | None = None,
            state: Path | None = None, history: list[RunTier] | None = None, state_out: Path | None = None,
-           scan: str | None = None) -> dict:
+           scan: str | None = None, steps: Steps | None = None) -> dict:
     """The catalog of `base` plus the scans of `deltas` (each a scan's coalesced delta files, oldest first), from
     `prev` (`cells.parquet`: the catalog of `base` plus all but the last delta) — equal to rebuilding it.
 
@@ -668,16 +686,20 @@ def append(con, *, prev: Path, base: BaseShards, deltas: list[list[str]], V: int
     Carried state (specs/append-open-state.md): given `state` (the previous scan's `xcount.parquet`, already checked by
     `trusted_xcount`) and `history` (one `RunTier` per live run: every delta but the last), only the last delta is
     expanded; the earlier deltas' rows per prefix come from `state`, and a new member's earlier events from the runs'
-    shards. The cells are the same either way. `state_out`: where this scan's `xcount` goes (`scan`, its id)."""
+    shards. The cells are the same either way. `state_out`: where this scan's `xcount` goes (`scan`, its id). `steps`
+    times each sub-step (`Steps`)."""
     t0 = monotonic()
+    step = steps or (lambda name: None)
     last = deltas[-1]
     carried = state is not None and history is not None
     # previous state: members (header rows) and their cells as events
+    step("previous cells")
     con.execute("DROP TABLE IF EXISTS pc")
     con.execute(f"CREATE TABLE pc AS SELECT * FROM read_parquet({q(str(prev / 'cells.parquet'))})")
     con.execute("CREATE OR REPLACE TABLE pmem AS SELECT q, b AS rows FROM pc WHERE bucket = ''")
     con.execute("""CREATE OR REPLACE TABLE pev AS SELECT q, bucket, vf AS t, (b - coalesce(lag(b) OVER w, 0))::HUGEINT AS db,
             (o - coalesce(lag(o) OVER w, 0))::HUGEINT AS dn FROM pc WHERE bucket <> '' WINDOW w AS (PARTITION BY q, bucket ORDER BY vf)""")
+    step("candidates (carried)" if carried else "candidates (refold)")
     # The last scan's stamp; None when its delta opens and closes nothing (a scan identical to the one before it).
     D = con.execute(f"SELECT max(CASE WHEN op = 1 THEN vf ELSE vt END) FROM read_parquet([{', '.join(q(f) for f in last)}])").fetchone()[0]
     last_rows = "0" if D is None else f"count(*) FILTER (WHERE t0 = {D})"
@@ -687,7 +709,9 @@ def append(con, *, prev: Path, base: BaseShards, deltas: list[list[str]], V: int
     else:
         cand = _candidates_refold(con, deltas, last_rows, base, V, rule)
     if state_out is not None:
+        step("xcount write")
         write_xcount(con, "xn", state_out, scan, len(deltas))
+    step("members")
     prev_rows = dict(con.execute("SELECT q, rows FROM pmem").fetchall())
     new_members: list[tuple[str, int]] = []
     rows_now: dict[str, int] = {}
@@ -704,10 +728,12 @@ def append(con, *, prev: Path, base: BaseShards, deltas: list[list[str]], V: int
     _insert(con, "lmem", [(k, r) for k, r in prev_rows.items() if r >= 0 and k not in rows_now and len(k) >= 3])
     _insert(con, "lmem", list(rows_now.items()))
     # the last scan's events for existing long members
+    step(f"long members' events ({con.execute('SELECT count(*) FROM lmem').fetchone()[0]:,} members)")
     point_last = delta_versions_sql(last, point=True)
     member_events(con, expand_sql(point_last, rule), "lmem", rule=rule)
     con.execute("CREATE OR REPLACE TABLE lev AS SELECT * FROM ev")
     # new long members: their whole history
+    step(f"new members' history ({len(new_members):,})")
     if new_members:
         con.register("base_rows", base.rows([k for k, _ in new_members]))
         if carried:
@@ -728,11 +754,13 @@ def append(con, *, prev: Path, base: BaseShards, deltas: list[list[str]], V: int
         con.execute("DELETE FROM ev")
     con.execute("CREATE OR REPLACE TABLE nev AS SELECT * FROM ev")
     # short literals: the last scan's events, and any first seen
+    step("short literals")
     short_events(con, point_last, rule)
     con.execute(f"""CREATE OR REPLACE TABLE amem AS SELECT q, rows FROM lmem UNION ALL SELECT q, rows FROM nmem
         UNION ALL SELECT q, -1::BIGINT FROM (SELECT q FROM pmem WHERE rows = -1 UNION SELECT q FROM ({short_vocab_sql(delta_versions_sql(last, point=False), rule)}))""")
     con.execute("""CREATE OR REPLACE TABLE aev AS SELECT * FROM pev UNION ALL SELECT * FROM lev UNION ALL SELECT * FROM nev
         UNION ALL SELECT q, bucket, t, db, dn FROM sev""")
+    step("cells")
     out.mkdir(parents=True, exist_ok=True)
     rows, index = write_cells(_batches(con, f"SELECT * FROM ({cells_sql('aev', 'amem')}) ORDER BY q, bucket, vf"), out / "cells.parquet")
     pq.write_table(index, out / "index.parquet", compression=CODEC)
