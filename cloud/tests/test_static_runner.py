@@ -585,6 +585,46 @@ def test_the_cli_exits_1_on_a_drill_or_anchors_failure(monkeypatch):
     assert errs == [f"static-names runs add {d}: Batch job sn-anchors-2026-10-09-0001-123456: FAILED"]
 
 
+def test_a_scheduled_catch_up_runs_through_the_newest_published_scan(monkeypatch):
+    """`runs add -c -l -B`, the catch-up a deployment schedules: through the newest published scan, every pending one in
+    order. The lease held is exit 0 with `-B` (whoever holds it appends them), 4 without; nothing pending is exit 0 at
+    once. SCAN_ID or `-l`, one of them."""
+    import json
+    from contextlib import contextmanager
+
+    from click.testing import CliRunner
+
+    scans = ["2026-10-09T0001", "2026-10-09T0601"]
+    f = Fake({}, scans)
+    held = [True]
+
+    @contextmanager
+    def coordination():
+        if held[0]:
+            raise sd.ar.Busy("cw-sn-catchup-1 holds the coordinator lease", lease="coordinator")
+        yield lambda: None
+
+    monkeypatch.setattr(sd, "ready", lambda p, gen: CFG)
+    monkeypatch.setattr(sd, "profile", lambda: CFG)
+    monkeypatch.setattr(sd, "gcs_runner", lambda cfg, **kw: f.daily(cfg, coordination=coordination))
+    errs = []
+    monkeypatch.setattr(sd, "err", errs.append)
+    out = {"gen": GEN, "scan": scans[1], "appended": [], "dry_run": False, "compaction": None, "deferred": None, "handoff": None}
+
+    def add(*args: str) -> tuple:
+        r = CliRunner().invoke(sd.add_cmd, list(args))
+        return r.exit_code, json.loads(r.stdout) if r.exit_code == 0 else None, f.calls, errs[-1:]
+
+    busy = [f"static-names runs add {scans[1]}: cw-sn-catchup-1 holds the coordinator lease"]
+    assert add("-c", "-l", "-B") == (0, {**out, "busy": True}, [], busy)
+    assert add("-c", "-l")[:3] == (4, None, [])
+    held[0] = False
+    assert add("-c", "-l", "-B") == (0, {**out, "appended": scans}, [*_chain(scans[0], [scans[0]]), *_chain(scans[1], scans), _merge()], busy)
+    f.calls = []
+    assert add("-c", "-l", "-B") == (0, {**out, "scan": None}, [], [f"static-names runs add -l: nothing pending past {scans[1]} ({GEN})"])
+    assert [add(*a)[0] for a in ((), ("-l", scans[1]))] == [2, 2]
+
+
 # ── The merge stage (deferred carries, `static_merge`) ─────────────────────
 
 

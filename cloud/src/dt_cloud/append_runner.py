@@ -2077,6 +2077,15 @@ class Runner:
         runs = self.read_json(keys[-1])["runs"] if keys else []
         return scans_of(base, runs), self.layouts(base)
 
+    def latest(self) -> str | None:
+        """The newest published scan the generation (followed to its newest successor) doesn't have yet, else None:
+        nothing pending. What a scheduled catch-up appends through (`runs add -l`), read without the lease (`run`
+        decides again under it)."""
+        self.follow()
+        have, layouts = self.have()
+        pending = [s for s in self.published(layouts, have[-1]) if s > have[-1]]
+        return max(pending) if pending else None
+
     def run(self, scan_id: str, catch_up: bool = False) -> list[str]:
         """Append `scan_id` (and with `catch_up` every earlier pending scan, in order), then the merge stage, holding the
         coordinator lease throughout (`coordination`; `Busy` when another run holds it). Returns the scans appended."""

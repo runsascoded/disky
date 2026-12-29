@@ -44,10 +44,11 @@ from datetime import datetime
 from functools import partial
 from math import ceil
 
-from click import IntRange, argument, command, option
+from click import IntRange, UsageError, argument, command, option
 
 from . import append_runner as ar
 from .append_runner import (  # noqa: F401 — the shared names, as this module has always offered them
+    BUSY,
     NOT_NEXT,
     BatchRunner,
     NotNext,
@@ -547,36 +548,53 @@ def gcs_runner(cfg: Profile, *, dry_run: bool = False, verify_terms: str | None 
 
 
 @command("add")
+@option("-B", "--busy-ok", is_flag=True, help="The lease held (another coordinator, or a compaction) is exit 0, not 4: whoever holds it appends these scans, or a later run does")
 @option("-c", "--catch-up", is_flag=True, help="Append every earlier published scan still pending first, in scan-id order")
 @option("-D", "--defer-compaction", is_flag=True, help="A due compaction is reported (`deferred` in the JSON), not run: the caller runs `runs merge` on its own")
 @option("-g", "--gen", help="Base generation (default: the profile's, $STATIC_NAMES_GEN)")
 @option("-H", "--hand-off", type=int, help="More than this many scans pending (with -c, SCAN_ID's included): append none, and list them (`handoff` in the JSON) for the caller to run apart")
 @option("-K", "--compact-now", is_flag=True, help="After the merge stage, compact into a new generation whatever the policy says (when the generation has runs)")
+@option("-l", "--latest", is_flag=True, help="Through the newest published scan (no SCAN_ID; with -c, every pending scan): a scheduled catch-up. Nothing pending: exit 0 at once")
 @option("-M", "--no-merge", is_flag=True, help="Skip the merge stage (the due carries wait for a later run, or `runs merge`)")
 @option("-n", "--dry-run", is_flag=True, help="Report each stage's state and what would run; submit and write nothing")
 @option("-N", "--candidate", is_flag=True, help="The compaction (due, or -K) writes a candidate: published, nothing pointed at it, appends not held off (`runs adopt` catches it up and promotes it; the profile's `compact_candidate` sets this)")
 @option("-t", "--verify-terms", help="Also run `runs verify` with this terms file (a gs:// URL)")
 @option("-w", "--merge-wait", default=0, type=float, help="Seconds to wait on the merge job (default 0: submit it and go; it publishes on GCS when done)")
-@argument("scan_id")
-def add_cmd(catch_up: bool, defer_compaction: bool, gen: str | None, hand_off: int | None, compact_now: bool, no_merge: bool, dry_run: bool,
-            candidate: bool, verify_terms: str | None, merge_wait: float, scan_id: str) -> None:
+@argument("scan_id", required=False)
+def add_cmd(busy_ok: bool, catch_up: bool, defer_compaction: bool, gen: str | None, hand_off: int | None, compact_now: bool, latest: bool,
+            no_merge: bool, dry_run: bool, candidate: bool, verify_terms: str | None, merge_wait: float, scan_id: str | None) -> None:
     """Append SCAN_ID to the static name index: prepare → append → shards ∥ catalog → [drill] ∥ [anchors] → publish → R2 → prune, each stage
     skipped when its output exists; then the merge stage (the due carries, non-fatal). Exit 3 when SCAN_ID is not published
     yet, or an earlier published scan is pending (without -c); exit 4 when another `runs add` holds the coordinator lease.
     A generation compacted since the profile named it is followed to its successor; when the compaction policy fires (or
     `-K`), the compaction stage follows the merge stage. `-H N`: more than N scans pending is a backlog for a coordinator of
     the caller's own (a scan's step hands it to `options.static-names.catchup_cmd`): nothing is appended or merged, and
-    `handoff` lists the scans; decided under the lease, so a catch-up already holding it is exit 4 first."""
+    `handoff` lists the scans; decided under the lease, so a catch-up already holding it is exit 4 first.
+
+    `-l` (no SCAN_ID): through the newest published scan the generation lacks, nothing done when there's none; with `-c -B`,
+    a catch-up a deployment can schedule (every pending scan, a no-op when there are none or another coordinator holds
+    the lease), so the index follows published scans whatever the scans' cadence."""
+    if latest == (scan_id is not None):
+        raise UsageError("SCAN_ID, or -l (the newest published scan): one of them")
     cfg = ready(profile(), gen)
     runner = gcs_runner(cfg, dry_run=dry_run, verify_terms=verify_terms, merge=not no_merge, merge_wait=merge_wait)
     runner.compact_now = compact_now
     runner.defer_compaction = defer_compaction
     runner.hand_off = hand_off
     runner.candidate = candidate or cfg.compact_candidate
-    done = exit_on(f"static-names runs add {scan_id}", lambda: runner.run(scan_id, catch_up=catch_up), lambda m: err(m),
-                   facts={"region": cfg.region, "project": cfg.project})
+    if latest and (scan_id := runner.latest()) is None:
+        err(f"static-names runs add -l: nothing pending past {runner.have()[0][-1]} ({runner.cfg.gen})")
+    done, busy = [], False
+    if scan_id is not None:
+        try:
+            done = exit_on(f"static-names runs add {scan_id}", lambda: runner.run(scan_id, catch_up=catch_up), lambda m: err(m),
+                           facts={"region": cfg.region, "project": cfg.project})
+        except SystemExit as e:
+            if not (busy_ok and e.code == BUSY):
+                raise
+            busy = True
     print(json.dumps({"gen": runner.cfg.gen, "scan": scan_id, "appended": done, "dry_run": dry_run, "compaction": runner.compaction,
-                      "deferred": runner.deferred, "handoff": runner.handoff}))
+                      "deferred": runner.deferred, "handoff": runner.handoff, **({"busy": True} if busy else {})}))
 
 
 #: The static index lags when more than `LAG_SCANS` published scans are past its newest, or any one has been for longer
