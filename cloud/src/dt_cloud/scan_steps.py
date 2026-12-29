@@ -1148,7 +1148,7 @@ def path_index_part(ctx: Ctx, pid: str) -> None:
 def _static_check(p: ScanProfile) -> list[str]:
     o = p.opts("static-names")
     if o.get("gen"):
-        return [f"options.static-names.{k}: not with gen (the one-machine path)" for k in ("profile", "merge", "compact_cmd") if k in o]
+        return [f"options.static-names.{k}: not with gen (the one-machine path)" for k in ("profile", "merge", "compact_cmd", "catchup_cmd") if k in o]
     problems = [f"options.static-names.{k}: only with gen (the one-machine path)" for k in ("store", "mem", "threads", "build_args", "current_key") if k in o]
     if o.get("compact_cmd") and o.get("merge") is False:
         problems.append("options.static-names.compact_cmd: only with the merge stage on (`merge: false` defers the compaction to nothing)")
@@ -1159,7 +1159,7 @@ def _static_check(p: ScanProfile) -> list[str]:
 
 
 @step("static-names", stage="serve", soft=True, options={"profile": str, "gen": str, "store": str, "mem": str, "threads": int, "build_args": list,
-                                                          "current_key": str, "merge": bool, "compact_cmd": list},
+                                                          "current_key": str, "merge": bool, "compact_cmd": list, "catchup_cmd": list},
       requires=_static_check,
       converges=True, leaves="search doesn't cover this scan")
 def static_names(ctx: Ctx, arg: str | None) -> None:
@@ -1179,7 +1179,13 @@ def static_names(ctx: Ctx, arg: str | None) -> None:
     site's `STATIC_CURRENT_KEY`.
 
     `options.static-names.compact_cmd` (argv): a due compaction is deferred (`runs add -D`) to this command, run here only
-    when one was (a coordinator job of its own: the fold takes hours); `merge: false` instead skips the merge stage."""
+    when one was (a coordinator job of its own: the fold takes hours); `merge: false` instead skips the merge stage.
+
+    `options.static-names.catchup_cmd` (argv, this scan's id appended): a backlog, any scan pending before this one
+    (`runs add -H 1`), is handed to this command (a coordinator job of its own, `runs add -c <scan>`) and the phase skipped
+    (`handed off`): this task appends nothing, so a backlog never outlasts it (cw 12-28: two scans past 6 h, the head
+    killed before its post steps). A catch-up holding the lease meanwhile makes later scans' `runs add` busy, as now;
+    the command should end clean when it finds the lease held (exit 4), whoever holds it appends those scans."""
     if ctx.reproc:
         err("static-names off under REPROC")
         return
@@ -1221,17 +1227,23 @@ def static_names(ctx: Ctx, arg: str | None) -> None:
         # deferred (`-D`) to this command, which runs `runs merge` apart (cw: its own coordinator job)
         merge = ctx.opt("static-names", "merge", True)
         compact_cmd = ctx.opt("static-names", "compact_cmd") if merge else None
+        catchup_cmd = ctx.opt("static-names", "catchup_cmd")
         busy = busy_out(ctx, "static-names")
-        out = ctx.sh(["dt-cloud", "static-names", "runs", "add", "-c", *([] if merge else ["-M"]), *(["-D"] if compact_cmd else []), ctx.scan],
+        out = ctx.sh(["dt-cloud", "static-names", "runs", "add", "-c", *([] if merge else ["-M"]), *(["-D"] if compact_cmd else []),
+                      *(["-H", "1"] if catchup_cmd else []), ctx.scan],
                      env={"STATIC_NAMES_PROFILE": str(prof), BUSY_OUT_VAR: str(busy)}, fatal=False,
-                     warn=f"static-names runs add failed for {ctx.scan}", allowed_codes=(BUSY,), capture=bool(compact_cmd))
+                     warn=f"static-names runs add failed for {ctx.scan}", allowed_codes=(BUSY,), capture=bool(compact_cmd or catchup_cmd))
         if ctx.last is not None and ctx.last.returncode == BUSY:
             rec = read_busy(busy)
             ctx.skip("busy", busy_reason(rec, "static-names", **STATIC_NAMES_AFTER) if rec else STATIC_NAMES_BUSY,
                      links=busy_links(ctx.env, rec))
         elif ctx.last is not None and ctx.last.returncode == NOT_NEXT:
             ctx.note = PASSED_OVER  # failed, and no later run's append takes the scan: /scans never reads it recovered
-        elif out and (deferred := json.loads(out.strip().splitlines()[-1]).get("deferred")):
+        elif out and (res := json.loads(out.strip().splitlines()[-1])) and (handoff := res.get("handoff")):
+            err(f"static-names: {len(handoff)} scans pending ({', '.join(handoff)}): handed to {' '.join(catchup_cmd)}")
+            if ctx.sh([*catchup_cmd, ctx.scan], fatal=False, warn=f"static-names catch-up submit failed for {ctx.scan}") is not None:
+                ctx.skip("handed off", handed_off(handoff))
+        elif out and (deferred := res.get("deferred")):
             err(f"static-names: compaction due ({deferred}): run apart")
             ctx.sh(compact_cmd, fatal=False, warn=f"static-names compaction submit failed for {ctx.scan}")
     static_lag(ctx)
@@ -1287,6 +1299,14 @@ STATIC_NAMES_BUSY = ("another coordinator or a compaction holds the static-names
 #: What comes of a scan the static-names store's lease held off (`busy_reason`'s tails), by who held it.
 STATIC_NAMES_AFTER = {"coordinator": "search for this scan comes with its append or the next run",
                       "compaction": "search for this scan comes with the first append after it publishes"}
+
+
+def handed_off(scans: Sequence[str]) -> str:
+    """Why a scan's static-names step appended nothing (`runs add -H`): the pending `scans` (this one last), which it
+    handed to `options.static-names.catchup_cmd`. Its phase note's reason."""
+    return (f"{len(scans)} scans pending ({scans[0]} … {scans[-1]}), handed to a catch-up coordinator of their own; "
+            "search for this scan comes with its append")
+
 
 def busy_out(ctx: Ctx, step: str) -> Path:
     """Where `step`'s append writes the holder it found (`append_runner.BUSY_OUT_VAR`), any earlier run's removed."""

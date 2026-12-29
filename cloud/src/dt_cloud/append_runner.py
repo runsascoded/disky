@@ -2017,6 +2017,11 @@ class Runner:
     #: scan's step submits a coordinator of its own rather than wait out an hours-long fold inside the scan).
     defer_compaction: bool = False
     deferred: str | None = None
+    #: More scans pending than this (`-H`): `run` appends none of them, nor anything else, and `handoff` lists them, for
+    #: the caller to hand to a coordinator of its own (a scan's step: a backlog outlasts its head's task, cw 12-28's 6 h).
+    #: Decided under the coordinator lease, so a catch-up already holding it is `Busy` first. None: append them all here.
+    hand_off: int | None = None
+    handoff: list[str] | None = None
     #: The compaction stage writes a candidate (`compact -N`): nothing pointed at it, its compaction lease marked
     #: `candidate` (appends go on); `adopt` catches it up and promotes it.
     candidate: bool = False
@@ -2089,6 +2094,10 @@ class Runner:
         self.wait_compaction()
         have, layouts = self.have()
         todo = pending_scans(have, self.published(layouts, have[-1]), scan_id, catch_up)
+        if self.hand_off is not None and len(todo) > self.hand_off:
+            self.log(f"{len(todo)} scans pending ({', '.join(todo)}), more than {self.hand_off}: handed off, none appended here")
+            self.handoff = todo
+            return []
         # Every listed run's missing tiers first (a scan's own build reads its earlier runs').
         built = self.backfill()
         if not todo:

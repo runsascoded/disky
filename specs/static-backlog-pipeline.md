@@ -49,6 +49,10 @@ So stage S of N+1 can start once stage S of N (and N+1's own earlier stages) are
 3. A deployment turns it on (cw first: `STATIC_NAMES_PIPELINE_DEPTH=3`), then the default moves to 3.
 4. The lag alert (done): `runs lag SCAN` (`lag_state`, `lag_episode`, the marker `<gen>/lag-alert.json` in scratch) after the static-names step's `runs add`, a warn alert at an episode's start. Still open: the `/scans` lag field.
 5. `runs check-priors SCAN…` (done): each run's drill and anchors `prior` (anchors' `meta.json` records it now, as the drill's does) against its manifest's runs before it, and no `pending/` left. A pipelined catch-up's check.
+6. A backlog leaves the scan's task (done). cw 12-28: the 1815 scan's step had 1134's drill, 1411 (a 26.6 h delta: catalog 7900 s, drill 3553 s, anchors 3124 s, drill-short past 4100 s) and its own scan to do. The head hit its 6 h limit and was killed before its post steps. Pipelining doesn't shorten one stale scan, so the head mustn't host a backlog at all:
+   - `runs add -H N`: with more than N scans pending (this one included), it appends and merges nothing and lists them (`handoff` in the JSON). It decides under the coordinator lease, so a catch-up already holding the lease gets exit 4 (busy) first.
+   - `options.static-names.catchup_cmd` (argv; the scan's id appended): the step passes `-H 1`. On a handoff it runs the command (a coordinator job of its own: cw's `job/cw-static-submit.sh`, `runs add -c <scan>` with 48 h to run), and the phase is skipped with `handed off` and the pending scans. Later runs busy-skip on its lease or, once it's done, append as usual. Either way a later run's append marks the skipped runs recovered on /scans, as for busy skips.
+   - The command should end clean when it finds the lease held (exit 4): whoever holds it appends those scans.
 
 ## Open
 

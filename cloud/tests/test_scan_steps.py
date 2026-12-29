@@ -484,6 +484,54 @@ def test_static_names_compact_cmd_runs_a_deferred_compaction_apart(tmp_path, env
     assert c.failure is None
 
 
+HANDED_OFF_REASON = ("2 scans pending (2026-10-16T0800 … 2026-10-16T1200), handed to a catch-up coordinator of their own; "
+                     "search for this scan comes with its append")
+
+
+@pytest.mark.parametrize("handoff, codes, after, ended", [
+    # a backlog: handed to the command, the phase skipped (done) with the scans pending, and alerted
+    (["2026-10-16T0800", "2026-10-16T1200"], {}, ["bash job/cw-static-submit.sh 2026-10-16T1200"],
+     [("end", "static-names", 0, {"note": f"overlapped, skipped (handed off): {HANDED_OFF_REASON}"}),
+      ("alert", "warn", f"static-names skipped (handed off): {HANDED_OFF_REASON}")]),
+    # its submit failed: the phase fails (warn), not a skip
+    (["2026-10-16T0800", "2026-10-16T1200"], {"bash job/cw-static-submit.sh 2026-10-16T1200": 1}, ["bash job/cw-static-submit.sh 2026-10-16T1200"],
+     [("end", "static-names", 1, {"warn": True, "msg": "static-names catch-up submit failed for 2026-10-16T1200", "note": "overlapped"})]),
+    # this scan alone: `runs add` appended it, nothing handed off
+    (None, {}, [], [("end", "static-names", 0, {"note": "overlapped"})]),
+])
+def test_static_names_catchup_cmd_hands_a_backlog_off(tmp_path, env, monkeypatch, handoff, codes, after, ended):
+    """`options.static-names.catchup_cmd`: `runs add -H 1` appends nothing when any scan is pending before this one, and
+    the step hands the backlog to the command (this scan's id appended), so the scan's task never waits it out (cw 12-28:
+    two scans' stages ran the head past its 6 h, killed before its post steps)."""
+    out = {"gen": "g", "scan": "2026-10-16T1200", "appended": [] if handoff else ["2026-10-16T1200"], "dry_run": False, "compaction": None,
+           "deferred": None, "handoff": handoff, "newest": "2026-10-16T0400", "behind": [], "s": 0, "lagging": False, "episode": None}
+    opts = {"profile": "sn.json", "compact_cmd": ["bash", "job/cw-static-submit.sh"], "catchup_cmd": ["bash", "job/cw-static-submit.sh"]}
+    c = ctx(tmp_path, env, runner=Runner(tmp_path, stdout={"dt-cloud static-names runs": json.dumps(out)}, codes=codes),
+            options={"list": {"import": True, "bulk_args": ["-a"], "threads": 8},
+                     "index": {"webdata": ["python", "web.py", "{web}", "{sources}", "-a", "{date}"], "mem": "16GB", "threads": 2},
+                     "static-names": opts, "digest": {"template": "t", "config": "c.yml"}})
+    phases = []
+    c.run.begin = lambda name: phases.append(("begin", name))
+    c.run.end = lambda name, rc=0, **kw: phases.append(("end", name, rc, kw))
+    c.run.alert = lambda level, msg, **kw: phases.append(("alert", level, msg))
+    monkeypatch.setattr(S, "load_profile_env", lambda *a: c.profile)
+    monkeypatch.setattr(S, "make_ctx", lambda *a: c)
+    assert S.run_step("static-names", None, env) == 0
+    assert c.sh_impl.calls == ["dt-cloud static-names runs add -c -D -H 1 2026-10-16T1200", *after, "dt-cloud static-names runs lag 2026-10-16T1200"]
+    assert phases == [("begin", "static-names"), *ended]
+
+
+def test_static_names_catchup_cmd_is_the_staged_paths():
+    """`catchup_cmd` hands a backlog to a coordinator of the staged path's (`runs add`): not with `gen`."""
+    from dt_cloud.scan_profile import ProfileError
+
+    d = hf_profile()
+    with pytest.raises(ProfileError) as e:
+        parse({"deployment": "fix", "executor": {"kind": "local"}, "work": "/w", "data": "/d",
+               **d, "options": {**d["options"], "static-names": {"gen": "g", "catchup_cmd": ["bash", "c.sh"]}}})
+    assert str(e.value) == "profile: options.static-names.catchup_cmd: not with gen (the one-machine path)"
+
+
 BUSY_REASON = ("another coordinator or a compaction holds the static-names store's lease; search for this scan comes "
                "with its append or the next run")
 

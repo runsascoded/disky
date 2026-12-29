@@ -266,6 +266,30 @@ def test_catch_up_appends_each_pending_scan_in_order():
          "scans": ["2026-10-09T0001", "2026-10-09T0601"]}]
 
 
+def test_a_backlog_past_hand_off_is_listed_not_appended():
+    """`-H 1` (a scan's step with `catchup_cmd`): two pending scans are a backlog for a coordinator of the caller's own, so
+    the run submits and writes nothing, runs no merge stage and lists both (`handoff`), deciding under the lease (a
+    catch-up holding it is `Busy` first). One pending scan appends as without `-H`."""
+    from contextlib import contextmanager
+
+    scans = ["2026-10-09T0001", "2026-10-09T0601"]
+    f = Fake({}, scans)
+    before, events = dict(f.keys), []
+
+    @contextmanager
+    def lease():
+        events.append("take")
+        try:
+            yield lambda: None
+        finally:
+            events.append("release")
+
+    r = f.daily(coordination=lease, hand_off=1)
+    assert (r.run(scans[1], catch_up=True), r.handoff, f.calls, f.keys, events) == ([], scans, [], before, ["take", "release"])
+    r = f.daily(hand_off=1)
+    assert (r.run(scans[0], catch_up=True), r.handoff, f.calls) == ([scans[0]], None, _chain(scans[0], [scans[0]]))
+
+
 def test_a_rerun_resumes_at_the_first_missing_output():
     d = "2026-10-09T0001"
     done = {f"{ROOT}/deltas/{d}/scans.json": None, **{f"{ROOT}/deltas/{d}/dhist/r{i:04d}.parquet": None for i in range(8)},
