@@ -2793,12 +2793,12 @@ class Compactor:
     #: `blobstore.upload_new`'s `tier` over `publish_order`'s keys (None: every file in turn): consecutive keys of one
     #: tier go up together, a key of tier None alone. `compaction.json` always goes up alone, last.
     publish_tier: Callable[[str], object] | None = None
-    #: Whether `fold` takes `source`: the generation's store URL (`store.uri(<prefix>/<gen>)`), to copy what it reads many
-    #: times onto the work disk around `gen_dir` (a bucket mount).
+    #: Whether `fold` and `verify` take `source`: the generation's store URL (`store.uri(<prefix>/<gen>)`), to copy what
+    #: they read whole onto the work disk around `gen_dir` (a bucket mount).
     source: bool = False
     #: The new generation checked against the old before anything is published: `verify(gen_dir, out, work, *, gen, new,
-    #: manifest, threads, mem, jobs, log)` → `{pass, note, failure}`, writing its marker into `out` (published with the
-    #: generation). A failure publishes nothing (`compact_store`). None: unchecked.
+    #: manifest, threads, mem, jobs, log[, source])` → `{pass, note, failure}`, writing its marker into `out` (published
+    #: with the generation). A failure publishes nothing (`compact_store`). None: unchecked.
     verify: Callable[..., dict] | None = None
     #: Whether a predecessor may leave the store (`prune_predecessors`): `gate(store, prefix, old, into)` → None, or why
     #: it stays (its successor `into` isn't verified). None: no condition but the grace.
@@ -2907,7 +2907,7 @@ def compact_store(store, c: Compactor, gen: str, gen_dir: Path, work: Path, *, p
     if c.verify is not None:
         # Before anything of `new` is published (and before `compaction.json`'s md5s: the marker is one of its files).
         with phase(rec, "verify") as ph:
-            check = c.verify(gen_dir, out, work, gen=gen, new=new, manifest=manifest, threads=threads, mem=mem, jobs=jobs, log=log)
+            check = c.verify(gen_dir, out, work, gen=gen, new=new, manifest=manifest, threads=threads, mem=mem, jobs=jobs, log=log, **src)
             ph.note = check["note"]
             if not check["pass"]:
                 if not promote:

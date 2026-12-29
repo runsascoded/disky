@@ -4,8 +4,9 @@ published (specs/compaction-verify.md, phase 3). A clean compaction passes with 
 member's drill roots and its recorded digest); each corruption of the new generation (a version dropped, a suffix row
 or a root changed, a cell duplicated, a run left out of the fold, a scan left out of `scans.json`, the anchored search
 lost) fails with its reason, and nothing of it is published; a generation without anchored search on either side is
-checked without it. `verify-compaction` writes the same marker for a compaction that already happened (a predecessor
-held at another root, `-F`), and a predecessor leaves the store (`store-gc -t static-names`, `generation-gc`) only once
+checked without it; a predecessor whose shards and roots are staged on the work disk is read from the copies alike.
+`verify-compaction` writes the same marker for a compaction that already happened (a predecessor held at another root,
+`-F`), and a predecessor leaves the store (`store-gc -t static-names`, `generation-gc`) only once
 its successor's marker passes and names it, its successor staying while it waits."""
 from __future__ import annotations
 
@@ -367,6 +368,37 @@ def test_verify_compaction_after_scans_appended_to_the_successor(chain, tmp_path
     assert sorted(p.name for p in (new / "manifests").iterdir()) == [f"{ids[3]}.json", f"{ids[4]}.json"]
     assert (doc["own_manifest"], _timeless(doc), _timeless(json.loads((new / scv.MARKER).read_text()))) == (
         {"key": f"manifests/{ids[3]}.json", "runs": 0, "eq": True}, _timeless(inline), _timeless(inline))
+
+
+def test_a_staged_predecessor_is_read_from_its_copy(pristine, tmp_path):
+    """The predecessor's suffix shards and drill roots copied onto the work disk first (`stage on`; a compaction's `auto`
+    does it for a predecessor read off the bucket's mount, from its store URL): the check reads only the copies (the
+    originals are deleted once they're staged) and writes the marker the compaction wrote, with what it staged and the
+    stage's seconds, then deletes the copies. The compaction's own check, its predecessor on the work disk, staged nothing."""
+    store = _copy(pristine, tmp_path)
+    _compact(store, tmp_path)
+    root = store / sn.PREFIX
+    pred, succ = root / "g", root / "g.c001"
+    inline = json.loads((succ / scv.MARKER).read_text())
+    hold = tmp_path / "hold"
+    shutil.copytree(pred, hold)
+    tiers = scv.tiers_of(pred, json.loads((pred / inline["manifest"]).read_text())["runs"])
+    big = [p for tr in tiers for p in [*tr.files("sx"), *(f for k in scv.KINDS for f in scv.roots_files(tr.root, k, tr.drill_meta()))]]
+    staged = {"files": len(big), "bytes": sum(p.stat().st_size for p in big)}
+    assert (len(big) > len(tiers), [len(tr.files("sx")) > 0 for tr in tiers]) == (True, [True] * len(tiers))
+
+    def log(m: str) -> None:
+        if m.startswith("verify stage: ") and " of shards and roots from " in m:
+            for p in big:
+                p.unlink()
+
+    work = tmp_path / "wc"
+    doc = scv.check(pred, succ, work, old="g", new="g.c001", manifest=inline["manifest"], threads=2, mem=tree_mem(), stage="on",
+                    source=str(hold), log=log)
+    assert (inline["staged"], list(inline["times"]), list(doc["times"])) == (
+        None, ["versions", "sx", "names", "catalog", "drill"], ["versions", "stage", "sx", "names", "catalog", "drill"])
+    assert (_timeless(doc), [p.exists() for p in big], (work / scv.STAGE_DIR).exists()) == (
+        {**_timeless(inline), "staged": staged}, [False] * len(big), False)
 
 
 # ── The gate: a predecessor goes only once its successor is verified ──────

@@ -150,7 +150,9 @@ dt-cloud static-names verify-compaction -o STORE -g GEN [-F ROOT]  # A static-na
                           # aliases, and `digests-long.parquet`), `chist`/shard plan/sidecar, the catalog's cells (newest tier
                           # wins) and members, `names/` from the versions → `GEN/compaction-verify.json`. Every compaction runs
                           # it before publishing (a failure publishes nothing); `store-gc`/`generation-gc` keep a predecessor
-                          # until its successor's marker passes and names it (the successor too). `-F`: a held predecessor
+                          # until its successor's marker passes and names it (the successor too). `-F`: a held predecessor.
+                          # The predecessor's shards and roots are staged on the work disk first when it is read off a mount
+                          # (`-s auto`; the compaction's check copies from the store URL, as its fold does)
 python -m dt_cloud.static_merge race -i IMAGE [-a] [-t STEP]  # Race the running static-names compaction with IMAGE: its Batch
                           # spec cloned (machine, disks, env; the profile's image too, for the fan-out helpers), `compact-probe`
                           # seeded from its checkpoint through STEP (default `fold/spilled`), the new generation uploaded under

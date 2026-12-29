@@ -39,20 +39,21 @@ import json
 import shutil
 import sys
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from time import monotonic
 
 import pyarrow.parquet as pq
-from click import IntRange, command, option
+from click import Choice, IntRange, command, option
 
 from . import append_runner as ar
 from . import interval_compact_verify as icv
 from . import static_names as sn
 from . import tree_mem as tm
-from .blobstore import Store, store_url
+from .blobstore import Store, stage_files, store_url
+from .static_compact import STAGE_MODES, _free, _same_disk
 from .static_names import OPEN, err, q
 
 PREFIX = sn.PREFIX
@@ -117,9 +118,16 @@ class Tier:
     name: str
     root: Path
     first: int | None
+    #: Where its suffix shards and drill roots are read: a copy on the work disk laid out as `root` (`stage_tiers`), else `root`.
+    data: Path | None = None
+
+    @property
+    def src(self) -> Path:
+        return self.data or self.root
 
     def files(self, rel: str) -> list[Path]:
-        d = self.root / rel
+        """A dir's parquet files, under `src` (`sx`, the only one read whole)."""
+        d = self.src / rel
         return sorted(d.glob("*.parquet")) if d.is_dir() else []
 
     def file(self, rel: str) -> Path | None:
@@ -131,6 +139,58 @@ class Tier:
 
 def tiers_of(pred: Path, runs: list[dict]) -> list[Tier]:
     return [Tier("base", pred, None), *(Tier(r["key"], pred / r["key"], sn.scan_epoch(r["scans"][0])) for r in runs)]
+
+
+#: Where `check` stages the predecessor's tiers, under its work dir.
+STAGE_DIR = "verify-stage"
+#: `stage_tiers`' `auto` headroom: the check writes little beside the copies (per-key sums, DuckDB's spill).
+STAGE_HEADROOM = 0.25
+
+
+def stage_tiers(tiers: list[Tier], pred: Path, dst: Path, *, source: str | None = None, mode: str = "auto",
+                log: Callable[[str], None] = err) -> tuple[list[Tier], dict | None]:
+    """`tiers` with what `check_sx` and `check_drill` read whole (their suffix shards and drill roots) copied from `source`
+    (the predecessor's store URL; None: `pred` itself) to `dst`, laid out as `pred`, each tier's `data` there, and
+    `{files, bytes}` staged. The same tiers, read in place, and None (logged why) when `mode` says not to (`static_compact`'s
+    `STAGE_MODES`), `pred` is on the work disk already, (`auto`) the disk lacks room, or any file wasn't staged.
+
+    A compaction's predecessor is the bucket's mount (`compact_store`'s `gen_dir`), where the fold stages its own reads
+    (`static_compact.stage_roots`). Read there, cw's c005 → c006 check (2026-12-29: 23.0 B + 7.4 B successor roots, 9.3 B
+    suffix rows a side) spent 9495 s in `drill` and 2364 s in `sx` on 48 vCPUs, ~7.5 core-µs a row, where local files
+    take 445 core-ns (`tier_sums`, mgu: 1.5x the bare decode)."""
+    if mode not in STAGE_MODES:
+        raise ValueError(f"stage mode {mode!r}: one of {STAGE_MODES}")
+    if mode == "off":
+        return tiers, None
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if mode == "auto" and _same_disk(pred, dst.parent):
+        log(f"verify stage: skipped, {pred} is on the work disk already")
+        return tiers, None
+    files = [p for tr in tiers for p in [*tr.files("sx"), *(f for k in KINDS for f in roots_files(tr.root, k, tr.drill_meta()))]]
+    keys = {p.relative_to(pred).as_posix(): p.stat().st_size for p in files if p.is_file()}
+    if not keys:
+        return tiers, None
+    need, free = sum(keys.values()), _free(dst.parent)
+    gib = lambda n: f"{n / 2**30:,.1f} GiB"  # noqa: E731
+    if mode == "auto" and free < need * (1 + STAGE_HEADROOM):
+        log(f"verify stage: skipped, the work disk has {gib(free)} free, under {gib(need)} of shards and roots × {1 + STAGE_HEADROOM:g}; "
+            f"read in place from {pred}")
+        return tiers, None
+    shutil.rmtree(dst, ignore_errors=True)
+    try:
+        doc = stage_files(source or str(pred), keys, dst, label="verify stage", log=log)
+    except Exception as e:
+        # a cache: whatever broke the copy, the predecessor is still readable in place
+        shutil.rmtree(dst, ignore_errors=True)
+        log(f"verify stage: failed ({type(e).__name__}: {e}); read in place from {pred}")
+        return tiers, None
+    if doc["failed"]:
+        shutil.rmtree(dst, ignore_errors=True)
+        log(f"verify stage: {len(doc['failed'])} of {len(keys)} files not staged; read in place from {pred}")
+        return tiers, None
+    log(f"verify stage: {doc['files']} files, {gib(doc['bytes'])} of shards and roots from {source or pred} → {dst} in {doc['s']}s "
+        f"({doc['bytes'] / max(doc['s'], 0.1) / 1e9:.2f} GB/s; {gib(free)} free before)")
+    return [replace(tr, data=dst / tr.root.relative_to(pred)) for tr in tiers], {"files": doc["files"], "bytes": doc["bytes"]}
 
 
 # ── Roster and layout ──────────────────────────────────────────────────────
@@ -455,7 +515,7 @@ def check_kind(con, tiers: list[Tier], succ: Path, kind: str, meta: dict) -> tup
     con.execute("CREATE OR REPLACE TEMP TABLE __scv_a (t INTEGER, q VARCHAR, n HUGEINT, s1 HUGEINT, s2 HUGEINT)")
     con.execute("CREATE OR REPLACE TEMP TABLE __scv_known (q VARCHAR)")
     for i, tr in enumerate(tiers):
-        tier_sums(con, roots_files(tr.root, kind, tr.drill_meta()), tr.first, "__scv_ti")
+        tier_sums(con, roots_files(tr.src, kind, tr.drill_meta()), tr.first, "__scv_ti")
         con.execute(f"""INSERT INTO __scv_a SELECT {i}, x.q,
                 coalesce(n_new, 0) + CASE WHEN k.q IS NULL THEN coalesce(n_old, 0) ELSE 0 END,
                 coalesce(a1, 0) + coalesce(b1, 0) - CASE WHEN k.q IS NULL THEN 0 ELSE coalesce(c1, 0) END,
@@ -538,11 +598,13 @@ def anchored(pred: Path, succ: Path, present: Callable[[str], bool]) -> tuple[st
 
 
 def check(pred: Path, succ: Path, work: Path, *, old: str, new: str, manifest: str, threads: int = 4, mem: str = "4GB", jobs: int = 1,
-          present: Callable[[str], bool] | None = None, extra: dict | None = None, log: Callable[[str], None] = err) -> dict:
+          present: Callable[[str], bool] | None = None, extra: dict | None = None, stage: str = "auto", source: str | None = None,
+          log: Callable[[str], None] = err) -> dict:
     """Generation `new` (a dir `succ`) checked against `old` (`pred`: its base and the runs of its manifest `manifest`,
     generation-relative): roster and layout, every key range's versions (`jobs` at a time), the suffix shards, the name
-    index, the catalog and the drill. `present(rel)`: whether the successor has a file (default: under `succ`). Returns
-    the marker; writes nothing."""
+    index, the catalog and the drill. The shards' and drill's reads of `pred` from a copy on the work disk (`stage_tiers`
+    under `work`, `stage` its mode, `source` the predecessor's store URL; deleted after). `present(rel)`: whether the
+    successor has a file (default: under `succ`). Returns the marker; writes nothing else."""
     from .image_sha import stamp
 
     t0 = monotonic()
@@ -578,26 +640,33 @@ def check(pred: Path, succ: Path, work: Path, *, old: str, new: str, manifest: s
     ranges = sn.each(con, one, list(range(k)), jobs)
     failures += [x for r in ranges for x in r["failures"]]
     t = part("versions", t)
-    sx, f = check_sx(con, tiers, succ)
-    failures += f
-    t = part("sx", t)
-    anchors, f = anchored(pred, succ, present)
-    failures += f
-    names = None
-    if anchors in ("both", "successor only"):
-        names, f = check_names(con, succ)
+    tiers, staged = stage_tiers(tiers, pred, work / STAGE_DIR, source=source, mode=stage, log=log)
+    if staged is not None:
+        t = part("stage", t)
+    try:
+        sx, f = check_sx(con, tiers, succ)
         failures += f
-        t = part("names", t)
-    catalog, f = check_catalog(con, tiers, succ)
-    failures += f
-    t = part("catalog", t)
-    drill, f = check_drill(con, tiers, succ, present)
-    failures += f
-    part("drill", t)
-    con.close()
+        t = part("sx", t)
+        anchors, f = anchored(pred, succ, present)
+        failures += f
+        names = None
+        if anchors in ("both", "successor only"):
+            names, f = check_names(con, succ)
+            failures += f
+            t = part("names", t)
+        catalog, f = check_catalog(con, tiers, succ)
+        failures += f
+        t = part("catalog", t)
+        drill, f = check_drill(con, tiers, succ, present)
+        failures += f
+        part("drill", t)
+    finally:
+        con.close()
+        if staged is not None:
+            shutil.rmtree(work / STAGE_DIR, ignore_errors=True)
     doc = {"from": old, "gen": new, "manifest": manifest, "runs": [r["key"] for r in runs], "roster": roster_doc, "key_ranges": key_ranges,
            "own_manifest": man, "ranges": [{key: v for key, v in r.items() if key != "failures"} for r in ranges], "sx": sx,
-           "anchored": anchors, "names": names, "catalog": catalog, "drill": drill, "times": times, "failures": failures, "pass": not failures,
+           "anchored": anchors, "names": names, "catalog": catalog, "drill": drill, "staged": staged, "times": times, "failures": failures, "pass": not failures,
            **(extra or {}), "image": str(stamp()), "time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "s": round(monotonic() - t0, 1)}
     log(f"verify {old} → {new}: " + note(doc))
     return doc
@@ -614,10 +683,11 @@ def note(doc: dict) -> str:
 
 
 def compaction_hook(gen_dir: Path, out: Path, work: Path, *, gen: str, new: str, manifest: str, threads: int = 4, mem: str = "4GB",
-                    jobs: int = 1, log: Callable[[str], None] = err) -> dict:
-    """`append_runner.Compactor.verify` for the static store: `check`, its marker written into the new generation (`out`,
-    published with it), `{pass, note, failure}` back (`failure`: why nothing is published)."""
-    doc = check(gen_dir, out, work, old=gen, new=new, manifest=manifest, threads=threads, mem=mem, jobs=jobs, log=log)
+                    jobs: int = 1, source: str | None = None, log: Callable[[str], None] = err) -> dict:
+    """`append_runner.Compactor.verify` for the static store: `check` (the predecessor `gen_dir` staged from `source`, its
+    store URL, as the fold's reads are), its marker written into the new generation (`out`, published with it),
+    `{pass, note, failure}` back (`failure`: why nothing is published)."""
+    doc = check(gen_dir, out, work, old=gen, new=new, manifest=manifest, threads=threads, mem=mem, jobs=jobs, source=source, log=log)
     icv.write(doc, out / MARKER)
     return {"pass": doc["pass"], "note": note(doc), "failure": None if doc["pass"] else f"{REASON}: {note(doc).removeprefix('FAILED: ')}"}
 
@@ -654,12 +724,13 @@ def local_gen(src: Store, prefix: str, listing: dict[str, int], dst: Path, keep:
 
 
 def verify_store(store: Store, new: str, work: Path, *, from_root: str | None = None, threads: int = 4, mem: str = "4GB", jobs: int = 1,
-                 log: Callable[[str], None] = err) -> dict:
+                 stage: str = "auto", log: Callable[[str], None] = err) -> dict:
     """`verify-compaction`: generation `new` of `store` against its predecessor (`compaction.json` `from`; with `from_root`,
     read from that root, laid out as the generation itself, after checking it is that generation: its manifest the record's,
     its runs and base scans the record's, its `successor.json`, if any, naming `new`). Each side read in place when its
-    store is a dir or a mount, else what the check reads of it fetched into `work`. Writes the marker into `new`; never moves
-    a pointer. Returns the marker."""
+    store is a dir or a mount, else what the check reads of it fetched into `work`; a predecessor read in place off the work
+    disk has its shards and roots staged (`stage`: `check`'s). Writes the marker into `new`; never moves a pointer. Returns
+    the marker."""
     new_prefix = f"{PREFIX}/{new}"
     if not store.exists(f"{new_prefix}/{ar.COMPACTION}"):
         raise SystemExit(f"{store.root}/{new_prefix}: no {ar.COMPACTION}: not a compacted generation")
@@ -684,7 +755,7 @@ def verify_store(store: Store, new: str, work: Path, *, from_root: str | None = 
     succ_list = icv.rel_listing(store, new_prefix)
     succ = local_gen(store, new_prefix, succ_list, work / "succ", lambda r: r == manifest or r.startswith(SUCC_READS), f"verify {new}: read")
     doc = check(pred, succ, work, old=old, new=new, manifest=manifest, threads=threads, mem=mem, jobs=jobs, present=lambda rel: rel in succ_list,
-                extra={"from_root": from_root} if from_root else None, log=log)
+                extra={"from_root": from_root} if from_root else None, stage=stage, log=log)
     store.write_text(f"{new_prefix}/{MARKER}", json.dumps(doc, indent=1, default=str) + "\n")
     log(f"verify {old} → {new}: {note(doc)}; {store.root}/{new_prefix}/{MARKER}")
     return doc
@@ -697,8 +768,9 @@ def verify_store(store: Store, new: str, work: Path, *, from_root: str | None = 
 @option("-M", "--mem", default="4GB", help="Memory budget of the process tree (`tree_mem`): DuckDB gets what this process leaves")
 @option("-o", "--out", "store_root", required=True, help="The store: a dir (or a bucket mount: read in place) or URL (where `static-names/` lives)")
 @option("-p", "--threads", default=4, type=IntRange(min=1), help="DuckDB threads")
+@option("-s", "--stage", default="auto", type=Choice(STAGE_MODES), help="Copy the predecessor's suffix shards and drill roots onto the work disk before reading them (auto: when it is read in place off another disk, a mount, and the disk has room)")
 @option("-w", "--work", help="Local work dir (default: a temporary one, removed after): what the check reads of a URL store, and DuckDB's spill")
-def verify_compaction_cmd(from_root, new, jobs, mem, store_root, threads, work) -> None:
+def verify_compaction_cmd(from_root, new, jobs, mem, stage, store_root, threads, work) -> None:
     """Check compacted static-names generation GEN against its predecessor (specs/compaction-verify.md, phase 3): the
     roster, every key range's versions, the suffix shards, the name index, the catalog and every member's drill roots;
     then `static-names/GEN/compaction-verify.json`, which a predecessor's collection waits on. Never moves a pointer.
@@ -707,7 +779,7 @@ def verify_compaction_cmd(from_root, new, jobs, mem, store_root, threads, work) 
 
     _check_gen(new)
     with tm.watch(mem, f"verify-compaction {new}"), workdir(work) as w:
-        doc = verify_store(Store(store_url(store_root)), new, w, from_root=from_root, threads=threads, mem=mem, jobs=jobs)
+        doc = verify_store(Store(store_url(store_root)), new, w, from_root=from_root, threads=threads, mem=mem, jobs=jobs, stage=stage)
     print(json.dumps(doc, indent=1, default=str))
     if doc.get("pass") is False:
         sys.exit(1)
