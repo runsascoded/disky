@@ -42,7 +42,7 @@ import pyarrow.parquet as pq
 from click import IntRange, argument, group, option
 
 from . import heartbeat as hb
-from .hex_runs import HexRule, first_occurrence, kept_sql, occurs, rule_from_json
+from .hex_runs import HexRule, first_occurrence, kept_runs_sql, occurs, rule_from_json, runs_sql
 from .scan_id import SCAN_ID, check_order, scan_epoch, scan_label  # noqa: F401 (re-exported: the stages' scan-id helpers)
 from .static_profile import data_bucket, layouts as profile_layouts, profile, scratch_bucket
 
@@ -558,10 +558,11 @@ def gen_rule_at(bucket: str, gen: str) -> HexRule | None:
 
 def hist_sql(table: str, rule: HexRule | None = None) -> str:
     """Suffix rows per three-character prefix (versions × suffix positions of ≥ 3 characters, depth ≥ 1; under `rule`,
-    the positions it keeps)."""
+    the positions it keeps, each name's runs found once: `runs_sql`)."""
     return f"""SELECT substring(l, p, 3) AS p3, count(*)::BIGINT AS n FROM (
-            SELECT l, unnest(generate_series(1, length(l) - 2)) AS p FROM (SELECT {NAME} AS l FROM {table} WHERE depth >= 1) WHERE length(l) >= 3
-        ) WHERE {kept_sql('l', 'p', rule)} GROUP BY p3 ORDER BY p3"""
+            SELECT l, runs, unnest(generate_series(1, length(l) - 2)) AS p FROM (
+                SELECT l, {runs_sql('l', rule)} AS runs FROM (SELECT {NAME} AS l FROM {table} WHERE depth >= 1) WHERE length(l) >= 3)
+        ) WHERE {kept_runs_sql('runs', 'p', rule)} GROUP BY p3 ORDER BY p3"""
 
 
 def digests(con, table: str) -> dict:
@@ -797,15 +798,16 @@ def plan_shards(hists: list[Path], target_rows: int, tasks: int) -> dict:
 
 def suffix_sql(files: list[str], rng: str | None = None, rule: HexRule | None = None) -> str:
     """Every suffix position of three or more characters of the intervals' lowercase names (depth ≥ 1; under `rule`,
-    the positions it keeps), as `(s, depth, path, usr, vf, vt, size, n_files, p3)` rows (`p3` = the suffix's first
-    three characters), optionally restricted to a `p3` range."""
+    the positions it keeps, each name's runs found once: `runs_sql`), as `(s, depth, path, usr, vf, vt, size, n_files,
+    p3)` rows (`p3` = the suffix's first three characters), optionally restricted to a `p3` range."""
     lst = "[" + ", ".join(q(f) for f in files) + "]"
     return f"""SELECT substring(l, p) AS s, depth, path, usr, vf, vt, size, n_files, p3 FROM (
             SELECT *, substring(l, p, 3) AS p3 FROM (
-                SELECT depth, path, usr, vf, vt, size, n_files, l, unnest(generate_series(1, length(l) - 2)) AS p
-                FROM (SELECT depth, path, usr, vf, vt, size, n_files, {NAME} AS l FROM read_parquet({lst}) WHERE depth >= 1)
-                WHERE length(l) >= 3)
-            WHERE {kept_sql('l', 'p', rule)} {f'AND {rng}' if rng else ''})"""
+                SELECT depth, path, usr, vf, vt, size, n_files, l, runs, unnest(generate_series(1, length(l) - 2)) AS p
+                FROM (SELECT depth, path, usr, vf, vt, size, n_files, l, {runs_sql('l', rule)} AS runs FROM (
+                    SELECT depth, path, usr, vf, vt, size, n_files, {NAME} AS l FROM read_parquet({lst}) WHERE depth >= 1)
+                    WHERE length(l) >= 3))
+            WHERE {kept_runs_sql('runs', 'p', rule)} {f'AND {rng}' if rng else ''})"""
 
 
 def _shard_table(con, plan: dict) -> None:
