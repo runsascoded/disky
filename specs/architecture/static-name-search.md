@@ -164,6 +164,37 @@ At these sizes the corpus nearly fits even at 250 MB, so both curves are close t
 
 **Checks:** `test_static_drill.py::test_today_rows_equal_the_range_join` (exact rows for the child itself vs below it, siblings sharing a prefix `x0` / `xy` / `x.bin`, nested candidates, an empty segment, other members and directories, against the former join) and `::test_settling_by_ranges_writes_the_same_bytes` (every fixture run rebuilt with the former join, without prefetch: the same files byte for byte, the same rows per call, the calls' candidate and row counts pinned), with the existing prefetch tests (serial / prefetch / a 64-byte cache, byte-identical; no fetch inside the loops).
 
+### A scan's append on cw after the 12-29 rework (2026-12-30)
+
+cw's first scan on image `0491ec9832aa` (12-30T0337, appended by the catch-up coordinator), against 12-29T2326 on `626a88ec7433`. Between them are cloud 561eff84c (the catalog's events per distinct name and parent), ab2c46ff7 (`short_roots` the same way), ff86adf59 (`hist_sql` / `suffix_sql` from each name's hex runs) and 1c632887e (`first_hit_sql` from runs). The later delta is larger: 962,849 new paths (764,414), 63 new members (45), 4 scans of xcount carried (3), 3 tiers (2). Logs: `wt/cw` `tmp/sn-{catalog,drill-short,drill}-{2326,0336}-full.txt`.
+
+| step | 12-29T2326 | 12-30T0337 |
+|---|---:|---:|
+| catalog append | 1,688 s | 204 s |
+| … the last scan's events (before: long members' events + short literals) | 329 + 739 s | 24 s |
+| … candidates (carried) | 145 s | 45 s |
+| … members | 234 s | 63 s |
+| … new members' history | 222 s (45) | 56 s (63) |
+| … catalog RSS peak | 36.3 GiB | 22.2 GiB |
+| drill-short (job wall) | ~15 m 52 s | 5 m 19 s |
+| … delta roots | ~11–12 min | 7 s |
+| … rollups (touched directories → newly heavy) | 160 s | 173 s |
+| … of which newly heavy | 85 dirs, 15 s | 75 dirs, 15 s |
+| … `short_roots` rows | 31.2 M | 35.6 M |
+| long drill (log span) | ~17 m 7 s | 10 m 39 s |
+| … digests | 388 s (2 chunks) | 110 s (3 chunks) |
+| … delta roots | 814 s | 241 s |
+| … member_roots | 529 s (52.6 M roots) | 98 s (64.3 M roots) |
+| … rollups (touched directories → newly heavy) | 296 s | 341 s |
+| … of which probes | 72,511, 97 s | 94,656, 77 s |
+| … of which settling | 1,366 dirs, 88 s | 1,346 dirs, 88 s |
+| … of which newly heavy | 107 dirs (8.29 M earlier roots), 26 s | 580 dirs (51.8 M), 98 s |
+| … long drill RSS peak | 51.6 GiB | 63.2 GiB |
+
+The long drill's largest step is now `delta roots` (241 s over 3 chunks), then `digests` (110 s). The rollups' `N newly heavy, … inserted in Xs` line counted from the rollups' start (touched directories, probes, settling, the sums) on these images; it times the loop alone now. The loop itself is the chunk lines' last figure: 26 → 98 s on the long side, which scales with the directories' earlier roots (8.3 M → 51.8 M, data-dependent: 580 directories turned heavy at once).
+
+This scan's appends first failed with ENOSPC (05:24–07:46Z) before any catalog or drill job ran. The catch-up coordinator's Cloud Scheduler body lacked `$BATCH_BOOT_IMAGE`, so its stages booted COS, which has no `mdadm` to make the local SSDs an array. cloud afaf2195d gives such a policy `batch-debian` whatever the submitter's env.
+
 ### Validation runs (2026-10-08)
 
 - **Local** (`cloud/tests/test_static_names.py`): intervals equal a sequential-ingest oracle (v1/v2 mix, duplicate v1 rows, absence gaps, rounding ties) at 1 and 4 ranges; ranges partition the key space; `append` is byte-identical to a rebuild (intervals and histogram files) with matching digests and delta; suffix rows equal brute force; the reader's per-bucket first-hit answers equal brute force for every date; the restated kernel equals pyrmts' `_intervals_sql`.
