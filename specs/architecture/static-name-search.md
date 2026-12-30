@@ -195,6 +195,32 @@ The long drill's largest step is now `delta roots` (241 s over 3 chunks), then `
 
 This scan's appends first failed with ENOSPC (05:24–07:46Z) before any catalog or drill job ran. The catch-up coordinator's Cloud Scheduler body lacked `$BATCH_BOOT_IMAGE`, so its stages booted COS, which has no `mdadm` to make the local SSDs an array. cloud afaf2195d gives such a policy `batch-debian` whatever the submitter's env.
 
+### A small-delta append on gcs after the 12-29 rework (2026-12-30)
+
+gcs's first scan on image `22eeae19d` (12-30T1340, run `gcs-usage-snapshot-c49fd9c9-62ed-4c710`, 13:41–15:55Z, nominal), 6.5 h after the 07:03 scan: read it as a small delta, not a typical day's. Generation `2026-10-08c.c004`, 45 scans past the base. The image carries the cloud commits above (561eff84c, ab2c46ff7, ff86adf59, 1c632887e, afaf2195d). Logs: `wt/gcs` `tmp/cv/sn-{1340,catalog-2026-12-30-1340-150911,drill-2026-12-30-1340-151347}.log`.
+
+| step | 12-30T1340 |
+|---|---:|
+| static_names task | 17 m 53 s |
+| append (256 ranges, 16 tasks) | 368 s wall (~2 min of it scheduling) |
+| shards ∥ catalog | 121 s ∥ 276 s wall |
+| catalog append (job `s` 145.5) | 119.1 s |
+| … carried inputs | 4.4 s |
+| … merge the tiers' catalogs (4; 14,991,040 → 14,910,451 rows) | 14.5 s |
+| … previous cells | 2.2 s (RSS 5.11 GiB) |
+| … candidates (carried; 43,263) | 5.8 s |
+| … members (0 new; 116,826 members) | 101.0 s (RSS 5.11 → 15.15 GiB) |
+| … the last scan's events (99,898 long members) | 0.9 s |
+| … cells (6,172 rows) | 9.3 s (RSS 18.86 GiB) |
+| … diff against the tiers | 7.0 s |
+| drill | 214 s wall (anchors 272 s alongside) |
+| … build (1 new path) | 40–41 s per task |
+| … long rollups (18,912 touched dirs, 0 newly heavy, 801 rows) | 23 s |
+| … short rollups (4,950 touched dirs, 746 rows) | 12 s |
+| publish, r2, prune | 3 s, 121 s, 7 s |
+
+With little new, the catalog's `members` step was 85% of its append: it reread the base rows of every candidate that wasn't a member, the same rows each scan. cloud bd07f2190 carries those counts in the scan's state (`bexact`, specs/append-open-state.md), so from the second scan on an image with it, only new candidates are read from the base.
+
 ### Validation runs (2026-10-08)
 
 - **Local** (`cloud/tests/test_static_names.py`): intervals equal a sequential-ingest oracle (v1/v2 mix, duplicate v1 rows, absence gaps, rounding ties) at 1 and 4 ranges; ranges partition the key space; `append` is byte-identical to a rebuild (intervals and histogram files) with matching digests and delta; suffix rows equal brute force; the reader's per-bucket first-hit answers equal brute force for every date; the restated kernel equals pyrmts' `_intervals_sql`.
