@@ -153,10 +153,16 @@ DUAL_REGIONS = {
 #: interval-store runners, `scan-run task`).
 CROSS_REGION_ENV = "BATCH_CROSS_REGION"
 #: `$BATCH_BOOT_IMAGE`: the VM image (`batch-debian`, `batch-cos`, an image URL) `submit_job` gives every instance
-#: policy that names none (`with_boot_image`). Unset, Batch picks (`batch-cos`). A pin for when Batch's default
-#: breaks something: its COS build 18867.757.30 (2026-12-18) lacks `/sbin/mdadm`, so a job asking for more than one
-#: local SSD gets no array, its disk unmounted (on COS, `/tmp` stays a RAM tmpfs), and Batch's mount step succeeds.
+#: policy that names none (`with_boot_image`). Unset, Batch picks (`batch-cos`), but for a policy with more than one
+#: local SSD (`ARRAY_BOOT_IMAGE`). A pin for when Batch's default breaks something: its COS build 18867.757.30
+#: (2026-12-18) lacks `/sbin/mdadm`, so a job asking for more than one local SSD gets no array, its disk unmounted (on
+#: COS, `/tmp` stays a RAM tmpfs), and Batch's mount step succeeds.
 BOOT_IMAGE_ENV = "BATCH_BOOT_IMAGE"
+#: The image `submit_job` gives an instance policy asking for more than one local SSD that names no image, when
+#: `$BATCH_BOOT_IMAGE` doesn't either (`with_array_boot_image`): Debian's installs `mdadm` at startup, so the SSDs become
+#: the array the job asked for. Without it, a submitter whose env lacked the pin (cw's static-names catch-up coordinator,
+#: a Cloud Scheduler body, 2026-12-30) booted COS, and its stages ran out of space on `/stage` (ENOSPC) hours later.
+ARRAY_BOOT_IMAGE = "batch-debian"
 
 
 def with_boot_image(spec: dict, image: str | None) -> dict:
@@ -175,6 +181,29 @@ def with_boot_image(spec: dict, image: str | None) -> dict:
     for group in out.get("taskGroups") or []:
         group.setdefault("taskSpec", {}).setdefault("environment", {}).setdefault("variables", {}).setdefault(BOOT_IMAGE_ENV, image)
     return out
+
+def local_ssds(policy: Mapping) -> int:
+    """How many local SSDs an instance policy asks for (its `local-ssd` disks' GB over `LOCAL_SSD_GB`)."""
+    from .scan_profile import LOCAL_SSD_GB
+
+    return sum(int(d["newDisk"]["sizeGb"]) for d in policy.get("disks") or [] if (d.get("newDisk") or {}).get("type") == "local-ssd") // LOCAL_SSD_GB
+
+
+def with_array_boot_image(spec: dict) -> tuple[dict, int]:
+    """`spec` with `ARRAY_BOOT_IMAGE` as the boot disk image of each instance policy that asks for more than one local
+    SSD and names no image, and how many it set. A copy when any; else `spec` itself."""
+    policies = [inst["policy"] for inst in (spec.get("allocationPolicy") or {}).get("instances") or [] if "policy" in inst]
+    if not any(local_ssds(p) > 1 and not (p.get("bootDisk") or {}).get("image") for p in policies):
+        return spec, 0
+    out = json.loads(json.dumps(spec))
+    n = 0
+    for inst in out["allocationPolicy"]["instances"]:
+        policy = inst.get("policy")
+        if policy is not None and local_ssds(policy) > 1 and not (policy.get("bootDisk") or {}).get("image"):
+            policy.setdefault("bootDisk", {})["image"] = ARRAY_BOOT_IMAGE
+            n += 1
+    return out, n
+
 
 _LOCATIONS: dict[str, dict | str] = {}
 
@@ -335,7 +364,8 @@ def submit_job(spec: dict, job_id: str | None = None, region: str | None = None,
     (`cost_labels.check_spec`), local SSD its machine can't take (`check_local_ssd`), a job nothing waits on whose
     failure would alert no one (`Unalerted`, below), and a job outside the region of the buckets it mounts or `buckets` names (`check_region`;
     its notes go to stderr) unless `cross_region` (default `$BATCH_CROSS_REGION`) says so. `$BATCH_BOOT_IMAGE` set, an
-    instance policy naming no boot image gets it (`with_boot_image`).
+    instance policy naming no boot image gets it (`with_boot_image`); unset, one asking for more than one local SSD gets
+    `ARRAY_BOOT_IMAGE` (`with_array_boot_image`).
 
     `waited`, which every caller states: whether the caller (or the person running it) waits on the job's end, and so
     fails or alerts itself when the job does. A job nothing waits on (detached) alerts only through its own Batch events
@@ -353,6 +383,10 @@ def submit_job(spec: dict, job_id: str | None = None, region: str | None = None,
     check_spec(spec, what)
     check_local_ssd(spec, what)
     spec = with_boot_image(spec, env(BOOT_IMAGE_ENV))
+    spec, arrays = with_array_boot_image(spec)
+    if arrays:
+        print(f"note: {what}: {ARRAY_BOOT_IMAGE} for {arrays} instance polic{'y' if arrays == 1 else 'ies'} with more than one local "
+              f"SSD and no boot image (Batch's COS has no mdadm; ${BOOT_IMAGE_ENV} unset)", file=sys.stderr)
     if not waited and (missing := unalerted(spec)):
         raise Unalerted(f"{what}: detached, and its failure would alert no one: it lacks {missing}. Pass waited (`dt-cloud batch "
                         "submit -w`) when a caller or a person waits on its end; else give it Batch notifications to the "

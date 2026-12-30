@@ -116,9 +116,57 @@ def test_submit_posts_the_pinned_boot_image(monkeypatch):
     monkeypatch.setattr(batch, "session", Session)
     monkeypatch.setenv("BATCH_BOOT_IMAGE", "batch-debian")
     assert batch.submit_job(_spec("n2-highmem-32", 1500), "drill-1", "us-east1", "p", waited=True) == "drill-1"
-    monkeypatch.delenv("BATCH_BOOT_IMAGE")
+    monkeypatch.setenv("BATCH_BOOT_IMAGE", "batch-cos")
     batch.submit_job(_spec("n2-highmem-32", 1500), "drill-2", "us-east1", "p", waited=True)
+    monkeypatch.delenv("BATCH_BOOT_IMAGE")
+    batch.submit_job(_spec("n2-highmem-4", 375), "drill-3", "us-east1", "p", waited=True)
+    batch.submit_job(_spec("e2-standard-4"), "drill-4", "us-east1", "p", waited=True)
     assert [p["allocationPolicy"]["instances"][0]["policy"]["bootDisk"] for p in posted] == [
         {"type": "pd-balanced", "sizeGb": "100", "image": "batch-debian"},
+        {"type": "pd-balanced", "sizeGb": "100", "image": "batch-cos"},
         {"type": "pd-balanced", "sizeGb": "100"},
+        {"type": "pd-balanced", "sizeGb": "100"},
+    ]
+
+
+def test_more_than_one_local_ssd_gets_debian_with_no_pin(monkeypatch, capsys):
+    """`batch.with_array_boot_image` in `submit_job`: a policy asking for more than one local SSD that names no image
+    boots `batch-debian` when `$BATCH_BOOT_IMAGE` is unset too, since COS has no mdadm to make the array. cw's
+    static-names catch-up coordinator (a Cloud Scheduler body without the pin, 2026-12-30) booted COS, and its stages ran
+    out of space on `/stage`. A policy with one SSD, or one naming its own image, is left as it is."""
+    from dt_cloud import batch
+
+    posted = []
+
+    class Session:
+        def post(self, url, json, params, **kw):
+            posted.append(json)
+            return type("R", (), {"status_code": 200, "raise_for_status": lambda self: None,
+                                  "json": lambda self: {"name": "projects/p/locations/us-east1/jobs/x"}})()
+
+    monkeypatch.setattr(batch, "check_spec", lambda spec, what: None)
+    monkeypatch.setattr(batch, "check_region", lambda spec, region, buckets, what: [])
+    monkeypatch.setattr(batch, "session", Session)
+    monkeypatch.delenv("BATCH_BOOT_IMAGE", raising=False)
+    spec = _spec("n2-highmem-16", 750)
+    spec["allocationPolicy"]["instances"] += [
+        {"policy": {"machineType": "n2-highmem-16", "bootDisk": {"image": "batch-cos"},
+                    "disks": [{"newDisk": {"type": "local-ssd", "sizeGb": "750"}, "deviceName": "stage"}]}},
+        {"policy": {"machineType": "n2-highmem-4", "disks": [{"newDisk": {"type": "local-ssd", "sizeGb": "375"}, "deviceName": "stage"}]}},
+        {"policy": {"machineType": "n2-highmem-32", "disks": [{"newDisk": {"type": "local-ssd", "sizeGb": "1500"}, "deviceName": "stage"}]}},
+        {"instanceTemplate": "t"},
+    ]
+    assert batch.submit_job(spec, "sn-stage-1", "us-east1", "p", waited=True) == "x"
+    assert [inst.get("policy", {}).get("bootDisk") for inst in posted[0]["allocationPolicy"]["instances"]] == [
+        {"type": "pd-balanced", "sizeGb": "100", "image": "batch-debian"},
+        {"image": "batch-cos"},
+        None,
+        {"image": "batch-debian"},
+        None,
+    ]
+    assert spec["allocationPolicy"]["instances"][0]["policy"]["bootDisk"] == {"type": "pd-balanced", "sizeGb": "100"}
+    assert "taskGroups" not in posted[0]
+    assert capsys.readouterr().err.splitlines() == [
+        "note: Batch job sn-stage-1: batch-debian for 2 instance policies with more than one local SSD and no boot image "
+        "(Batch's COS has no mdadm; $BATCH_BOOT_IMAGE unset)",
     ]
