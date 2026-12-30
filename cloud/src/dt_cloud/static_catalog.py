@@ -705,6 +705,42 @@ def trusted_xcount(con, d: Path, scan: str, scans_since_base: int) -> Path | Non
     return file if all(doc.get(k) == v for k, v in got.items()) else None
 
 
+def base_ident(base: BaseShards) -> dict:
+    """What a carried `bexact` must name: its base's row groups and rows."""
+    return {"base_groups": len(base.groups), "base_rows": base.cum[-1]}
+
+
+def write_bexact(con, rows: dict[str, int], out: Path, base: BaseShards) -> dict:
+    """The base's exact range rows (`BaseShards.exact`) of the candidates that aren't members → `out/bexact.parquet`
+    (`(q, n)`, sorted), then `out/bexact.json` (the base it counts, its digest), written last. They're fixed while the
+    base is, so the next scan's `members` step reads them instead of the base's shards: gcs 12-30 spent 101 s and 15 GiB
+    re-reading the same candidates' edge groups for 0 new members."""
+    out.mkdir(parents=True, exist_ok=True)
+    for f in ("bexact.json", "bexact.parquet"):
+        (out / f).unlink(missing_ok=True)
+    con.execute("CREATE OR REPLACE TABLE bx (q VARCHAR, n BIGINT)")
+    _insert(con, "bx", list(rows.items()))
+    write_sorted(_batches(con, "SELECT q, n FROM bx ORDER BY q"), out / "bexact.parquet", XCOUNT_SCHEMA, 1 << 16)
+    doc = {**base_ident(base), **xcount_digest(con, out / "bexact.parquet")}
+    (out / "bexact.json").write_text(json.dumps(doc) + "\n")
+    return doc
+
+
+def read_bexact(con, d: Path, base: BaseShards) -> dict[str, int]:
+    """`d/bexact.parquet` as `{q: n}` when `d/bexact.json` names `base` and the parquet's rows, Σ n and digest match it;
+    else `{}` (missing, partial, another base's or corrupt: the counts are read from the base again)."""
+    meta, file = d / "bexact.json", d / "bexact.parquet"
+    if not meta.exists() or not file.exists():
+        return {}
+    try:
+        doc = json.loads(meta.read_text())
+        ok = all(doc.get(k) == v for k, v in {**base_ident(base), **xcount_digest(con, file)}.items())
+        return dict(con.execute(f"SELECT q, n FROM read_parquet({q(str(file))})").fetchall()) if ok else {}
+    except Exception as e:  # noqa: BLE001 — an unreadable cache is ignored, never an error: the counts are reread
+        err(f"bexact {d}: untrusted ({type(e).__name__}: {e})")
+        return {}
+
+
 def _candidates_refold(con, deltas: list[list[str]], last_rows: str, base: BaseShards, V: int, rule: HexRule | None) -> list[tuple[str, int, int]]:
     """Every delta's opened suffix rows, level by level: the prefixes that could cross `V` as `(q, rows over all deltas,
     rows of the last)`; every evaluated prefix (each level's, kept or not) with its rows → table `xn (q, n)`."""
@@ -828,16 +864,26 @@ def append(con, *, prev: Path, base: BaseShards, deltas: list[list[str]], V: int
         write_xcount(con, "xn", state_out, scan, len(deltas))
     step("members")
     prev_rows = dict(con.execute("SELECT q, rows FROM pmem").fetchall())
-    base.prefetch([k for k, _, _ in cand if k not in prev_rows])
+    # a candidate that isn't a member: its base rows, carried from the previous scan (`bexact`) or read from the base
+    known = read_bexact(con, state.parent, base) if carried else {}
+    others = [k for k, _, _ in cand if k not in prev_rows]
+    base.prefetch([k for k in others if k not in known])
+    if carried:
+        err(f"bexact: {sum(k in known for k in others):,} of {len(others):,} non-member candidates' base rows carried")
     new_members: list[tuple[str, int]] = []
     rows_now: dict[str, int] = {}
     for k, n, nl in cand:
         if k in prev_rows:
             rows_now[k] = prev_rows[k] + nl
         else:
-            r = base.exact(k) + n
+            if k not in known:
+                known[k] = base.exact(k)
+            r = known[k] + n
             if r > V:
                 new_members.append((k, r))
+    if state_out is not None:
+        joined = {k for k, _ in new_members}
+        write_bexact(con, {k: n for k, n in known.items() if k not in prev_rows and k not in joined}, state_out, base)
     con.execute("CREATE OR REPLACE TABLE nmem (q VARCHAR, rows BIGINT)")
     _insert(con, "nmem", new_members)
     con.execute("CREATE OR REPLACE TABLE lmem (q VARCHAR, rows BIGINT)")

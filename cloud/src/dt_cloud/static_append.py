@@ -1010,12 +1010,13 @@ def shards_cmd(bucket, date, gen, mount, mem, target_rows, out, threads, tmp) ->
 @option("-M", "--mem", default="100GB", help="DuckDB memory limit")
 @option("-p", "--threads", default=16, type=int, help="DuckDB threads")
 @option("-R", "--refold", is_flag=True, help="Expand every scan's `cdelta` since the base even when the previous scan's `xcount` is trusted")
-@option("-S", "--scratch", default=scratch_bucket, help="Bucket for the carried counts (`state/<D>/catalog/xcount.*`)")
+@option("-S", "--scratch", default=scratch_bucket, help="Bucket for the carried counts (`state/<D>/catalog/{xcount,bexact}.*`)")
 @option("-T", "--tmp", default="/stage/tmp", help="DuckDB spill dir")
 def catalog_cmd(bucket, date, gen, mount, mem, threads, refold, scratch, tmp) -> None:
     """The run's catalog delta → `deltas/<D>/catalog/{cells,index}.parquet`, `meta.json` (last), and its carried counts →
-    `state/<D>/catalog/xcount.{parquet,json}` (scratch, before `meta.json`). The earlier scans' counts come from the previous
-    scan's `xcount` when it is trusted (specs/append-open-state.md), else every scan's `cdelta` since the base is expanded."""
+    `state/<D>/catalog/{xcount,bexact}.{parquet,json}` (scratch, before `meta.json`). The earlier scans' counts come from the
+    previous scan's `xcount` when it is trusted (specs/append-open-state.md), else every scan's `cdelta` since the base is
+    expanded; its `bexact` spares the `members` step re-reading the base for candidates it already counted."""
     prefix = f"{PREFIX}/{gen}"
     run = f"{prefix}/{run_key(date, date)}"
     _, runs = _state(bucket, gen, date)
@@ -1035,7 +1036,7 @@ def catalog_cmd(bucket, date, gen, mount, mem, threads, refold, scratch, tmp) ->
     meta = catalog_delta(con, tiers, sc.BaseShards(f"{mount}/{prefix}", side), deltas, V, out, Path(tmp) / "catalog-work",
                          gen_rule_at(bucket, gen), state=state, history=history, state_out=xout, scan=date, steps=steps)
     steps("upload")
-    upload_tree(xout, scratch, f"{prefix}/state/{date}/catalog", last=("xcount.json",))
+    upload_tree(xout, scratch, f"{prefix}/state/{date}/catalog", last=("bexact.json", "xcount.json"))
     shutil.rmtree(xout)
     upload_tree(out, bucket, f"{run}/catalog", last=("meta.json",))
     shutil.rmtree(out)

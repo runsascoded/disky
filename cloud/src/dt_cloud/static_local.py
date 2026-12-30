@@ -165,7 +165,7 @@ def publish_order(keys: list[str]) -> list[str]:
         name = k.rsplit("/", 1)[-1]
         if name == "meta.json":
             return (2 if k.endswith(("drill/meta.json", f"{an.ANCHORS}/meta.json")) else 1, k)
-        if name == "xcount.json":
+        if name in ("bexact.json", "xcount.json"):
             return (1, k)
         return (0, k)
     return sorted(keys, key=rank)
@@ -175,7 +175,7 @@ def publish_tier(key: str) -> int | None:
     """`blobstore.upload_new`'s tier of a key in `publish_order`: the data files (rank 0) go up together; a liveness marker,
     a manifest, and the generation's `scans.json` (what a reader opens the generation by) each go up alone, after
     everything before it in `publish_order`."""
-    if key == "scans.json" or key.split("/", 1)[0] == "manifests" or key.rsplit("/", 1)[-1] in ("meta.json", "xcount.json"):
+    if key == "scans.json" or key.split("/", 1)[0] == "manifests" or key.rsplit("/", 1)[-1] in ("meta.json", "bexact.json", "xcount.json"):
         return None
     return 0
 

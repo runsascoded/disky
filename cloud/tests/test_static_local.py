@@ -29,6 +29,7 @@ from test_static_names import _brute_answer, _oracle, fixture, scan_ids  # noqa:
 
 V = 3
 K = 2  # scans appended after the base
+STATE_FILES = ["bexact.json", "bexact.parquet", "xcount.json", "xcount.parquet"]  # a scan's carried catalog counts
 R, KEEP, FLOOR = 3, 2, 2
 #: Anchored keys over the fixture's names (`^q`, `q$`, `^q$`; present and absent).
 AKEYS = [an.term_key(t, m) for t, m in [
@@ -350,9 +351,9 @@ def test_add_carries_the_catalog_counts(appended):
     gen = appended["gen"]
     assert [json.loads((gen / sa.run_key(d, d) / "catalog" / "meta.json").read_text())["append"]["xcount"] for d in (a, b)] == ["refold", "carried"]
     state = gen / sl.STATE / b / "catalog"
-    assert sorted(p.relative_to(gen).as_posix() for p in (gen / sl.STATE).rglob("*") if p.is_file()) == [f"state/{b}/catalog/xcount.json", f"state/{b}/catalog/xcount.parquet"]
+    assert sorted(p.relative_to(gen).as_posix() for p in (gen / sl.STATE).rglob("*") if p.is_file()) == [f"state/{b}/catalog/{f}" for f in STATE_FILES]
     assert {k: v for k, v in json.loads((state / "xcount.json").read_text()).items() if k in ("scan", "scans_since_base")} == {"scan": b, "scans_since_base": K}
-    assert {k: v for k, v in appended["out"]["state"].items() if k != "bytes"} == {"kept": b, "objects": 2, "deleted": 2}
+    assert {k: v for k, v in appended["out"]["state"].items() if k != "bytes"} == {"kept": b, "objects": 4, "deleted": 4}
 
 
 def test_add_reads_as_the_rebuild(appended):
@@ -600,8 +601,8 @@ def test_add_prunes_the_folded_runs_after_the_grace(appended, tmp_path):
     after = _files(gen)
     xcount = lambda files, s: json.loads(files[f"{sa.run_key(s, s)}/catalog/meta.json"])["append"]["xcount"]  # noqa: E731
     assert [xcount(before_c, s) for s in (a, b)] + [xcount(after, s) for s in (c, d)] == ["refold", "carried", "carried", "carried"]
-    assert [(outs[s]["state"]["kept"], outs[s]["state"]["deleted"]) for s in (a, b, c, d)] == [(a, 0), (b, 2), (c, 2), (d, 2)]
-    assert sorted(k for k in after if k.startswith(f"{sl.STATE}/")) == [f"state/{d}/catalog/xcount.json", f"state/{d}/catalog/xcount.parquet"]
+    assert [(outs[s]["state"]["kept"], outs[s]["state"]["deleted"]) for s in (a, b, c, d)] == [(a, 0), (b, 4), (c, 4), (d, 4)]
+    assert sorted(k for k in after if k.startswith(f"{sl.STATE}/")) == [f"state/{d}/catalog/{f}" for f in STATE_FILES]
     # every reader file of the newest and the grace manifests' runs is there
     from dt_cloud.static_merge import missing
     assert missing(sl.LocalRunStore(gen, tmp_path / "lease"), [*newest, *grace]) == []
@@ -670,11 +671,12 @@ def test_publish_order():
             "deltas/a/names/sidecar.parquet", "deltas/a/names/sx/s0000.parquet", "deltas/a/drill/meta.json", "manifests/a.json"]
     assert sl.publish_order(keys) == ["deltas/a/anchors/rollups/end-s0000.parquet", "deltas/a/names/sidecar.parquet", "deltas/a/names/sx/s0000.parquet",
                                       "deltas/a/anchors/start/meta.json", "deltas/a/anchors/meta.json", "deltas/a/drill/meta.json", "manifests/a.json"]
-    # a scan's carried catalog counts: the parquet with the data, then its `xcount.json` (what makes it trusted), alone
-    keys = ["state/a/catalog/xcount.json", "state/a/catalog/xcount.parquet", "deltas/a/catalog/meta.json", "manifests/a.json"]
+    # a scan's carried catalog counts: the parquets with the data, then each JSON (what makes it trusted), alone
+    keys = [*(f"state/a/catalog/{f}" for f in STATE_FILES), "deltas/a/catalog/meta.json", "manifests/a.json"]
     order = sl.publish_order(keys)
-    assert order == ["state/a/catalog/xcount.parquet", "deltas/a/catalog/meta.json", "state/a/catalog/xcount.json", "manifests/a.json"]
-    assert [sl.publish_tier(k) for k in order] == [0, None, None, None]
+    assert order == ["state/a/catalog/bexact.parquet", "state/a/catalog/xcount.parquet", "deltas/a/catalog/meta.json",
+                     "state/a/catalog/bexact.json", "state/a/catalog/xcount.json", "manifests/a.json"]
+    assert [sl.publish_tier(k) for k in order] == [0, 0, None, None, None, None]
 
 
 def test_publish_steps():

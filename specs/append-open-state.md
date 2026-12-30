@@ -47,6 +47,15 @@ A literal that becomes a member at `D` needs its whole history as events. The re
 - **Published bytes:** unchanged. Nothing new under `deltas/`, nothing on R2; the run's `catalog/` files are identical either way.
 - **Prune:** `prune` already drops every `state/<prev>/` once `D`'s `copen` and `done/` are complete; `xcount` goes with its day.
 
+### The base counts of candidates that aren't members (`bexact`)
+
+After the candidates, the `members` step decides which become members: a candidate `k` that isn't a member yet joins when `base.exact(k) + n(k) > V`, where `base.exact` counts the base's suffix rows starting with `k` from the edge row groups of its range (`BaseShards.prefetch`). That count is fixed for a generation, but it was read again every scan for every such candidate: on gcs 12-30T1340 (45 scans past the base, 43,263 candidates, 0 new members) the step took 101 s and its RSS rose from 5.1 to 15.2 GiB.
+
+- **State:** `bexact.parquet` beside `xcount.parquet`, `(q, n)` sorted by `q`: each candidate that isn't a member after scan `D`, with its `base.exact`. `bexact.json` (written after it) = `{base_groups, base_rows, rows, n_sum, digest}`.
+- **Read** in the next scan's `members` step only when the catalog is carried (the previous `xcount` was trusted) and the JSON names the same base (its row groups and rows) and matches the parquet's digest; else nothing is read, and every count comes from the base as before. A key it doesn't hold (a new candidate) is read from the base and added. The new state keeps every carried key that is still not a member.
+- **Effect:** the cells are the same either way; only which keys are read from the base changes (`test_carried_appends_reuse_base_counts`: the carried append reads the refold's keys less those the previous `bexact` held). The first scan on an image with it reads everything and writes it; the scans after read only new candidates.
+- **Uploaded, pruned** with `xcount`: its JSON after the data files (`upload_tree(last=…)`, `static_local.publish_order`), and `state/<prev>/` goes with its day.
+
 ### Retention (`FOLDED_RETAIN`)
 
 Unchanged: `cdelta/` stays on folded runs. It is O(changes) (~20–30 MB a scan on gcs) and still has readers: the compaction (`static_compact.fold_range`), `rebuild-state`, the drill's `pnew_sql`, and this refold fallback. Dropping it needs those moved first; not worth it for its size.

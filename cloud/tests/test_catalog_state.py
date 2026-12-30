@@ -55,6 +55,8 @@ def chain(request, fixture, tmp_path_factory):  # noqa: F811
     base = _gen(root, {"bucket": "b", "scans": scans["scans"][:BASE]}, tmp / "base", V)
     con = base["con"]
     shards = sc.BaseShards(str(base["out"]), base["side"])
+    exact, calls = shards.exact, []
+    shards.exact = lambda k: (calls.append(k), exact(k))[1]  # which keys each append reads from the base
     ranges = base["ranges"]["ranges"]
     prev = {r["i"]: f"SELECT * FROM read_parquet({sn.q(str(base['build'] / 'cintervals' / f'r{r['i']:04d}.parquet'))})" for r in ranges}
     runs: list[dict] = []  # the live runs, as a manifest lists them (`key` relative to `tmp`)
@@ -76,9 +78,12 @@ def chain(request, fixture, tmp_path_factory):  # noqa: F811
             sa.delta_shards(con, deltas[-1], run, target_rows=7)
             tiers = [base["final"], *(tmp / r["key"] / "catalog" for r in runs)]
             # the refold, always; its `xcount` is the oracle
+            calls.clear()
             refold = sa.catalog_delta(con, tiers, shards, deltas, V, run / "catalog-refold", tmp / "work" / f"{j}r",
                                       state_out=run / "state-refold", scan=scan["id"])
-            step = {"scan": scan["id"], "run": run, "refold": refold, "state": tmp / "state" / scan["id"] / "catalog"}
+            step = {"scan": scan["id"], "run": run, "refold": refold, "state": tmp / "state" / scan["id"] / "catalog",
+                    "exact": {"refold": set(calls)}}
+            calls.clear()
             # as `runs catalog` does: the previous scan's state when trusted (the first run past the base has none)
             state, history = sa.carried_inputs(con, tmp / "state", tmp, runs)
             assert (state is None, history is None) == (not steps, not steps)
@@ -87,6 +92,7 @@ def chain(request, fixture, tmp_path_factory):  # noqa: F811
                                                state=state, history=history, state_out=step["state"], scan=scan["id"], steps=names)
             names(None)
             step["names"] = names.names
+            step["exact"]["carried"] = set(calls)
             steps.append(step)
             runs.append({"key": key, "first": scan["id"], "last": scan["id"], "level": 0, "scans": [scan["id"]]})
             if len(runs) == MERGE_AFTER:
@@ -99,7 +105,7 @@ def chain(request, fixture, tmp_path_factory):  # noqa: F811
         sa.SX_RG = rg
         sc.err = err
     fetched = [int(m.group(1)) for line in logged if (m := FETCHED.match(line))]
-    return {"V": V, "con": con, "steps": steps, "tmp": tmp, "fetched": fetched}
+    return {"V": V, "con": con, "steps": steps, "tmp": tmp, "fetched": fetched, "shards": shards, "exact": exact}
 
 
 def test_carried_catalog_equals_refold(chain):
@@ -224,3 +230,48 @@ def test_a_rewrite_replaces_the_marker_first(chain, tmp_path):
         sc.write_sorted = real
     assert not (out / "xcount.json").exists()
     assert sc.trusted_xcount(con, out, scan, n) is None
+
+
+def _bexact(d: Path) -> dict[str, int]:
+    return {r["q"]: r["n"] for r in pq.read_table(d / "bexact.parquet").to_pylist()}
+
+
+def test_carried_appends_reuse_base_counts(chain):
+    """`bexact`: each append's state keeps its non-member candidates' base rows (each the base's own count), and a carried
+    append reads from the base exactly the candidates the refold reads, less those the previous state kept; its catalog
+    is still the refold's (`test_carried_catalog_equals_refold`). At V = 12 candidates stay non-members across appends, so
+    the base is read less."""
+    steps, exact = chain["steps"], chain["exact"]
+    for s in steps:
+        kept = _bexact(s["state"])
+        assert kept == {k: exact(k) for k in kept}, s["scan"]
+    assert steps[0]["exact"]["carried"] == steps[0]["exact"]["refold"]  # the first past the base has no state
+    for prev, s in zip(steps, steps[1:]):
+        assert s["exact"]["carried"] == s["exact"]["refold"] - set(_bexact(prev["state"])), s["scan"]
+    if chain["V"] == 12:
+        assert sum(len(s["exact"]["refold"] - s["exact"]["carried"]) for s in steps[1:]) > 0
+
+
+def test_untrusted_bexact_is_ignored(chain, tmp_path):
+    """A `bexact` is read only when its JSON (written last) names the base and the parquet's rows, Σ n and digest match it:
+    a parquet without its JSON, another base's counts and a parquet changed after its JSON each read as `{}` (the base is
+    read again)."""
+    con, shards = chain["con"], chain["shards"]
+    d = chain["steps"][1]["state"]
+    assert sc.read_bexact(con, d, shards) == _bexact(d)
+    partial = tmp_path / "partial"
+    partial.mkdir()
+    (partial / "bexact.parquet").write_bytes((d / "bexact.parquet").read_bytes())
+    other = tmp_path / "other-base"
+    other.mkdir()
+    (other / "bexact.parquet").write_bytes((d / "bexact.parquet").read_bytes())
+    doc = json.loads((d / "bexact.json").read_text())
+    (other / "bexact.json").write_text(json.dumps({**doc, "base_rows": doc["base_rows"] + 1}))
+    tampered = tmp_path / "tampered"
+    tampered.mkdir()
+    (tampered / "bexact.json").write_text((d / "bexact.json").read_text())
+    rows = [{"q": k, "n": n} for k, n in sorted(_bexact(d).items())]
+    rows.append({"q": "zzz-not-a-candidate", "n": 0})  # Σ n unchanged: rows and digest catch it
+    pq.write_table(pa.Table.from_pylist(rows, schema=sc.XCOUNT_SCHEMA), tampered / "bexact.parquet")
+    assert [sc.read_bexact(con, x, shards) for x in (partial, other, tampered, tmp_path / "missing")] == [{}, {}, {}, {}]
+
