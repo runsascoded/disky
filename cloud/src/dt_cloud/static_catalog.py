@@ -44,7 +44,8 @@ from click import IntRange, argument, group, option
 
 from . import heartbeat as hb
 from .hex_runs import (
-    HexRule, drop_len_runs_sql, first_sql, grams_runs_sql, grams_sql, kept_runs_sql, occurs_sql, rule_json, runs_sql,
+    HexRule, drop_len_runs_sql, first_runs_sql, grams_runs_sql, grams_sql, kept_runs_sql, occurs_runs_sql, occurs_sql, rule_json,
+    runs_sql,
 )
 from .static_profile import data_bucket, scratch_bucket
 from .static_names import (
@@ -290,9 +291,23 @@ def census_shards(sx: Path, names: list[str], out: Path, floor_rows: int, jobs: 
 
 def first_hit_sql(L: int, rule: HexRule | None) -> str:
     """A suffix row `(s, l, par)` is the first hit of `left(s, L)`: it starts at the literal's first occurrence in the
-    name `l` (under `rule`: the first one the rule keeps) and the literal does not occur in the parent `par`."""
+    name `l` (under `rule`: the first one the rule keeps) and the literal does not occur in the parent `par`. Under a
+    rule, from the row's name's and parent's runs (columns `lr`, `pr`: `with_runs`): `instr` and integer compares, where
+    `first_sql`/`occurs_sql` run a regex over the name and the parent at every row and level."""
     x = f"left(s, {L})"
-    return f"{first_sql('l', x, rule)} = length(l) - length(s) + 1 AND NOT {occurs_sql('par', x, rule)}"
+    return f"{first_runs_sql('l', 'lr', x, rule)} = length(l) - length(s) + 1 AND NOT {occurs_runs_sql('par', 'pr', x, rule)}"
+
+
+def with_runs(con, table: str, rule: HexRule | None) -> None:
+    """Table `table` (columns `l`, `par`) with `lr` and `pr`, each name's and parent's runs (`runs_sql`), found once per
+    distinct string; without a rule, unchanged (`first_hit_sql` reads neither)."""
+    if rule is None:
+        return
+    con.execute(f"CREATE OR REPLACE TEMP TABLE _wrn AS SELECT l, {runs_sql('l', rule)} AS lr FROM (SELECT DISTINCT l FROM {table})")
+    con.execute(f"CREATE OR REPLACE TEMP TABLE _wrp AS SELECT par, {runs_sql('par', rule)} AS pr FROM (SELECT DISTINCT par FROM {table})")
+    con.execute(f"""CREATE OR REPLACE TABLE {table} AS SELECT {table}.*, n.lr, a.pr FROM {table}
+        JOIN _wrn AS n ON {table}.l = n.l JOIN _wrp AS a ON {table}.par = a.par""")
+    con.execute("DROP TABLE _wrn; DROP TABLE _wrp")
 
 
 def member_events(con, rows_sql: str, members: str, fresh: bool = True, rule: HexRule | None = None) -> str:
@@ -319,6 +334,8 @@ def member_events(con, rows_sql: str, members: str, fresh: bool = True, rule: He
         con.execute(f"CREATE OR REPLACE TABLE mx AS SELECT mx.* FROM mx SEMI JOIN ml ON left(mx.s, {L}) = ml.p")
         if con.execute("SELECT count(*) FROM mx").fetchone()[0] == 0:
             break
+        if L == 3:
+            with_runs(con, "mx", rule)
         hit = f"""SELECT left(s, {L}) AS q, {BUCKET} AS bucket, t0, t1, sign * size AS sz, sign * n_files AS nf FROM mx
             SEMI JOIN (SELECT p FROM ml WHERE member) AS mm ON left(mx.s, {L}) = mm.p
             WHERE {first_hit_sql(L, rule)}"""

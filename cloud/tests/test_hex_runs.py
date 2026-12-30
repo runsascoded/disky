@@ -12,8 +12,8 @@ import duckdb
 import pytest
 
 from dt_cloud.hex_runs import (
-    HexRule, drop_len_runs_sql, dropped, dropped_runs_sql, first_occurrence, first_sql, grams_runs_sql, grams_sql, hex_affected,
-    kept_positions, kept_runs_sql, kept_sql, occurs, occurs_sql, parse_rule, rule_from_json, runs_sql,
+    HexRule, drop_len_runs_sql, dropped, dropped_runs_sql, first_occurrence, first_runs_sql, first_sql, grams_runs_sql, grams_sql,
+    hex_affected, kept_positions, kept_runs_sql, kept_sql, occurs, occurs_runs_sql, occurs_sql, parse_rule, rule_from_json, runs_sql,
 )
 
 R = HexRule(16, 8)
@@ -147,7 +147,7 @@ def test_sql_equals_python(rule):
 def test_runs_forms_equal_python(rule):
     """The `*_runs_sql` forms (each string's runs found once, then integer compares) against the Python rule: the runs,
     the kept positions, `dropped` at every position and length, the drop length at every kept position (`m` is dropped
-    there iff `m` ≤ it) and the grams."""
+    there iff `m` ≤ it), the grams, and each literal's first occurrence (`test_sql_equals_python`'s literals)."""
     strs = sorted(set(_strings(400, 7) + [n for n, _ in KEPT] + ["é" + H64[:20] + "ü/" + H64[:16], "/" + H64, H64 + "/"]))
     con = duckdb.connect()
     con.execute("CREATE TABLE t (l VARCHAR)")
@@ -169,6 +169,11 @@ def test_runs_forms_equal_python(rule):
     grams = con.execute(f"SELECT l, list_sort({grams_runs_sql('l', 'runs', rule)}) FROM tr").fetchall()
     assert sorted(grams) == sorted(
         (x, sorted({x[p:p + m] for m in (1, 2) for p in range(len(x) - m + 1) if not dropped(x, p, m, rule)})) for x in strs)
+    lits = ["0", "a", "ab", "0a", "x", "abc", "0-", "-0", "a0b1", "f.", "0000", "xyz", H64[:4], H64[:17]] + [x[3:7] for x in strs[:40] if len(x) > 8]
+    con.execute("CREATE TABLE q (x VARCHAR)")
+    con.executemany("INSERT INTO q VALUES (?)", [(x,) for x in lits])
+    got = con.execute(f"SELECT l, x, {first_runs_sql('l', 'runs', 'x', rule)} - 1, {occurs_runs_sql('l', 'runs', 'x', rule)} FROM tr, q").fetchall()
+    assert sorted(got) == sorted((s, x, first_occurrence(x, s, rule), occurs(x, s, rule)) for s in strs for x in lits)
 
 def cases() -> dict:
     """The shared table for the TS `occurs`: per rule, strings × literals → first occurrence, suffix starts, hex-affected."""

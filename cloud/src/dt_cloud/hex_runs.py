@@ -239,6 +239,24 @@ def drop_len_runs_sql(runs: str, p: str, rule: HexRule | None) -> str:
     return f"coalesce(list_max(list_transform({_inside(runs, p)}, lambda hr: hr.e - {p} + 1)), 0)"
 
 
+def first_runs_sql(l: str, runs: str, x: str, rule: HexRule | None) -> str:
+    """SQL: `first_sql` from `l`'s `runs` (`runs_sql`): its first occurrence by `instr` unless the rule drops it, else the
+    first position the rule keeps."""
+    if rule is None:
+        return f"instr({l}, {x})"
+    m, i = f"length({x})", f"instr({l}, {x})"
+    scan = (f"coalesce(list_min(list_filter(range(1, length({l}) - {m} + 2), "
+            f"lambda fp: substring({l}, fp, {m}) = {x} AND NOT {dropped_runs_sql(runs, 'fp', m, rule)})), 0)")
+    return f"(CASE WHEN {i} = 0 THEN 0 WHEN len({runs}) = 0 THEN {i} WHEN NOT {dropped_runs_sql(runs, i, m, rule)} THEN {i} ELSE {scan} END)"
+
+
+def occurs_runs_sql(l: str, runs: str, x: str, rule: HexRule | None) -> str:
+    """SQL: `occurs_sql` from `l`'s `runs` (`runs_sql`)."""
+    if rule is None:
+        return f"contains({l}, {x})"
+    return f"({first_runs_sql(l, runs, x, rule)} > 0)"
+
+
 def grams_runs_sql(l: str, runs: str, rule: HexRule | None) -> str:
     """SQL: `grams_sql` from `runs` (`runs_sql`)."""
     if rule is None:

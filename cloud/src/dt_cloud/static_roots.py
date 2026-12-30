@@ -29,7 +29,7 @@ import pyarrow.parquet as pq
 from click import IntRange, argument, group, option
 
 from .hex_runs import HexRule, grams_runs_sql, occurs_sql, runs_sql
-from .static_catalog import CHUNK_ROWS, PARENT, first_hit_sql
+from .static_catalog import CHUNK_ROWS, PARENT, first_hit_sql, with_runs
 from .static_profile import data_bucket, scratch_bucket
 from .static_names import (
     _batches, CODEC, NAME, OPEN, PREFIX, _task, connect, err, gen_rule_at, q, read_json,
@@ -94,6 +94,8 @@ def member_roots(con, rows_sql: str, members: str, into: str, agg: bool | str = 
         con.execute(f"CREATE OR REPLACE TABLE rx AS SELECT rx.* FROM rx SEMI JOIN rl ON left(rx.s, {L}) = rl.p")
         if con.execute("SELECT count(*) FROM rx").fetchone()[0] == 0:
             break
+        if L == 3:
+            with_runs(con, "rx", rule)
         hit = f"""SELECT left(s, {L}) AS q, depth, path, usr, vf, vt, size, n_files FROM rx
             SEMI JOIN (SELECT p FROM rl WHERE member) AS mm ON left(rx.s, {L}) = mm.p
             WHERE {first_hit_sql(L, rule)}"""
