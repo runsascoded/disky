@@ -19,7 +19,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@open-athena/auth": "github:Open-Athena/auth#0b9c44c9e8c9599677122fede9645df5d4c57f79",
+    "@open-athena/auth": "github:Open-Athena/auth#5fe1ef54636f5a3998015972433588c2681ca870",
     "@resvg/resvg-wasm": "^2.6.2",
     "tk-og": "github:hudcostreets/tk#274915cdd86124816d30d0292027fd6e3a523b74&path:/js/packages/tk-og"
   },

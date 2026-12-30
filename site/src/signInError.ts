@@ -1,11 +1,10 @@
 /** `?error=` on `/signin` → what to tell the person. The Functions send the adapter's reason (`google:<why>`, `oa:<why>`)
- *  or `link` for a dead emailed link. `?sso=` is the silent sign-in's marker (specs/oa-login-rp.md phase 2), never an
+ *  (a dead emailed link gets the auth package's own page). `?sso=` is the silent sign-in's marker (specs/oa-login-rp.md phase 2), never an
  *  error: nobody asked for that attempt, and the wall's buttons are the answer. `broker`: what the wall calls a broker
  *  that isn't OA's (`/auth/oa/client`'s `brand`); unset, OA's own copy. */
 export function signInError(search: string, broker?: string): string | undefined {
   const code = new URLSearchParams(search).get('error')
   if (!code) return undefined
-  if (code === 'link') return 'That sign-in link is no longer valid — it may have expired or already been used. Ask for a fresh code below.'
   if (code.startsWith('google:')) {
     const why = code.slice('google:'.length)
     const replay = /state|nonce/.test(why)

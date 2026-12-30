@@ -4,7 +4,9 @@
  * `authRoutes` catch-all, so there's no route-precedence ambiguity:
  *   POST /auth/email/start   -> email a magic link + 6-digit code (constant reply)
  *   POST /auth/email/code    -> verify the code, mint the session in this tab
- *   GET  /auth/email/verify  -> magic-link landing: mint + 302 to `next`
+ *   GET  /auth/email/verify  -> magic-link landing: in the browser that asked, mint + 302 to `next`;
+ *                              elsewhere a page that signs in by POST here once shown (mail scanners
+ *                              spend nothing); a dead link gets a page offering a fresh one
  *   GET  /auth/email/poll    -> original tab polls for the link being clicked
  * All converge on the same `gate.signIn` as Google — same D1 policy, sessions,
  * scopes. Dormant (503) until RESEND_API_KEY + MAIL_FROM are set.
@@ -28,21 +30,7 @@ export const onRequest = async (ctx: EmailCtx): Promise<Response> => {
   switch (seg) {
     case 'start': return handlers.start({ request, waitUntil: ctx.waitUntil })
     case 'code': return markDevSession(await handlers.verifyCode({ request }), ctx.env)
-    case 'verify': {
-      const res = await handlers.verifyLink({ request })
-      // A dead link (expired, already used, unknown) bounces to `next` with no
-      // session — which just re-shows the wall with no explanation. Say why on
-      // the sign-in page instead. A policy denial keeps the adapter's own
-      // `?denied=<email>` bounce (the wall unfolds request-access for it).
-      const loc = res.headers.get('location') ?? '/'
-      if (res.status === 302 && !res.headers.get('set-cookie') && !loc.includes('?denied=')) {
-        return new Response(null, {
-          status: 302,
-          headers: { location: `/signin?error=link&next=${encodeURIComponent(loc)}`, 'cache-control': 'no-store' },
-        })
-      }
-      return markDevSession(res, ctx.env)
-    }
+    case 'verify': return markDevSession(await handlers.verifyLink({ request }), ctx.env)
     case 'poll': return handlers.poll({ request })
     default: return new Response('not found\n', { status: 404 })
   }
