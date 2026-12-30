@@ -83,6 +83,11 @@ class Backend(ABC):
     def cancel(self, run: Run) -> None:
         """After an interrupted run ends: cancel whatever task it left running."""
 
+    def relaunch(self, run: Run, rc: int) -> str | None:
+        """After the run exited `rc` (nonzero, not interrupted): why the head should start it once more, resuming (the
+        engine failed, not a task, and the run's finished tasks are cached), else None. Readies the run for `start`."""
+        return None
+
     @abstractmethod
     def error(self, run: Run, rc: int) -> str:
         """A failed run's one-line reason: the first failed step, where known."""

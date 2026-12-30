@@ -8,7 +8,10 @@ It stamps the scan's identity once (`SNAP_ID`, `GEN`, `DT_JOB_START`), starts it
 line (Nextflow finds a session only there; its cache is in the work store, `NXF_CLOUDCACHE_PATH`), writes the params
 and the executor config from the profile, runs Nextflow with `-resume <session>`, and finishes the record with
 Nextflow's exit status (the first failed task named) and the labelled cost of its tasks. Re-running the head for a
-failed scan (`SNAP_ID=<scan> GEN=<its gen>`), anywhere, re-runs only the tasks that didn't finish.
+failed scan (`SNAP_ID=<scan> GEN=<its gen>`), anywhere, re-runs only the tasks that didn't finish. The head does that
+itself, once, when nf-google aborted the run over a Batch job that failed before its task existed (`NF_TASK_NOT_FOUND`);
+on google-batch it reads each job the run creates until it ends (`NfJobs`), so such a job's last status event is kept
+before Nextflow deletes it.
 
 A TERM / INT (a cancelled or preempted head job) stops Nextflow's process group (the JVM is the launcher script's
 child), waits `NF_SWEEP_DELAY` (30 s: a submit in flight lands after Nextflow exits), cancels whatever Batch job still
@@ -29,6 +32,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Mapping
@@ -257,6 +261,102 @@ def fallback_block(label: str, m: Machine) -> list[str]:
             "        }",
             "    }"]
     return out
+
+
+#: nf-google 1.29.1 (and 1.30.1, Nextflow's master on 2026-12-30) on a Batch job that FAILED before its task existed:
+#: `checkIfCompleted` reads task 0's exit code (`getExitCode`) before the job's own error, so its NOT_FOUND escapes the
+#: status poll; Nextflow deletes the job and aborts the run, and no errorStrategy sees it (only a `ProcessException`
+#: reaches one). gcs's 12-30T0703 scan: `index_rows` (e2-standard-2), 35 s after its submit.
+NF_TASK_NOT_FOUND = re.compile(r'NOT_FOUND: Resource "projects/[^"]*/jobs/(?P<job>[^/"]+)/taskGroups/[^/"]+/tasks/\d+" was not found')
+#: nf-google's line for each Batch job it creates (`.nextflow.log` is at debug, Nextflow's default).
+NF_JOB_SUBMITTED = re.compile(r"\[GOOGLE BATCH\] Process `(?P<name>[^`]+)` submitted > job=(?P<job>[^;\s]+);")
+NF_JOB_ENDED = ("SUCCEEDED", "FAILED", "DELETION_IN_PROGRESS")
+#: How often `NfJobs` reads the run's live jobs: Nextflow polls every 10 s, then deletes a job its poll threw on.
+NF_JOBS_EVERY_S = 5.0
+
+
+def lost_job(log: Path) -> str | None:
+    """The Batch job nf-google lost (`NF_TASK_NOT_FOUND`) in a Nextflow log, else None."""
+    try:
+        text = log.read_text(errors="replace")
+    except OSError:
+        return None
+    m = NF_TASK_NOT_FOUND.search(text)
+    return m["job"] if m else None
+
+
+class NfJobs:
+    """The run's Batch jobs, read until each ends: the ones nf-google created (`NF_JOB_SUBMITTED` in the run's
+    `.nextflow.log`), each read (`get`: the job, or None once deleted) once a `poll`. A FAILED one's latest status event
+    is kept (`failed`: job → (task, event)). Nextflow deletes a job whose status poll threw (`NF_TASK_NOT_FOUND`), so
+    this is the only read of why it failed. `poll` never raises on a read: an unreadable job is read again next time."""
+
+    def __init__(self, log: Path, get, note=err):
+        self.log, self.get, self.note = log, get, note
+        self.ino: int | None = None
+        self.offset = 0
+        self.live: dict[str, str] = {}
+        self.failed: dict[str, tuple[str, str]] = {}
+        self.errors = 0
+
+    def _submitted(self) -> None:
+        try:
+            st = self.log.stat()
+        except OSError:
+            return
+        if st.st_ino != self.ino or st.st_size < self.offset:  # a new run's log (Nextflow rotates the old one)
+            self.ino, self.offset = st.st_ino, 0
+        if st.st_size <= self.offset:
+            return
+        with self.log.open("rb") as f:
+            f.seek(self.offset)
+            chunk = f.read(st.st_size - self.offset)
+        end = chunk.rfind(b"\n") + 1
+        self.offset += end
+        for m in NF_JOB_SUBMITTED.finditer(chunk[:end].decode(errors="replace")):
+            self.live.setdefault(m["job"], m["name"])
+
+    def poll(self) -> None:
+        self._submitted()
+        for job, name in list(self.live.items()):
+            try:
+                doc = self.get(job)
+            except Exception:  # noqa: BLE001 — read again next poll
+                self.errors += 1
+                continue
+            if doc is None:
+                self.live.pop(job, None)
+                continue
+            status = doc.get("status") or {}
+            state = status.get("state")
+            if state == "FAILED" and job not in self.failed:
+                events = status.get("statusEvents") or []
+                last = max(events, key=lambda e: e.get("eventTime", "")) if events else {}
+                self.failed[job] = (name, last.get("description") or "no status event")
+                self.note(f"scan head: Batch job {job} ({name}) FAILED: {self.failed[job][1]}")
+            if state in NF_JOB_ENDED:
+                self.live.pop(job, None)
+
+    def run(self, stop: threading.Event, every: float = NF_JOBS_EVERY_S) -> None:
+        while not stop.wait(every):
+            try:
+                self.poll()
+            except Exception:  # noqa: BLE001 — a view of the run, never its failure
+                self.errors += 1
+
+
+def batch_job_or_none(name: str, region: str | None) -> dict | None:
+    """The Batch job `name`, or None once it is gone (404)."""
+    from requests import HTTPError
+
+    from .gcp import batch_job
+
+    try:
+        return batch_job(name, region=region)
+    except HTTPError as e:
+        if e.response is not None and e.response.status_code == 404:
+            return None
+        raise
 
 
 def first_failed(trace: Path) -> str | None:
@@ -544,6 +644,9 @@ class NextflowBackend(Backend):
         self.proc: subprocess.Popen | None = None
         self.seen_cached: tuple[str, ...] = ()
         self.tasks = NfTasks()
+        self.jobs: NfJobs | None = None
+        self.watching: threading.Event | None = None
+        self.lost: str | None = None
 
     def _cloud(self, run: Run) -> bool:
         return run.profile.executor.kind != "local"
@@ -579,6 +682,37 @@ class NextflowBackend(Backend):
         # its stdout through `tasks` on the way to ours: what it submits, for the liveness line (`status`)
         self.proc = subprocess.Popen(self.argv, cwd=run.launch, env=self.nf_env, start_new_session=True, stdout=subprocess.PIPE)
         self.pump = self.tasks.pump(self.proc.stdout, sys.stdout)
+        if run.profile.executor.kind == "google-batch":
+            region = run.profile.executor.region
+            self.jobs = self.jobs or NfJobs(run.launch / ".nextflow.log", lambda job: batch_job_or_none(job, region))
+            self.watching = threading.Event()
+            threading.Thread(target=self.jobs.run, args=(self.watching,), daemon=True, name="nf-jobs").start()
+
+    def _unwatch(self) -> None:
+        if self.watching is not None:
+            self.watching.set()
+
+    def _lost(self, job: str) -> str:
+        """nf-google's lost job (`NF_TASK_NOT_FOUND`), with its last status event when `NfJobs` read it in time."""
+        name, event = (self.jobs.failed.get(job) if self.jobs else None) or (None, None)
+        return f"nf-google lost Batch job {job}{f' ({name})' if name else ''}: it failed before its task existed" + (
+            f" ({event})" if event else " (its status gone with it)")
+
+    def relaunch(self, run: Run, rc: int) -> str | None:
+        """Once, when nf-google lost a job (`NF_TASK_NOT_FOUND`): Nextflow aborted on an engine error, not a task's, so the
+        same `-resume <session>` reruns only the unfinished tasks (what a resume by hand would). The attempt's receipt
+        goes up first, and its reports are kept beside the next's (`<name>.attempt-1.<ext>`: Nextflow won't overwrite them)."""
+        if self.lost or not (job := lost_job(run.launch / ".nextflow.log")):
+            return None
+        self._unwatch()
+        self.lost = self._lost(job)
+        self._receipt(run, rc, None, [])
+        for name in REPORTS:
+            src = run.launch / name
+            if src.exists():
+                src.replace(src.with_name(f"{src.stem}.attempt-1{src.suffix}"))
+        self.tasks, self.seen_cached = NfTasks(), ()
+        return f"{self.lost}; Nextflow exit {rc}; its finished tasks are cached"
 
     def wait(self, timeout: float) -> int | None:
         try:
@@ -630,19 +764,25 @@ class NextflowBackend(Backend):
 
     def error(self, run: Run, rc: int) -> str:
         f = first_failed(run.launch / "trace.tsv")
-        return f"nextflow exit {rc}" + (f": {f} failed" if f else "") + f" (session {run.session})"
+        job = lost_job(run.launch / ".nextflow.log")
+        return (f"nextflow exit {rc}" + (f": {f} failed" if f else "") + (f"; {self._lost(job)}" if job else "")
+                + (f"; resumed once after: {self.lost}" if self.lost else "") + f" (session {run.session})")
 
     def finish(self, run: Run, rc: int, signal: int | None) -> None:
-        from . import scan_ownership
-        from .blobstore import Store
-
+        self._unwatch()
         trace = run.launch / "trace.tsv"
         if not self._cloud(run):
             echo_task_logs(trace, Path(run.profile.work.rstrip("/")) / "work")
-        reports = publish_reports(run.profile, run.scan, run.launch)
+        self._receipt(run, rc, signal, publish_reports(run.profile, run.scan, run.launch))
+
+    def _receipt(self, run: Run, rc: int, signal: int | None, reports: list[str]) -> None:
+        """This attempt's ownership receipt over its trace (each `start` is an attempt of its own). Never fails the run."""
+        from . import scan_ownership
+        from .blobstore import Store
+
         try:
             with TemporaryDirectory(dir=run.launch, prefix='.ownership-') as snapshot_dir:
-                snapshot = scan_ownership.snapshot_trace(trace, Path(snapshot_dir) / 'trace.tsv')
+                snapshot = scan_ownership.snapshot_trace(run.launch / "trace.tsv", Path(snapshot_dir) / 'trace.tsv')
                 doc = scan_ownership.receipt(self.ownership, snapshot, dt.datetime.now(dt.timezone.utc).isoformat(), rc,
                                              signal, reports)
                 store = Store(run.profile.work)
@@ -752,6 +892,7 @@ def head(profile_path: Path, nf_dir: Path, launch: Path | None, *, reproc: bool 
             backend.interrupt()
 
     prev = {s: signal.signal(s, stop) for s in (signal.SIGTERM, signal.SIGINT)}
+    relaunched = False
     try:
         beat = head_beat(env, run_id) if recording and run_id else None
         while True:
@@ -761,6 +902,11 @@ def head(profile_path: Path, nf_dir: Path, launch: Path | None, *, reproc: bool 
                 _record(dag_cmd, [run_id, str(dag)])
             set_detail(backend.status(run))
             if (rc := backend.wait(10)) is not None:
+                if rc and not stopped and not relaunched and (why := backend.relaunch(run, rc)):
+                    relaunched = True
+                    err(f"scan head: {why}: resuming the run once")
+                    backend.start(run)
+                    continue
                 break
     finally:
         for s, h in prev.items():

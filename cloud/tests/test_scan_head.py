@@ -837,3 +837,137 @@ def test_boot_image_executor_config():
         "    batch.bootDiskImage = 'batch-debian'",
         "}",
     ]
+
+
+NOT_FOUND = ('io.grpc.StatusRuntimeException: NOT_FOUND: Resource "projects/123/locations/us-east1/jobs/'
+             'nf-4a2a8771-1798619276372/taskGroups/group0/tasks/0" was not found')
+
+
+def test_lost_job_reads_nf_googles_not_found_on_a_task(tmp_path):
+    """`NF_TASK_NOT_FOUND`: nf-google reading task 0 of a Batch job that failed before its task existed (gcs's
+    12-30T0703 scan). Another NOT_FOUND, or none, is not it."""
+    log = tmp_path / ".nextflow.log"
+    log.write_text("Dec-30 08:28:33.101 [Task monitor] DEBUG n.processor.TaskProcessor - Handling unexpected condition for\n"
+                   "  task: name=index_rows; work-dir=gs://w/work/ab/cd\n"
+                   f"  error [com.google.api.gax.rpc.NotFoundException]: {NOT_FOUND}\n")
+    assert H.lost_job(log) == "nf-4a2a8771-1798619276372"
+    log.write_text('NOT_FOUND: Resource "projects/123/buckets/b/objects/x" was not found\n')
+    assert (H.lost_job(log), H.lost_job(tmp_path / "missing.log")) == (None, None)
+
+
+def test_nf_jobs_keeps_a_failed_jobs_last_event_before_nextflow_deletes_it(tmp_path):
+    """`NfJobs`: the jobs nf-google's log says it created, each read until it ends (or is gone); a FAILED one's latest
+    status event kept and noted once; a read that fails is tried again next poll; a rotated log is read from its start."""
+    log = tmp_path / ".nextflow.log"
+    sub = "Dec-30 08:27:58.095 [Task submitter] DEBUG n.c.g.batch.GoogleBatchTaskHandler - [GOOGLE BATCH] Process `{}` submitted > job={}; uid=u; work-dir=gs://w\n"
+    log.write_text(sub.format("index_rows", "nf-a-1") + sub.format("static_names", "nf-b-2") + sub.format("index", "nf-c-3")[:40])
+    answers = {
+        "nf-a-1": [{"status": {"state": "QUEUED"}},
+                   {"status": {"state": "FAILED", "statusEvents": [
+                       {"eventTime": "2026-12-30T08:28:20Z", "description": "Job state is set from QUEUED to SCHEDULED"},
+                       {"eventTime": "2026-12-30T08:28:25Z", "description": "Job state is set from SCHEDULED to FAILED: no VM"},
+                       {"eventTime": "2026-12-30T08:28:21Z", "description": "an earlier event, listed later"},
+                   ]}}],
+        "nf-b-2": [RuntimeError("HTTP 503"), {"status": {"state": "RUNNING"}}, None],
+    }
+
+    def get(job):
+        a = answers[job].pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    notes: list[str] = []
+    jobs = H.NfJobs(log, get, notes.append)
+    jobs.poll()
+    assert (jobs.live, jobs.failed, jobs.errors) == ({"nf-a-1": "index_rows", "nf-b-2": "static_names"}, {}, 1)
+    jobs.poll()
+    assert (jobs.live, jobs.failed) == ({"nf-b-2": "static_names"}, {"nf-a-1": ("index_rows", "Job state is set from SCHEDULED to FAILED: no VM")})
+    jobs.poll()
+    assert (jobs.live, notes) == ({}, ["scan head: Batch job nf-a-1 (index_rows) FAILED: Job state is set from SCHEDULED to FAILED: no VM"])
+    log.rename(tmp_path / ".nextflow.log.1")
+    log.write_text(sub.format("index", "nf-d-4"))
+    answers["nf-d-4"] = [{"status": {"state": "SUCCEEDED"}}]
+    jobs.poll()
+    assert (jobs.live, list(jobs.failed)) == ({}, ["nf-a-1"])
+
+
+class RelaunchingBackend(FakeBackend):
+    """`FakeBackend` whose run exits each of `codes` in turn, and that asks for one relaunch after a failure."""
+
+    def __init__(self, codes: list[int], term: bool = False):
+        super().__init__(codes[-1], term)
+        self.codes = list(codes)
+
+    def wait(self, timeout):
+        self.waits += 1
+        if self.term and self.waits == 1:
+            os.kill(os.getpid(), signal.SIGTERM)
+            return None
+        if self.waits % 2:
+            return None
+        return self.codes.pop(0) if not self.term else 0
+
+    def relaunch(self, run, rc):
+        self.calls.append(("relaunch", rc))
+        return "nf-google lost Batch job nf-x"
+
+
+@pytest.mark.parametrize("codes, term, rc, calls", [
+    ([1, 0], False, 0, [("start",), ("relaunch", 1), ("start",), ("finish", 0, None)]),
+    ([1, 1], False, 1, [("start",), ("relaunch", 1), ("start",), ("finish", 1, None)]),
+    ([0], False, 0, [("start",), ("finish", 0, None)]),
+    ([0], True, 143, [("start",), ("interrupt",), ("cancel",), ("finish", 143, signal.SIGTERM)]),
+], ids=["resumed", "failed-again", "ok", "terminated"])
+def test_head_resumes_once_when_its_backend_says_so(tmp_path, monkeypatch, codes, term, rc, calls):
+    """A failed run whose backend gives a reason (`relaunch`: nf-google lost a job) is started once more, resuming; a
+    second failure finishes the run, and an interrupted or clean one is never relaunched."""
+    fake = RelaunchingBackend(codes, term)
+    assert _drive(tmp_path, monkeypatch, fake)[0] == rc
+    assert [c for c in fake.calls if c[0] not in ("prepare", "store_preview")] == calls
+
+
+def test_nextflow_backend_resumes_after_nf_google_loses_a_job(tmp_path, monkeypatch):
+    """`NextflowBackend.relaunch` end to end: the first attempt's Nextflow log has `NF_TASK_NOT_FOUND`, so the head
+    publishes that attempt's receipt, keeps its trace as `trace.attempt-1.tsv` (Nextflow won't overwrite a report), and
+    runs the same command again; the second attempt's receipt is its own. A run that fails that way twice says both."""
+    from uuid import UUID
+
+    prof, launch, work = tmp_path / 'profile.yml', tmp_path / 'launch', tmp_path / 'nf'
+    attempts = iter(UUID(int=i) for i in range(1, 9))
+    monkeypatch.setattr(H.uuid, 'uuid4', lambda: next(attempts))
+    argvs: list[list[str]] = []
+
+    def run_with(codes):
+        codes = iter(codes)
+
+        def popen(argv, **kwargs):
+            code = next(codes)
+            argvs.append(argv)
+            (launch / 'trace.tsv').write_text('task_id\thash\tnative_id\tname\tstatus\texit\tworkdir\n'
+                                              f'1\tab/cccccc\t-\tindex\t{"ABORTED" if code else "CACHED"}\t-\t{work}/work/ab/cc\n')
+            (launch / '.nextflow.log').write_text(f"  error [com.google.api.gax.rpc.NotFoundException]: {NOT_FOUND}\n" if code else "ok\n")
+            return SimpleNamespace(pid=0, stdout=BytesIO(), wait=lambda timeout: code)
+
+        monkeypatch.setattr(H.subprocess, 'Popen', popen)
+
+    prof.write_text(f'deployment: fix\nexecutor: {{kind: local}}\nwork: {work}\ndata: {tmp_path}/data\n'
+                    "layout: {layer2: 'l2/{scan}/', snapshots: ''}\nsources: [s3://a]\n"
+                    'skip: [static-names, digest, interval-store, warm-cache, probe]\noptions: {list: {import: true}}\n')
+    env = {**LABELS, 'DT_RUN_ID': 'run-1', 'SNAP_ID': '2026-12-30T0703', 'GEN': 'g1', 'DT_RECORD': 'off'}
+    run_with([1, 0])
+    assert H.head(prof, NF, launch, env=dict(env)) == 0
+    assert (len(argvs), argvs[0] == argvs[1], sorted(p.name for p in launch.glob('trace*.tsv'))) == (
+        2, True, ['trace.attempt-1.tsv', 'trace.tsv'])
+    receipts = [json.loads(p.read_text()) for p in sorted((work / 'ownership').rglob('receipt.json'))]
+    assert [(d['identity']['head_attempt'][-1], d['outcome']['status'], d['trace']['tasks'][0]['cached']) for d in receipts] == [
+        ('1', 'failed', False), ('2', 'succeeded', True)]
+
+    backend = H.NextflowBackend(NF)
+    run = SimpleNamespace(launch=launch, session='s1')
+    (launch / '.nextflow.log').write_text(f"  error [com.google.api.gax.rpc.NotFoundException]: {NOT_FOUND}\n")
+    backend.lost = backend._lost("nf-4a2a8771-1798619276372")
+    assert backend.error(run, 1) == (
+        "nextflow exit 1; nf-google lost Batch job nf-4a2a8771-1798619276372: it failed before its task existed (its status gone "
+        "with it); resumed once after: nf-google lost Batch job nf-4a2a8771-1798619276372: it failed before its task existed "
+        "(its status gone with it) (session s1)")
