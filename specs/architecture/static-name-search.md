@@ -221,6 +221,26 @@ gcs's first scan on image `22eeae19d` (12-30T1340, run `gcs-usage-snapshot-c49fd
 
 With little new, the catalog's `members` step was 85% of its append: it reread the base rows of every candidate that wasn't a member, the same rows each scan. cloud bd07f2190 carries those counts in the scan's state (`bexact`, specs/append-open-state.md), so from the second scan on an image with it, only new candidates are read from the base.
 
+### `bexact` on cw (2026-12-30/31)
+
+cw's first two scans on image `9e0e8478c7ee` (cloud bd07f2190): 12-30T2013 had no `bexact` to read and wrote it; 12-31T0020 read it. Logs: `wt/cw` `tmp/sn-catalog-{2013,0020}-full.txt`.
+
+| step | 12-30T2013 (writes it) | 12-31T0020 (reads it) |
+|---|---:|---:|
+| merge the tiers' catalogs | 21.9 s (4 tiers) | 20.4 s (2) |
+| catalog append | 182.4 s | 107.5 s |
+| … previous cells | 4.1 s | 4.3 s |
+| … candidates (carried; xcount over 8 / 9 scans) | 24.4 s (25,563) | 9.6 s (25,722) |
+| … members | 74.8 s (1,059 base counts read) | 7.6 s (46 read, 1,028 carried) |
+| … … RSS peak | 11.73 GiB | 6.64 GiB |
+| … the last scan's events (long members) | 22.0 s (67,629) | 22.2 s (67,660) |
+| … new members' history | 40.5 s (31) | 46.6 s (43) |
+| … cells | 16.7 s | 17.4 s |
+| … catalog RSS peak (at cells) | 19.95 GiB | 16.21 GiB |
+| diff against the tiers | 4.4 s | 3.3 s |
+
+`members` went from 74.8 to 7.6 s and no longer raises the catalog's RSS (6.64 GiB is the previous cells' peak). Before `bexact` it was 63 s on cw's 12-30T0337 (table above). The append is now led by new members' history (46.6 s, which grows with how many members join), then the last scan's events (22.2 s) and cells (17.4 s).
+
 ### Validation runs (2026-10-08)
 
 - **Local** (`cloud/tests/test_static_names.py`): intervals equal a sequential-ingest oracle (v1/v2 mix, duplicate v1 rows, absence gaps, rounding ties) at 1 and 4 ranges; ranges partition the key space; `append` is byte-identical to a rebuild (intervals and histogram files) with matching digests and delta; suffix rows equal brute force; the reader's per-bucket first-hit answers equal brute force for every date; the restated kernel equals pyrmts' `_intervals_sql`.

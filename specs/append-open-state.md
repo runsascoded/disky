@@ -54,6 +54,7 @@ After the candidates, the `members` step decides which become members: a candida
 - **State:** `bexact.parquet` beside `xcount.parquet`, `(q, n)` sorted by `q`: each candidate that isn't a member after scan `D`, with its `base.exact`. `bexact.json` (written after it) = `{base_groups, base_rows, rows, n_sum, digest}`.
 - **Read** in the next scan's `members` step only when the catalog is carried (the previous `xcount` was trusted) and the JSON names the same base (its row groups and rows) and matches the parquet's digest; else nothing is read, and every count comes from the base as before. A key it doesn't hold (a new candidate) is read from the base and added. The new state keeps every carried key that is still not a member.
 - **Effect:** the cells are the same either way; only which keys are read from the base changes (`test_carried_appends_reuse_base_counts`: the carried append reads the refold's keys less those the previous `bexact` held). The first scan on an image with it reads everything and writes it; the scans after read only new candidates.
+- **Measured** on cw (image `9e0e8478c7ee`): 12-30T2013 read all 1,059 counts and wrote them; 12-31T0020 carried 1,028 of 1,074 and read 46, and `members` went from 74.8 to 7.6 s, its RSS peak from 11.73 to 6.64 GiB (`specs/architecture/static-name-search.md`, "`bexact` on cw").
 - **Uploaded, pruned** with `xcount`: its JSON after the data files (`upload_tree(last=…)`, `static_local.publish_order`), and `state/<prev>/` goes with its day.
 
 ### Retention (`FOLDED_RETAIN`)
