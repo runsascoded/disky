@@ -241,6 +241,25 @@ cw's first two scans on image `9e0e8478c7ee` (cloud bd07f2190): 12-30T2013 had n
 
 `members` went from 74.8 to 7.6 s and no longer raises the catalog's RSS (6.64 GiB is the previous cells' peak). Before `bexact` it was 63 s on cw's 12-30T0337 (table above). The append is now led by new members' history (46.6 s, which grows with how many members join), then the last scan's events (22.2 s) and cells (17.4 s).
 
+### `bexact` on gcs (2026-12-31)
+
+gcs's last scan without it and its first scan with it: 12-31T0706 (the scheduled run, image `22eeae19d`, a full day's changes) and 12-31T1358 (manual, image `8bf026fdc` = cloud ea6ecc399, a small delta; no earlier scan had a `bexact` to carry, so it read every count and wrote it). Generation `2026-10-08c.c004`. Logs: gcs's `sn-catalog-2026-12-31-1358-151924`.
+
+| step | 12-31T0706 (no `bexact`) | 12-31T1358 (writes it) |
+|---|---:|---:|
+| scans past the base | 46 | 47 |
+| merge the tiers' catalogs | not sent | 13.8 s (5 tiers; 15,043,092 → 14,944,011 rows) |
+| catalog append | 113.9 s | 110.6 s |
+| … previous cells | not sent | 2.1 s (RSS 5.11 GiB) |
+| … candidates (carried) | 43,263 | 3.9 s (43,266) |
+| … members (0 new; 116,826 members) | 97.6 s (RSS peak 15.14 GiB) | 94.7 s (0 of 2,477 carried; RSS peak 15.18 GiB) |
+| … the last scan's events (99,898 long members) | 1.4 s | 1.0 s |
+| … cells | 8.7 s (RSS 18.88 GiB) | 8.9 s (RSS 18.89 GiB) |
+| diff against the tiers | 6.7 s | 6.6 s |
+| catalog total | not sent | 136.1 s |
+
+The scan took 13:58–16:04Z (index 49 m 18 s, static_names 18 m 50 s, interval_store 28 m 31 s, post 11 m 49 s). Its `bexact.parquet` holds 2,477 counts in 13,227 B: on gcs only 2,477 of 43,266 candidates aren't members (cw: 1,074 of 25,722). Reading those 2,477 counts is what `members` spends its RSS on: `BaseShards.prefetch` decodes at most two edge row groups' `s` column per key (≤ 4,954 groups, about 2 MiB each decoded) and keeps them (`BaseShards.cols`), the 5.11 → 15.18 GiB rise. Only keys `bexact` doesn't hold are read, so the second scan (the 01-01 07:00Z run) should show `members` in seconds and its RSS peak at the previous cells' 5.11 GiB, as cw's went from 74.8 to 7.6 s. If `members` is still near 95 s there, its time is spent elsewhere.
+
 ### Validation runs (2026-10-08)
 
 - **Local** (`cloud/tests/test_static_names.py`): intervals equal a sequential-ingest oracle (v1/v2 mix, duplicate v1 rows, absence gaps, rounding ties) at 1 and 4 ranges; ranges partition the key space; `append` is byte-identical to a rebuild (intervals and histogram files) with matching digests and delta; suffix rows equal brute force; the reader's per-bucket first-hit answers equal brute force for every date; the restated kernel equals pyrmts' `_intervals_sql`.
