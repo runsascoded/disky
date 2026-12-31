@@ -26,15 +26,20 @@ class Mocks(pulumi.runtime.Mocks):
         return {}
 
 
-def run(config: dict) -> tuple[Mocks, dict]:
+def run(config: dict) -> list[tuple[str, str]]:
+    """Every resource the program registers under `config`, sorted, read once all of them have landed:
+    `pulumi.runtime.test` returns only after the program's outstanding registrations, so a resource that waits
+    on another's output (a domain on its project's name) is never missed. A program error is re-raised."""
     m = Mocks()
-    pulumi.runtime.set_mocks(m, project="dt", stack="prod", preview=False)
-    pulumi.runtime.set_all_config({f"dt:{k}": v if isinstance(v, str) else json.dumps(v) for k, v in config.items()})
-    return m, runpy.run_path(str(PROGRAM))
 
+    @pulumi.runtime.test
+    def program():
+        pulumi.runtime.set_mocks(m, project="dt", stack="prod", preview=False)
+        pulumi.runtime.set_all_config({f"dt:{k}": v if isinstance(v, str) else json.dumps(v) for k, v in config.items()})
+        runpy.run_path(str(PROGRAM))
 
-def after(outputs: list, check) -> pulumi.Output:
-    return pulumi.Output.all(*outputs).apply(lambda _: check())
+    program()
+    return sorted(m.created)
 
 
 DASHBOARD = [
@@ -46,18 +51,12 @@ DASHBOARD = [
 ]
 
 
-@pulumi.runtime.test
 def test_minimal():
-    m, g = run(BASE)
-
-    def check():
-        assert sorted(m.created) == DASHBOARD
-    return after([g["dash"].d1.id, g["dash"].domain.id], check)
+    assert run(BASE) == DASHBOARD
 
 
-@pulumi.runtime.test
 def test_every_optional_block():
-    m, g = run({
+    assert run({
         **BASE,
         "branchAliases": [{"domain": "dev.disk.example.com", "branch": "dev"}],
         "kvName": "dt-cache",
@@ -65,21 +64,17 @@ def test_every_optional_block():
         "devDomain": "dev2.disk.example.com",
         "capturesBucket": "dt-captures",
         "capturesQueue": "dt-captures-q",
-    })
-
-    def check():
-        assert sorted(m.created) == sorted(DASHBOARD + [
-            ("cloudflare:index/pagesDomain:PagesDomain", "prod-dev-domain"),
-            ("cloudflare:index/dnsRecord:DnsRecord", "prod-dev-cname"),
-            ("cloudflare:index/workersKvNamespace:WorkersKvNamespace", "prod-cache-kv"),
-            ("cloudflare:index/pagesProject:PagesProject", "dev-pages"),
-            ("cloudflare:index/dnsRecord:DnsRecord", "dev-cname"),
-            ("cloudflare:index/pagesDomain:PagesDomain", "dev-domain"),
-            ("disky:cf:CaptureTrigger", "captures"),
-            ("cloudflare:index/queue:Queue", "captures-queue"),
-            ("cloudflare:index/r2BucketEventNotification:R2BucketEventNotification", "captures-notification"),
-        ])
-    return after([g["dash"].d1.id, g["dev"].id, g["trigger"].notification.id, *[d.id for d in g["dash"].branch_domains.values()]], check)
+    }) == sorted(DASHBOARD + [
+        ("cloudflare:index/pagesDomain:PagesDomain", "prod-dev-domain"),
+        ("cloudflare:index/dnsRecord:DnsRecord", "prod-dev-cname"),
+        ("cloudflare:index/workersKvNamespace:WorkersKvNamespace", "prod-cache-kv"),
+        ("cloudflare:index/pagesProject:PagesProject", "dev-pages"),
+        ("cloudflare:index/dnsRecord:DnsRecord", "dev-cname"),
+        ("cloudflare:index/pagesDomain:PagesDomain", "dev-domain"),
+        ("disky:cf:CaptureTrigger", "captures"),
+        ("cloudflare:index/queue:Queue", "captures-queue"),
+        ("cloudflare:index/r2BucketEventNotification:R2BucketEventNotification", "captures-notification"),
+    ])
 
 
 @pytest.mark.parametrize("extra, msg", [
