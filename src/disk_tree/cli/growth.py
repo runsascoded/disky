@@ -55,9 +55,9 @@ def explain(before: dict[str, int], after: dict[str, int], min_delta: int) -> li
 
     below: dict[str, list[str]] = {}
     for p in moved:
-        a = nearest_moved_ancestor(p)
-        if a is not None:
-            below.setdefault(a, []).append(p)
+        anc = nearest_moved_ancestor(p)
+        if anc is not None:
+            below.setdefault(anc, []).append(p)
     out = []
     for p in moved:
         ks = below.get(p)

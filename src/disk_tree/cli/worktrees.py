@@ -206,8 +206,8 @@ def repo_scopes(roots, depth: int) -> dict[str, list[str] | None]:
             continue  # ROOT holds the main worktree: `find_repos` covers it
         if repo not in scopes:
             scopes[repo] = [r]
-        elif scopes[repo] is not None:
-            scopes[repo].append(r)
+        elif (dirs := scopes[repo]) is not None:
+            dirs.append(r)
     return scopes
 
 
