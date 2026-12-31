@@ -40,7 +40,7 @@ canonical columns include `bucket, name, size_bytes, created, storage_class_id, 
 - SQLite metadata DB at `~/.config/disk-tree/disk-tree.db`
 - Index on `(path, time)` for efficient latest-scan-per-path queries
 
-**CLI** (`cli/`):
+**CLI** (`cli/`): `disky` (= `disky-engine` = `disk-tree`, kept until every deployment has moved) is the engine's root command, `disk_tree.cli.base.PluginGroup`, which adds the installed `disky.commands` entry points, each imported only when run: `dt-cloud` registers `cloud` (alias `c`), so `disky cloud <cmd>` = `dt-cloud <cmd>`.
 ```bash
 disk-tree index [URL]     # Scan a directory, an s3:// bucket, or an r2:// bucket (S3-compatible: lists
                           # through the bucket's endpoint — `DISK_TREE_R2_ENDPOINT_URL` or its

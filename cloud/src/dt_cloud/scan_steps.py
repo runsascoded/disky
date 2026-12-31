@@ -719,6 +719,9 @@ def _raise_nofile() -> None:
             continue
 
 
+#: The engine CLI, run by this interpreter rather than looked up on `PATH` by any of its names (`disky-engine`, `disk-tree`)
+ENGINE = [sys.executable, "-m", "disk_tree"]
+
 DEFAULT_IMPORT_ARGS = ["-e", "stream", "-j", "{nproc}", "-m"]
 
 
@@ -726,7 +729,7 @@ def _import(ctx: Ctx, bucket: str, kind: str, listing: Path) -> None:
     """One bucket's listing → its layer-2 in the data store (`<layer2>/<bucket>.parquet`, written whole)."""
     root = ctx.work / "l2" / bucket
     args = ctx.expand(ctx.opt("list", "import_args", DEFAULT_IMPORT_ARGS))
-    ctx.sh(["disk-tree", "import", *args, "-s", kind, "-t", f"{ctx.date}T00:00:00+00:00",
+    ctx.sh([*ENGINE, "import", *args, "-s", kind, "-t", f"{ctx.date}T00:00:00+00:00",
             "-l", f"{listing}/shard-*.parquet", "-b", bucket], env={env_name("ROOT"): str(root)})
     blobs = sorted((root / "scans").glob("*.parquet"))
     if not blobs:
@@ -777,7 +780,7 @@ def list_source(ctx: Ctx, uri: str | None) -> None:
         else:
             last = ["-l", prior]
     with ctx.phase(f"list {b}"):
-        ctx.sh(["disk-tree", "bulk-list", *ctx.opt("list", "bulk_args", []), uri,
+        ctx.sh([*ENGINE, "bulk-list", *ctx.opt("list", "bulk_args", []), uri,
                 *(["-E", endpoint] if endpoint else []), "-o", ctx.listing_out(b),
                 # the Hub lister is one rate-limited process (`-w` requests in flight); it refuses `-P`
                 *(["-P", src.procs or ctx.nproc] if src.kind != "hf" else []),

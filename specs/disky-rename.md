@@ -28,7 +28,7 @@ Today there are two: the Python engine CLI `disk-tree` (on PATH via the venv) an
 - `~/Library/Logs/disk-tree/` → `~/Library/Logs/disky/` (the app writes these; app session).
 
 ### 4. Code identifiers (mechanical)
-- Python package `disk_tree` → `disky` (dist name `disk-tree` → `disky`); `dt-cloud` may stay or become `disky-cloud`.
+- Python package `disk_tree` → `disky` (dist name `disk-tree` → `disky`). The `dt-cloud` command is `disky cloud` (Ryan, 2026-12-31; `cli-consolidation.md` P1: the `disky.commands` plugin, `dt-cloud` kept as an alias); whether its package `dt_cloud` / dist `dt-cloud` move too, and with this commit, is open.
 - npm `@disk-tree/react` → `@disky/react` (dist branch `dist/react` frozen legacy already; `@open-athena/treemap` is unaffected), site package name.
 - Do this in one commit on `cloud` (pure rename + import rewrite), right after a round of merges so deployment branches carry few deltas; git rename detection carries the rest.
 
