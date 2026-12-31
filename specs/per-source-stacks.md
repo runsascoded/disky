@@ -4,16 +4,16 @@
 
 **Question (Ryan):** should each public demo bucket get its own small disky stack (e.g. `disky.ctbk.dev` for `ctbk`, `disky.crashes.hccs.dev` for `crashes`, `disky.jct.rbw.sh` for `jc-taxes`), with r2.rbw.sh either retired or turned into a "thin" multi-source aggregator over them? The design goal: standing up a stack should be turnkey, especially a one-bucket one, so per-project tailoring stays inside that project's stack, and scaling doesn't concentrate in an aggregator.
 
-## 0. Decisions (Ryan, 2026-10-17)
+## 0. Decisions (Ryan, 2026-10-17; the first softened 2026-12-31)
 
-- **One disky ≈ one cloud account.** A stack's scope is a billing account: the same boundary as its credentials, its bill and its owner. So a stack never holds keys into another account, and "which stack scans this bucket" has one answer. R2 to start:
+- **Usually one disky per cloud account.** A stack's scope is usually a billing account: the same boundary as its credentials, its bill and its owner, so "which stack scans this bucket" has one answer. The firm line is the owner: a stack holds keys only into its owner's accounts. One owner's buckets across several of its accounts in one disky are first-class (Ryan, 2026-12-31): every OA deployment's `/meta` store is already one view over a GCS bucket (its data bucket, in OA's GCP project) and an R2 bucket (its serving index, in OA's Cloudflare account), and disky.hccs.dev is one store over HCCS's R2 and S3. R2 to start:
   - **RAC** keeps r2.rbw.sh (`demo` branch): jc-taxes, plus Awair when it lands (RAC's GitHub org and Cloudflare account).
-  - **HCCS** gets its own R2 disky, `r2.hccs.dev`: ctbk and crashes, in HCCS's Cloudflare account, its own IaC token and Pulumi state, its digest in HCCS's Slack.
+  - **HCCS** gets its own disky, `disky.hccs.dev` (2026-12-30; first planned as `r2.hccs.dev`): ctbk and crashes on R2 and its S3 bucket, one store and one daily scan, its own IaC token and Pulumi state, its digest in HCCS's Slack. Branch `hccs` of `hudcostreets/disky`, whose own Actions run the scan (spec `specs/hccs-deployment.md` there).
   - **OA** has its deployments already (gcs/cw/hf/r2.oa.dev).
-- **The aggregator is shelved** (§3): a spec, not work. It costs more than a single stack even when implemented well, and it draws org lines (one site reading many accounts) that don't match the ones that matter (billing, ownership, access).
+- **The aggregator is shelved** (§3): a spec, not work. It costs more than a single stack even when implemented well, and it draws org lines (one site reading many owners' accounts) that don't match the ones that matter (billing, ownership, access).
 - **Ruthless turnkey** (§4): every manual step removed is worth removing, even where some remain.
 
-The per-bucket framing below (`disky.jct.rbw.sh` etc.) is the research's starting question; the decisions replace it with per-account stacks. jc-taxes stays in r2.rbw.sh; crashes and ctbk move to r2.hccs.dev, after which r2.rbw.sh drops them and the HCCS key leaves disky's repo secrets.
+The per-bucket framing below (`disky.jct.rbw.sh` etc.) is the research's starting question; the decisions replace it with per-owner stacks, usually one per account. jc-taxes stays in r2.rbw.sh; crashes and ctbk move to disky.hccs.dev, after which r2.rbw.sh drops them and the HCCS key leaves disky's repo secrets.
 
 ## 1. Turnkey inventory: what a new stack needs today
 
@@ -201,7 +201,7 @@ Worth an experiment some day for the perf numbers and the design problems it sur
 
 ## 4. Work that makes a one-bucket stack turnkey
 
-Target: `dt-cloud stack new hccs-r2 --source r2://ctbk --source r2://crashes --account hccs --domain r2.hccs.dev --public`, then `dt-cloud stack up hccs-r2`. What's left manual: the source's read-only token (and the IaC token on a first-time account), plus the Data Access Logs toggle if the collector is wanted.
+Target: `dt-cloud stack new hccs --source r2://ctbk --source r2://crashes --account hccs --domain disky.hccs.dev --public`, then `dt-cloud stack up hccs`. What's left manual: the source's read-only token (and the IaC token on a first-time account), plus the Data Access Logs toggle if the collector is wanted.
 
 1. **Store descriptor as data.** A JSON store descriptor (`stacks/<name>/store.json`, or a `STORE_JSON` var) covers `Store`'s plain fields: `label`, `title`, `desc`, `buckets`, `scheme`, `objectBases`, `rootLabel`, `objectsNote`. The SPA reads it at runtime (`/api/config`, or a static `/store.json`). The TS modules stay for function-valued fields (`externalLink`, `about`, `allowances`). `AUTH_MODE` / `MARK` / `PROD_HOST` / `DEV_HOST` move to runtime too, with a generic mark. Then one `dist` built on `cloud` (a GHA artifact per `cloud` SHA) serves every public stack, and **no branch or build per stack** is needed. It's also the precondition for "someone who isn't us" ([iac-templates.md] goal).
 2. **Tokens in the shared CF program.** Upstream `hf_stack.py`'s site reader and job D1 tokens into `infra/cf/stack/` (`siteReaderToken`, `jobD1Token`), plus an optional `sourceReaderToken: {buckets: [...]}` when the source is in the stack's own account. All are exported as secrets. A source in another account stays a console step: the point of per-source stacks is to make that case rare.
@@ -229,7 +229,7 @@ Org stacks (gcs/cw/hf/r2) benefit from 2–4 and 6 too. They keep their branches
 - **Workers + Assets instead of Pages:** yes, worth it (Cloudflare steers new projects to Workers; one deploy model for the site, the collector and cron-dispatch; Pulumi-managed Worker scripts and routes). It's a port of every `functions/` route to one Worker router: its own spec, for every deployment, after 10/19. r2.rbw.sh's hand-built Pages project, D1 and DNS get imported into Pulumi either way (`pulumi import`), or are recreated by the turnkey path when it moves to W+A.
 - **Site config at boot vs deploy:** with W+A the Worker can inject the stack's descriptor into `index.html` as it serves it: no extra request, no build per stack, and the same hook stamps per-stack meta/OG tags. So: one prebuilt site, config injected at serve time. (On Pages, the equivalent is `stack up` rewriting `index.html` at deploy.)
 - **Where stack config lives:** with one stack per account, each stack's config lives with its owner. RAC's (r2.rbw.sh) on `demo`; HCCS's in an HCCS repo (or a `hccs` branch here until it has one), consuming disky's reusable workflow and released site by SHA. Account ids and other identifiers come from Pulumi config/outputs, not tracked files (this repo is public).
-- **Names:** `r2.hccs.dev` for HCCS's R2 disky; r2.rbw.sh stays RAC's. Verify `hccs.dev` is in the HCCS Cloudflare account.
+- **Names:** `disky.hccs.dev` for HCCS's disky (2026-12-30; first `r2.hccs.dev`); r2.rbw.sh stays RAC's. Verify `hccs.dev` is in the HCCS Cloudflare account.
 - **Awair:** joins r2.rbw.sh (RAC), through the same descriptor + source mechanism.
 - **Slack digest:** public stacks still post their digest; HCCS's goes to HCCS's Slack (its own bot token: one Slack-side install per workspace, then a secret).
 - **Scan ids:** stacks use timestamped ids (`YYYY-MM-DDTHHMM`, as hf), not date ids.
