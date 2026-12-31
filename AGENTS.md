@@ -32,7 +32,7 @@ dir (`<DISK_TREE_ROOT>/scans/<uuid>.parquet`, or `--to <dir|url>`) and recorded 
 (`path`, `time`, `blob`, root `size`/`n_children`/`n_desc`/`mtime`) in `<DISK_TREE_ROOT>/disk-tree.db`.
 cw-s3's jobs read that blob back (`ls $DISK_TREE_ROOT/scans/*.parquet`) as `dt-cloud index-write`'s input.
 
-**CLI** (`cli/`):
+**CLI** (`cli/`): `disky` (= `disky-engine` = `disk-tree`, kept until every deployment has moved) is the engine's root command, `disk_tree.cli.base.PluginGroup`, which adds the installed `disky.commands` entry points, each imported only when run: `dt-cloud` registers `cloud` (alias `c`), so `disky cloud <cmd>` = `dt-cloud <cmd>`.
 ```bash
 disk-tree bulk-list URI    # Shard URI's object listing (gcs:// | s3:// | r2:// with `-E <endpoint>`) into
                           # layer-1 parquet shards at `-o` (`-a` adaptive range-splitting, `-P` procs;

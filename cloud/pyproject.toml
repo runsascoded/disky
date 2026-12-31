@@ -45,6 +45,11 @@ fray = ["marin-fray[iris]==0.2.329.dev44910398524; python_version < '3.14'"]
 [project.scripts]
 dt-cloud = "dt_cloud.cli:main"
 
+# `disky cloud …` (alias `disky c`): the engine's root command loads it (`disk_tree.cli.base.plugins`)
+[project.entry-points."disky.commands"]
+cloud = "dt_cloud.cli:main"
+c = "dt_cloud.cli:main"
+
 [dependency-groups]
 test = ["pytest>=8.3", "pytest-timeout>=2.3", "pytest-xdist>=3.6"]
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -28,17 +29,18 @@ def profile(tmp_path: Path, **kw):
 
 
 class Runner:
-    """A fake `subprocess.run`: records each argv (tmp paths as `<tmp>`), and plays the commands' side effects."""
+    """A fake `subprocess.run`: records each argv (this interpreter as `<python>`, tmp paths as `<tmp>`), and plays the
+    commands' side effects."""
 
     def __init__(self, tmp: Path, fail: tuple[str, ...] = (), stdout: dict[str, str] | None = None, codes: dict[str, int] | None = None):
         self.tmp, self.fail, self.stdout, self.codes, self.calls, self.envs = tmp, fail, stdout or {}, codes or {}, [], []
 
     def __call__(self, argv, env, stdout=None, text=True):
-        cmd = " ".join(argv).replace(str(self.tmp), "<tmp>")
+        cmd = " ".join(argv).replace(sys.executable, "<python>").replace(str(self.tmp), "<tmp>")
         self.calls.append(cmd)
         self.envs.append(env)
         key = " ".join(argv[:3])
-        if argv[:2] == ["disk-tree", "import"]:
+        if argv[:4] == [*S.ENGINE, "import"]:
             scans = Path(env["DISKY_ROOT"]) / "scans"
             scans.mkdir(parents=True)
             (scans / "u1.parquet").write_text(f"l2 of {argv[argv.index('-b') + 1]}")
@@ -86,8 +88,8 @@ def test_list_imports_and_skips_when_done(tmp_path, env, monkeypatch):
     c = ctx(tmp_path, env)
     S.list_source(c, "s3://a")
     assert c.sh_impl.calls == [
-        "disk-tree bulk-list -a s3://a -E https://s3.example.org -o <tmp>/t/dt-scan/2026-10-16T1200/listing/a -P 4 -w 8 -x clear",
-        "disk-tree import -e stream -j 16 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/a/shard-*.parquet -b a",
+        "<python> -m disk_tree bulk-list -a s3://a -E https://s3.example.org -o <tmp>/t/dt-scan/2026-10-16T1200/listing/a -P 4 -w 8 -x clear",
+        "<python> -m disk_tree import -e stream -j 16 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/a/shard-*.parquet -b a",
     ]
     assert (tmp_path / "data/l2/2026-10-16T1200/a.parquet").read_text() == "l2 of a"
     again = ctx(tmp_path, env)
@@ -152,8 +154,8 @@ def test_index_imports_listings_when_list_does_not(tmp_path, env, monkeypatch):
     S.index(c, None)
     w = "<tmp>/t/dt-scan/2026-10-16T1200"
     assert c.sh_impl.calls == [
-        "disk-tree import -e stream -j 2 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/lst/2026-10-16T1200/a/shard-*.parquet -b a",
-        "disk-tree import -e stream -j 2 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/lst/2026-10-16T1200/b/shard-*.parquet -b b",
+        "<python> -m disk_tree import -e stream -j 2 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/lst/2026-10-16T1200/a/shard-*.parquet -b a",
+        "<python> -m disk_tree import -e stream -j 2 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/lst/2026-10-16T1200/b/shard-*.parquet -b b",
         f"dt-cloud index-write -t 2 -o {w}/index a={w}/l2/a/scans/u1.parquet b={w}/l2/b/scans/u1.parquet",
     ]
 
@@ -689,9 +691,9 @@ def test_list_weights_from_the_newest_earlier_listing(tmp_path, env, monkeypatch
     S.list_source(c, "gcs://east")
     S.list_source(c, "gcs://eu")
     assert c.sh_impl.calls == [
-        "disk-tree bulk-list gcs://east -o gs://dvx/listing/2026-10-16T1200/east -P 32 -w 10 -x clear "
+        "<python> -m disk_tree bulk-list gcs://east -o gs://dvx/listing/2026-10-16T1200/east -P 32 -w 10 -x clear "
         "-W <tmp>/mnt/dvx/listing/2026-10-16T0701/east/*.parquet",
-        "disk-tree bulk-list gcs://eu -o gs://dvx/listing/2026-10-16T1200/eu -P 32 -w 10 -x clear",
+        "<python> -m disk_tree bulk-list gcs://eu -o gs://dvx/listing/2026-10-16T1200/eu -P 32 -w 10 -x clear",
     ]
 
 
@@ -1258,8 +1260,8 @@ def test_hf_list_then_index(tmp_path, env, monkeypatch):
     S.index(c, None)
     w = "<tmp>/t/dt-scan/2026-10-16T1200"
     assert c.sh_impl.calls == [
-        "disk-tree bulk-list hf://ns -o <tmp>/data/raw/2026-10-16T1200/ns -w 3 -x clear",
-        "disk-tree import -e duckdb -n 4 -m -p storage_class_id -s hf -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/raw/2026-10-16T1200/ns/shard-*.parquet -b ns",
+        "<python> -m disk_tree bulk-list hf://ns -o <tmp>/data/raw/2026-10-16T1200/ns -w 3 -x clear",
+        "<python> -m disk_tree import -e duckdb -n 4 -m -p storage_class_id -s hf -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/raw/2026-10-16T1200/ns/shard-*.parquet -b ns",
         f"dt-cloud path-index -d 2026-10-16T1200 -l <tmp>/data/raw/2026-10-16T1200/ns/*.parquet -o {w}/web",
         f"dt-cloud index-write -t 4 -o {w}/index -T {w}/duckdb-tmp ns={w}/l2/ns/scans/u1.parquet",
     ]
@@ -1287,7 +1289,7 @@ def test_hf_lists_against_the_last_listing(tmp_path, env, monkeypatch, capsys, o
     p["options"]["list"].update(option)
     c = ctx(tmp_path, env, **p)
     S.list_source(c, "hf://ns")
-    assert c.sh_impl.calls == [f"disk-tree bulk-list hf://ns -o <tmp>/data/raw/2026-10-16T1200/ns -w 3 -x clear{args}"]
+    assert c.sh_impl.calls == [f"<python> -m disk_tree bulk-list hf://ns -o <tmp>/data/raw/2026-10-16T1200/ns -w 3 -x clear{args}"]
     assert [line for line in capsys.readouterr().err.splitlines() if "earlier completed listing" in line] == logged
 
 
@@ -1834,10 +1836,10 @@ def test_list_r2_source_defaults_to_the_deployments_endpoint(tmp_path, env, monk
     S.list_source(c, "r2://idx")
     S.list_source(c, "r2://other")
     assert c.sh_impl.calls == [
-        "disk-tree bulk-list -a r2://idx -E https://r2.example -o <tmp>/t/dt-scan/2026-10-16T1200/listing/idx -P 2 -w 8 -x clear",
-        "disk-tree import -e stream -j 2 -m -s r2 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/idx/shard-*.parquet -b idx",
-        "disk-tree bulk-list -a r2://other -E https://other.example -o <tmp>/t/dt-scan/2026-10-16T1200/listing/other -P 2 -w 8 -x clear",
-        "disk-tree import -e stream -j 2 -m -s r2 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/other/shard-*.parquet -b other",
+        "<python> -m disk_tree bulk-list -a r2://idx -E https://r2.example -o <tmp>/t/dt-scan/2026-10-16T1200/listing/idx -P 2 -w 8 -x clear",
+        "<python> -m disk_tree import -e stream -j 2 -m -s r2 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/idx/shard-*.parquet -b idx",
+        "<python> -m disk_tree bulk-list -a r2://other -E https://other.example -o <tmp>/t/dt-scan/2026-10-16T1200/listing/other -P 2 -w 8 -x clear",
+        "<python> -m disk_tree import -e stream -j 2 -m -s r2 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/other/shard-*.parquet -b other",
     ]
 
 
