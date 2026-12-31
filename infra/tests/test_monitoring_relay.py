@@ -65,6 +65,7 @@ def test_the_relay_wires_monitoring_to_the_bot():
             ("relay", "gcp:pubsub/topic:Topic"),
             ("relay-bot-token-accessor", "gcp:secretmanager/secretIamMember:SecretIamMember"),
             ("relay-invoker", "gcp:cloudrunv2/serviceIamMember:ServiceIamMember"),
+            ("relay-monitoring-agent", "gcp:projects/serviceIdentity:ServiceIdentity"),
             ("relay-monitoring-publisher", "gcp:pubsub/topicIAMMember:TopicIAMMember"),
             ("relay-pubsub-agent", "gcp:projects/serviceIdentity:ServiceIdentity"),
             ("relay-pubsub-api", "gcp:projects/service:Service"),
@@ -77,6 +78,7 @@ def test_the_relay_wires_monitoring_to_the_bot():
             res[("relay-pubsub-token", "gcp:serviceaccount/iAMMember:IAMMember")],
             res[("relay-monitoring-publisher", "gcp:pubsub/topicIAMMember:TopicIAMMember")],
             res[("relay-bot-token-accessor", "gcp:secretmanager/secretIamMember:SecretIamMember")],
+            res[("relay-monitoring-agent", "gcp:projects/serviceIdentity:ServiceIdentity")],
         ] == [
             {"project": "p", "location": "us-central1", "name": "relay", "role": "roles/run.invoker", "member": sa},
             {"serviceAccountId": "projects/p/serviceAccounts/relay-sa@p.iam.gserviceaccount.com", "role": "roles/iam.serviceAccountTokenCreator",
@@ -84,10 +86,12 @@ def test_the_relay_wires_monitoring_to_the_bot():
             {"project": "p", "topic": "relay", "role": "roles/pubsub.publisher",
              "member": "serviceAccount:service-123@gcp-sa-monitoring-notification.iam.gserviceaccount.com"},
             {"project": "p", "secretId": "bot-token", "role": "roles/secretmanager.secretAccessor", "member": sa},
+            {"project": "p", "service": "monitoring.googleapis.com"},
         ]
         check_inputs(v[0], res)
 
-    return pulumi.Output.all(r.channel, r.subscription.id, r.service.uri).apply(check)
+    # the publisher grant waits on the monitoring agent and the project number, so it registers after the outputs below
+    return pulumi.Output.all(r.channel, r.subscription.id, r.service.uri, r.monitoring_publisher.id).apply(check)
 
 
 def check_inputs(channel: str, res: dict[tuple[str, str], dict]):

@@ -45,7 +45,7 @@ jobs:
       - name: Install uv
         run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: uv sync --project infra --frozen --group test --python 3.12
-      - run: uv run --project infra --no-sync pytest infra/tests/test_r2_access_stack.py infra/tests/test_site_dispatcher.py infra/tests/test_task_logs.py infra/tests/test_vm_pilot_stack.py infra/tests/test_cron_labels.py infra/tests/test_batch_submit_cron.py infra/tests/test_cron_alerts.py -v
+      - run: uv run --project infra --no-sync pytest infra/tests -v
 
   test:
     if: github.event_name != 'workflow_dispatch'

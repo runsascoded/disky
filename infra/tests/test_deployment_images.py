@@ -42,4 +42,5 @@ def test_a_deployments_image_repo_is_named_cleaned_up_and_granted():
                           "gcs-usage-images-writer-0": ("roles/artifactregistry.writer", "serviceAccount:build@proj")}
         assert image == "us-central1-docker.pkg.dev/proj/gcs-usage/scan"
 
-    return images.image.apply(check)
+    # the grants wait on the repository, so they can register after `image` resolves
+    return pulumi.Output.all(images.image, *(g.id for g in images.grants)).apply(lambda v: check(v[0]))

@@ -309,9 +309,10 @@ class DeploymentImages(ComponentResource):
             ],
             opts=adopt.opts(existing, f"projects/{project}/locations/{region}/repositories/{repo_id}", parent=self, protect=True, aliases=list(aliases)),
         )
+        self.grants: list[A.RepositoryIamMember] = []
         for role, members in (("reader", readers), ("writer", writers)):
             for i, member in enumerate(members):
-                A.RepositoryIamMember(
+                self.grants.append(A.RepositoryIamMember(
                     f"{name}-{role}-{i}",
                     project=project,
                     location=self.repository.location,
@@ -319,7 +320,7 @@ class DeploymentImages(ComponentResource):
                     role=f"roles/artifactregistry.{role}",
                     member=member,
                     opts=ResourceOptions(parent=self),
-                )
+                ))
         self.image = pulumi.Output.concat(region, "-docker.pkg.dev/", project, "/", self.repository.repository_id, "/scan")
         self.register_outputs({"image": self.image})
 
@@ -1155,7 +1156,7 @@ class MonitoringRelay(ComponentResource):
             opts=child,
         )
         number = gcp.organizations.get_project_output(project_id=project).number
-        gcp.pubsub.TopicIAMMember(
+        self.monitoring_publisher = gcp.pubsub.TopicIAMMember(
             f"{name}-monitoring-publisher",
             project=project,
             topic=self.topic.name,
