@@ -215,9 +215,15 @@ class HttpStatus extends Error {
   constructor(readonly status: number) { super(`HTTP ${status}`) }
 }
 
+/** A route the site doesn't have, answered with its HTML page: a Pages site's single-page-app fallback, a 200. */
+class NoRoute extends Error {
+  constructor() { super('no such route (the site answered with its page)') }
+}
+
 async function getJson<T>(f: Fetcher, url: string, token: string): Promise<T> {
   const r = await f(url, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
   if (!r.ok) throw new HttpStatus(r.status)
+  if ((r.headers.get('content-type') ?? '').startsWith('text/html')) throw new NoRoute()
   return r.json() as Promise<T>
 }
 
@@ -253,11 +259,11 @@ export async function readDeployment(d: Deployment, env: Env, now: number, nRuns
     getJson<SeriesWire>(f, `${d.url}/api/series`, token).then(s => {
       out.objects = fleetObjects(s.points, now)
     }, e => { out.errors.objects = why(e) }),
-    // a site that predates the route (a 404) writes no table, as one that doesn't run the step
+    // a site that predates the route (a 404, or its page) writes no table, as one that doesn't run the step
     getJson<QuotasWire>(f, `${d.url}/api/quotas`, token).then(q => {
       out.quotas = fleetQuotas(q)
     }, e => {
-      if (e instanceof HttpStatus && e.status === 404) out.quotas = NO_QUOTAS
+      if ((e instanceof HttpStatus && e.status === 404) || e instanceof NoRoute) out.quotas = NO_QUOTAS
       else { out.quotas = null; out.errors.quotas = why(e) }
     }),
   ])

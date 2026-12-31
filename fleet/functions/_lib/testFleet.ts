@@ -145,8 +145,11 @@ export interface Seen { url: string; authorization: string | null }
 /** An answer that is only a status. */
 export class Status { constructor(readonly status: number) {} }
 
-/** A `fetch` that answers from `answers` (a missing URL: 404; `null`: 403; a `Status`: that status), recording each
- *  request in `seen`. */
+/** A site's HTML page, a 200: what a Pages site serves for a route it doesn't have (its single-page app's fallback). */
+export class Page { constructor(readonly html = '<!doctype html><html><head><title>disky</title></head><body></body></html>') {} }
+
+/** A `fetch` that answers from `answers` (a missing URL: 404; `null`: 403; a `Status`: that status; a `Page`: that HTML,
+ *  200), recording each request in `seen`. */
 export function stubFetch(answers: Record<string, unknown>, seen: Seen[] = []): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -154,6 +157,7 @@ export function stubFetch(answers: Record<string, unknown>, seen: Seen[] = []): 
     if (!(url in answers)) return new Response('not found', { status: 404 })
     const body = answers[url]
     if (body instanceof Status) return new Response('{"error":"x"}', { status: body.status })
+    if (body instanceof Page) return new Response(body.html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
     return body === null ? new Response('{"error":"forbidden"}', { status: 403 }) : Response.json(body)
   }) as typeof fetch
 }

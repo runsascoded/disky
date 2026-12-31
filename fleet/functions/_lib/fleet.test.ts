@@ -9,7 +9,7 @@ import {
   scheduledStarts, shownBy,
 } from './fleet'
 import { runOutcome } from './runOutcome'
-import { NOW, type Seen, Status, stubFetch } from './testFleet'
+import { NOW, Page, type Seen, Status, stubFetch } from './testFleet'
 
 const t = (iso: string) => Date.parse(iso) / 1000
 const H = 3600
@@ -178,7 +178,7 @@ describe('/api/fleet\'s document over stubbed deployments', () => {
     ])
   })
 
-  it('quotas: a site that answers none written, or no quotas, says so; one that fails names it', async () => {
+  it('quotas: a site that answers none written, or no quotas, or predates the route (a 404, or its page: a Pages site\'s fallback), says so; one that fails names it', async () => {
     const quotasOf = async (answer: unknown) => {
       const d = (await readFleet(env(), NOW, stubFetch({ ...ANSWERS, 'https://a.test/api/quotas': answer }))).deployments[0]
       return [d.quotas, d.errors.quotas ?? null]
@@ -186,14 +186,23 @@ describe('/api/fleet\'s document over stubbed deployments', () => {
     expect([
       await quotasOf({ version: 1, scan: null, pools: [], configured: false }),
       await quotasOf({ ...QUOTAS, pools: [] }),
+      await quotasOf(new Status(404)),
+      await quotasOf(new Page()),
       await quotasOf(new Status(503)),
       await quotasOf(null),
     ]).toEqual([
       [NO_QUOTAS, null],
       [{ configured: true, scan: '2026-11-07', t: t('2026-11-07T00:00Z'), unit: { name: 'TiB', bytes: TIB, short: 'Ti' }, pools: [] }, null],
+      [NO_QUOTAS, null],
+      [NO_QUOTAS, null],
       [null, 'HTTP 503'],
       [null, 'HTTP 403'],
     ])
+  })
+
+  it('any other route a site answers with its page is named as a route it doesn\'t have, not as a JSON parse error', async () => {
+    const d = (await readFleet(env(), NOW, stubFetch({ ...ANSWERS, 'https://a.test/api/health': new Page(), 'https://a.test/api/series?store=meta': new Page() }))).deployments[0]
+    expect([d.health, d.meta, d.errors.health, d.errors.meta]).toEqual([null, null, 'no such route (the site answered with its page)', 'no such route (the site answered with its page)'])
   })
 
   it('keeps the newest `FLEET_RUNS` runs', async () => {
