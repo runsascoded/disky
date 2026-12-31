@@ -50,6 +50,20 @@ def latest_path_index(src: str) -> str:
     raise FileNotFoundError(f'no {FILE} under {src} (<date>/index/<gen>/)')
 
 
+def path_indexes(root: str) -> list[tuple[str, str]]:
+    """`(scan id, newest generation's path-index.parquet)` for every scan under a
+    `<scan id>/index/<gen>/` root that has one, oldest first."""
+    root = root.rstrip('/')
+    out = []
+    for date in sorted(n for n in _ls(root) if _DATE.match(n)):
+        for gen in sorted(_ls(blobfs.join(blobfs.join(root, date), 'index')), reverse=True):
+            path = blobfs.join(blobfs.join(blobfs.join(blobfs.join(root, date), 'index'), gen), FILE)
+            if blobfs.exists(path):
+                out.append((date, path))
+                break
+    return out
+
+
 def source_label(path: str) -> str:
     """`<scan id>/index/<gen>` for a path under such a root, else the path."""
     m = re.search('(' + _SCAN_ID + r'/index/[^/]+)/' + re.escape(FILE) + '$', path)
