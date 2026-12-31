@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# The laptop's scheduled cleanup and low-space alert (`disk-tree tidy`), as LaunchAgent
+# `com.runsascoded.disky.tidy`: at 07:00 and 19:00, an hour after each scheduled scan, so the
+# scan's path index is in R2 for the growth report. A missed run (asleep) runs at wake.
+#
+#   aws/laptop-tidy install    # write the plist into ~/Library/LaunchAgents and load it
+#   aws/laptop-tidy uninstall  # unload and remove it
+#   aws/laptop-tidy plist      # print the plist
+#   aws/laptop-tidy run [ARGS] # run it now, as the agent would (extra ARGS appended, e.g. -n)
+#
+# What it touches needs no Full Disk Access (`~/c`, `~/.cache/uv`, wrangler's logs under
+# `~/Library/Preferences`), so it runs the worktree's `disk-tree` directly, not under disky.app.
+# Reports: ~/Library/Logs/disk-tree/tidy/<stamp>.txt; launchd's output: tidy.{out,err}.log beside it.
+set -euo pipefail
+
+LABEL=com.runsascoded.disky.tidy
+M3=$(cd "$(dirname "$0")/.." && pwd)
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOGS="$HOME/Library/Logs/disk-tree"
+ENDPOINT=https://0dcad5654e9744de6616f74b8df4af63.r2.cloudflarestorage.com
+ARGS=(tidy -g "$HOME/c" -p r2://disk-tree/listing/laptop)
+
+plist() {
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$LABEL</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>$M3/.venv/bin/disk-tree</string>
+$(for a in "${ARGS[@]}"; do printf '\t\t<string>%s</string>\n' "$a"; done)
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>AWS_PROFILE</key>
+		<string>m3</string>
+		<key>DISK_TREE_R2_ENDPOINT_URL</key>
+		<string>$ENDPOINT</string>
+	</dict>
+	<key>StartCalendarInterval</key>
+	<array>
+		<dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>0</integer></dict>
+		<dict><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+	</array>
+	<key>StandardOutPath</key>
+	<string>$LOGS/tidy.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>$LOGS/tidy.err.log</string>
+	<key>Nice</key>
+	<integer>10</integer>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+</dict>
+</plist>
+EOF
+}
+
+case "${1:-}" in
+  plist) plist ;;
+  install)
+    mkdir -p "$LOGS"
+    plist > "$PLIST"
+    plutil -lint "$PLIST"
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$PLIST"
+    launchctl print "gui/$(id -u)/$LABEL" | grep -E '^\s+(state|path) ='
+    ;;
+  uninstall)
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    rm -f "$PLIST"
+    ;;
+  run)
+    shift
+    AWS_PROFILE=m3 DISK_TREE_R2_ENDPOINT_URL=$ENDPOINT exec "$M3/.venv/bin/disk-tree" "${ARGS[@]}" "$@"
+    ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
