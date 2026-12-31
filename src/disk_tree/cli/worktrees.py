@@ -188,6 +188,33 @@ def find_repos(root: str, depth: int) -> list[str]:
     return found
 
 
+def repo_scopes(roots, depth: int) -> dict[str, list[str] | None]:
+    """Main worktree → the dirs its linked worktrees must be at or under (None: all of them).
+    Each repo whose main worktree is under a ROOT has all its worktrees audited. A ROOT inside a
+    repo's tree (a linked worktree, or a dir of the main one) also audits that repo's worktrees
+    at or under ROOT, so `wt/cw` is cw's worktrees, not the whole repo's."""
+    scopes: dict[str, list[str] | None] = {}
+    for r in roots:
+        r = os.path.abspath(os.path.expanduser(r))
+        for repo in find_repos(r, depth):
+            scopes[repo] = None
+        rc, common = _git(r, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+        if rc or not common.strip():
+            continue
+        repo = os.path.dirname(common.strip().rstrip('/'))
+        if in_scope(repo, [r]):
+            continue  # ROOT holds the main worktree: `find_repos` covers it
+        if repo not in scopes:
+            scopes[repo] = [r]
+        elif scopes[repo] is not None:
+            scopes[repo].append(r)
+    return scopes
+
+
+def in_scope(path: str, scope: list[str] | None) -> bool:
+    return scope is None or any(path == d or path.startswith(d.rstrip('/') + '/') for d in scope)
+
+
 def list_worktrees(repo: str) -> list[dict]:
     """`git worktree list --porcelain`, the main worktree dropped."""
     rc, out = _git(repo, 'worktree', 'list', '--porcelain')
@@ -302,15 +329,12 @@ def worktrees_cmd(
     floor = _parse_size(min_size)
     pids = cwd_pids()
     now = time.time()
-    repos: list[str] = []
-    for r in roots:
-        r = os.path.abspath(os.path.expanduser(r))
-        for repo in find_repos(r, depth):
-            if repo not in repos:
-                repos.append(repo)
+    scopes = repo_scopes(roots, depth)
     wts: list[Worktree] = []
-    for repo in repos:
+    for repo, scope in scopes.items():
         for wt in list_worktrees(repo):
+            if not in_scope(wt['worktree'], scope):
+                continue
             w = audit(wt, repo, pids, exclusive, frozenset(regen))
             if w and w.size >= floor:
                 wts.append(w)

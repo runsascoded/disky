@@ -393,6 +393,21 @@ disk-tree worktrees ROOT… # The linked worktrees of the repos under ROOTs (`-d
                           # with the reasons, which include a Claude session there within `-i` days (default 7). Its
                           # branch survives a removal, so unpushed commits on a branch aren't a reason. `-x` adds what
                           # removing each frees, and what its rebuilt dirs alone free; `-g` GC only, `-j` JSON
+                          # A ROOT inside a repo's tree (`wt/cw`) audits that repo's worktrees at or under it
+
+disk-tree growth [URI]    # What moved between two scans' path indexes (`-p`, the scan-id root, e.g.
+                          # `r2://disk-tree/listing/laptop`): the deepest paths under URI (default `~`, `-d` levels)
+                          # that moved by ≥ `-m` (256M), each parent's unexplained rest as `<dir>/(other)`, growth
+                          # first, plus free space from each scan's snapshot `meta.json`. `-b` a scan id or a duration
+                          # back (`3d`; default the previous scan), `-a` (default the newest), `-n` top-N, `-j` JSON
+
+disk-tree tidy            # The laptop's scheduled cleanup (`aws/laptop-tidy`, LaunchAgent at 07:00 / 19:00): wrangler
+                          # debug logs older than `-w` days (7), `uv cache prune` unless a running `uv` holds the cache
+                          # lock (60 s; never forced), the `GC` worktrees under each `-g` root; reports scratch (`tmp/`
+                          # entries untouched for `-s` days) and `growth` since the previous scan (with `-p`), to
+                          # `-o` (`~/Library/Logs/disk-tree/tidy/<stamp>.txt`). Below `-f` free (60G): a notification
+                          # naming the top growers. `-n` dry run, `-U` skips uv, `-N` no notification. No pnpm prune:
+                          # it deletes every store file with one link, and pnpm's clones leave each at one
 
 disk-tree overcount URI   # How much URI's apparent size overstates physical bytes (APFS clones +
                           # hardlinks). Per top-level child: apparent vs `exclusive`
