@@ -136,7 +136,8 @@ Call sites to migrate before removing `disk-tree` / `dt-cloud`:
 
 | call site | branch(es) |
 |---|---|
-| `dt-cloud` shells out `disk-tree notify` / `import` / `bulk-list` by name: `cloud/src/dt_cloud/scan_steps.py:372,440,475`, `batch.py:89`. Switch to `sys.executable -m disk_tree …` (or the `disky` name) so it never depends on PATH | `cloud` → all |
+| `dt-cloud` shelled out `disk-tree import` / `bulk-list` by name; `scan_steps.py` now runs `scan_steps.ENGINE` (`sys.executable -m disk_tree`, P1). Left: `batch.py`'s listing task script, which runs `disk-tree bulk-list` in the listing image | `cloud` → all |
+| `dt-cloud` shells out to `dt-cloud …` by name (`scan_steps.py`, `scan_backend_fray.py`, `scan_box.py`, `interval_compact_job.py`, the Batch specs it writes with `"entrypoint": "dt-cloud"`); before `dt-cloud` goes, `disky cloud …` or `sys.executable -m dt_cloud` | `cloud` → all |
 | image entrypoints `dt-cloud scan-run supervise …` / `dt-cloud` | `gcs` `Dockerfile:58`, `cw` `Dockerfile:63`, `r2` `job/Dockerfile:36`, `hf` `job/Dockerfile:45`, `m3` `infra/aws/Dockerfile:32` |
 | Batch job specs `"entrypoint": "dt-cloud"` | `gcs` `job/batch-submit.sh:197`, `cw` `job/cw-batch-submit.sh:107,164`, `hf` `job/hf-batch-submit.sh:73`, `r2` infra (`infra/tests/test_r2_gcp.py:140` pins it) |
 | Nextflow `dt-cloud secrets exec … dt-cloud scan step` | `job/nf/scan.nf:66` (all) |
@@ -151,6 +152,7 @@ Call sites to migrate before removing `disk-tree` / `dt-cloud`:
 **P0 (now → ~10/19): nothing that churns.** This spec. No console-script, entrypoint, plist or `disky.json` change.
 
 **P1 (after 10/19): names, additive only** (`cloud`, merged down).
+- **Done 2026-12-31** (Ryan, in disky-hccs: `dt-cloud` becomes `disky cloud`, `dt-cloud` kept until every deployment has moved): `disky` / `disky-engine` beside `disk-tree`; the engine's root group is `disk_tree.cli.base.PluginGroup`, which lists the `disky.commands` entry points under their distribution's summary without importing them (names for one target are a command and its aliases; the engine's own command wins a clash); `cloud/pyproject.toml` registers `cloud` and `c`; `scan_steps.py` runs the engine as `sys.executable -m disk_tree`. Tests: `tests/test_cli_plugins.py`, `cloud/tests/test_disky_cloud.py`. Deployments get `disky cloud` with their next image; nothing of theirs changes.
 - Engine dist adds console scripts `disky` and `disky-engine` beside `disk-tree` (same group).
 - The `disky.commands` entry-point group; `dt-cloud` registers `cloud` (+ alias `c`). `dt-cloud` script kept.
 - `scan_steps.py` / `batch.py` stop shelling out to the `disk-tree` name (`sys.executable -m disk_tree`). This is the one step that must ship to every deployment's image before any alias removal.

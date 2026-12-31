@@ -60,6 +60,8 @@ bulk = [
 ]
 
 [project.scripts]
+disky = "disk_tree.cli.main:cli"
+disky-engine = "disk_tree.cli.main:cli"
 disk-tree = "disk_tree.cli.main:cli"
 
 [project.entry-points."fsspec.specs"]
