@@ -16,10 +16,10 @@ const ORIGIN = 'https://dev.example.test'
 const SECRET = 's'.repeat(32)
 const CONFIGURED = { OA_LOGIN_ISSUER: 'https://login.example.test', OA_LOGIN_CLIENT_ID: 'disky-test', OA_LOGIN_CLIENT_SECRET: 'shh' }
 const NAV = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }
-const ATTEMPT = 'oa_sso_skip=attempt; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=300'
-const SIGNED_OUT = 'oa_sso_skip=signout; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=34560000'
-const CLEARED = 'oa_sso_skip=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0'
-const SESSION_CLEARED = 'oa_auth=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0'
+const ATTEMPT = '__Host-oa_sso_skip=attempt; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=300'
+const SIGNED_OUT = '__Host-oa_sso_skip=signout; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=34560000'
+const CLEARED = '__Host-oa_sso_skip=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0'
+const SESSION_CLEARED = '__Host-oa_auth=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0'
 const SHELL = '<!doctype html>shell\n'
 
 // `stampMeta`'s rewriter is the Workers runtime's: the shell passes through as it is.
@@ -123,13 +123,15 @@ describe('what never gets an attempt', () => {
     for (const p of ['/?key=k', '/scans?a=1&key=k', '/?og=TokAAAAAAA', '/?denied=a%40example.test', '/?sso=login_required', '/scans?a=1&sso=login_required', '/?sso=error']) got.push(outcome(await visit(env, p)))
     expect(got).toEqual(Array(7).fill(WALL))
   })
-  it('a browser that tried or signed out (the no-attempt cookie), or that has a live session; a forged or expired session, and a stranger\'s cookie, count for nothing', async () => {
+  it('a browser that tried or signed out (the no-attempt cookie), or that has a live session; a forged or expired session, a stranger\'s cookie, and either under its bare name, count for nothing', async () => {
     const env = await envOf()
     const live = await sessionFor('a@example.test')
     const expired = sessionCookie(await signSession(emailSub('a@example.test'), SECRET, Date.now() - 7200_000, 3600), { name: 'oa_auth', ttlS: 3600, secure: true }).split(';')[0]
     const got = []
-    for (const cookie of ['oa_sso_skip=attempt', 'oa_sso_skip=signout', `other=1; ${live}`, 'oa_auth=forged', expired, 'other=1']) got.push(outcome(await visit(env, '/', { ...NAV, cookie })))
-    expect(got).toEqual([WALL, WALL, WALL, attemptFor('/'), attemptFor('/'), attemptFor('/')])
+    // Bare names, from before the `__Host-` prefix (or a sibling subdomain's), aren't read over https.
+    const bare = ['oa_sso_skip=signout', live.replace(/^__Host-/, '')]
+    for (const cookie of ['__Host-oa_sso_skip=attempt', '__Host-oa_sso_skip=signout', `other=1; ${live}`, '__Host-oa_auth=forged', expired, 'other=1', ...bare]) got.push(outcome(await visit(env, '/', { ...NAV, cookie })))
+    expect(got).toEqual([WALL, WALL, WALL, attemptFor('/'), attemptFor('/'), attemptFor('/'), attemptFor('/'), attemptFor('/')])
   })
   it('a presented token (`Bearer`), which is no browser\'s visit', async () => {
     expect(outcome(await visit(await envOf(), '/', { ...NAV, authorization: 'Bearer t' }))).toEqual(WALL)
@@ -163,7 +165,7 @@ describe('what never gets an attempt', () => {
 async function startAttempt(env: Env, next: string, cookie: string) {
   const r = await visit(env, `/auth/oa?prompt=none&next=${encodeURIComponent(next)}`, cookie ? { ...NAV, cookie } : NAV, 'GET', oaStart as Route)
   const broker = new URL(r.headers.get('location')!)
-  const nonce = r.headers.getSetCookie().find(c => c.startsWith('oa_login_nonce='))!.split(';')[0]
+  const nonce = r.headers.getSetCookie().find(c => c.startsWith('__Host-oa_login_nonce='))!.split(';')[0]
   return { r, broker, state: broker.searchParams.get('state')!, nonce }
 }
 const callbackAt = (env: Env, query: string, cookie = '') =>
@@ -171,23 +173,23 @@ const callbackAt = (env: Env, query: string, cookie = '') =>
 
 describe('the broker\'s answer', () => {
   it('`/auth/oa?prompt=none` asks the broker for no page, and leaves the attempt marked', async () => {
-    const { r, broker } = await startAttempt(await envOf(), '/scans', 'oa_sso_skip=attempt')
-    expect([r.status, broker.origin, broker.searchParams.get('prompt'), r.headers.getSetCookie().filter(c => c.startsWith('oa_sso_skip='))]).toEqual([302, CONFIGURED.OA_LOGIN_ISSUER, 'none', []])
+    const { r, broker } = await startAttempt(await envOf(), '/scans', '__Host-oa_sso_skip=attempt')
+    expect([r.status, broker.origin, broker.searchParams.get('prompt'), r.headers.getSetCookie().filter(c => c.startsWith('__Host-oa_sso_skip='))]).toEqual([302, CONFIGURED.OA_LOGIN_ISSUER, 'none', []])
   })
   it('`login_required`: back where they were with `?sso=`, and that visit is the wall, no second attempt, with or without the cookie', async () => {
     const env = await envOf()
-    const { state, nonce } = await startAttempt(env, '/scans?a=1', 'oa_sso_skip=attempt')
-    const cb = await callbackAt(env, `error=login_required&state=${encodeURIComponent(state)}`, `oa_sso_skip=attempt; ${nonce}`)
+    const { state, nonce } = await startAttempt(env, '/scans?a=1', '__Host-oa_sso_skip=attempt')
+    const cb = await callbackAt(env, `error=login_required&state=${encodeURIComponent(state)}`, `__Host-oa_sso_skip=attempt; ${nonce}`)
     const to = cb.headers.get('location')!
     expect([cb.status, to]).toEqual([302, '/scans?a=1&sso=login_required'])
-    expect([outcome(await visit(env, to, { ...NAV, cookie: 'oa_sso_skip=attempt' })), outcome(await visit(env, to))]).toEqual([WALL, WALL])
+    expect([outcome(await visit(env, to, { ...NAV, cookie: '__Host-oa_sso_skip=attempt' })), outcome(await visit(env, to))]).toEqual([WALL, WALL])
   })
   it('any other refusal of the attempt is the wall too, not an error page', async () => {
     const env = await envOf()
-    const { state, nonce } = await startAttempt(env, '/scans', 'oa_sso_skip=attempt')
+    const { state, nonce } = await startAttempt(env, '/scans', '__Host-oa_sso_skip=attempt')
     const got = []
     for (const e of ['access_denied', 'interaction_required', 'server_error']) {
-      got.push((await callbackAt(env, `error=${e}&state=${encodeURIComponent(state)}`, `oa_sso_skip=attempt; ${nonce}`)).headers.get('location'))
+      got.push((await callbackAt(env, `error=${e}&state=${encodeURIComponent(state)}`, `__Host-oa_sso_skip=attempt; ${nonce}`)).headers.get('location'))
     }
     expect(got).toEqual(['/scans?sso=access_denied', '/scans?sso=interaction_required', '/scans?sso=error'])
   })
@@ -195,8 +197,8 @@ describe('the broker\'s answer', () => {
     const env = await envOf()
     const got = []
     for (const next of ['//evil.example.test/x', 'https://evil.example.test/x']) {
-      const { state, nonce } = await startAttempt(env, next, 'oa_sso_skip=attempt')
-      got.push((await callbackAt(env, `error=login_required&state=${encodeURIComponent(state)}`, `oa_sso_skip=attempt; ${nonce}`)).headers.get('location'))
+      const { state, nonce } = await startAttempt(env, next, '__Host-oa_sso_skip=attempt')
+      got.push((await callbackAt(env, `error=login_required&state=${encodeURIComponent(state)}`, `__Host-oa_sso_skip=attempt; ${nonce}`)).headers.get('location'))
     }
     expect(got).toEqual(['/?sso=login_required', '/?sso=login_required'])
   })
@@ -208,7 +210,7 @@ describe('the broker\'s answer', () => {
     expect([cb.status, to, outcome(await visit(env, to))]).toEqual([302, '/signin?sso=login_required', WALL])
   })
   it('a failed exchange on a silent attempt (the attempt cookie still here): no error page, home with the marker', async () => {
-    const cb = await callbackAt(await envOf(), 'code=x&state=forged', 'oa_sso_skip=attempt')
+    const cb = await callbackAt(await envOf(), 'code=x&state=forged', '__Host-oa_sso_skip=attempt')
     expect([cb.status, cb.headers.get('location')]).toEqual([302, '/?sso=error'])
   })
   it('an explicit attempt\'s failures still say why, on `/signin`', async () => {
@@ -234,21 +236,21 @@ describe('the broker\'s answer', () => {
     }
     it('lands back signed in on the page they asked for, the no-attempt state gone', async () => {
       const env = await envOf()
-      const { broker, state, nonce } = await startAttempt(env, '/scans?a=1', 'oa_sso_skip=attempt')
+      const { broker, state, nonce } = await startAttempt(env, '/scans?a=1', '__Host-oa_sso_skip=attempt')
       await stubBroker('a@example.test', broker.searchParams.get('nonce')!)
-      const cb = await callbackAt(env, `code=c&state=${encodeURIComponent(state)}`, `oa_sso_skip=attempt; ${nonce}`)
+      const cb = await callbackAt(env, `code=c&state=${encodeURIComponent(state)}`, `__Host-oa_sso_skip=attempt; ${nonce}`)
       const set = cb.headers.getSetCookie()
-      const session = set.find(c => c.startsWith('oa_auth='))!.split(';')[0]
-      expect([cb.status, cb.headers.get('location'), set.map(c => c.split('=')[0]), set.at(-1)]).toEqual([302, '/scans?a=1', ['oa_auth', 'oa_login_nonce', 'oa_login_hint', 'oa_login_hint_accounts', 'oa_login_who', 'oa_sso_skip'], CLEARED])
+      const session = set.find(c => c.startsWith('__Host-oa_auth='))!.split(';')[0]
+      expect([cb.status, cb.headers.get('location'), set.map(c => c.split('=')[0]), set.at(-1)]).toEqual([302, '/scans?a=1', ['__Host-oa_auth', '__Host-oa_login_nonce', '__Host-oa_login_hint', '__Host-oa_login_hint_accounts', '__Host-oa_login_who', '__Host-oa_sso_skip'], CLEARED])
       expect(outcome(await visit(env, '/scans?a=1', { ...NAV, cookie: session }))).toEqual(WALL)
     })
     it('a person the gate doesn\'t admit lands on the wall\'s request-access form, and stays there', async () => {
       const env = await envOf()
-      const { broker, state, nonce } = await startAttempt(env, '/scans', 'oa_sso_skip=attempt')
+      const { broker, state, nonce } = await startAttempt(env, '/scans', '__Host-oa_sso_skip=attempt')
       await stubBroker('stranger@elsewhere.test', broker.searchParams.get('nonce')!)
-      const cb = await callbackAt(env, `code=c&state=${encodeURIComponent(state)}`, `oa_sso_skip=attempt; ${nonce}`)
+      const cb = await callbackAt(env, `code=c&state=${encodeURIComponent(state)}`, `__Host-oa_sso_skip=attempt; ${nonce}`)
       const to = cb.headers.get('location')!
-      expect([to, outcome(await visit(env, to, { ...NAV, cookie: 'oa_sso_skip=attempt' })), outcome(await visit(env, to))]).toEqual(['/?denied=stranger%40elsewhere.test', WALL, WALL])
+      expect([to, outcome(await visit(env, to, { ...NAV, cookie: '__Host-oa_sso_skip=attempt' })), outcome(await visit(env, to))]).toEqual(['/?denied=stranger%40elsewhere.test', WALL, WALL])
     })
   })
 })
@@ -268,33 +270,33 @@ describe('after a deliberate sign-out', () => {
   })
   it('logout → a page visit is the wall, no bounce → an explicit `/auth/oa` goes to the broker and clears it → the next visit may try again', async () => {
     const env = await envOf()
-    const signedOut = (await logout(env)).headers.getSetCookie().find(c => c.startsWith('oa_sso_skip='))!.split(';')[0]
-    expect(signedOut).toBe('oa_sso_skip=signout')
+    const signedOut = (await logout(env)).headers.getSetCookie().find(c => c.startsWith('__Host-oa_sso_skip='))!.split(';')[0]
+    expect(signedOut).toBe('__Host-oa_sso_skip=signout')
     expect(outcome(await visit(env, '/scans', { ...NAV, cookie: signedOut }))).toEqual(WALL)
     const explicit = await visit(env, '/auth/oa?next=%2Fscans', { ...NAV, cookie: signedOut }, 'GET', oaStart as Route)
     const broker = new URL(explicit.headers.get('location')!)
-    expect([explicit.status, `${broker.origin}${broker.pathname}`, broker.searchParams.get('prompt'), explicit.headers.getSetCookie().filter(c => c.startsWith('oa_sso_skip='))])
+    expect([explicit.status, `${broker.origin}${broker.pathname}`, broker.searchParams.get('prompt'), explicit.headers.getSetCookie().filter(c => c.startsWith('__Host-oa_sso_skip='))])
       .toEqual([302, `${CONFIGURED.OA_LOGIN_ISSUER}/oidc/authorize`, null, [CLEARED]])
     expect(outcome(await visit(env, '/scans'))).toEqual(attemptFor('/scans'))
   })
   it('the suppression isn\'t resumed by a `prompt=none` start: only an explicit one clears it', async () => {
-    const r = await visit(await envOf(), '/auth/oa?prompt=none&next=%2F', { ...NAV, cookie: 'oa_sso_skip=signout' }, 'GET', oaStart as Route)
-    expect(r.headers.getSetCookie().map(c => c.split('=')[0])).toEqual(['oa_login_nonce'])
+    const r = await visit(await envOf(), '/auth/oa?prompt=none&next=%2F', { ...NAV, cookie: '__Host-oa_sso_skip=signout' }, 'GET', oaStart as Route)
+    expect(r.headers.getSetCookie().map(c => c.split('=')[0])).toEqual(['__Host-oa_login_nonce'])
   })
   it('an explicit start with nothing to clear sets nothing new', async () => {
     const r = await visit(await envOf(), '/auth/oa?next=%2F', NAV, 'GET', oaStart as Route)
-    expect(r.headers.getSetCookie().map(c => c.split('=')[0])).toEqual(['oa_login_nonce'])
+    expect(r.headers.getSetCookie().map(c => c.split('=')[0])).toEqual(['__Host-oa_login_nonce'])
   })
   it('any completed sign-in clears it (a Google callback, an emailed code, an exchange: anything minting the session); nothing else does', async () => {
     const env = await envOf()
-    const mint = () => new Response(null, { status: 302, headers: { 'set-cookie': 'oa_auth=minted; Path=/', location: '/' } })
-    const clearOnly = () => new Response(null, { status: 200, headers: { 'set-cookie': 'oa_auth=; Path=/; Max-Age=0' } })
+    const mint = () => new Response(null, { status: 302, headers: { 'set-cookie': '__Host-oa_auth=minted; Path=/', location: '/' } })
+    const clearOnly = () => new Response(null, { status: 200, headers: { 'set-cookie': '__Host-oa_auth=; Path=/; Max-Age=0' } })
     const cases: [string, string, string, Route, string[]][] = [
-      ['/auth/google/callback?code=c&state=s', 'GET', 'oa_sso_skip=signout', mint, ['oa_auth=minted; Path=/', CLEARED]],
-      ['/auth/email/code', 'POST', 'oa_sso_skip=attempt', mint, ['oa_auth=minted; Path=/', CLEARED]],
-      ['/api/auth/exchange', 'POST', 'oa_sso_skip=signout', mint, ['oa_auth=minted; Path=/', CLEARED]],
-      ['/auth/google/callback?code=c&state=s', 'GET', '', mint, ['oa_auth=minted; Path=/']],
-      ['/api/auth/other', 'POST', 'oa_sso_skip=signout', clearOnly, ['oa_auth=; Path=/; Max-Age=0']],
+      ['/auth/google/callback?code=c&state=s', 'GET', '__Host-oa_sso_skip=signout', mint, ['__Host-oa_auth=minted; Path=/', CLEARED]],
+      ['/auth/email/code', 'POST', '__Host-oa_sso_skip=attempt', mint, ['__Host-oa_auth=minted; Path=/', CLEARED]],
+      ['/api/auth/exchange', 'POST', '__Host-oa_sso_skip=signout', mint, ['__Host-oa_auth=minted; Path=/', CLEARED]],
+      ['/auth/google/callback?code=c&state=s', 'GET', '', mint, ['__Host-oa_auth=minted; Path=/']],
+      ['/api/auth/other', 'POST', '__Host-oa_sso_skip=signout', clearOnly, ['__Host-oa_auth=; Path=/; Max-Age=0']],
     ]
     const got = []
     for (const [p, m, cookie, route] of cases) got.push((await visit(env, p, cookie ? { cookie } : {}, m, route)).headers.getSetCookie())
@@ -302,8 +304,8 @@ describe('after a deliberate sign-out', () => {
   })
   it('unconfigured: a completed sign-in\'s response is left alone', async () => {
     const env = await envOf({ OA_LOGIN_ISSUER: undefined })
-    const mint = new Response(null, { status: 302, headers: { 'set-cookie': 'oa_auth=minted; Path=/', location: '/' } })
-    const r = await visit(env, '/auth/google/callback', { cookie: 'oa_sso_skip=signout' }, 'GET', () => mint)
-    expect(r.headers.getSetCookie()).toEqual(['oa_auth=minted; Path=/'])
+    const mint = new Response(null, { status: 302, headers: { 'set-cookie': '__Host-oa_auth=minted; Path=/', location: '/' } })
+    const r = await visit(env, '/auth/google/callback', { cookie: '__Host-oa_sso_skip=signout' }, 'GET', () => mint)
+    expect(r.headers.getSetCookie()).toEqual(['__Host-oa_auth=minted; Path=/'])
   })
 })

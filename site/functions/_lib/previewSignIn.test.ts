@@ -1,6 +1,6 @@
 /** PR-preview sign-in: a preview host (`isPreviewHost`, one label under `PAGES_SUBDOMAIN`) signs in through the broker's
- *  preview client with a redirect on its own origin, or not at all, and never silently; `AUTH_HOST_COOKIES` names the
- *  auth cookies `__Host-…` on https. Through the real routes and middleware over an in-memory D1; the broker is a stubbed
+ *  preview client with a redirect on its own origin, or not at all, and never silently; the auth cookies are `__Host-…`
+ *  on https. Through the real routes and middleware over an in-memory D1; the broker is a stubbed
  *  `fetch`. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cookieNames, type Env, isPreviewHost, presentsCredentials } from './auth'
@@ -160,65 +160,60 @@ describe('no silent sign-in on a preview host', () => {
   })
 })
 
-describe('`AUTH_HOST_COOKIES`: `__Host-` cookie names on https', () => {
-  const PLAIN = { session: 'oa_auth', googleNonce: 'oa_oidc', oaNonce: 'oa_login_nonce', accountHint: 'oa_google_hint', oaHint: 'oa_login_hint', oaWho: 'oa_login_who' }
-  const HOST = { session: '__Host-oa_auth', googleNonce: '__Host-oa_oidc', oaNonce: '__Host-oa_login_nonce', accountHint: '__Host-oa_google_hint', oaHint: '__Host-oa_login_hint', oaWho: '__Host-oa_login_who' }
+describe('`__Host-` cookie names on https, bare on http (the package\'s `cookieWireName`)', () => {
+  const BASE = { session: 'oa_auth', googleNonce: 'oa_oidc', oaNonce: 'oa_login_nonce', accountHint: 'oa_google_hint', oaHint: 'oa_login_hint', oaWho: 'oa_login_who' }
+  const HTTP = 'http://m3:3253'
 
-  it('names per flag, scheme and host; a preview host keeps no account hint', async () => {
+  it('base names on every scheme and host; a preview host keeps no account hint', async () => {
     const got = []
-    for (const flag of [undefined, '1', '0']) {
-      for (const url of [`${PROD}/`, 'http://m3:3253/', `${PREVIEW}/`]) got.push([flag, url, cookieNames({ PAGES_SUBDOMAIN: SUB, AUTH_HOST_COOKIES: flag } as Env, req(url))])
-    }
+    for (const url of [`${PROD}/`, `${HTTP}/`, `${PREVIEW}/`]) got.push([url, cookieNames({ PAGES_SUBDOMAIN: SUB } as Env, req(url))])
     expect(got).toEqual([
-      [undefined, `${PROD}/`, PLAIN],
-      [undefined, 'http://m3:3253/', PLAIN],
-      [undefined, `${PREVIEW}/`, { ...PLAIN, accountHint: false, oaHint: false, oaWho: false }],
-      ['1', `${PROD}/`, HOST],
-      ['1', 'http://m3:3253/', PLAIN],
-      ['1', `${PREVIEW}/`, { ...HOST, accountHint: false, oaHint: false, oaWho: false }],
-      ['0', `${PROD}/`, PLAIN],
-      ['0', 'http://m3:3253/', PLAIN],
-      ['0', `${PREVIEW}/`, { ...PLAIN, accountHint: false, oaHint: false, oaWho: false }],
+      [`${PROD}/`, BASE],
+      [`${HTTP}/`, BASE],
+      [`${PREVIEW}/`, { ...BASE, accountHint: false, oaHint: false, oaWho: false }],
     ])
   })
 
-  it('the Google round trip\'s nonce cookie follows the flag', async () => {
+  it('the Google round trip\'s nonce cookie is `__Host-` on https, bare on http', async () => {
+    const env = await envOf({ GOOGLE_CLIENT_ID: 'g-id', GOOGLE_CLIENT_SECRET: 'g-secret' })
     const got = []
-    for (const flag of [undefined, '1']) {
-      const env = await envOf({ GOOGLE_CLIENT_ID: 'g-id', GOOGLE_CLIENT_SECRET: 'g-secret', AUTH_HOST_COOKIES: flag })
-      const r = await call(googleStart as Route, env, `${PROD}/auth/google`)
-      got.push([flag, r.status, r.headers.getSetCookie().map(cookieName)])
+    for (const origin of [PROD, HTTP]) {
+      const r = await call(googleStart as Route, env, `${origin}/auth/google`)
+      got.push([origin, r.status, r.headers.getSetCookie().map(cookieName)])
     }
     expect(got).toEqual([
-      [undefined, 302, ['oa_oidc']],
-      ['1', 302, ['__Host-oa_oidc']],
+      [PROD, 302, ['__Host-oa_oidc']],
+      [HTTP, 302, ['oa_oidc']],
     ])
   })
 
-  describe('a whole sign-in on a preview host, flag on', () => {
-    it('the preview client trades the code for its own origin\'s callback, and the session is a `__Host-` cookie the gate reads', async () => {
-      const env = await envOf({ ...PREVIEW_CLIENT, AUTH_HOST_COOKIES: '1' })
+  describe('a whole sign-in on a preview host', () => {
+    it('the preview client trades the code for its own origin\'s callback, the session is a `__Host-` cookie the gate reads, and a leftover bare one is expired', async () => {
+      const env = await envOf({ ...PREVIEW_CLIENT })
       const start = await call(oaStart as Route, env, `${PREVIEW}/auth/oa?next=%2Fscans`)
       const broker = new URL(start.headers.get('location')!)
       const nonce = start.headers.getSetCookie().map(c => c.split(';')[0])
       const sent = await stubBroker({ iss: ISSUER, aud: PREVIEW_CLIENT.OA_LOGIN_PREVIEW_CLIENT_ID, nonce: broker.searchParams.get('nonce')!, email: 'a@example.test', email_verified: true })
-      const cb = await call(oaCallback as Route, env, `${PREVIEW}/auth/oa/callback?code=c&state=${encodeURIComponent(broker.searchParams.get('state')!)}`, { cookie: nonce.join('; ') })
+      const cb = await call(oaCallback as Route, env, `${PREVIEW}/auth/oa/callback?code=c&state=${encodeURIComponent(broker.searchParams.get('state')!)}`, { cookie: [...nonce, 'oa_auth=from-before'].join('; ') })
       const set = cb.headers.getSetCookie()
       const session = set.find(c => c.startsWith('__Host-oa_auth='))!
+      const attrs = (c: string) => c.split('; ').slice(1).filter(a => /^(Secure|Path=|Domain=|Max-Age=0)/.test(a))
       expect([
         nonce.map(cookieName),
         sent,
         cb.status,
         cb.headers.get('location'),
         set.map(cookieName),
-        session.split('; ').slice(1).filter(a => /^(Secure|Path=|Domain=)/.test(a)),
+        attrs(session),
+        attrs(set.find(c => c.startsWith('oa_auth='))!),
       ]).toEqual([
         ['__Host-oa_login_nonce'],
         [{ url: `${ISSUER}/oidc/token`, client_id: 'disky-test-preview', client_secret: 'shh-preview', redirect_uri: `${PREVIEW}/auth/oa/callback` }],
         302,
         '/scans',
-        ['__Host-oa_auth', '__Host-oa_login_nonce'],
+        ['__Host-oa_auth', 'oa_auth', '__Host-oa_login_nonce'],
         ['Secure', 'Path=/'],
+        ['Secure', 'Path=/', 'Max-Age=0'],
       ])
 
       const value = session.split(';')[0].split('=').slice(1).join('=')
@@ -227,8 +222,9 @@ describe('`AUTH_HOST_COOKIES`: `__Host-` cookie names on https', () => {
         await presents(`${PREVIEW}/`, `__Host-oa_auth=${value}`),
         await presents(`${PREVIEW}/`, `oa_auth=${value}`),
         await presents(`${PROD}/`, `__Host-oa_auth=${value}`),
-        await presentsCredentials({ request: req(`${PROD}/`, { cookie: `__Host-oa_auth=${value}` }), env: { ...env, AUTH_HOST_COOKIES: undefined } } as never),
-      ]).toEqual([true, false, true, false])
+        await presents(`${HTTP}/`, `__Host-oa_auth=${value}`),
+        await presents(`${HTTP}/`, `oa_auth=${value}`),
+      ]).toEqual([true, false, true, false, true])
     })
   })
 })

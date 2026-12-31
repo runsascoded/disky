@@ -6,7 +6,7 @@
  * dev stack (the Pages preview), and localhost all work, provided each origin's
  * callback is registered on the Google client. See specs/done/oidc-cutover-cw.md.
  *
- * Cookie names come from `cookieNames` (`__Host-` under `AUTH_HOST_COOKIES`), the same on the start and the callback.
+ * Cookie names come from `cookieNames` (base names; `__Host-` over https), the same on the start and the callback.
  */
 import { type OaLoginCfg, oaLoginOptions, type OidcCfg } from '@disk-tree/pages-kit/oa'
 import type { OidcOptions } from '@open-athena/auth/oidc'

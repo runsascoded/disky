@@ -43,8 +43,8 @@ async function declined(next: string): Promise<string | null> {
   const env = await envOf()
   const start = await oaStart(ctx(env, `/auth/oa?prompt=none&next=${encodeURIComponent(next)}`))
   const state = new URL(start.headers.get('location')!).searchParams.get('state')!
-  const nonce = start.headers.getSetCookie().find(c => c.startsWith('oa_login_nonce='))!.split(';')[0]
-  return (await oaCallback(ctx(env, `/auth/oa/callback?error=login_required&state=${encodeURIComponent(state)}`, `oa_sso_skip=attempt; ${nonce}`))).headers.get('location')
+  const nonce = start.headers.getSetCookie().find(c => c.startsWith('__Host-oa_login_nonce='))!.split(';')[0]
+  return (await oaCallback(ctx(env, `/auth/oa/callback?error=login_required&state=${encodeURIComponent(state)}`, `__Host-oa_sso_skip=attempt; ${nonce}`))).headers.get('location')
 }
 
 const HOSTILE = [

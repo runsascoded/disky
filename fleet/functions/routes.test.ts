@@ -32,9 +32,9 @@ const ORIGIN = 'https://fleet.example.test'
 const SECRET = 's'.repeat(32)
 const CONFIGURED = { OA_LOGIN_ISSUER: 'https://login.example.test', OA_LOGIN_CLIENT_ID: 'fleet-test', OA_LOGIN_CLIENT_SECRET: 'shh' }
 const NAV = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }
-const ATTEMPT = 'oa_sso_skip=attempt; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=300'
-const SIGNED_OUT = 'oa_sso_skip=signout; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=34560000'
-const SESSION_CLEARED = 'oa_auth=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0'
+const ATTEMPT = '__Host-oa_sso_skip=attempt; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=300'
+const SIGNED_OUT = '__Host-oa_sso_skip=signout; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=34560000'
+const SESSION_CLEARED = '__Host-oa_auth=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0'
 const SHELL = '<!doctype html>shell\n'
 
 /** The app's assets: the card fonts (`site/`'s files, as the build copies them), else 404. */
@@ -101,7 +101,7 @@ describe('the docs are public; the fleet page is walled', () => {
       outcome(await visit(envOf(), '/fleet', { ...NAV, cookie: other })),
       outcome(await visit(envOf({ OA_LOGIN_ISSUER: undefined }), '/fleet')),
       outcome(await visit(envOf(), '/fleet', {})),
-      outcome(await visit(envOf(), '/fleet', { ...NAV, cookie: 'oa_sso_skip=attempt' })),
+      outcome(await visit(envOf(), '/fleet', { ...NAV, cookie: '__Host-oa_sso_skip=attempt' })),
       outcome(await visit(envOf(), '/fleet?sso=login_required')),
     ]).toEqual([PAGE, [302, '/auth/oa?prompt=none&next=%2Ffleet', [ATTEMPT]], PAGE, PAGE, PAGE, PAGE])
   })

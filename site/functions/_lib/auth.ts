@@ -24,7 +24,7 @@
  * `ADMIN_LIST` refuses to mint or edit in (`grantStore`); one already live keeps
  * working.
  */
-import { type Auth, createGate, DEFAULT_COOKIE_NAME, type Gate, type Grant, type GrantPatch, type GrantStore, hasScope, isSecureRequest, parseScopes, readCookie, type Subject, verifySessionClaims } from '@open-athena/auth'
+import { type Auth, createGate, DEFAULT_COOKIE_NAME, type Gate, type Grant, type GrantPatch, type GrantStore, hasScope, parseScopes, readCookie, type Subject, verifySessionClaims } from '@open-athena/auth'
 import { DEFAULT_ACCOUNT_HINT_COOKIE } from '@open-athena/auth/oidc'
 import { OA_HINT_COOKIE, OA_NONCE_COOKIE, OA_WHO_COOKIE } from '@disk-tree/pages-kit/oa'
 import { d1AuditSink, d1GrantStore, d1ProfileStore, d1RequestStore } from '@open-athena/auth/d1'
@@ -64,9 +64,6 @@ export interface Env {
    *  which makes `<one label>.<it>` a preview host (`isPreviewHost`): a PR's `pr-N` branch, the `dev` alias, a deployment
    *  hash. Unset: no host is one. */
   PAGES_SUBDOMAIN?: string
-  /** `1`: on https, the session, nonce and account-hint cookies are `__Host-` named (`cookieNames`). Turning it on (or
-   *  off) signs everyone out once: the old name's session is no longer read. */
-  AUTH_HOST_COOKIES?: string
   GOOGLE_CLIENT_SECRET?: string
   /** Email-code fallback (ZT One-Time-PIN replacement) — Resend sender + `from`
    *  address (`Name <addr@verified-domain>`). Absent → `/auth/email/*` 503s. */
@@ -501,7 +498,8 @@ function grantStore(env: Env): GrantStore {
 
 export { isPreviewHost }
 
-/** The auth cookies' names on this request. */
+/** The auth cookies' base names on this request. The package names each `__Host-<name>` over https (`cookieWireName`:
+ *  `Secure`, `Path=/`, no `Domain`, so a sibling subdomain can't plant one) and bare on plain http (local dev). */
 export interface CookieNames {
   /** The gate's session cookie (its retained-session handle follows as `<name>_rs`). */
   session: string
@@ -517,21 +515,19 @@ export interface CookieNames {
   oaWho: string | false
 }
 
-const HOST_PREFIX = '__Host-'
 /** The package's nonce cookie for `oidcStart` / `oidcCallback` (not exported). */
 const GOOGLE_NONCE_COOKIE = 'oa_oidc'
 
-/** The auth cookies' names: the package's defaults, `__Host-` prefixed where `AUTH_HOST_COOKIES` is on and the request is
- *  https (the prefix needs `Secure`; their other attributes, `Path=/` and no `Domain`, already qualify). */
+/** The auth cookies' base names: the package's defaults, without the account hints on a preview host. */
 export function cookieNames(env: Env, request: Request): CookieNames {
-  const prefix = env.AUTH_HOST_COOKIES === '1' && isSecureRequest(request) ? HOST_PREFIX : ''
+  const preview = isPreviewHost(env, request)
   return {
-    session: prefix + DEFAULT_COOKIE_NAME,
-    googleNonce: prefix + GOOGLE_NONCE_COOKIE,
-    oaNonce: prefix + OA_NONCE_COOKIE,
-    accountHint: isPreviewHost(env, request) ? false : prefix + DEFAULT_ACCOUNT_HINT_COOKIE,
-    oaHint: isPreviewHost(env, request) ? false : prefix + OA_HINT_COOKIE,
-    oaWho: isPreviewHost(env, request) ? false : prefix + OA_WHO_COOKIE,
+    session: DEFAULT_COOKIE_NAME,
+    googleNonce: GOOGLE_NONCE_COOKIE,
+    oaNonce: OA_NONCE_COOKIE,
+    accountHint: preview ? false : DEFAULT_ACCOUNT_HINT_COOKIE,
+    oaHint: preview ? false : OA_HINT_COOKIE,
+    oaWho: preview ? false : OA_WHO_COOKIE,
   }
 }
 

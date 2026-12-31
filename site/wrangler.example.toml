@@ -87,8 +87,6 @@ BASE_SCOPE = "my"                           # the scope every viewer needs
                                             # only through the preview client below, never silently; unset = no host is one
 # OA_LOGIN_PREVIEW_CLIENT_ID = "<client id>-preview"  # Pages *Preview* environment only (with its secret): the broker's preview client,
                                             # callback `https://*.<PAGES_SUBDOMAIN>/auth/oa/callback`; unset there = no OA sign-in on preview hosts
-# AUTH_HOST_COOKIES = "1"                     # any value but "1" is off: on https, the session, nonce and Google-hint cookies are `__Host-` named
-                                            # (`__Host-oa_auth`, …). Switching it signs everyone out once (the old name's session is no longer read)
 # MAIL_FROM = "disk-tree <noreply@example.com>"  # emailed sign-in codes (with RESEND_API_KEY)
 
 # --- The index store (_lib/index.ts): any S3-compatible endpoint ---
