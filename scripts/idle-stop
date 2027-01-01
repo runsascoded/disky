@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Stop this node once it has been idle for IDLE_MIN minutes (default 5): `remote-test`'s node (`$REMOTE_TEST_INSTANCE`),
+which `remote-test` starts again on demand. `idle-stop.timer` runs it every minute.
+
+Activity, at each check:
+- a command running over SSH: a process under an sshd session other than sshd itself or an idle shell (a shell with no
+  children: an interactive prompt, or a ControlPersist connection's). An idle connection isn't activity.
+- the stamp `/tmp/.idle-stop-activity`, which `/etc/idle-stop.bashrc` (sourced first by each user's `~/.bashrc`) touches
+  at the start of every SSH command and at every interactive prompt: commands shorter than a check count too.
+- detached work (`nohup`, `tmux`, `setsid`: a user's process outside SSH) that is new, or used CPU_MIN seconds of CPU,
+  since the last check. A hung or sleeping leftover doesn't keep the node up.
+- a 1-min load average ≥ LOAD_MAX (1.0): root's work, a busy loop in a shell.
+
+State is in /run (cleared at boot: a node just started gets IDLE_MIN from its boot). `touch /etc/idle-stop.disable` turns
+it off.
+
+  idle-stop            # check; stop the node if idle
+  idle-stop -n         # print what it sees and its decision; stop nothing
+  sudo idle-stop install   # install this script, the timer and the bashrc hook (idempotent)
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+IDLE_MIN = float(os.environ.get("IDLE_MIN", 5))
+LOAD_MAX = float(os.environ.get("LOAD_MAX", 1.0))
+CPU_MIN = float(os.environ.get("CPU_MIN", 0.2))
+STATE = Path("/run/idle-stop/state.json")
+STAMP = Path("/tmp/.idle-stop-activity")
+DISABLE = Path("/etc/idle-stop.disable")
+SHELLS = {"bash", "sh", "dash", "zsh", "fish"}
+SSHD = {"sshd", "sshd-session", "sshd-auth"}
+IGNORE = {"systemd", "(sd-pam)", "dbus-daemon", "ssh-agent", "gpg-agent", "tmux: server"}
+TICK = os.sysconf("SC_CLK_TCK")
+
+BASHRC = """# idle-stop's activity stamp (/usr/local/bin/idle-stop): the start of every SSH command, and each interactive prompt.
+touch /tmp/.idle-stop-activity 2>/dev/null
+case $- in *i*) PROMPT_COMMAND="touch /tmp/.idle-stop-activity 2>/dev/null${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;; esac
+"""
+HOOK = "[ -r /etc/idle-stop.bashrc ] && . /etc/idle-stop.bashrc  # idle-stop: before the non-interactive return below\n"
+SERVICE = """[Unit]
+Description=Stop the instance when idle
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/idle-stop
+"""
+TIMER = """[Unit]
+Description=Check for idleness every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def procs() -> dict[int, dict]:
+    out = {}
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            stat = (d / "stat").read_text()
+            uid = next(int(line.split()[1]) for line in (d / "status").read_text().splitlines() if line.startswith("Uid:"))
+        except (OSError, StopIteration):
+            continue
+        comm = stat[stat.index("(") + 1:stat.rindex(")")]
+        f = stat[stat.rindex(")") + 2:].split()  # f[n-3] is proc(5)'s field n
+        out[int(d.name)] = {"comm": comm, "ppid": int(f[1]), "uid": uid, "cpu": sum(int(x) for x in f[11:15]) / TICK, "start": f[19]}
+    return out
+
+
+def check(dry: bool) -> None:
+    now = time.time()
+    ps = procs()
+    kids: dict[int, list[int]] = {}
+    for pid, p in ps.items():
+        kids.setdefault(p["ppid"], []).append(pid)
+
+    def under_ssh(pid: int) -> bool:
+        for _ in range(64):
+            pid = ps[pid]["ppid"] if pid in ps else 0
+            if pid <= 1:
+                return False
+            if ps.get(pid, {}).get("comm") in SSHD:
+                return True
+        return False
+
+    running, detached = [], {}
+    for pid, p in ps.items():
+        if p["uid"] < 1000 or p["comm"] in SSHD or p["comm"] in IGNORE or (p["comm"] in SHELLS and not kids.get(pid)):
+            continue
+        if under_ssh(pid):
+            running.append(f"{pid} {p['comm']}")
+        else:
+            detached[f"{pid}:{p['start']}"] = [p["comm"], p["cpu"]]
+
+    try:
+        st = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        st = {"last_active": now, "detached": detached}
+    prev = st["detached"]
+    working = [f"{k.split(':')[0]} {c}" for k, (c, cpu) in detached.items() if k not in prev or cpu - prev[k][1] >= CPU_MIN]
+    load = float(Path("/proc/loadavg").read_text().split()[0])
+    why = [*(["running: " + ", ".join(running[:4])] if running else []),
+           *(["detached: " + ", ".join(working[:4])] if working else []),
+           *([f"load {load}"] if load >= LOAD_MAX else [])]
+    last = now if why else st["last_active"]
+    try:
+        last = max(last, STAMP.stat().st_mtime)
+    except FileNotFoundError:
+        pass
+    idle = (now - last) / 60
+    stop = idle >= IDLE_MIN and not DISABLE.exists()
+    if not dry:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(json.dumps({"last_active": last, "detached": detached}))
+    else:
+        print(f"idle {idle:.1f} min (limit {IDLE_MIN:g}); {'; '.join(why) or 'nothing active'}; "
+              f"{'disabled' if DISABLE.exists() else 'would stop' if stop else 'stays up'}")
+        return
+    if stop:
+        subprocess.run(["logger", "-t", "idle-stop", f"idle {idle:.1f} min (load {load}): stopping"], check=False)
+        subprocess.run(["shutdown", "-h", "now"], check=True)
+
+
+def install() -> None:
+    me = Path(__file__).resolve()
+    Path("/usr/local/bin/idle-stop").write_bytes(me.read_bytes())
+    os.chmod("/usr/local/bin/idle-stop", 0o755)
+    Path("/etc/idle-stop.bashrc").write_text(BASHRC)
+    Path("/etc/systemd/system/idle-stop.service").write_text(SERVICE)
+    Path("/etc/systemd/system/idle-stop.timer").write_text(TIMER)
+    for line in Path("/etc/passwd").read_text().splitlines():
+        name, _, uid, _, _, home, shell = line.split(":")
+        rc = Path(home) / ".bashrc"
+        if int(uid) >= 1000 and shell.endswith("bash") and rc.exists() and HOOK not in rc.read_text():
+            rc.write_text(HOOK + rc.read_text())
+            print(f"hooked {rc}")
+    for cmd in (["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", "idle-stop.timer"],
+                ["systemctl", "restart", "idle-stop.timer"]):
+        subprocess.run(cmd, check=True)
+    print("installed: /usr/local/bin/idle-stop, /etc/idle-stop.bashrc, idle-stop.{service,timer}")
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if args == ["install"]:
+        install()
+    elif args in ([], ["-n"]):
+        check(dry=args == ["-n"])
+    else:
+        sys.exit(__doc__)

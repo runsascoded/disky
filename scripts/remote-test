@@ -29,9 +29,11 @@
 # sourced first when it exists, and sets any of (the environment wins over it when it uses `: "${VAR:=…}"`):
 #   REMOTE_TEST_HOST         ssh host
 #   REMOTE_TEST_INSTANCE     the host's EC2 instance id: started first when the host doesn't answer (e.g. a node that
-#                            stops itself when idle); unset, a host that doesn't answer is an error
+#                            stops itself when idle: `scripts/idle-stop`); unset, a host that doesn't answer is an error
 #   REMOTE_TEST_AWS_PROFILE  AWS profile that starts it (default: the ambient credentials)
 #   REMOTE_TEST_REGION       its region (default us-east-1)
+#   REMOTE_TEST_SSH_INCLUDE  an ssh config file the host's alias `Include`s: after a start, rewritten to `HostName <its new
+#                            address>` (as `ec2-ssh-hostname` does), so a plain `ssh <host>` reaches it too
 #   REMOTE_TEST_PYTHON       Python version for the remote env (default 3.13)
 set -euo pipefail
 
@@ -155,6 +157,9 @@ if ! ssh "${ssh_opts[@]}" -o ConnectTimeout=5 "$host" true 2>/dev/null; then
   ssh_opts=(-o "HostName=$dns")
   git_ssh="ssh -o HostName=$dns"
   echo "remote-test: $host now at $dns" >&2
+  if [ -n "${REMOTE_TEST_SSH_INCLUDE:-}" ]; then
+    echo "HostName $dns" > "${REMOTE_TEST_SSH_INCLUDE/#\~/$HOME}"
+  fi
   for _ in $(seq 36); do  # SSH up within ~3 min
     ssh "${ssh_opts[@]}" -o ConnectTimeout=5 "$host" true 2>/dev/null && break
     sleep 5
