@@ -103,7 +103,8 @@ def test_static_names_resume_after(sn, tmp_path):
 
 
 def staged_names() -> tuple[str, str]:
-    tree = run(["git", "rev-parse", "HEAD:cloud/src/disky_cloud"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+    trees = run(["git", "rev-parse", "HEAD:cloud/src/disky_cloud", "HEAD:src/disky"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    tree = run(["git", "hash-object", "--stdin"], cwd=ROOT, input=trees, check=True, capture_output=True, text=True).stdout.strip()
     rev = search(r"pyrmts/archive/([0-9a-f]*)", (ROOT / "cloud/pyproject.toml").read_text()).group(1)
     return tree, rev
 
@@ -125,7 +126,8 @@ def test_static_names_r2_batch(sn):
     container = task["runnables"][0]["container"]
     assert container["commands"] == ["-c", (
         "set -euo pipefail; mkdir -p /stage/src /stage/tmp /stage/out && "
-        f"cp -r /gcs/demo-data/static-names/src/{tree}/disky_cloud /gcs/demo-data/static-names/src/pyrmts-{rev}/pyrmts /stage/src/ && "
+        f"cp -r /gcs/demo-data/static-names/src/{tree}/disky_cloud /gcs/demo-data/static-names/src/{tree}/disky "
+        f"/gcs/demo-data/static-names/src/pyrmts-{rev}/pyrmts /stage/src/ && "
         "cd /stage && PYTHONPATH=/stage/src python3 -u -m disky_cloud.static_names r2-copy  -g 2026-11-01 "
     )]
     # NO_SCRATCH: only the data bucket and the local SSD
@@ -136,7 +138,7 @@ def test_static_names_r2_batch(sn):
     ]
     assert spec["labels"] == {"purpose": "static-names", "stage": "r2-copy", **LABELS, "component": "static-names"}
     assert gcloud() == [
-        f"storage ls gs://demo-data/static-names/src/{tree}/disky_cloud/__init__.py",
+        f"storage ls gs://demo-data/static-names/src/{tree}/disky/__init__.py",
         f"storage ls gs://demo-data/static-names/src/pyrmts-{rev}/pyrmts/intervals.py",
     ]
 

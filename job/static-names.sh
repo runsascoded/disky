@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The static name-search build (specs/architecture/static-name-search.md, "Pipeline") on GCP Batch, beside the data
-# bucket. Every stage is `dt-cloud static-names …` from this checkout's committed `cloud/src/disky_cloud` (staged
-# content-addressed by its git tree), in the deployment's job image, with the data bucket mounted at /gcs/$B, the
-# scratch bucket at /gcs/$S, and a local SSD at /stage.
+# bucket. Every stage is `dt-cloud static-names …` from this checkout's committed `cloud/src/disky_cloud` and the engine
+# it imports, `src/disky` (staged beside it, content-addressed by their git trees: an image built before the package
+# rename has only `disk_tree`), in the deployment's job image, with the data bucket mounted at /gcs/$B, the scratch
+# bucket at /gcs/$S, and a local SSD at /stage.
 #
-#   job/static-names.sh stage-src                 # upload HEAD's disky_cloud tree → gs://$B/static-names/src/<tree>/ (prints <tree>)
+#   job/static-names.sh stage-src                 # upload HEAD's disky_cloud + disky trees → gs://$B/static-names/src/<tree>/ (prints <tree>)
 #   job/static-names.sh run KIND TASKS ARGS…      # one Batch job of TASKS tasks, each `python -m disky_cloud.$MODULE KIND -m /gcs/$B ARGS…`
 #                                                 # (MODULE: static_names, static_catalog, static_roots, static_append, …);
 #                                                 # waits for it and exits nonzero unless every task succeeded
@@ -78,22 +79,31 @@ print(json.dumps(d))
 PY
 }
 
+# The staged packages: HEAD's overlay and the engine it imports (`from disky.… import`), under `<tree>/<name>/`.
+STAGED=(cloud/src/disky_cloud src/disky)
+
 tree() {
-  if ! git diff --quiet HEAD -- cloud/src/disky_cloud; then
-    echo "cloud/src/disky_cloud has uncommitted changes: commit them (the staged source is HEAD's tree)" >&2
+  if ! git diff --quiet HEAD -- "${STAGED[@]}"; then
+    echo "${STAGED[*]} has uncommitted changes: commit them (the staged source is HEAD's tree)" >&2
     exit 1
   fi
-  git rev-parse HEAD:cloud/src/disky_cloud
+  git rev-parse "${STAGED[@]/#/HEAD:}" | git hash-object --stdin
 }
 
 stage_src() {
   local t d
   t=$(tree)
-  if gcloud storage ls "gs://$B/static-names/src/$t/disky_cloud/__init__.py" > /dev/null 2>&1; then echo "$t"; return; fi
+  local pkg name
+  # The last package uploaded marks the tree complete.
+  if gcloud storage ls "gs://$B/static-names/src/$t/disky/__init__.py" > /dev/null 2>&1; then echo "$t"; return; fi
   d=tmp/static-names-src/$t
-  rm -rf "$d" && mkdir -p "$d/disky_cloud"
-  git archive HEAD:cloud/src/disky_cloud | tar -x -C "$d/disky_cloud"
-  gcloud storage rsync -r --verbosity=error "$d/disky_cloud" "gs://$B/static-names/src/$t/disky_cloud" > /dev/null
+  rm -rf "$d"
+  for pkg in "${STAGED[@]}"; do
+    name=${pkg##*/}
+    mkdir -p "$d/$name"
+    git archive "HEAD:$pkg" | tar -x -C "$d/$name"
+    gcloud storage rsync -r --verbosity=error "$d/$name" "gs://$B/static-names/src/$t/$name" > /dev/null
+  done
   echo "$t"
 }
 
@@ -203,7 +213,7 @@ python3 -u -m dt_cloud.${MODULE:-static_names} $KIND $MOUNT_ARG $(printf '%q ' "
   else
     SRC=${SRC:-$(stage_src)}
     PYRMTS=$(stage_pyrmts)
-    cmd="set -euo pipefail; mkdir -p /stage/src /stage/tmp /stage/out && cp -r /gcs/$B/static-names/src/$SRC/disky_cloud /gcs/$B/static-names/src/pyrmts-$PYRMTS/pyrmts /stage/src/ && cd /stage && \
+    cmd="set -euo pipefail; mkdir -p /stage/src /stage/tmp /stage/out && cp -r /gcs/$B/static-names/src/$SRC/disky_cloud /gcs/$B/static-names/src/$SRC/disky /gcs/$B/static-names/src/pyrmts-$PYRMTS/pyrmts /stage/src/ && cd /stage && \
 PYTHONPATH=/stage/src python3 -u -m disky_cloud.${MODULE:-static_names} $KIND $MOUNT_ARG $(printf '%q ' "$@")"
   fi
   if [ "${MODULE:-static_names}" = static_drill ] && [ "$KIND" = build ]; then

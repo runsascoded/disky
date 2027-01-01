@@ -86,7 +86,9 @@ class Profile:
     drill_checkpoint: str | None = None
     #: Whether each run also gets anchored search's `names/` and `anchors/` (`static_anchors`): needs the base generation's.
     anchors: bool = False
-    #: Mounted dirs copied onto the tasks' PYTHONPATH in place of the image's own code (a staged tree).
+    #: Mounted dirs copied onto the tasks' PYTHONPATH in place of the image's own code (a staged tree: `static-names.sh
+    #: stage-src`'s `<tree>/disky_cloud` and `<tree>/disky`, the engine it imports, which an image built before the rename
+    #: lacks; + `pyrmts`).
     src: tuple[str, ...] = ()
     #: The hex-run rule a new generation is built with (specs/done/static-hex-runs.md): `MIN,TAIL` (e.g. `16,8`) or `off`.
     #: Required (no default): `hex_rule()`. A generation records its rule (`scans.json` `hex_runs`); its runs follow it.
