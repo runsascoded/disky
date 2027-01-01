@@ -11,6 +11,7 @@
   "over-time": {"leaves": "new over-time groups not sealed: the size-over-time chart reads their scans one by one", "side": true, "converges": true, "checks": false},
   "index-gc": {"leaves": "superseded index generations not deleted", "side": true, "converges": true, "checks": false},
   "dups": {"leaves": "no duplicate-candidate report for this scan: /dups shows the newest earlier scan's", "side": true, "converges": false, "checks": false},
+  "wandb-attr": {"leaves": "the W&B attribution stays as of its last refresh", "side": true, "converges": true, "checks": false},
   "age-store": {"leaves": "the age store doesn't hold this scan", "side": false, "converges": true, "checks": false},
   "retire": {"leaves": "older scans' per-scan files not retired", "side": true, "converges": true, "checks": false},
   "store-gc": {"leaves": "superseded store generations not collected", "side": true, "converges": true, "checks": false},

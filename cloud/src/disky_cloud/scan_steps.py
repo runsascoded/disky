@@ -74,6 +74,7 @@ from disky.env import name as env_name
 from .append_runner import JOB_NAME as BATCH_JOB_NAME
 from .heartbeat import Tail, clip, run_teed, set_stage
 from .index_parts import PART_JSON, Part, part_ids, split_parts
+from .scan_id import scan_time
 from .scan_profile import ScanProfile
 from .task_size import NPROC_ENV, task_cpus, task_ram
 
@@ -1782,6 +1783,97 @@ def dups(ctx: Ctx, arg: str | None) -> None:
             return
         copy_atomic(out / "dups.parquet", key_dir / "dups.parquet")
         copy_atomic(out / "dups.json", key_dir / "dups.json")
+
+
+def _wandb_attr_check(p: ScanProfile) -> list[str]:
+    o = p.opts("wandb-attr")
+    problems = [f"options.wandb-attr.{k}: required" for k in ("dir", "out") if not o.get(k)]
+    if p.layout.listing is None:
+        problems.append("wandb-attr: needs layout.listing (it joins the runs to this scan's listings in the data store)")
+    return problems
+
+
+#: `refresh.json`, the last W&B attribution refresh's record in `options.wandb-attr.dir` (written last: the cadence's clock).
+WANDB_REFRESH = "refresh.json"
+#: A W&B mine under this share of the last refresh's runs is refused (runs are rarely deleted; a window the miner couldn't
+#: read is logged and skipped, not fatal).
+WANDB_FLOOR = 0.99
+
+
+@step("wandb-attr", core=False, soft=True, requires=_wandb_attr_check,
+      options={"dir": str, "out": str, "entities": list, "run_roots": list, "every_days": int, "jobs": int, "timeout": str},
+      side=True, converges=True, leaves="the W&B attribution stays as of its last refresh")
+def wandb_attr(ctx: Ctx, arg: str | None) -> None:
+    """The W&B attribution refreshed, once `every_days` (default 7) have passed since the last refresh's scan: `dt-cloud
+    wandb-mine` over the entities (`entities`, else `$WANDB_ENTITY`) with its parts kept in `<dir>/runs-parts/` in the
+    data store, so a run mines again only the windows still open (the first reads the whole history), then `dt-cloud
+    wandb-attr` joining the runs to this scan's listings (run names under `run_roots`, default `checkpoints`; config
+    paths anywhere), which replaces `out` (the parquet `options.index.attribution` names): the next scan's index reads
+    it. `<dir>/runs.parquet`, then `<dir>/refresh.json` (the scan, run and row counts, seconds), are written after it.
+
+    Needs `$WANDB_API_KEY`: bind it in `options.wandb-attr.secrets` alone (a W&B key has no read-only scope); without it,
+    or without entities, a logged skip. Off under REPROC. Soft: a failed mine or join (each bounded by `timeout`, default
+    `60m`), or a mine holding fewer runs than `WANDB_FLOOR` of the last refresh's (the miner logs a window it
+    couldn't read and goes on), keeps the old parquet, and the next scan tries again. Not core: a deployment opts in
+    (`steps`)."""
+    if ctx.reproc:
+        err("wandb-attr off under REPROC")
+        return
+    state = ctx.data_root / str(ctx.opt("wandb-attr", "dir"))
+    record = state / WANDB_REFRESH
+    last = json.loads(record.read_text()) if record.exists() else None
+    every = int(ctx.opt("wandb-attr", "every_days", 7))
+    if last is not None:
+        days = (scan_time(ctx.scan).date() - scan_time(last["scan"]).date()).days
+        if days < every:
+            err(f"wandb-attr: last refreshed at {last['scan']} ({days} of {every} days ago)")
+            return
+    entities = [str(e) for e in ctx.opt("wandb-attr", "entities", [])]
+    if not ctx.has("WANDB_API_KEY") or not (entities or ctx.has("WANDB_ENTITY")):
+        err("wandb-attr: no $WANDB_API_KEY, or no entities (options.wandb-attr.entities / $WANDB_ENTITY): the W&B attribution stays as it is")
+        return
+    import pyarrow.parquet as pq
+
+    timeout = str(ctx.opt("wandb-attr", "timeout", "60m"))
+    work = ctx.work / "wandb"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    # the miner keeps its parts beside its output (`<out stem>-parts/`): here, the data store's
+    (state / "runs-parts").mkdir(parents=True, exist_ok=True)
+    (work / "runs-parts").symlink_to(state / "runs-parts")
+    runs = work / "runs.parquet"
+    prior = state / "runs.parquet"
+    with ctx.phase("wandb-attr"):
+        t0 = time.monotonic()
+        mined = ctx.sh(["timeout", "-k", "60", timeout, "dt-cloud", "wandb-mine", *[a for e in entities for a in ("-e", e)],
+                        "-j", ctx.opt("wandb-attr", "jobs", 8), "-o", runs],
+                       fatal=False, warn="W&B mine failed (the W&B attribution stays as it is)")
+        if mined is None:
+            return
+        mine_s = round(time.monotonic() - t0)
+        n = pq.ParquetFile(runs).metadata.num_rows
+        had = pq.ParquetFile(prior).metadata.num_rows if prior.exists() else 0
+        if n < WANDB_FLOOR * had:
+            err(f"WARN: wandb-attr: the mine holds {n:,} runs, under {WANDB_FLOOR:g} of the last refresh's {had:,}: the W&B attribution stays as it is")
+            ctx.failure = (1, f"W&B mine short ({n:,} runs, the last refresh's {had:,})")
+            return
+        out = work / "attribution-wandb.parquet"
+        t1 = time.monotonic()
+        roots = ctx.opt("wandb-attr", "run_roots", ["checkpoints"])
+        joined = ctx.sh(["timeout", "-k", "60", timeout, "dt-cloud", "wandb-attr", "-r", runs,
+                         *[a for s in ctx.profile.sources for a in ("-l", f"{ctx.data_root / ctx.listing_key(s.bucket)}/*.parquet")],
+                         *[a for r in roots for a in ("-p", r)], "-o", out],
+                        fatal=False, warn="W&B attribution join failed (the W&B attribution stays as it is)")
+        if joined is None:
+            return
+        rows = pq.ParquetFile(out).metadata.num_rows
+        copy_atomic(out, ctx.data_root / str(ctx.opt("wandb-attr", "out")))
+        copy_atomic(runs, prior)
+        tmp = record.with_name(f".{record.name}.tmp")
+        tmp.write_text(json.dumps({"scan": ctx.scan, "runs": n, "runs_before": had, "rows": rows, "mine_s": mine_s,
+                                   "attr_s": round(time.monotonic() - t1)}) + "\n")
+        os.replace(tmp, record)
+        ctx.note = f"{n:,} runs ({n - had:+,}), {rows:,} attribution rows"
 
 
 def _age_check(p: ScanProfile) -> list[str]:
