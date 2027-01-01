@@ -14,7 +14,7 @@ from click.testing import CliRunner
 
 from disky_cloud import scan_steps as S
 from disky_cloud.cli import main
-from disky_cloud.scan_profile import parse
+from disky_cloud.scan_profile import ProfileError, parse
 
 
 def profile(tmp_path: Path, **kw):
@@ -2032,6 +2032,7 @@ def test_dups_falls_back_to_the_path_sort_and_never_fails_the_run(tmp_path, env)
 WB_OPTS = {"static-names": {"gen": "s1"}, "digest": {"template": "t", "config": "c.yml"},
            "wandb-attr": {"dir": "attr/wandb", "out": "attr/attribution-wandb.parquet", "entities": ["ent"], "run_roots": ["checkpoints", "grug"]}}
 WB_LAYOUT = {"layer2": "l2/{scan}/", "snapshots": "sub", "listing": "listing/{scan}/"}
+WB_ENV = {"DT_CLOUD_IDENTITIES": "gs://cfg/identities.yaml"}
 WB_FILES = ["attr/attribution-wandb.parquet", "attr/wandb/refresh.json", "attr/wandb/runs-parts/ent/p__lo__hi.parquet", "attr/wandb/runs.parquet"]
 
 
@@ -2060,9 +2061,12 @@ class WandbRunner(Runner):
         return r
 
 
-def wb_ctx(tmp_path, env, runner=None, scan="2026-10-16T1200", **kw):
-    c = ctx(tmp_path, {**env, "SNAP_ID": scan, "WANDB_API_KEY": "k"}, runner or WandbRunner(tmp_path), steps=["wandb-attr"],
-            layout=WB_LAYOUT, options={**WB_OPTS, **kw})
+def wb_ctx(tmp_path, env, runner=None, scan="2026-10-16T1200", key=True, **kw):
+    """A `wandb-attr` step's context at `scan` (`$WANDB_API_KEY` set unless not `key`), `kw` over its options."""
+    (tmp_path / "t").mkdir(exist_ok=True)
+    p = profile(tmp_path, steps=["wandb-attr"], layout=WB_LAYOUT, env=WB_ENV, options={**WB_OPTS, **kw})
+    c = S.make_ctx(p, {**env, "SNAP_ID": scan, **({"WANDB_API_KEY": "k"} if key else {})})
+    c.sh_impl = runner or WandbRunner(tmp_path)
     c.run = Ends()
     return c
 
@@ -2125,21 +2129,29 @@ def test_wandb_attr_keeps_the_parquet_when_the_mine_fails_or_is_short(tmp_path, 
 
 
 def test_wandb_attr_needs_the_key_entities_and_its_options(tmp_path, env):
-    """No `$WANDB_API_KEY`, no entities (neither `entities` nor `$WANDB_ENTITY`), or REPROC: nothing run; `dir`, `out` and
-    `layout.listing` are required of the profile."""
+    """No `$WANDB_API_KEY`, no entities (neither `entities` nor `$WANDB_ENTITY`), or REPROC: nothing run."""
     bare = {k: v for k, v in WB_OPTS["wandb-attr"].items() if k != "entities"}
     for extra in ({}, {"REPROC": "1", "WANDB_ENTITY": "e"}):
         c = wb_ctx(tmp_path, {**env, **extra}, **{"wandb-attr": bare})
         S.wandb_attr(c, None)
         assert (c.sh_impl.calls, c.run.calls) == ([], [])
-    nokey = ctx(tmp_path, env, WandbRunner(tmp_path), steps=["wandb-attr"], layout=WB_LAYOUT, options=WB_OPTS)
+    nokey = wb_ctx(tmp_path, env, key=False)
     S.wandb_attr(nokey, None)
-    assert nokey.sh_impl.calls == []
-    assert S.STEPS["wandb-attr"].requires(profile(tmp_path, options={**WB_OPTS, "wandb-attr": {}})) == [
+    assert (nokey.sh_impl.calls, nokey.run.calls) == ([], [])
+
+
+def test_wandb_attr_profile_needs_dir_out_listing_and_identities(tmp_path):
+    """`dir`, `out`, `layout.listing` and `env.DT_CLOUD_IDENTITIES` (`wandb-attr -i`'s roster) are required of a profile
+    listing the step: it fails to load without them, not a week later in a soft step."""
+    with pytest.raises(ProfileError) as e:
+        profile(tmp_path, steps=["wandb-attr"], options={**WB_OPTS, "wandb-attr": {}})
+    assert e.value.problems == [
         "options.wandb-attr.dir: required",
         "options.wandb-attr.out: required",
         "wandb-attr: needs layout.listing (it joins the runs to this scan's listings in the data store)",
+        "wandb-attr: needs env.DT_CLOUD_IDENTITIES (the roster `wandb-attr` maps W&B users to owners by)",
     ]
+    assert S.STEPS["wandb-attr"].requires(profile(tmp_path, steps=["wandb-attr"], layout=WB_LAYOUT, env=WB_ENV, options=WB_OPTS)) == []
 
 
 def test_retire_layer1_passes_the_listing_layouts_shards(tmp_path, env):

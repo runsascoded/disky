@@ -73,6 +73,7 @@ from disky.env import name as env_name
 
 from .append_runner import JOB_NAME as BATCH_JOB_NAME
 from .heartbeat import Tail, clip, run_teed, set_stage
+from .identity import IDENTITIES_ENV
 from .index_parts import PART_JSON, Part, part_ids, split_parts
 from .scan_id import scan_time
 from .scan_profile import ScanProfile
@@ -1790,6 +1791,8 @@ def _wandb_attr_check(p: ScanProfile) -> list[str]:
     problems = [f"options.wandb-attr.{k}: required" for k in ("dir", "out") if not o.get(k)]
     if p.layout.listing is None:
         problems.append("wandb-attr: needs layout.listing (it joins the runs to this scan's listings in the data store)")
+    if not p.env.get(IDENTITIES_ENV):
+        problems.append(f"wandb-attr: needs env.{IDENTITIES_ENV} (the roster `wandb-attr` maps W&B users to owners by)")
     return problems
 
 
