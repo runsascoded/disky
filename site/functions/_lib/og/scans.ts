@@ -1,7 +1,7 @@
 /** `/scans`' link preview: the deployment's scan runs as its status card draws them, in the card's link-preview layout
  * (`@disk-tree/pages-kit/og/deployCard`'s `deployOgSvg`: the runs' durations stacked by step, the store's size, cost
- * and run time over 30 days), for a deployment whose anonymous previews show data (`OG_ANONYMOUS` `shape` or `full`);
- * under `generic` the page keeps its named card. The primary store's page only. Its description is the newest scan
+ * and run time over 30 days), under every anonymous policy (`OG_ANONYMOUS`), `generic` included: sizes, counts,
+ * durations and per-run cost, never a path, an owner or the bill. The primary store's page only. Its description is the newest scan
  * run's state and time, as `/scans/<id>`'s is. Here the page's cheap read (`scansHead`: two D1 point reads, no store
  * read) and what it stamps; `scansCard.ts` draws the image. */
 import type { D1Database } from '@cloudflare/workers-types'

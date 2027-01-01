@@ -489,7 +489,7 @@ describe('a page\'s anonymous preview, from the URL alone', () => {
     })
   })
 
-  describe('`/scans`: the runs, where previews show data', () => {
+  describe('`/scans`: the runs, under every anonymous policy', () => {
     const runsEnv = async (extra: Partial<OgEnv> = {}, running = false) => {
       const { db } = await sqliteD1()
       const add = (id: string, store: string, kind: string, status: string, started: number, finished: number | null) =>
@@ -503,7 +503,7 @@ describe('a page\'s anonymous preview, from the URL alone', () => {
       await add('x', 'meta', 'scan', 'succeeded', 1793040000, 1793040060)
       return { DB: db, ...extra } as Partial<OgEnv>
     }
-    it('its newest scan run\'s state, and the card at the runs\' version; `generic`, or another store\'s page, keeps the named card', async () => {
+    it('its newest scan run\'s state, and the card at the runs\' version, `generic` included; another store\'s page keeps the named card', async () => {
       const STORES_JSON = JSON.stringify({ meta: { path: '/meta', vars: { ROOT_LABEL: 'CW — meta' } } })
       const out = await inOrder([['full', '/scans'], ['shape', '/scans'], ['generic', '/scans'], ['full', '/meta/scans']], async ([p, path]) =>
         preview(path, await runsEnv({ OG_ANONYMOUS: p, STORES_JSON } as Partial<OgEnv>)))
@@ -511,7 +511,7 @@ describe('a page\'s anonymous preview, from the URL alone', () => {
       expect(out).toEqual([
         { title: 'Scan runs · CW storage', desc: 'Newest scan run: Failed · finished 2026-10-26 11:20 UTC', image: '/og/scans.png?v=2.1793013600&r=8&c=2' },
         { title: 'Scan runs · CW storage', desc: 'Newest scan run: Failed · finished 2026-10-26 11:20 UTC', image: '/og/scans.png?v=2.1793013600&r=8&c=2' },
-        { title: 'Scan runs · CW storage', ...named },
+        { title: 'Scan runs · CW storage', desc: 'Newest scan run: Failed · finished 2026-10-26 11:20 UTC', image: '/og/scans.png?v=2.1793013600&r=8&c=2' },
         { title: 'Scan runs · CW — meta', ...named },
       ])
     })

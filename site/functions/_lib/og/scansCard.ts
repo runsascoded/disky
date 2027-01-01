@@ -1,5 +1,5 @@
-/** `GET /og/scans.png?v=…`: `/scans`' link-preview card (`scans.ts`), for any fetcher, as an unfurl reads it. Under the
- * `generic` policy, or for a deployment with no scan runs to draw, the page's named card (`serveCard`). `v` only makes
+/** `GET /og/scans.png?v=…`: `/scans`' link-preview card (`scans.ts`), for any fetcher, as an unfurl reads it, under every
+ * anonymous policy. For a deployment with no scan runs to draw, the page's named card (`serveCard`). `v` only makes
  * a new URL for a re-unfurl: the card and its colo cache key follow the version the runs say now (`scansHead`), so a
  * made-up `v` costs two D1 reads, never a render. */
 import { deployOgSvg, OG_ZOOM } from '@disk-tree/pages-kit/og/deployCard'
@@ -9,7 +9,7 @@ import { withPathStore } from '../index.js'
 import { storeKey } from '../stores.js'
 import { SERIES_COLOR } from './card.js'
 import { deployData, type DeployEnv } from './deployData.js'
-import { anonymousPolicy, genericImageOf } from './policy.js'
+import { genericImageOf } from './policy.js'
 import { ensureWasm, svgToPng } from './render.js'
 import { RUNNING_TTL_S } from './run.js'
 import { scansHead, scansImagePath } from './scans.js'
@@ -20,7 +20,6 @@ type Ctx = { request: Request; env: OgEnv; waitUntil?: (p: Promise<unknown>) => 
 export async function serveScansCard(ctx: Ctx): Promise<Response> {
   const url = new URL(ctx.request.url)
   const named = () => serveCard({ ...ctx, request: new Request(url.origin + genericImageOf('scans'), { signal: ctx.request.signal }) })
-  if (anonymousPolicy(ctx.env) === 'generic') return named()
   const now = Math.floor(Date.now() / 1000)
   const head = await scansHead(ctx.env, storeKey(ctx.env), now)
   if (!head) return named()

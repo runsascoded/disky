@@ -131,8 +131,8 @@ async function stampShell(env0: OgEnv, url: URL, html: Response): Promise<Respon
   const id = shell.id && validRunId(shell.id) ? shell.id : null
   const run = id ? await scanRunRow(env, id) : null
   const meta = genericMeta(env, url, shell.page, id && `Scan ${id}`, run && scanRunDesc(run))
-  // The primary's scan runs, drawn (`scans.ts`) where its previews show data
-  const head = shell.page === 'scans' && !at && env.OG_CARDS && anonymousPolicy(env) !== 'generic' ? await scansHead(env, storeKey(env), now()) : null
+  // The primary's scan runs, drawn (`scans.ts`) under every anonymous policy: the card holds no paths, owners or bill
+  const head = shell.page === 'scans' && !at && env.OG_CARDS ? await scansHead(env, storeKey(env), now()) : null
   return uncachedHtml(stampMeta(html, head ? { ...meta, desc: scansDesc(head), image: url.origin + scansImagePath(head.version) } : meta))
 }
 

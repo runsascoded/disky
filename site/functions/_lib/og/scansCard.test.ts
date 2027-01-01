@@ -1,4 +1,4 @@
-/** `/og/scans.png` (`scansCard.ts`): the runs drawn where previews show data, keyed by the runs' version; else the named card. */
+/** `/og/scans.png` (`scansCard.ts`): the runs drawn under every anonymous policy, keyed by the runs' version; with no runs, the named card. */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BUILD } from '../build'
 import { sqliteD1 } from '../testD1'
@@ -70,13 +70,19 @@ describe('`/scans`\' card', () => {
     expect([await r.text(), r.headers.get('cache-control'), mocks.data.mock.calls.length]).toEqual(['cached', 'public, max-age=300', 0])
   })
 
-  it('`generic`, or no runs, is the page\'s named card, with no runs read', async () => {
-    const { db } = await sqliteD1()
-    const out = await Promise.all([await env({ OG_ANONYMOUS: undefined }), await env({ DB: db } as Partial<OgEnv>)].map(async e => {
-      const r = await get(e, '/og/scans.png?v=1')
-      return [r.status, r.headers.get('x-og-policy'), (await textNodes(r)).slice(0, 2)]
+  it('every anonymous policy draws the runs, `generic` (no `OG_ANONYMOUS`) included', async () => {
+    const out = await Promise.all([undefined, 'shape', 'full'].map(async p => {
+      const r = await get(await env({ OG_ANONYMOUS: p }), '/og/scans.png?v=1')
+      return [p ?? 'generic', r.status, r.headers.get('x-og-tier'), (await textNodes(r)).slice(0, 3)]
     }))
-    expect(out).toEqual([[200, 'generic', ['CW storage', 'Scan runs']], [200, 'generic', ['CW storage', 'Scan runs']]])
+    const drawn = [200, 'anon', ['CW storage', 'last 1 scan runs', '2026-10-26 12:00 UTC']]
+    expect(out).toEqual([['generic', ...drawn], ['shape', ...drawn], ['full', ...drawn]])
+  })
+
+  it('no runs is the page\'s named card, with no runs read', async () => {
+    const { db } = await sqliteD1()
+    const r = await get(await env({ DB: db } as Partial<OgEnv>), '/og/scans.png?v=1')
+    expect([r.status, r.headers.get('x-og-policy'), (await textNodes(r)).slice(0, 2)]).toEqual([200, 'generic', ['CW storage', 'Scan runs']])
     expect(mocks.data.mock.calls).toEqual([])
   })
 })
