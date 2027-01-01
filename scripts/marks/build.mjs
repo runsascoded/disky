@@ -34,7 +34,7 @@ for (const key of Object.keys(STORES)) {
 // Uploaded by hand: the API can't set an app icon.
 const bots = resolve(new URL('../../deploy/slack/icons', import.meta.url).pathname)
 mkdirSync(bots, { recursive: true })
-const icons = { ...Object.fromEntries(['gcs', 'cw', 'hf', 'r2'].map(key => [key, mark(key, { bleed: true })])), disky: fleetMark({ bleed: true }) }
+const icons = { ...Object.fromEntries(['gcs', 'cw', 'hf', 'r2', 'hccs'].map(key => [key, mark(key, { bleed: true })])), disky: fleetMark({ bleed: true }) }
 for (const [key, markSvg] of Object.entries(icons)) {
   const tmp = join(bots, `${key}.avatar.tmp.svg`)
   writeFileSync(tmp, avatar(markSvg))

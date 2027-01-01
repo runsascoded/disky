@@ -11,10 +11,10 @@ const tilesSvg = (x0, y0, w, h, colors, gap, r) => LAYOUT.map(([x, y, tw, th], i
 export const svg = (body, vb = '0 0 512 512') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}">${body}</svg>`
 export const inner = s => s.replace(/^<svg[^>]*>|<\/svg>$/g, '')
 
-// A logo fitted into the big tile (x 71–280, y 71–295; center 175, 183): at most 168 wide, 150 tall.
-function fit(key, body) {
+// A logo fitted into the big tile (x 71–280, y 71–295; center 175, 183): at most `w` wide, `h` tall.
+function fit(key, body, w = 168, h = 150) {
   const [bx, by, bw, bh] = LOGOS[key].box
-  const k = Math.min(168 / bw, 150 / bh)
+  const k = Math.min(w / bw, h / bh)
   return `<g transform="translate(${(175 - (bx + bw / 2) * k).toFixed(1)} ${(183 - (by + bh / 2) * k).toFixed(1)}) scale(${k.toFixed(3)})">${body}</g>`
 }
 function mono(key, ink) {
@@ -34,6 +34,12 @@ const CLOUD = 'M24 78 A18 18 0 0 1 22 42 A26 26 0 0 1 70 36 A20 20 0 0 1 78 78 Z
 function cloud4() {
   const parts = [['#EA4335', 0, 0, 100, 44], ['#4285F4', 58, 0, 42, 100], ['#34A853', 30, 44, 28, 56], ['#FBBC04', 0, 44, 30, 56]]
   return at(`<clipPath id="c4-clip"><path d="${CLOUD}"/></clipPath><g clip-path="url(#c4-clip)">${parts.map(([c, x, y, w, h]) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}"/>`).join('')}</g><path d="M28 70 A10 10 0 0 1 27 50 A18 18 0 0 1 61 46 A12 12 0 0 1 72 70 Z" fill="#FFFFFF"/>`, 170)
+}
+// HCCS's seal: its four green pictograms on a white disc, whose gaps are the streets' "H". Round and finely drawn, so it
+// takes more of the tile than a store's glyph.
+function seal(green) {
+  const [x, y, d] = LOGOS.hccs.box
+  return fit('hccs', `<circle cx="${(x + d / 2).toFixed(2)}" cy="${(y + d / 2).toFixed(2)}" r="${(d / 2).toFixed(2)}" fill="#FFFFFF"/><path d="${LOGOS.hccs.d}" fill="${green}"/>`, 178, 178)
 }
 const S3G = '<linearGradient id="s3g" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#1B660F"/><stop offset="1" stop-color="#6CAE3E"/></linearGradient>'
 
@@ -63,8 +69,12 @@ export const STORES = {
   hf: { name: 'Hugging Face', glyph: () => fit('noto', LOGOS.noto.raw),
     dark: { ground: '#0B0F19', tiles: ['#2A3040', '#FFD21E', '#FF9D0B', '#FFE58A', '#F59E0B', '#FFF4C2'] },
     light: { ground: '#FFFFFF', tiles: ['#0B0F19', '#FFD21E', '#FF9D0B', '#FFE58A', '#F59E0B', '#3A3B45'] } },
+  // A deployment's own mark, not a kind of store (`org`: left out of the banner's lineup).
+  hccs: { name: 'Hudson County Complete Streets', org: true, glyph: () => seal('#0B793F'),
+    dark: { ground: '#0A1F14', tiles: ['#0B793F', '#4FA36F', '#14532D', '#A7D3B0', '#FFC72C', '#E4F1DC'] },
+    light: { ground: '#FFFFFF', tiles: ['#0B793F', '#4FA36F', '#14532D', '#A7D3B0', '#FFC72C', '#0A1F14'] } },
 }
-export const STORE_KEYS = Object.keys(STORES).filter(k => k !== 'local')
+export const STORE_KEYS = Object.keys(STORES).filter(k => k !== 'local' && !STORES[k].org)
 
 // `bleed`: a full square ground (apple-touch icons; iOS rounds the corners itself).
 // `ring`: an outline, for a mark whose ground matches what it sits on.

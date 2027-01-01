@@ -82,6 +82,7 @@ Each deployment's favicon and badge is a small treemap in its store's colors, wi
 - **Cloudflare R2**: the R2 icon from [Cloudflare's docs][cf-docs] (CC-BY 4.0; the license grants no trademark rights).
 - **Amazon S3**: AWS's S3 service icon (via Simple Icons v9). AWS permits its architecture icons in diagrams and documentation; use as a product badge is a grey area.
 - **CoreWeave**: CoreWeave's mark, used to name the store it scans.
+- **HCCS** (a deployment's own mark, not a store's): [Hudson County Complete Streets]' seal, without its ring of lettering.
 - **macOS** uses the ⌘ symbol, and **Google Cloud Storage** a generic cloud in Google's four colors; neither uses a vendor logo.
 
 All names and marks belong to their owners; disky is not affiliated with or endorsed by any of them.
@@ -102,3 +103,4 @@ pnpm dev
 [Simple Icons]: https://simpleicons.org
 [Noto Emoji]: https://github.com/googlefonts/noto-emoji
 [cf-docs]: https://github.com/cloudflare/cloudflare-docs
+[Hudson County Complete Streets]: https://hudcostreets.org
