@@ -1,0 +1,341 @@
+{
+ "cfg": {
+  "template": "quota",
+  "title": "Storage",
+  "site_url": "https://cw.example.org",
+  "host": "cw.example.org",
+  "unit": {
+   "name": "GB",
+   "bytes": 1000000000,
+   "short": "G"
+  },
+  "primary": null,
+  "buckets": {},
+  "prices": {},
+  "icons_base": "https://icons.example.org",
+  "diff_map": false
+ },
+ "month": "2026-10",
+ "plot_url": "<plot-url>",
+ "prev_url": "<prev-thread>",
+ "rows": {
+  "template": "quota",
+  "closed": false,
+  "pre": [
+   {
+    "scan": "2026-09-20",
+    "slug": "260920",
+    "tb": 942.6,
+    "extra": {},
+    "classes": {
+     "1": 942.6
+    },
+    "objs": 1360537
+   },
+   {
+    "scan": "2026-09-21",
+    "slug": "260921",
+    "tb": 944.0,
+    "extra": {},
+    "classes": {
+     "1": 943.97
+    },
+    "objs": 1360748
+   },
+   {
+    "scan": "2026-09-22",
+    "slug": "260922",
+    "tb": 945.3,
+    "extra": {},
+    "classes": {
+     "1": 945.34
+    },
+    "objs": 1360959
+   },
+   {
+    "scan": "2026-09-23",
+    "slug": "260923",
+    "tb": 946.7,
+    "extra": {},
+    "classes": {
+     "1": 946.71
+    },
+    "objs": 1361170
+   },
+   {
+    "scan": "2026-09-24",
+    "slug": "260924",
+    "tb": 948.1,
+    "extra": {},
+    "classes": {
+     "1": 948.08
+    },
+    "objs": 1361381
+   },
+   {
+    "scan": "2026-09-25",
+    "slug": "260925",
+    "tb": 949.5,
+    "extra": {},
+    "classes": {
+     "1": 949.45
+    },
+    "objs": 1361592
+   },
+   {
+    "scan": "2026-09-26",
+    "slug": "260926",
+    "tb": 950.8,
+    "extra": {},
+    "classes": {
+     "1": 950.82
+    },
+    "objs": 1361803
+   },
+   {
+    "scan": "2026-09-27",
+    "slug": "260927",
+    "tb": 952.2,
+    "extra": {},
+    "classes": {
+     "1": 952.19
+    },
+    "objs": 1362014
+   },
+   {
+    "scan": "2026-09-28",
+    "slug": "260928",
+    "tb": 953.6,
+    "extra": {},
+    "classes": {
+     "1": 953.56
+    },
+    "objs": 1362225
+   },
+   {
+    "scan": "2026-09-29",
+    "slug": "260929",
+    "tb": 954.9,
+    "extra": {},
+    "classes": {
+     "1": 954.93
+    },
+    "objs": 1362436
+   }
+  ],
+  "lead": [
+   {
+    "scan": "2026-09-30",
+    "slug": "260930",
+    "tb": 956.3,
+    "extra": {},
+    "classes": {
+     "1": 956.3
+    },
+    "objs": 1362647
+   }
+  ],
+  "rows": [
+   {
+    "scan": "2026-10-01",
+    "slug": "261001",
+    "tb": 957.7,
+    "extra": {},
+    "classes": {
+     "1": 957.67
+    },
+    "objs": 1362858
+   },
+   {
+    "scan": "2026-10-02",
+    "slug": "261002",
+    "tb": 959.0,
+    "extra": {},
+    "classes": {
+     "1": 959.04
+    },
+    "objs": 1363069
+   },
+   {
+    "scan": "2026-10-03",
+    "slug": "261003",
+    "tb": 960.4,
+    "extra": {},
+    "classes": {
+     "1": 960.41
+    },
+    "objs": 1363280
+   },
+   {
+    "scan": "2026-10-04",
+    "slug": "261004",
+    "tb": 961.8,
+    "extra": {},
+    "classes": {
+     "1": 961.78
+    },
+    "objs": 1363491
+   },
+   {
+    "scan": "2026-10-05",
+    "slug": "261005",
+    "tb": 963.1,
+    "extra": {},
+    "classes": {
+     "1": 963.15
+    },
+    "objs": 1363702
+   },
+   {
+    "scan": "2026-10-06",
+    "slug": "261006",
+    "tb": 964.5,
+    "extra": {},
+    "classes": {
+     "1": 964.52
+    },
+    "objs": 1363913
+   },
+   {
+    "scan": "2026-10-07",
+    "slug": "261007",
+    "tb": 965.9,
+    "extra": {},
+    "classes": {
+     "1": 965.89
+    },
+    "objs": 1364124
+   },
+   {
+    "scan": "2026-10-08",
+    "slug": "261008",
+    "tb": 967.3,
+    "extra": {},
+    "classes": {
+     "1": 967.26
+    },
+    "objs": 1364335
+   },
+   {
+    "scan": "2026-10-09",
+    "slug": "261009",
+    "tb": 968.6,
+    "extra": {},
+    "classes": {
+     "1": 968.63
+    },
+    "objs": 1364546
+   }
+  ]
+ },
+ "op": ":arrow_deg20: **+12.3 GB** [month-to-date](https://cw.example.org/?d=261009-9d#over-time) · **+26.0 GB** [since 9/20](https://cw.example.org/?d=261009-19d#over-time) · 969 GB · [dashboard](https://cw.example.org/)\n_as of 10/9_\n\n*Weekly summaries*\n:arrow_deg20: [wk of 9/21](https://cw.example.org/?d=260927-7d#over-time) (Sep): **+9.6 GB** → 952 GB\n:arrow_deg20: [wk of 9/28](https://cw.example.org/?d=261004-7d#over-time): **+9.6 GB** → 962 GB\n:arrow_deg10: [wk of 10/5](https://cw.example.org/?d=261009-5d#over-time) _(partial)_: **+6.8 GB** → 969 GB\n\n[← September](<prev-thread>)\n\n![Storage — October 2026](<plot-url>)",
+ "image": {
+  "title": "Storage — October 2026",
+  "note": "cw.example.org · GB",
+  "month": "2026-10",
+  "from": "2026-09-10",
+  "points": [
+   {
+    "scan": "2026-09-20",
+    "bytes": 942600000000,
+    "objects": 1360537
+   },
+   {
+    "scan": "2026-09-21",
+    "bytes": 944000000000,
+    "objects": 1360748
+   },
+   {
+    "scan": "2026-09-22",
+    "bytes": 945300000000,
+    "objects": 1360959
+   },
+   {
+    "scan": "2026-09-23",
+    "bytes": 946700000000,
+    "objects": 1361170
+   },
+   {
+    "scan": "2026-09-24",
+    "bytes": 948100000000,
+    "objects": 1361381
+   },
+   {
+    "scan": "2026-09-25",
+    "bytes": 949500000000,
+    "objects": 1361592
+   },
+   {
+    "scan": "2026-09-26",
+    "bytes": 950800000000,
+    "objects": 1361803
+   },
+   {
+    "scan": "2026-09-27",
+    "bytes": 952200000000,
+    "objects": 1362014
+   },
+   {
+    "scan": "2026-09-28",
+    "bytes": 953600000000,
+    "objects": 1362225
+   },
+   {
+    "scan": "2026-09-29",
+    "bytes": 954900000000,
+    "objects": 1362436
+   },
+   {
+    "scan": "2026-09-30",
+    "bytes": 956300000000,
+    "objects": 1362647
+   },
+   {
+    "scan": "2026-10-01",
+    "bytes": 957700000000,
+    "objects": 1362858
+   },
+   {
+    "scan": "2026-10-02",
+    "bytes": 959000000000,
+    "objects": 1363069
+   },
+   {
+    "scan": "2026-10-03",
+    "bytes": 960400000000,
+    "objects": 1363280
+   },
+   {
+    "scan": "2026-10-04",
+    "bytes": 961800000000,
+    "objects": 1363491
+   },
+   {
+    "scan": "2026-10-05",
+    "bytes": 963100000000,
+    "objects": 1363702
+   },
+   {
+    "scan": "2026-10-06",
+    "bytes": 964500000000,
+    "objects": 1363913
+   },
+   {
+    "scan": "2026-10-07",
+    "bytes": 965900000000,
+    "objects": 1364124
+   },
+   {
+    "scan": "2026-10-08",
+    "bytes": 967300000000,
+    "objects": 1364335
+   },
+   {
+    "scan": "2026-10-09",
+    "bytes": 968600000000,
+    "objects": 1364546
+   }
+  ],
+  "units": "GB"
+ }
+}

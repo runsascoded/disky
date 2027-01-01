@@ -20,8 +20,8 @@ const fixtures = async (): Promise<[string, Fixture][]> => {
 describe('digest reply goldens', () => {
   it('covers every fixture', async () => {
     expect((await fixtures()).map(([n]) => n)).toEqual([
-      'alert-both-sender.json', 'alert-circles-sender.json', 'alert-days-chip-sender.json', 'circles-sender.json', 'classes-chip-sender.json', 'classes-roomy-loud-sender.json', 'classes-roomy-sender.json', 'classes-schedule-sender.json', 'runway-closed-sender.json', 'runway-hue-sender.json', 'runway-rules-sender.json', 'runway-sender.json', 'runway-total-sender.json',
-      'runway-total-weekly.json', 'solo-sender.json', 'solo-weekly.json', 'warning-body.json', 'warning-sender.json', 'warning-weekly.json',
+      'alert-both-sender.json', 'alert-circles-sender.json', 'alert-days-chip-sender.json', 'circles-sender.json', 'classes-chip-sender.json', 'classes-roomy-loud-sender.json', 'classes-roomy-sender.json', 'classes-schedule-sender.json', 'dates-sender.json', 'runway-closed-sender.json', 'runway-hue-sender.json', 'runway-rules-sender.json', 'runway-sender.json', 'runway-total-sender.json',
+      'runway-total-weekly.json', 'solo-sender.json', 'solo-weekly.json', 'total-only-sender.json', 'total-only-weekly.json', 'warning-body.json', 'warning-sender.json', 'warning-weekly.json',
     ])
   })
   it('renders each fixture\'s replies byte for byte', async () => {

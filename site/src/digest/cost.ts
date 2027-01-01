@@ -114,7 +114,7 @@ export function imageRequest(m: CostRows, month: number, cfg: DigestCfg, p: Dige
   }
   const from = p.diff === 'mtd' ? rows[0].prev ?? rows[0].date : back[1]
   const to = rows[rows.length - 1].date
-  if (from < to) {
+  if (from < to && cfg.diff_map !== false) {
     const [a, z] = [scanTime(from), scanTime(to)]
     body.diff = { from, to, path: '', title: `What changed — ${md(a)} → ${md(z)}` }
   }

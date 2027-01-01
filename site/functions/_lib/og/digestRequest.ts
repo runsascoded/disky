@@ -1,7 +1,7 @@
 /** `POST /api/digest-image`'s request, validated (pure; `api/digest-image.ts` resolves a `usage` diff and renders):
  *
  *   {kind?: 'usage', title, note, month: 'YYYY-MM', from?: 'YYYY-MM-DD', today_at?: [p0, p1], points: [{scan, bytes, objects?, quota?}],
- *    quota?: {bytes, name}, changes?: [{at, label}], diff?: {from, to, path, title}, units?: 'TiB' | 'TB'}
+ *    quota?: {bytes, name}, changes?: [{at, label}], diff?: {from, to, path, title}, units?: 'TiB' | 'TB' | 'GB'}
  *     → `digestSvg`: the usage line against its quota, the object count under it when every point carries `objects`
  *       (specs/done/change-metrics.md §10.1), over the headline interval's diff map (the quota template)
  *   {kind: 'pools', title, note, month, from?, today_at?, alert_pct?, pools: [{name, quota, points: [{scan, bytes, quota?}]}],
@@ -9,7 +9,7 @@
  *     → `poolsSvg`: every quota pool's share of its quota (one line each, the quota a rule at 100%), over the diff map
  *       (the quota template's quota-pressure plot, specs/digest-quota-pressure.md)
  *   {kind: 'tiers', title, note, month, from?, tiers: [name, …] (bottom → top), points: [{scan, bytes: [per tier]}],
- *    diff?: {from, to, path, title}, units?: 'TiB' | 'TB'}
+ *    diff?: {from, to, path, title}, units?: 'TiB' | 'TB' | 'GB'}
  *     → `tiersSvg`: the total line over the stacked storage classes, over the headline interval's diff map (the cost
  *       template)
  *
@@ -24,7 +24,7 @@
  * A quota schedule (`digest.Quota.changes`): a point's `quota` is the one in force at its scan when it isn't the
  * card's (`usage`: the quota line steps; `pools`: its share is of that), and `changes` (`at`: an ISO 8601 instant) are
  * drawn as labelled rules where they fall inside the span. */
-import { type DigestPoint, type DigestUnits, MAX_POOLS, type PoolSeries, type QuotaMark, TIER_COLORS, type TierPoint } from './digestCard.js'
+import { DIGEST_UNITS, type DigestPoint, type DigestUnits, MAX_POOLS, type PoolSeries, type QuotaMark, TIER_COLORS, type TierPoint } from './digestCard.js'
 import { isScanId, scanTime } from '../../../src/scanSlug.js'
 
 /** The most tiers a card stacks (one default colour each). */
@@ -126,7 +126,7 @@ export function parseDigestRequest(b: unknown): DigestRequest | string {
   if (kind !== 'usage' && kind !== 'tiers' && kind !== 'pools') return "kind: 'usage' | 'tiers' | 'pools'"
   const m = typeof b.month === 'string' ? /^(\d{4})-(\d{2})$/.exec(b.month) : null
   if (!m) return 'month: YYYY-MM'
-  if (b.units !== undefined && b.units !== 'TiB' && b.units !== 'TB') return "units: 'TiB' | 'TB'"
+  if (b.units !== undefined && !(DIGEST_UNITS as unknown[]).includes(b.units)) return `units: ${DIGEST_UNITS.map(u => `'${u}'`).join(' | ')}`
   const units = (b.units ?? 'TiB') as DigestUnits
   const raw = b.points ?? []
   if (!Array.isArray(raw)) return 'points: an array'

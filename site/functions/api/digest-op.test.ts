@@ -39,7 +39,7 @@ describe('/api/digest-op', () => {
     const names = (await (await fsp()).readdir(DIR)).filter(n => n.endsWith('.json')).sort()
     expect(names).toEqual([
       'cw-first.json', 'cw-noquota.json', 'cw-sep.json', 'cw-tb.json', 'cw-two-weeks.json', 'cw6-oct.json', 'gcs-aug-discord.json',
-      'gcs-aug.json', 'gcs-first.json',
+      'gcs-aug.json', 'gcs-first.json', 'total-only.json',
     ])
     for (const n of names) {
       const f = await fixture(n)

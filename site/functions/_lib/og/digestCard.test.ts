@@ -89,6 +89,18 @@ describe('digestSvg', () => {
       '253 TB public quota', '15.4 TB · 6%',
     ])
   })
+  it('in GB (`units: GB`, a store of about a terabyte), with no quota and no map: the axis and the call-out', () => {
+    const GB = 1e9
+    expect(texts(digestSvg({
+      ...input(false), title: 'Storage — October 2026', note: 'example.org · GB', units: 'GB', quota: null,
+      points: [{ t: day(1), bytes: 942.6 * GB }, { t: day(7), bytes: 944.1 * GB }, { t: day(14), bytes: 951.3 * GB }],
+    }))).toEqual([
+      'Storage — October 2026', 'example.org · GB',
+      '942', '944', '946', '948', '950', '952',
+      '10/5', '10/12', '10/19', '10/26',
+      '951 GB',
+    ])
+  })
   it('draws the object count under the chart when every point has one (the dates move under it)', () => {
     const objects = [1_200_000, 1_230_000, 1_250_000]
     const counted = { ...input(false), points: input(false).points.map((p, i) => ({ ...p, objects: objects[i] })) }

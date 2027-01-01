@@ -29,8 +29,9 @@ const DANGER = '#f2635a'
 const GREW = '#4ade80'
 const VARS = { '--s1': S1, '--panel': PANEL, '--ink': INK, '--dt-treemap-ink': '#d0d0d8', '--dt-treemap-container-bg': PANEL }
 /** The image's size unit: bytes per unit and the byte formatter (labels, call-out, map cells). */
-const UNITS = { TiB: { bytes: 1024 ** 4, fmt: fmtB }, TB: { bytes: 1e12, fmt: fmtSI } } as const
+const UNITS = { TiB: { bytes: 1024 ** 4, fmt: fmtB }, TB: { bytes: 1e12, fmt: fmtSI }, GB: { bytes: 1e9, fmt: fmtSI } } as const
 export type DigestUnits = keyof typeof UNITS
+export const DIGEST_UNITS = Object.keys(UNITS) as DigestUnits[]
 
 export interface DigestPoint {
   /** Epoch ms of the scan. */

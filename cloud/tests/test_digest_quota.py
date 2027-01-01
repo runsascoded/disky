@@ -143,7 +143,28 @@ def test_units_tb():
     ]
     with pytest.raises(ValueError) as e:
         E.config_from_dict({"template": "quota", "units": "Ti"})
-    assert str(e.value) == "digest config units: 'Ti' is not one of ('TiB', 'TB')"
+    assert str(e.value) == "digest config units: 'Ti' is not one of ('TiB', 'TB', 'GB')"
+
+
+def test_total_only():
+    # a store of about a terabyte with no primary bucket (`units: GB`): a reply's size is the whole store's, in GB, said
+    # once, and its link the site's root; a date-only scan is stamped with its date, not a midnight it didn't run at;
+    # `diff_map: false` reaches the site's renderer, and only when set
+    GB = 10**9
+    cfg = E.config_from_dict({"template": "quota", "title": "Storage", "site_url": SITE, "icons_base": "https://icons.example.org",
+                              "units": "GB", "diff_map": False})
+    assert (cfg.primary, cfg.unit, E.cfg_json(cfg)["unit"], E.cfg_json(cfg)["diff_map"]) == (
+        None, E.Units("GB", GB, "G"), {"name": "GB", "bytes": GB, "short": "G"}, False)
+    assert "diff_map" not in E.cfg_json(E.config_from_dict({"template": "quota", "diff_map": True}))
+    meta = lambda gb: {"total_bytes": round(gb * GB), "total_objects": 9, "class_bytes": {}}  # noqa: E731
+    rows = D.rows_from_meta([("2026-09-30", meta(942.6)), ("2026-10-01", meta(944.1))], None, unit=GB)
+    month = D.Month(lead=rows[:1], rows=rows[1:])
+    assert [D.reply(d, "sender", cfg) for d in D.day_rows(month, "sender", 0)] == [
+        E.Reply("10/1 — 944 GB (+1.5, 0.2%)", f"[↗︎]({SITE}/?d=261001-1d#over-time)\n_as of 10/1_", icon_url="https://icons.example.org/arrows/av_deg20.png?v=4"),
+    ]
+    with pytest.raises(ValueError) as e:
+        E.config_from_dict({"template": "quota", "diff_map": "no"})
+    assert str(e.value) == "digest config diff_map: expected bool, got 'no'"
 
 
 def test_class_scoped_quotas():

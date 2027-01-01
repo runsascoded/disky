@@ -27,6 +27,10 @@ CFG = replace(CW_EXAMPLE, provisional=True, alert_pct=90, op_icon="mark.png", bu
     "z-b": E.Bucket("zb", ZONE, "z8", shape="star"),
 })
 SOLO = replace(CW_EXAMPLE, buckets={"main-data": E.Bucket("main", E.Quota(910 * TIB, "1 PB", "1P"))})
+#: The whole store as one total, no primary bucket: its link is the site's root
+TOTAL = replace(CW_EXAMPLE, primary=None, buckets={})
+#: A store whose scan ids are dates, over `alert_pct`: no stamp (a reply's, the provisional one's, the alert's) says a time
+DATES = replace(SOLO, provisional=True, alert_pct=90, buckets={"main-data": E.Bucket("main", E.Quota(760 * TIB, "760 TiB", "760Ti"))})
 #: One bucket, a quota per storage class (hf: public 1, private 5; 6 in neither), each its own pool under runway marks
 CLASSES = replace(CW_EXAMPLE, quota_marks="arrow-chip", reply_lines=True, buckets={"main-data": E.Bucket(
     "main", E.Quota(910 * TIB, "910 TiB public", "910Ti public", (1,)), more=(E.Quota(50 * TIB, "50 TiB private", "50Ti private", (5,)),))})
@@ -63,9 +67,9 @@ def _classes(i: int) -> dict:
     return {"total_bytes": sum(cb.values()), "total_objects": 1, "class_bytes": cb}
 
 
-def _month(primary: str, solo: bool = False, closed: bool = False, classes: bool = False) -> DC.Month:
-    metas = [(s, _classes(i) if classes else {"total_bytes": round((700 + 2.5 * i) * TIB), "total_objects": 1} if solo else _meta(i, s))
-             for i, s in enumerate(SCANS)]
+def _month(primary: str | None, solo: bool = False, closed: bool = False, classes: bool = False, dates: bool = False) -> DC.Month:
+    metas = [(s[:10] if dates else s, _classes(i) if classes else {"total_bytes": round((700 + 2.5 * i) * TIB), "total_objects": 1} if solo else _meta(i, s))
+             for i, s in enumerate(SCANS) if not dates or s[11:13] == "00"]
     rows = DC.rows_from_meta(metas, primary, now=dt.datetime(2026, 11, 5, 7, tzinfo=dt.timezone.utc), triggers=TRIGGERS)
     pre = [r for r in rows if r.date < "2026-10-31"]
     lead = [r for r in rows if r.date == "2026-10-31"]
@@ -86,6 +90,9 @@ CASES = {
     "warning-weekly": (CFG, "weekly", False),
     "runway-total-weekly": (replace(CFG, quota_marks="runway", total_headline=True), "weekly", True),
     "solo-weekly": (SOLO, "weekly", False),
+    "dates-sender": (DATES, "sender", False),
+    "total-only-sender": (TOTAL, "sender", False),
+    "total-only-weekly": (TOTAL, "weekly", False),
     # the quota alert over two pools (`circles`: fullest first), one of them filling within `runway_text_days`
     "alert-circles-sender": (replace(CFG, quota_marks="circles", alert_pct=80), "sender", False),
     # time to full alone (cw's): only the pool within `alert_days` of full at its fastest fill (`_growth`)
@@ -101,7 +108,7 @@ CASES = {
 
 def golden(name: str) -> dict:
     cfg, variant, closed = CASES[name]
-    data = _month(cfg.primary, solo=cfg is SOLO, closed=closed, classes=cfg in (CLASSES, SCHEDULED, ROOMY, ROOMY_LOUD))
+    data = _month(cfg.primary, solo=cfg in (SOLO, TOTAL, DATES), dates=cfg is DATES, closed=closed, classes=cfg in (CLASSES, SCHEDULED, ROOMY, ROOMY_LOUD))
     tpl = E.template(cfg)
     # the quota alert's body and its resolved note (`converge_slack`); no note without a threshold on an open month
     resolved = tpl.alert_resolved(data) if cfg.alert_pct is not None or cfg.alert_days is not None or closed else None

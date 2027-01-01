@@ -3,10 +3,10 @@ import { compactQuietLines } from './compact'
  * `./replyParity.test.ts`), so `/admin/slack` can show a candidate's replies. The job still renders what it posts in
  * Python. `ArrowMark`s exist only here: a preview of marks with no emoji uploaded. Pure; DOM-free. */
 import { scanTime } from '../scanSlug'
-import { cfgAt, type DigestCfg, deg, diffUrl, pct, qlabel, quotaNotice, tb as signed, type Quota, weekOf } from './common'
+import { cfgAt, type DigestCfg, deg, diffUrl, pct, qlabel, quotaNotice, tb as signed, type Quota, stampOf, weekOf } from './common'
 import { bucketLink, type QuotaRows, type QuotaScan, dextra, dlink, scoped } from './quota'
 import { growth, hueStep, mark, poolMark, type PoolMark, poolUrl, quietPct, runway, type Runway, runwayRules, runwayText, shownDays, shownMembers, weeklyDeg } from './pools'
-import { dayOf, fixed, grouped, hhmm, iso, md, pyRound } from './pyfmt'
+import { dayOf, fixed, grouped, iso, md, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 
 export type ReplyMarks = 'warning' | 'circles' | PoolMark
@@ -225,7 +225,7 @@ function tail(day: DayRow, cfg0: DigestCfg, rc: ReplyCfg, marks: ReplyMarks, sep
   if (Object.keys(cfg.buckets).length <= 1 && !Object.keys(day.s.extra).length) {
     const b = cfg.buckets[cfg.primary!]
     const qs = b?.quotas ?? []
-    const link = diffUrl(day.s.scan, dlink(day.s), day.since, cfg.site_url, !b || b.path === null ? cfg.primary! : b.path)
+    const link = diffUrl(day.s.scan, dlink(day.s), day.since, cfg.site_url, !b || b.path === null ? cfg.primary ?? '' : b.path)
     if (qs.length && b && RUNWAY_MARKS.includes(marks)) {
       // under runway marks each quota is a pool of its own (hf: public, private), as the OP's pool line reads: its mark,
       // size and change since the prior reply scan, brief clause and runway
@@ -239,8 +239,9 @@ function tail(day: DayRow, cfg0: DigestCfg, rc: ReplyCfg, marks: ReplyMarks, sep
       })
       return `${(sep === '\n' ? compactQuietLines(rows) : rows.map(x => x.text)).join(sep)} [${LINK_ARROW}](${link})`
     }
-    const body = qs.length ? qs.map(q => quotaClause(scoped(day.s.tb, day.s.classes, q), q, cfg)).join(', ') : `${grouped(day.s.tb, 0)} ${cfg.unit.short}`
-    return `${body} [${LINK_ARROW}](${link})`
+    const body = qs.length ? qs.map(q => quotaClause(scoped(day.s.tb, day.s.classes, q), q, cfg)).join(', ') : cfg.primary == null ? '' : `${grouped(day.s.tb, 0)} ${cfg.unit.short}`
+    // no primary: nothing to add to the headline, which has the whole store's size
+    return `${body} [${LINK_ARROW}](${link})`.trimStart()
   }
   const cs = groups(day, cfg).map(g => {
     const f = fill(g, day, cfg)
@@ -279,7 +280,7 @@ function headline(day: DayRow, total: boolean): [number, number] {
 
 /** A day's reply's last line: the scan its numbers are from (`digest_quota.as_of`). */
 function asOf(day: DayRow): string {
-  return `\n_as of ${md(dayOf(day.date))} ${hhmm(scanTime(day.s.scan))}Z_`
+  return `\n_as of ${stampOf(day.s.scan)}_`
 }
 
 function reply(day: DayRow, variant: string, cfg: DigestCfg, rc: ReplyCfg, marks: ReplyMarks, total: boolean, lines: boolean, collage: boolean, stamp = true): RenderedReply {
@@ -293,7 +294,7 @@ function reply(day: DayRow, variant: string, cfg: DigestCfg, rc: ReplyCfg, marks
   const url = diffUrl(day.s.scan, dlink(day.s), day.since, cfg.site_url)
   const base = { key: day.date, scan: day.s.scan }
   if (day.provisional) {
-    return { ...base, username: `${when} · so far`, body: `${code(`trend.${d}`)} **${size}** · [as of ${hhmm(scanTime(day.s.scan))}Z](${url})${sep}${t}`, icon_url: null, icon_emoji: PROVISIONAL_ICON }
+    return { ...base, username: `${when} · so far`, body: `${code(`trend.${d}`)} **${size}** · [as of ${stampOf(day.s.scan, false)}](${url})${sep}${t}`, icon_url: null, icon_emoji: PROVISIONAL_ICON }
   }
   const foot = stamp ? asOf(day) : ''
   if (variant === 'sender') {
@@ -363,7 +364,7 @@ export function alertBody(rows: QuotaRows, cfg0: DigestCfg, rc: ReplyCfg): strin
   })
   if (rc.quota_marks === 'circles') over.sort((a, b) => b.f - a.f)
   if (!over.length) return null
-  return `**Quota alert**: ${over.map(o => o.c).join(' · ')} · _as of ${md(dayOf(dateOf(last)))} ${hhmm(scanTime(last.scan))}Z_`
+  return `**Quota alert**: ${over.map(o => o.c).join(' · ')} · _as of ${stampOf(last.scan)}_`
 }
 
 const daysText = (n: number): string => `${n} day${n === 1 ? '' : 's'}`
@@ -374,7 +375,7 @@ const daysText = (n: number): string => `${n} day${n === 1 ? '' : 's'}`
  *  `12:03Z: …`'s `:03Z:` as an emoji shortcode). */
 export function resolvedNote(rows: QuotaRows, rc: Pick<ReplyCfg, 'alert_pct' | 'alert_days'>): string {
   const last = rows.rows.length ? rows.rows[rows.rows.length - 1] : null
-  const when = last ? ` · _as of ${md(dayOf(dateOf(last)))} ${hhmm(scanTime(last.scan))}Z_` : ''
+  const when = last ? ` · _as of ${stampOf(last.scan)}_` : ''
   const under = [
     ...(rc.alert_pct !== null ? [`back under ${rc.alert_pct}%`] : []),
     ...(rc.alert_days != null ? [`more than ${daysText(rc.alert_days)} from full`] : []),

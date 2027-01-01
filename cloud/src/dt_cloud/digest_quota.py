@@ -217,6 +217,13 @@ def _change(d: float | None) -> str:
     return "" if d is None or abs(d) < 0.05 else f" ({_tb(d)})"
 
 
+def _stamp(scan: str, day: bool = True) -> str:
+    """When ``scan`` ran, as a message says it: `11/29 12:03Z` (``day`` False: `12:03Z`), or its date alone when that is
+    all its id holds (`11/29`): a date-only scan ran at some time that day, not at its midnight."""
+    md = _md(scan[:10])
+    return md if len(scan) == 10 else f"{md} " * day + f"{scan_ts(scan):%H:%M}Z"
+
+
 def _tail(day: DayRow, cfg: DigestConfig) -> str:
     """The daily reply's per-bucket tail: the primary then each extra bucket as
     a linked `% of quota (free)` clause, joined by `_tail_sep`. Buckets sharing a
@@ -230,7 +237,8 @@ def _tail(day: DayRow, cfg: DigestConfig) -> str:
     if len(cfg.buckets) <= 1 and not day.extra:
         b = cfg.buckets.get(cfg.primary)
         qs = b.quotas if b else ()
-        link = _diff_url(day.scan, day.since, cfg.site_url, cfg.primary if b is None or b.path is None else b.path, day.slug)
+        # no primary (the store as one total): the site's root
+        link = _diff_url(day.scan, day.since, cfg.site_url, (cfg.primary or "") if b is None or b.path is None else b.path, day.slug)
         if qs and b is not None and cfg.quota_marks in RUNWAY_MARKS:
             rows = []
             for q in qs:
@@ -245,8 +253,9 @@ def _tail(day: DayRow, cfg: DigestConfig) -> str:
                              fill < cfg.quiet_pct and not tail and not change))
             body = _tail_sep(cfg).join(_compact_quiet_lines(rows) if cfg.reply_lines else [text for text, _ in rows])
         else:
-            body = ", ".join(_quota_clause(_scoped(day.tb, day.classes, q), q, cfg.unit) for q in qs) if qs else f"{day.tb:,.0f} {cfg.unit.short}"
-        return f"{body} [{LINK_ARROW}]({link})"
+            body = ", ".join(_quota_clause(_scoped(day.tb, day.classes, q), q, cfg.unit) for q in qs) if qs else "" if cfg.primary is None else f"{day.tb:,.0f} {cfg.unit.short}"
+        # no primary: nothing to add to the headline, which has the whole store's size
+        return f"{body} [{LINK_ARROW}]({link})".lstrip()
     cs = list(zip(_clauses(day, cfg), _groups(day, cfg)))
     if cfg.quota_marks == "circles":
         cs.sort(key=lambda x: -1.0 if x[0][1] is None else -x[0][1])
@@ -550,7 +559,7 @@ def alert_body(month: Month, cfg: DigestConfig) -> str | None:
     over = [c for c, _ in over]
     if not over:
         return None
-    return f"**Quota alert**: {' · '.join(over)} · _as of {_md(last.date)} {scan_ts(last.scan):%H:%M}Z_"
+    return f"**Quota alert**: {' · '.join(over)} · _as of {_stamp(last.scan)}_"
 
 
 def _days(n: float) -> str:
@@ -563,7 +572,7 @@ def resolved_note(month: Month, cfg: DigestConfig) -> str:
     alert), then the scan it resolved at, as the alert's own line ends (`· _as of 11/30 12:03Z_`). Never a colon after
     the time: Slack reads `12:03Z: …`'s `:03Z:` as an emoji shortcode (a blank box on mobile, cw 2026-11-30)."""
     last = month.rows[-1] if month.rows else None
-    when = f" · _as of {_md(last.date)} {scan_ts(last.scan):%H:%M}Z_" if last else ""
+    when = f" · _as of {_stamp(last.scan)}_" if last else ""
     under = [*([f"back under {cfg.alert_pct:g}%"] if cfg.alert_pct is not None else []),
              *([f"more than {_days(cfg.alert_days)} from full"] if cfg.alert_days is not None else [])]
     why = "the month closed; its next thread carries any alert" if month.closed else f"every quota is {' and '.join(under)}"
@@ -778,7 +787,7 @@ def _headline(day: DayRow, cfg: DigestConfig) -> tuple[float, float]:
 def as_of(day: DayRow) -> str:
     """A day's reply's last line: the scan its numbers are from (`_as of 11/29 12:03Z_`, the OP's stamp), so a reply read
     beside the OP's later numbers says which scan it is (Ryan, 2026-11-29)."""
-    return f"\n_as of {_md(day.date)} {scan_ts(day.scan):%H:%M}Z_"
+    return f"\n_as of {_stamp(day.scan)}_"
 
 
 def reply(day: DayRow, variant: str, cfg: DigestConfig, stamp: bool = True) -> Reply:
@@ -800,7 +809,7 @@ def reply(day: DayRow, variant: str, cfg: DigestConfig, stamp: bool = True) -> R
     tail = _tail(day, cfg)
     if day.provisional:
         url = _diff_url(day.scan, day.since, cfg.site_url, slug=day.slug)
-        return Reply(f"{_md(day.date)} · so far", f"{V.trend(d)} **{size}** · [as of {scan_ts(day.scan):%H:%M}Z]({url}){_tail_sep(cfg)}{tail}", icon_emoji=PROVISIONAL_ICON)
+        return Reply(f"{_md(day.date)} · so far", f"{V.trend(d)} **{size}** · [as of {_stamp(day.scan, day=False)}]({url}){_tail_sep(cfg)}{tail}", icon_emoji=PROVISIONAL_ICON)
     foot = as_of(day) if stamp else ""
     if variant == "sender":
         return Reply(f"{_md(day.date)} — {size}", tail + foot, icon_url=f"{cfg.need('icons_base')}/arrows/av_deg{d}.png?v={AVATAR_REV}")

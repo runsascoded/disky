@@ -73,8 +73,9 @@ class Units:
     short: str
 
 
-# `units:` in a digest config: binary TiB (the default), or decimal TB (a store billed in TB, e.g. Hugging Face)
-UNITS = {"TiB": Units("TiB", TIB, "Ti"), "TB": Units("TB", 10**12, "T")}
+# `units:` in a digest config: binary TiB (the default), decimal TB (a store billed in TB, e.g. Hugging Face), or GB (a
+# store of a few TB or less, whose days wouldn't show in TB's one decimal place)
+UNITS = {"TiB": Units("TiB", TIB, "Ti"), "TB": Units("TB", 10**12, "T"), "GB": Units("GB", 10**9, "G")}
 
 
 # ---- config -------------------------------------------------------------------
@@ -243,8 +244,9 @@ class DigestConfig:
     ``prices`` (cost template) are $/GiB-month by storage-class id.
     ``op_icon``: the month OP's sender icon (and the quota template's day line), a URL or a
     file under ``icons_base`` (the deployment's mark, e.g. ``mark.png``); unset, 📆.
-    ``units`` (quota template): `TiB` (default) or `TB`, every size the digest
-    renders (text and plot). ``provisional`` (quota ``sender``): post a day's early scans as one
+    ``units`` (quota template): `TiB` (default), `TB` or `GB`, every size the digest
+    renders (text and plot). ``diff_map``: the OP's plot carries the "What changed" map, whose cells name buckets and
+    folders; False: the chart alone (a channel some of whose readers can't open the site). ``provisional`` (quota ``sender``): post a day's early scans as one
     provisional reply, edited in place, replaced by the final reply when the
     day's reply scan lands (see `digest_quota`). ``alert_pct`` (quota): a quota at
     or over this percent gets a `:warning:` in the daily replies, and the
@@ -294,6 +296,7 @@ class DigestConfig:
     buckets: dict[str, Bucket] = field(default_factory=dict)
     prices: dict[str, float] = field(default_factory=dict)
     units: str = "TiB"
+    diff_map: bool = True
     alert_pct: float | None = None
     # quota: a pool within this many days of full (`digest_quota.Runway.days`) raises the alert too (`alert_body`)
     alert_days: float | None = None
@@ -437,7 +440,7 @@ _SCALAR_TYPES: dict[str, tuple[type, ...]] = {
     "icons_dir": (str,), "op_icon": (str,), "plot_project": (str,), "plot_branch": (str,), "plot_base": (str,),
     "variant": (str,), "reply_hour": (int,), "provisional": (bool,), "primary": (str, type(None)),
     "units": (str,), "alert_pct": (int, float, type(None)), "alert_days": (int, float, type(None)), "runway_text_days": (int, float), "quota_notice_days": (int, float), "quiet_pct": (int, float), "quota_marks": (str,), "params": (str,),
-    "preview": (str, type(None)), "pin": (bool,), "split_reply": (bool,), "backlinks": (bool,),
+    "preview": (str, type(None)), "pin": (bool,), "split_reply": (bool,), "backlinks": (bool,), "diff_map": (bool,),
 }
 
 
@@ -938,7 +941,7 @@ PREVIEW_VERSION = 1
 
 def cfg_json(cfg: DigestConfig) -> dict:
     """The config fields the OP renders from (the site's `DigestCfg`): title, site, units, the primary and each
-    bucket's label, path, quotas (each one's ``changes`` when it has any) and shape (absent: a circle), prices,
+    bucket's label, path, quotas (each one's ``changes`` when it has any) and shape (absent: a circle), prices, ``diff_map`` (absent: on),
     ``runway_text_days`` / ``quota_notice_days`` / ``quiet_pct`` (absent: the default), and ``runway``'s non-default rules (absent: none)."""
     u = cfg.unit
     return {
@@ -955,6 +958,7 @@ def cfg_json(cfg: DigestConfig) -> dict:
             for name, b in cfg.buckets.items()
         },
         "prices": dict(cfg.prices), "icons_base": cfg.icons_base,
+        **({} if cfg.diff_map else {"diff_map": False}),
         **({} if cfg.runway_text_days == DigestConfig.runway_text_days else {"runway_text_days": cfg.runway_text_days}),
         **({} if cfg.quota_notice_days == DigestConfig.quota_notice_days else {"quota_notice_days": cfg.quota_notice_days}),
         **({} if cfg.quiet_pct == DigestConfig.quiet_pct else {"quiet_pct": cfg.quiet_pct}),

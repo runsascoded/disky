@@ -4,7 +4,7 @@ import type { ReplyMarks } from './quotaReply'
 import { scanTime } from '../scanSlug'
 import type { ArrowMark } from './pools'
 import type { TemplateName } from './templates'
-import { addDays, dayOf, fixed, grouped, md, MONTHS, pyRound } from './pyfmt'
+import { addDays, dayOf, fixed, grouped, hhmm, md, MONTHS, pyRound } from './pyfmt'
 
 export const MINUS = '−'
 
@@ -71,6 +71,9 @@ export interface DigestCfg {
   buckets: Record<string, BucketCfg>
   prices: Record<string, number>
   icons_base: string
+  /** false: the plot is its chart alone, without the "What changed" map, whose cells name buckets and folders
+   *  (`digest.DigestConfig.diff_map`); absent: both. */
+  diff_map?: boolean
   /** A pool filling within this many days gets its rate and `≈Nd to full` (`digest.DigestConfig.runway_text_days`); absent: `RUNWAY_TEXT_D`. */
   runway_text_days?: number
   /** A quota change this many days out or nearer is named and can raise the alert (`digest.DigestConfig.quota_notice_days`); absent: `QUOTA_NOTICE_D`. */
@@ -187,6 +190,13 @@ export const windowStart = (month: number, today: number, days: number): number 
 
 /** A day's ISO week's Monday (`digest.week_of`). */
 export const weekOf = (t: number): number => addDays(t, -((new Date(t).getUTCDay() + 6) % 7))
+
+/** When `scan` ran, as a message says it: `11/29 12:03Z` (`day` false: `12:03Z`), or its date alone when that is all its id
+ *  holds (`11/29`): a date-only scan ran at some time that day, not at its midnight (`digest_quota._stamp`). */
+export function stampOf(scan: string, day = true): string {
+  const on = md(dayOf(scan.slice(0, 10)))
+  return scan.length === 10 ? on : `${day ? `${on} ` : ''}${hhmm(scanTime(scan))}Z`
+}
 
 /** The look-back figure's label (`digest.window_label`): `last 30d` from a scan before the window, else `since M/D`. */
 export const windowLabel = (start: number, since: string, days: number): string =>

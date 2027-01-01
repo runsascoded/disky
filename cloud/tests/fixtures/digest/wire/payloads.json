@@ -8,8 +8,6 @@
     "text": ":arrow_deg20: *+1.0 TiB* <https://cw.example.org/?d=260901-1d#over-time|month-to-date> · *+30.0 TiB* <https://cw.example.org/?d=260901-30d#over-time|last 30d> · 736 TiB · 80.9% of 1 PB · <https://cw.example.org/|dashboard>\n_as of 9/1 08:00Z_\n\n_Weekly summaries_\n:arrow_deg20: <https://cw.example.org/?d=260809-7d#over-time|wk of 8/3> (Aug): *+7.0 TiB* → 713 TiB · 78.4% of 1 PB\n:arrow_deg20: <https://cw.example.org/?d=260816-7d#over-time|wk of 8/10> (Aug): *+7.0 TiB* → 720 TiB · 79.1% of 1 PB\n:arrow_deg20: <https://cw.example.org/?d=260823-7d#over-time|wk of 8/17> (Aug): *+7.0 TiB* → 727 TiB · 79.9% of 1 PB\n:arrow_deg20: <https://cw.example.org/?d=260830-7d#over-time|wk of 8/24> (Aug): *+7.0 TiB* → 734 TiB · 80.7% of 1 PB\n:arrow_deg0: <https://cw.example.org/?d=260901-2d#over-time|wk of 8/31> _(partial)_: *+2.0 TiB* → 736 TiB · 80.9% of 1 PB\n\n<<prev-thread>|← August>",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -24,6 +22,8 @@
       "alt_text": "S3 usage — September 2026"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -55,8 +55,6 @@
     "text": ":arrow_deg40: *+10.0 TiB* <https://cw.example.org/?d=26090212-2d#over-time|month-to-date> · *+15.0 TiB* <https://cw.example.org/?d=26090212-2d12h#over-time|since 8/31> · 715 TiB · <https://cw.example.org/|dashboard>\n_as of 9/2 12:00Z_\n\n_Weekly summaries_\n:arrow_deg30: <https://cw.example.org/?d=26090212-2d12h#over-time|wk of 8/31> _(partial)_: *+15.0 TiB* → 715 TiB",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -71,6 +69,8 @@
       "alt_text": "S3 usage — September 2026"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -102,8 +102,6 @@
     "text": ":arrow_deg50: *+84.6 TiB* <https://cw.example.org/?d=260908-7d12h#over-time|month-to-date> · *+100.0 TiB* <https://cw.example.org/?d=260908-8d12h#over-time|since 8/30> · <https://cw.example.org/main-data?d=260908-7d12h#over-time|main> 790 TiB · 86.8% of 1 PB · <https://cw.example.org/hot-data?d=260908-7d12h#over-time|hot> 100 TiB (+11.5) · <https://cw.example.org/more-data?d=260908-7d12h#over-time|more-data> 2 TiB · <https://cw.example.org/|dashboard>\n_as of 9/8 00:01Z_\n\n_Weekly summaries_\n:arrow_deg30: <https://cw.example.org/?d=26090412-5d#over-time|wk of 8/31>: *+11.0 TiB* → 701 TiB · 77.0% of 1 PB\n:arrow_deg60: <https://cw.example.org/?d=260908-3d12h#over-time|wk of 9/7> _(partial)_: *+89.0 TiB* → 790 TiB · 86.8% of 1 PB\n\n<<prev-thread>|← August>",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -118,6 +116,8 @@
       "alt_text": "S3 usage — September 2026"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -149,8 +149,6 @@
     "text": ":arrow_deg50: *+1.9 TB* <https://cw.example.org/?d=261009-9d#over-time|month-to-date> · *+4.0 TB* <https://cw.example.org/?d=261009-19d#over-time|since 9/20> · 21 TB · 7.0% of 253 TB public · 35.1% of 5.1 TB private · <https://cw.example.org/|dashboard>\n_as of 10/9 08:00Z_\n\n_Weekly summaries_\n:arrow_deg50: <https://cw.example.org/?d=260927-7d#over-time|wk of 9/21> (Sep): *+1.5 TB* → 18 TB · 6.3% of 253 TB public · 17.9% of 5.1 TB private\n:arrow_deg50: <https://cw.example.org/?d=261004-7d#over-time|wk of 9/28>: *+1.4 TB* → 20 TB · 6.7% of 253 TB public · 27.9% of 5.1 TB private\n:arrow_deg40: <https://cw.example.org/?d=261009-5d#over-time|wk of 10/5> _(partial)_: *+1.1 TB* → 21 TB · 7.0% of 253 TB public · 35.1% of 5.1 TB private\n\n<<prev-thread>|← September>",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -165,6 +163,8 @@
       "alt_text": "HF usage — October 2026"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -216,8 +216,6 @@
     "text": ":arrow_deg60: *+57.0 TiB* <https://cw.example.org/?d=26100212-2d6h#over-time|month-to-date> · *+62.0 TiB* <https://cw.example.org/?d=26100212-3d#over-time|since 9/29> · <https://cw.example.org/main-data?d=26100212-2d6h#over-time|main> 862 TiB · 94.7% of 1 PB · <https://cw.example.org/hot-data?d=26100212-2d6h#over-time|hot> 43 TiB (+2.0) · <https://cw.example.org/|dashboard>\n_as of 10/2 12:01Z_\n\n_Weekly summaries_\n:arrow_deg50: <https://cw.example.org/?d=26100212-3d#over-time|wk of 9/28> _(partial)_: *+62.0 TiB* → 862 TiB · 94.7% of 1 PB",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -232,6 +230,8 @@
       "alt_text": "S3 usage — October 2026"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -283,8 +283,6 @@
     "text": ":arrow_deg40: *+149.0 TiB* <https://site.example.org/?d=260811-11d#over-time|month-to-date> · <https://site.example.org/|dashboard>\n\n_Weekly summaries_\n:arrow_deg0: <https://site.example.org/?d=260802-2d#over-time|wk of 7/27> — *3,010 TiB* (+10.0, 0.3%) · $19,272/mo (+$103)\n:arrow_deg30: <https://site.example.org/?d=260809-7d#over-time|wk of 8/3> — *3,100 TiB* (+90.0, 3.0%) · $20,951/mo (+$1,679)\n:arrow_deg30: <https://site.example.org/?d=260811-2d#over-time|wk of 8/10> _(partial)_ — *3,149 TiB* (+49.0, 1.6%) · $20,372/mo (−$579)\n\n<<prev-thread>|← July>",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -299,6 +297,8 @@
       "alt_text": "GCS usage — August 2026"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -330,8 +330,6 @@
     "text": ":arrow_deg10: *+2.0 TiB* <https://site.example.org/?d=260901-1d#over-time|month-to-date> · *+60.0 TiB* <https://site.example.org/?d=260901-30d#over-time|last 30d> · <https://site.example.org/|dashboard>\n\n_Weekly summaries_\n:arrow_deg10: <https://site.example.org/?d=260809-7d#over-time|wk of 8/3> (Aug) — *3,026 TiB* (+14.0, 0.5%) · $19,702/mo (+$287)\n:arrow_deg10: <https://site.example.org/?d=260816-7d#over-time|wk of 8/10> (Aug) — *3,040 TiB* (+14.0, 0.5%) · $19,988/mo (+$286)\n:arrow_deg10: <https://site.example.org/?d=260823-7d#over-time|wk of 8/17> (Aug) — *3,054 TiB* (+14.0, 0.5%) · $20,275/mo (+$287)\n:arrow_deg10: <https://site.example.org/?d=260830-7d#over-time|wk of 8/24> (Aug) — *3,068 TiB* (+14.0, 0.5%) · $20,562/mo (+$287)\n:arrow_deg0: <https://site.example.org/?d=260901-2d#over-time|wk of 8/31> _(partial)_ — *3,072 TiB* (+4.0, 0.1%) · $20,644/mo (+$82)\n\n<<prev-thread>|← August>",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -346,6 +344,8 @@
       "alt_text": "GCS usage — September 2026"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -366,6 +366,53 @@
       "type": "image",
       "image_url": "<plot-url>",
       "alt_text": "GCS usage — September 2026"
+     }
+    ]
+   }
+  },
+  "op:total-only": {
+   "body": ":arrow_deg20: **+12.3 GB** [month-to-date](https://cw.example.org/?d=261009-9d#over-time) · **+26.0 GB** [since 9/20](https://cw.example.org/?d=261009-19d#over-time) · 969 GB · [dashboard](https://cw.example.org/)\n_as of 10/9_\n\n*Weekly summaries*\n:arrow_deg20: [wk of 9/21](https://cw.example.org/?d=260927-7d#over-time) (Sep): **+9.6 GB** → 952 GB\n:arrow_deg20: [wk of 9/28](https://cw.example.org/?d=261004-7d#over-time): **+9.6 GB** → 962 GB\n:arrow_deg10: [wk of 10/5](https://cw.example.org/?d=261009-5d#over-time) _(partial)_: **+6.8 GB** → 969 GB\n\n[← September](<prev-thread>)\n\n![Storage — October 2026](<plot-url>)",
+   "post": {
+    "channel": "C0TEST",
+    "text": ":arrow_deg20: *+12.3 GB* <https://cw.example.org/?d=261009-9d#over-time|month-to-date> · *+26.0 GB* <https://cw.example.org/?d=261009-19d#over-time|since 9/20> · 969 GB · <https://cw.example.org/|dashboard>\n_as of 10/9_\n\n_Weekly summaries_\n:arrow_deg20: <https://cw.example.org/?d=260927-7d#over-time|wk of 9/21> (Sep): *+9.6 GB* → 952 GB\n:arrow_deg20: <https://cw.example.org/?d=261004-7d#over-time|wk of 9/28>: *+9.6 GB* → 962 GB\n:arrow_deg10: <https://cw.example.org/?d=261009-5d#over-time|wk of 10/5> _(partial)_: *+6.8 GB* → 969 GB\n\n<<prev-thread>|← September>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": [
+     {
+      "type": "section",
+      "text": {
+       "type": "mrkdwn",
+       "text": ":arrow_deg20: *+12.3 GB* <https://cw.example.org/?d=261009-9d#over-time|month-to-date> · *+26.0 GB* <https://cw.example.org/?d=261009-19d#over-time|since 9/20> · 969 GB · <https://cw.example.org/|dashboard>\n_as of 10/9_\n\n_Weekly summaries_\n:arrow_deg20: <https://cw.example.org/?d=260927-7d#over-time|wk of 9/21> (Sep): *+9.6 GB* → 952 GB\n:arrow_deg20: <https://cw.example.org/?d=261004-7d#over-time|wk of 9/28>: *+9.6 GB* → 962 GB\n:arrow_deg10: <https://cw.example.org/?d=261009-5d#over-time|wk of 10/5> _(partial)_: *+6.8 GB* → 969 GB\n\n<<prev-thread>|← September>"
+      }
+     },
+     {
+      "type": "image",
+      "image_url": "<plot-url>",
+      "alt_text": "Storage — October 2026"
+     }
+    ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": ":arrow_deg20: *+12.3 GB* <https://cw.example.org/?d=261009-9d#over-time|month-to-date> · *+26.0 GB* <https://cw.example.org/?d=261009-19d#over-time|since 9/20> · 969 GB · <https://cw.example.org/|dashboard>\n_as of 10/9_\n\n_Weekly summaries_\n:arrow_deg20: <https://cw.example.org/?d=260927-7d#over-time|wk of 9/21> (Sep): *+9.6 GB* → 952 GB\n:arrow_deg20: <https://cw.example.org/?d=261004-7d#over-time|wk of 9/28>: *+9.6 GB* → 962 GB\n:arrow_deg10: <https://cw.example.org/?d=261009-5d#over-time|wk of 10/5> _(partial)_: *+6.8 GB* → 969 GB\n\n<<prev-thread>|← September>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": [
+     {
+      "type": "section",
+      "text": {
+       "type": "mrkdwn",
+       "text": ":arrow_deg20: *+12.3 GB* <https://cw.example.org/?d=261009-9d#over-time|month-to-date> · *+26.0 GB* <https://cw.example.org/?d=261009-19d#over-time|since 9/20> · 969 GB · <https://cw.example.org/|dashboard>\n_as of 10/9_\n\n_Weekly summaries_\n:arrow_deg20: <https://cw.example.org/?d=260927-7d#over-time|wk of 9/21> (Sep): *+9.6 GB* → 952 GB\n:arrow_deg20: <https://cw.example.org/?d=261004-7d#over-time|wk of 9/28>: *+9.6 GB* → 962 GB\n:arrow_deg10: <https://cw.example.org/?d=261009-5d#over-time|wk of 10/5> _(partial)_: *+6.8 GB* → 969 GB\n\n<<prev-thread>|← September>"
+      }
+     },
+     {
+      "type": "image",
+      "image_url": "<plot-url>",
+      "alt_text": "Storage — October 2026"
      }
     ]
    }
@@ -1090,6 +1137,106 @@
     "blocks": []
    }
   },
+  "reply:dates-sender:2026-11-05": {
+   "body": ":arrow_deg50: **775 TiB (+10.0, 1.3%)** · [as of 11/5](https://cw.example.org/?d=2611050000-1d#over-time) · 102.0% of 760Ti (15.0 Ti over) [↗︎](https://cw.example.org/main-data?d=2611050000-1d#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": ":arrow_deg50: *775 TiB (+10.0, 1.3%)* · <https://cw.example.org/?d=2611050000-1d#over-time|as of 11/5> · 102.0% of 760Ti (15.0 Ti over) <https://cw.example.org/main-data?d=2611050000-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": ":arrow_deg50: *775 TiB (+10.0, 1.3%)* · <https://cw.example.org/?d=2611050000-1d#over-time|as of 11/5> · 102.0% of 760Ti (15.0 Ti over) <https://cw.example.org/main-data?d=2611050000-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
+  "reply:dates-sender:2026-11-04": {
+   "body": "100.7% of 760Ti (5.0 Ti over) [↗︎](https://cw.example.org/main-data?d=261104-1d#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": "100.7% of 760Ti (5.0 Ti over) <https://cw.example.org/main-data?d=261104-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": "100.7% of 760Ti (5.0 Ti over) <https://cw.example.org/main-data?d=261104-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
+  "reply:dates-sender:2026-11-03": {
+   "body": "100.0% of 760Ti (0.0 Ti free) [↗︎](https://cw.example.org/main-data?d=261103-1d#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": "100.0% of 760Ti (0.0 Ti free) <https://cw.example.org/main-data?d=261103-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": "100.0% of 760Ti (0.0 Ti free) <https://cw.example.org/main-data?d=261103-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
+  "reply:dates-sender:2026-11-02": {
+   "body": "98.7% of 760Ti (10.0 Ti free) [↗︎](https://cw.example.org/main-data?d=261102-1d#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": "98.7% of 760Ti (10.0 Ti free) <https://cw.example.org/main-data?d=261102-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": "98.7% of 760Ti (10.0 Ti free) <https://cw.example.org/main-data?d=261102-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
+  "reply:dates-sender:2026-11-01": {
+   "body": "97.4% of 760Ti (20.0 Ti free) [↗︎](https://cw.example.org/main-data?d=261101-1d#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": "97.4% of 760Ti (20.0 Ti free) <https://cw.example.org/main-data?d=261101-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": "97.4% of 760Ti (20.0 Ti free) <https://cw.example.org/main-data?d=261101-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
   "reply:runway-closed-sender:2026-11-05": {
    "body": ":large_orange_circle: [main](https://cw.example.org/main-data?d=26110506-18h#over-time): 85.4% of 1P (132.5 Ti free), +10.0 Ti/d [over 1d6h](https://cw.example.org/main-data?d=26110506-1d6h#over-time), ≈13d to full · :red_circle: [hot](https://cw.example.org/hot-data?d=26110506-18h#over-time): 99.6% of 100Ti (0.4 Ti free), +0.4 Ti/d [over 18h](https://cw.example.org/hot-data?d=26110506-18h#over-time), ≈1d to full · :large_orange_circle: [zb](https://cw.example.org/z-b?d=26110506-18h#over-time): 49.5% of 100Ti (50.5 Ti free), +6.0 Ti/d [over 1d](https://cw.example.org/?d=26110506-1d&g=z8#over-time), ≈8d to full · [new-data](https://cw.example.org/new-data?d=26110506-18h#over-time): 4 Ti",
    "post": {
@@ -1750,6 +1897,126 @@
     "blocks": []
    }
   },
+  "reply:total-only-sender:2026-11-04": {
+   "body": "[↗︎](https://cw.example.org/?d=26110412-1d6h#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": "<https://cw.example.org/?d=26110412-1d6h#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": "<https://cw.example.org/?d=26110412-1d6h#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
+  "reply:total-only-sender:2026-11-03": {
+   "body": "[↗︎](https://cw.example.org/?d=26110306-12h#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": "<https://cw.example.org/?d=26110306-12h#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": "<https://cw.example.org/?d=26110306-12h#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
+  "reply:total-only-sender:2026-11-02": {
+   "body": "[↗︎](https://cw.example.org/?d=26110218-1d6h#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": "<https://cw.example.org/?d=26110218-1d6h#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": "<https://cw.example.org/?d=26110218-1d6h#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
+  "reply:total-only-sender:2026-11-01": {
+   "body": "[↗︎](https://cw.example.org/?d=26110112-1d#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": "<https://cw.example.org/?d=26110112-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": "<https://cw.example.org/?d=26110112-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
+  "reply:total-only-weekly:wk-2026-11-02": {
+   "body": ":arrow_deg50: *week:* **+25.0 TiB (3.4%)**\n:arrow_deg50: [11/2](https://cw.example.org/?d=26110218-1d6h#over-time) — **758 TiB (+12.5, 1.7%)** · [↗︎](https://cw.example.org/?d=26110218-1d6h#over-time)\n:arrow_deg50: [11/3](https://cw.example.org/?d=26110306-12h#over-time) — **762 TiB (+5.0, 0.7%)** · [↗︎](https://cw.example.org/?d=26110306-12h#over-time)\n:arrow_deg40: [11/4](https://cw.example.org/?d=26110412-1d6h#over-time) — **770 TiB (+7.5, 1.0%)** · [↗︎](https://cw.example.org/?d=26110412-1d6h#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": ":arrow_deg50: _week:_ *+25.0 TiB (3.4%)*\n:arrow_deg50: <https://cw.example.org/?d=26110218-1d6h#over-time|11/2> — *758 TiB (+12.5, 1.7%)* · <https://cw.example.org/?d=26110218-1d6h#over-time|↗︎>\n:arrow_deg50: <https://cw.example.org/?d=26110306-12h#over-time|11/3> — *762 TiB (+5.0, 0.7%)* · <https://cw.example.org/?d=26110306-12h#over-time|↗︎>\n:arrow_deg40: <https://cw.example.org/?d=26110412-1d6h#over-time|11/4> — *770 TiB (+7.5, 1.0%)* · <https://cw.example.org/?d=26110412-1d6h#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": ":arrow_deg50: _week:_ *+25.0 TiB (3.4%)*\n:arrow_deg50: <https://cw.example.org/?d=26110218-1d6h#over-time|11/2> — *758 TiB (+12.5, 1.7%)* · <https://cw.example.org/?d=26110218-1d6h#over-time|↗︎>\n:arrow_deg50: <https://cw.example.org/?d=26110306-12h#over-time|11/3> — *762 TiB (+5.0, 0.7%)* · <https://cw.example.org/?d=26110306-12h#over-time|↗︎>\n:arrow_deg40: <https://cw.example.org/?d=26110412-1d6h#over-time|11/4> — *770 TiB (+7.5, 1.0%)* · <https://cw.example.org/?d=26110412-1d6h#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
+  "reply:total-only-weekly:wk-2026-10-26": {
+   "body": ":arrow_deg50: [11/1](https://cw.example.org/?d=26110112-1d#over-time) — **745 TiB (+10.0, 1.4%)** · [↗︎](https://cw.example.org/?d=26110112-1d#over-time)",
+   "post": {
+    "channel": "C0TEST",
+    "text": ":arrow_deg50: <https://cw.example.org/?d=26110112-1d#over-time|11/1> — *745 TiB (+10.0, 1.4%)* · <https://cw.example.org/?d=26110112-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
+    "thread_ts": "1.000000"
+   },
+   "edit": {
+    "channel": "C0TEST",
+    "ts": "1.000002",
+    "text": ":arrow_deg50: <https://cw.example.org/?d=26110112-1d#over-time|11/1> — *745 TiB (+10.0, 1.4%)* · <https://cw.example.org/?d=26110112-1d#over-time|↗︎>",
+    "unfurl_links": false,
+    "unfurl_media": false,
+    "blocks": []
+   }
+  },
   "reply:warning-body:2026-11-05": {
    "body": ":arrow_deg50: [11/5](https://cw.example.org/?d=26110506-12h#over-time) — **778 TiB (+5.0, 0.6%)** · [main](https://cw.example.org/main-data?d=26110506-12h#over-time): 85.4% of 1P (132.5 Ti free) · :warning: [hot](https://cw.example.org/hot-data?d=26110506-12h#over-time): 99.6% of 100Ti (0.4 Ti free) · [zb](https://cw.example.org/z-b?d=26110506-12h#over-time): 49.5% of 100Ti (50.5 Ti free) · [new-data](https://cw.example.org/new-data?d=26110506-12h#over-time): 4 Ti\n_as of 11/5 06:01Z_",
    "post": {
@@ -1997,8 +2264,6 @@
     "text": "*R2 — November*\nline _one_ · <https://x.example/a?b=1|link>",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -2013,6 +2278,8 @@
       "alt_text": "plot"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -2084,8 +2351,6 @@
     "text": "para 0 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\npara 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\npara 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\npara 3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\npara 4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\npara 5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n…",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -2107,6 +2372,8 @@
       "alt_text": "plot"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -2165,8 +2432,6 @@
     "text": "para 0 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\npara 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\npara 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\npara 3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\npara 4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\npara 5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n…",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -2197,6 +2462,8 @@
       }
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -2244,8 +2511,6 @@
     "text": "00 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n01 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n02 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n03 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n04 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n05 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n06 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n07 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n08 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n09 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n10 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n11 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n12 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n13 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n14 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n15 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n16 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n17 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n18 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n19 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n20 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n21 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n22 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n23 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n24 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n25 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n26 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n27 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n28 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n29 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n30 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n31 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n32 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n33 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n34 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n35 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n36 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n37 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n38 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n39 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n40 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n41 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n42 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n43 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n44 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n45 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n46 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n47 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n48 ··········qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n…",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -2267,6 +2532,8 @@
       "alt_text": "plot"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {
@@ -2305,8 +2572,6 @@
     "text": "00 <https://x.example/?d=00&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n01 <https://x.example/?d=01&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n02 <https://x.example/?d=02&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n03 <https://x.example/?d=03&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n04 <https://x.example/?d=04&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n05 <https://x.example/?d=05&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n06 <https://x.example/?d=06&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n07 <https://x.example/?d=07&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n08 <https://x.example/?d=08&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n09 <https://x.example/?d=09&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n10 <https://x.example/?d=10&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n11 <https://x.example/?d=11&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n12 <https://x.example/?d=12&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n13 <https://x.example/?d=13&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n14 <https://x.example/?d=14&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n15 <https://x.example/?d=15&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n16 <https://x.example/?d=16&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n17 <https://x.example/?d=17&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n18 <https://x.example/?d=18&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n19 <https://x.example/?d=19&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n20 <https://x.example/?d=20&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n21 <https://x.example/?d=21&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n22 <https://x.example/?d=22&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n23 <https://x.example/?d=23&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n24 <https://x.example/?d=24&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n25 <https://x.example/?d=25&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n26 <https://x.example/?d=26&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n27 <https://x.example/?d=27&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n28 <https://x.example/?d=28&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n29 <https://x.example/?d=29&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n30 <https://x.example/?d=30&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n31 <https://x.example/?d=31&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n32 <https://x.example/?d=32&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n33 <https://x.example/?d=33&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n34 <https://x.example/?d=34&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n35 <https://x.example/?d=35&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n36 <https://x.example/?d=36&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n37 <https://x.example/?d=37&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n38 <https://x.example/?d=38&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n39 <https://x.example/?d=39&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n40 <https://x.example/?d=40&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n41 <https://x.example/?d=41&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n42 <https://x.example/?d=42&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n43 <https://x.example/?d=43&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n44 <https://x.example/?d=44&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n45 <https://x.example/?d=45&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n46 <https://x.example/?d=46&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n47 <https://x.example/?d=47&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n48 <https://x.example/?d=48&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n49 <https://x.example/?d=49&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n50 <https://x.example/?d=50&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n51 <https://x.example/?d=51&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n52 <https://x.example/?d=52&g=08a|zone> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n…",
     "unfurl_links": false,
     "unfurl_media": false,
-    "username": "wk of 11/2",
-    "icon_url": "https://i.example/mark.png",
     "blocks": [
      {
       "type": "section",
@@ -2328,6 +2593,8 @@
       "alt_text": "plot"
      }
     ],
+    "username": "wk of 11/2",
+    "icon_url": "https://i.example/mark.png",
     "thread_ts": "1.000000"
    },
    "edit": {

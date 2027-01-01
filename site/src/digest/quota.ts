@@ -2,9 +2,9 @@ import { compactQuietLines } from './compact'
 /** The `quota` digest template's OP: its text and its plot's `/api/digest-image` request, from the month's scans
  * (the job sends them: `QuotaTemplate.rows_json`; goldens: `./parity.test.ts`). The replies: `./quotaReply.ts`. Pure; DOM-free. */
 import { encodeScan, scanTime } from '../scanSlug'
-import { type BucketCfg, cfgAt, deg, diffUrl, type DigestCfg, type DigestParams, monthLinks, type OpLinks, qlabel, type Quota, quotaAt, tb, weekOf, windowLabel, windowStart } from './common'
+import { type BucketCfg, cfgAt, deg, diffUrl, type DigestCfg, type DigestParams, monthLinks, type OpLinks, qlabel, type Quota, quotaAt, tb, stampOf, weekOf, windowLabel, windowStart } from './common'
 import { type Pool, poolRows, pools, quotaLine, quietPct, shownMembers, used } from './pools'
-import { addDays, dayOf, fixed, grouped, hhmm, iso, md, mon3, monthYear, pyRound } from './pyfmt'
+import { addDays, dayOf, fixed, grouped, iso, md, mon3, monthYear, pyRound } from './pyfmt'
 import { code } from '@disk-tree/pages-kit/emoji'
 
 export interface QuotaScan {
@@ -158,7 +158,7 @@ function poolsText(m: QuotaRows, month: number, cfg0: DigestCfg, p: DigestParams
   const poolChange = (pl: Pool): string => delta(poolMoved(pl, b0, last, cfg))
   const lines = [
     `${code(`trend.${deg(held ? (((mdtb / held) * 100) * 7) / days : 0)}`)} ${p.headline.map(f => figures[f]).join('')}${grouped(sum(all, last, cfg), 0)} ${u.name} total · [dashboard](${site}/)`,
-    `_as of ${md(dayOf(date(last)))} ${hhmm(ts(last))}Z_`,
+    `_as of ${stampOf(last.scan)}_`,
     '',
     '*Buckets* (Δ month-to-date)',
     ...(p.quotas === 'arrow-chip' ? [CHIP_KEY] : []),
@@ -238,7 +238,7 @@ export function opText(m: QuotaRows, month: number, cfg0: DigestCfg, p: DigestPa
     `${code(`trend.${deg(mweekly)}`)} ${p.headline.map(f => figures[f]).join('')}${primary}${grouped(last.tb, 0)} ${u.name}${quotas(last.tb, last.classes, qs, cfg)}` +
       `${extras(last, dextra(last, b0 !== last ? b0 : null), mtdSince, cfg)} · [dashboard](${site}/)`,
     ...(p.quotas === 'off' ? [] : [quotaLine(last, cfg, p.alertAt, p.quotas, seen)].filter(Boolean)),
-    `_as of ${md(dayOf(date(last)))} ${hhmm(ts(last))}Z_`,
+    `_as of ${stampOf(last.scan)}_`,
     '',
     '*Weekly summaries*',
   ]
@@ -345,7 +345,7 @@ export function imageRequest(m: QuotaRows, month: number, cfg0: DigestCfg, p: Di
   }
   if (marks.length) body.changes = marks
   const from = p.diff === 'mtd' ? base(m) : back
-  if (from !== last) {
+  if (from !== last && cfg.diff_map !== false) {
     const s = `${md(dayOf(date(from)))} → ${md(dayOf(date(last)))}`
     body.diff = { from: from.scan, to: last.scan, path: scope ?? '', title: scope ? `What changed in ${scope} — ${s}` : `What changed — ${s}` }
   }

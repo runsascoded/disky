@@ -25,11 +25,12 @@ PARITY = Path(__file__).parent / "fixtures" / "digest" / "parity"
 PLOT, PREV = "<plot-url>", "<prev-thread>"
 
 
-def _daily(root: Path, first: date, last: date, meta) -> None:
+def _daily(root: Path, first: date, last: date, meta, at: str = "T0800") -> None:
+    """A scan a day, ``at`` its id's time (`""`: date-only ids)."""
     for i in range((last - first).days + 1):
         d = first + dt.timedelta(days=i)
-        (root / f"{d}T0800").mkdir(parents=True)
-        (root / f"{d}T0800" / "meta.json").write_text(json.dumps(meta(i)))
+        (root / f"{d}{at}").mkdir(parents=True)
+        (root / f"{d}{at}" / "meta.json").write_text(json.dumps(meta(i)))
 
 
 def _gcs_daily(root: Path, first: date, last: date) -> None:
@@ -46,6 +47,14 @@ TB_CFG = replace(
     buckets={"org": E.Bucket("org", E.Quota(253 * 10**12, "253 TB public", "253T", (1,)), path="",
                              more=(E.Quota(5_100_000_000_000, "5.1 TB private", "5.1T", (5,)),))},
 )
+
+
+#: A store of about a terabyte as one total: no primary, no bucket, in GB, and no map (which names buckets) on the plot.
+TOTAL_CFG = replace(CW_EXAMPLE, title="Storage", units="GB", primary=None, buckets={}, diff_map=False)
+
+
+def _gb_meta(i: int) -> dict:
+    return {"total_bytes": round((942.6 + 1.37 * i) * 10**9), "total_objects": 1_360_537 + 211 * i, "class_bytes": {"1": round((942.6 + 1.37 * i) * 10**9)}}
 
 
 def _tb_meta(i: int) -> dict:
@@ -101,10 +110,14 @@ def _case(name: str, tmp_path: Path):
         root = tmp_path / "snapshots" / "hf"
         _daily(root, date(2026, 9, 20), date(2026, 10, 9), _tb_meta)
         return TB_CFG, root, date(2026, 10, 1), PLOT, PREV
+    if name == "total-only":
+        root = tmp_path / "snapshots" / "all"
+        _daily(root, date(2026, 9, 20), date(2026, 10, 9), _gb_meta, at="")
+        return TOTAL_CFG, root, date(2026, 10, 1), PLOT, PREV
     raise ValueError(name)
 
 
-CASES = ["gcs-aug", "gcs-aug-discord", "gcs-first", "cw-sep", "cw6-oct", "cw-first", "cw-noquota", "cw-two-weeks", "cw-tb"]
+CASES = ["gcs-aug", "gcs-aug-discord", "gcs-first", "cw-sep", "cw6-oct", "cw-first", "cw-noquota", "cw-two-weeks", "cw-tb", "total-only"]
 
 
 @pytest.mark.parametrize("name", CASES)

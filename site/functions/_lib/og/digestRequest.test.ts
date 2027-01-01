@@ -154,7 +154,7 @@ describe('parseDigestRequest: common', () => {
       { ...tiers, units: 'PiB' },
       { ...tiers, points: {} },
     ].map(parseDigestRequest)).toEqual([
-      'title and note required', 'title and note required', "kind: 'usage' | 'tiers' | 'pools'", 'month: YYYY-MM', "units: 'TiB' | 'TB'", 'points: an array',
+      'title and note required', 'title and note required', "kind: 'usage' | 'tiers' | 'pools'", 'month: YYYY-MM', "units: 'TiB' | 'TB' | 'GB'", 'points: an array',
     ])
   })
 })
