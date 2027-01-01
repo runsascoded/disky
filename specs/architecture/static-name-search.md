@@ -241,24 +241,50 @@ cw's first two scans on image `9e0e8478c7ee` (cloud bd07f2190): 12-30T2013 had n
 
 `members` went from 74.8 to 7.6 s and no longer raises the catalog's RSS (6.64 GiB is the previous cells' peak). Before `bexact` it was 63 s on cw's 12-30T0337 (table above). The append is now led by new members' history (46.6 s, which grows with how many members join), then the last scan's events (22.2 s) and cells (17.4 s).
 
-### `bexact` on gcs (2026-12-31)
+### `bexact` on gcs (2026-12-31, 2027-01-01)
 
-gcs's last scan without it and its first scan with it: 12-31T0706 (the scheduled run, image `22eeae19d`, a full day's changes) and 12-31T1358 (manual, image `8bf026fdc` = cloud ea6ecc399, a small delta; no earlier scan had a `bexact` to carry, so it read every count and wrote it). Generation `2026-10-08c.c004`. Logs: gcs's `sn-catalog-2026-12-31-1358-151924`.
+gcs's last scan without it, its first with it and its first to read it. 12-31T0706 was the scheduled run, on image `22eeae19d`, with a full day's changes. 12-31T1358 was a manual run on image `8bf026fdc` (= cloud ea6ecc399) with a small delta; no earlier scan had a `bexact` to carry, so it read every count and wrote it. 01-01T0703 was the scheduled run on the same image, with a full day's changes, and it read 12-31T1358's `bexact`. Generation `2026-10-08c.c004`. Logs: gcs's `sn-catalog-2026-12-31-1358-151924` and `sn-catalog-2027-01-01-0703-082432`.
 
-| step | 12-31T0706 (no `bexact`) | 12-31T1358 (writes it) |
-|---|---:|---:|
-| scans past the base | 46 | 47 |
-| merge the tiers' catalogs | not sent | 13.8 s (5 tiers; 15,043,092 → 14,944,011 rows) |
-| catalog append | 113.9 s | 110.6 s |
-| … previous cells | not sent | 2.1 s (RSS 5.11 GiB) |
-| … candidates (carried) | 43,263 | 3.9 s (43,266) |
-| … members (0 new; 116,826 members) | 97.6 s (RSS peak 15.14 GiB) | 94.7 s (0 of 2,477 carried; RSS peak 15.18 GiB) |
-| … the last scan's events (99,898 long members) | 1.4 s | 1.0 s |
-| … cells | 8.7 s (RSS 18.88 GiB) | 8.9 s (RSS 18.89 GiB) |
-| diff against the tiers | 6.7 s | 6.6 s |
-| catalog total | not sent | 136.1 s |
+| step | 12-31T0706 (no `bexact`) | 12-31T1358 (writes it) | 01-01T0703 (reads it) |
+|---|---:|---:|---:|
+| scans past the base | 46 | 47 | 48 |
+| carried inputs | not sent | 4.5 s (RSS 2.19 GiB) | 3.9 s (RSS 2.18 GiB) |
+| merge the tiers' catalogs | not sent | 13.8 s (5 tiers; 15,043,092 → 14,944,011 rows) | 14.8 s (6 tiers; 15,058,216 → 14,951,854 rows) |
+| catalog append | 113.9 s | 110.6 s | 31.3 s |
+| … previous cells | not sent | 2.1 s (RSS 5.11 GiB) | 1.9 s (RSS 5.13 GiB) |
+| … candidates (carried) | 43,263 | 3.9 s (43,266) | 5.4 s (43,277) |
+| … members | 97.6 s (RSS peak 15.14 GiB) | 94.7 s (0 of 2,477 base counts carried; RSS peak 15.18 GiB) | 1.0 s (2,477 of 2,479 carried; RSS 5.13 GiB) |
+| … the last scan's events (99,898 long members) | 1.4 s | 1.0 s (RSS 15.34 GiB) | 9.6 s (RSS 6.07 GiB) |
+| … new members' history | not sent (0) | 0.0 s (0) | 5.2 s (1) |
+| … cells | 8.7 s (RSS 18.88 GiB) | 8.9 s (RSS 18.89 GiB) | 8.2 s (RSS 8.47 GiB) |
+| diff against the tiers | 6.7 s | 6.6 s | 2.3 s |
+| upload | not sent | 0.4 s | 0.4 s |
+| catalog total | not sent | 136.1 s | 52.8 s |
+| members after | 116,826 | 116,826 | 116,827 |
+| cells rows | not sent | 14,951,854 | 15,031,201 |
 
-The scan took 13:58–16:04Z (index 49 m 18 s, static_names 18 m 50 s, interval_store 28 m 31 s, post 11 m 49 s). Its `bexact.parquet` holds 2,477 counts in 13,227 B: on gcs only 2,477 of 43,266 candidates aren't members (cw: 1,074 of 25,722). Reading those 2,477 counts is what `members` spends its RSS on: `BaseShards.prefetch` decodes at most two edge row groups' `s` column per key (≤ 4,954 groups, about 2 MiB each decoded) and keeps them (`BaseShards.cols`), the 5.11 → 15.18 GiB rise. Only keys `bexact` doesn't hold are read, so the second scan (the 01-01 07:00Z run) should show `members` in seconds and its RSS peak at the previous cells' 5.11 GiB, as cw's went from 74.8 to 7.6 s. If `members` is still near 95 s there, its time is spent elsewhere.
+12-31T1358 took 13:58–16:04Z: index 49 m 18 s, static_names 18 m 50 s, interval_store 28 m 31 s and post 11 m 49 s. Its `bexact.parquet` holds 2,477 counts in 13,227 B. On gcs only 2,477 of 43,266 candidates aren't members (cw: 1,074 of 25,722). Reading those 2,477 counts is what `members` spent its RSS on. `BaseShards.prefetch` decodes at most two edge row groups' `s` column per key (≤ 4,954 groups, about 2 MiB each decoded) and keeps them in `BaseShards.cols`. That is the rise from 5.11 to 15.18 GiB.
+
+Only keys `bexact` doesn't hold are read from the base. On 01-01T0703 that meant 2 keys, with 2,477 carried, and `members` went from 94.7 to 1.0 s, its RSS staying at the previous cells' 5.13 GiB. cw saw the same change, 74.8 to 7.6 s. The catalog's RSS peak, at cells, fell from 18.89 to 8.47 GiB. Cells adds about 3.3 GiB either way (18.89 − 15.18 before, 8.47 − 5.13 now), but it no longer stacks on the columns `members` kept. Against 12-31T0706, the last scheduled run without `bexact`, the append went from 113.9 to 31.3 s. Against 12-31T1358, the catalog went from 136.1 to 52.8 s, and the job ran 77 s. Each scan's cells rows equal the next scan's merged catalog rows (14,951,854), as they should: an append's cells are the whole catalog.
+
+Two steps rose. New members' history took 5.2 s for the one member that joined. It reads that member's whole range from the base and the runs, so its time grows with how many join (cw: 40–47 s for 31–43). The last scan's events went from 1.0–1.4 s to 9.6 s, and its RSS rose 0.94 GiB above the previous cells' (0.16 GiB on 12-31T1358). This is not `members`' prefetch work moved. That step is `delta_events` over the last scan's delta files and the long members; it reads nothing from the base. Its cost follows the delta's distinct names and parents, and the 01-01 delta was about 14 times 12-31T0706's. The counts below are summed from each scan's static-names append, whose per-range lines read `append rNNNN …: A opened, C closed, N open` over 256 ranges:
+
+| scan | opened | closed | ranges touched | open after | events |
+|---|---:|---:|---:|---:|---:|
+| 12-31T0706 | 10,557 | 196 | 19 | 666,968,174 | 1.4 s |
+| 12-31T1358 | 1,146 | 101 | 17 | 666,969,219 | 1.0 s |
+| 01-01T0703 | 23,739 | 132,081 | 29 | 666,860,877 | 9.6 s |
+
+99% of 01-01's closes are in two ranges, r0141 (82,448) and r0085 (48,528), and neither opened anything.
+
+01-01T0703 ran 07:03:56–08:58:31Z (1 h 54 m 35 s) and ended green. Its phases, with 12-31T1358's in brackets, were:
+- index: 48 m 8 s [49 m 18 s]
+- static_names: 20 m 25 s [18 m 50 s]
+- interval_store: 19 m 36 s [28 m 31 s]
+- digest: 51.7 s [58.3 s]
+- post: 9 m 41 s [11 m 49 s]
+
+static_names includes a 57 s merge, because the binary counter carried (`sn-merge-2027-01-01-0703-083851`). 12-31T1358's interval_store includes its own merge.
 
 ### Validation runs (2026-10-08)
 
