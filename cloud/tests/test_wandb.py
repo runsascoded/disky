@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import os
 import sys
 import types
 from pathlib import Path
 
 import pandas as pd
-import pytest
 from click.testing import CliRunner
 
 from disky_cloud.cli import main
 from disky_cloud.identity import IdentityMap
-from disky_cloud.wandb_mine import _row_of, mine_entities, mine_entity
+from disky_cloud.wandb_mine import _row_of, mine_entities, root_windows, window_edges
 from disky_cloud.wandb_signal import run_name_rows, writer_path_rows
+
+UTC = dt.timezone.utc
+
+
+def _at(*ymdh: int) -> dt.datetime:
+    return dt.datetime(*ymdh, tzinfo=UTC)
 
 
 class _FakeUser:
@@ -48,8 +52,14 @@ class _FakeProject:
         self.name = name
 
 
-def _install_fake_wandb(monkeypatch, store: dict[tuple[str, str], list[_FakeRun]], calls: list[tuple[str, str]] | None = None) -> None:
-    """Install a minimal fake ``wandb`` module backed by ``{(entity, proj): [runs]}``."""
+def _install_fake_wandb(
+    monkeypatch,
+    store: dict[tuple[str, str], list[_FakeRun]],
+    calls: list[tuple[str, str, str, str]] | None = None,
+) -> None:
+    """A minimal fake ``wandb`` backed by ``{(entity, proj): [runs]}``, honoring
+    the miner's ``createdAt`` window filter; ``calls`` records each
+    ``(entity, proj, lo, hi)`` queried."""
     mod = types.ModuleType("wandb")
 
     class _FakeApi:
@@ -59,25 +69,65 @@ def _install_fake_wandb(monkeypatch, store: dict[tuple[str, str], list[_FakeRun]
         def projects(self, entity: str):
             return [_FakeProject(proj) for (ent, proj) in store if ent == entity]
 
-        def runs(self, path: str, filters: dict | None = None, per_page: int = 500):
+        def runs(self, path: str, filters: dict, per_page: int = 500):
             entity, proj = path.split("/", 1)
+            gte = filters["$and"][0]["createdAt"]["$gte"]
+            lt = filters["$and"][1]["createdAt"]["$lt"]
             if calls is not None:
-                calls.append((entity, proj))
-            return list(store.get((entity, proj), []))
+                calls.append((entity, proj, gte, lt))
+            return [r for r in store.get((entity, proj), []) if gte <= r.created_at < lt]
 
     mod.Api = _FakeApi
     monkeypatch.setitem(sys.modules, "wandb", mod)
 
 
+def _records(df: pd.DataFrame) -> list[tuple[str, str, str, str]]:
+    return list(zip(df["entity"], df["project"], df["run_id"], df["name"]))
+
+
+def _parts(out: Path) -> list[str]:
+    root = out.parent / (out.stem + "-parts")
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*.parquet"))
+
+
 def test_row_of_includes_entity():
-    run = _FakeRun("r1", "run-alpha", "gonzalobenegas")
-    row = _row_of("gonzalobenegas", "marin", run)
-    assert row["entity"] == "gonzalobenegas"
-    assert row["project"] == "marin"
-    assert row["run_id"] == "r1"
+    run = _FakeRun("r1", "run-alpha", "gonzalobenegas", config={"output_path": "gs://b/exp/run-alpha"})
+    assert _row_of("gonzalobenegas", "marin", run) == {
+        "entity": "gonzalobenegas",
+        "project": "marin",
+        "run_id": "r1",
+        "name": "run-alpha",
+        "user": "gonzalobenegas",
+        "display_name": "gonzalobenegas",
+        "state": "finished",
+        "created_at": "2026-09-01T00:00:00",
+        "gs_paths": '[["output_path", "gs://b/exp/run-alpha"]]',
+    }
 
 
-def test_mine_entities_preserves_same_project_and_run_id_across_entities(tmp_path: Path, monkeypatch):
+def test_root_windows_and_edges_need_no_end_date():
+    assert root_windows(_at(2027, 1, 1)) == [("2019-01-01T00:00:00", "2030-03-20T00:00:00")]
+    assert root_windows(_at(2031, 1, 1)) == [
+        ("2019-01-01T00:00:00", "2030-03-20T00:00:00"),
+        ("2030-03-20T00:00:00", "2041-06-06T00:00:00"),
+    ]
+    assert window_edges(2, _at(2027, 1, 1)) == [
+        "2019-01-01T00:00:00",
+        "2021-10-21T00:00:00",
+        "2024-08-10T00:00:00",
+        "2027-05-31T00:00:00",
+        "2030-03-20T00:00:00",
+    ]
+    assert window_edges(1, _at(2031, 1, 1)) == [
+        "2019-01-01T00:00:00",
+        "2024-08-10T00:00:00",
+        "2030-03-20T00:00:00",
+        "2035-10-28T00:00:00",
+        "2041-06-06T00:00:00",
+    ]
+
+
+def test_mine_entities_keeps_same_project_and_run_id_across_entities(tmp_path: Path, monkeypatch):
     store = {
         ("marin-community", "marin"): [_FakeRun("abc123", "run-community", "alice")],
         ("gonzalobenegas", "marin"): [_FakeRun("abc123", "run-personal", "gonzalobenegas")],
@@ -85,95 +135,159 @@ def test_mine_entities_preserves_same_project_and_run_id_across_entities(tmp_pat
     _install_fake_wandb(monkeypatch, store)
     out = tmp_path / "wandb-runs.parquet"
 
-    df = mine_entities(
-        ["marin-community", "gonzalobenegas"],
-        out,
-        since="2026-01-01T00:00:00",
-        until="2026-06-01T00:00:00",
-    )
+    df = mine_entities(["marin-community", "gonzalobenegas"], out, now=_at(2027, 1, 1))
 
-    assert set(zip(df["entity"], df["project"], df["run_id"])) == {
-        ("marin-community", "marin", "abc123"),
-        ("gonzalobenegas", "marin", "abc123"),
-    }
-    parts = sorted(p.name for p in (tmp_path / "wandb-runs-parts").glob("*.parquet"))
-    assert len(parts) == 2
-    assert any(name.startswith("marin-community__") for name in parts)
-    assert any(name.startswith("gonzalobenegas__") for name in parts)
+    assert _records(df) == [
+        ("marin-community", "marin", "abc123", "run-community"),
+        ("gonzalobenegas", "marin", "abc123", "run-personal"),
+    ]
+    assert _records(pd.read_parquet(out)) == _records(df)
+    assert _parts(out) == [
+        "gonzalobenegas/marin__2019-01-01T00_00_00__2030-03-20T00_00_00.parquet",
+        "marin-community/marin__2019-01-01T00_00_00__2030-03-20T00_00_00.parquet",
+    ]
 
 
-def test_mine_entity_deduplicates_same_entity_project_run_id(tmp_path: Path, monkeypatch):
-    store = {
-        ("ent", "marin"): [
-            _FakeRun("dup1", "run-one", "alice"),
-            _FakeRun("dup1", "run-one-dup", "alice"),
-        ],
-    }
+def test_mine_entities_deduplicates_same_entity_project_run_id(tmp_path: Path, monkeypatch):
+    store = {("ent", "marin"): [_FakeRun("dup1", "run-one", "alice"), _FakeRun("dup1", "run-one-dup", "alice")]}
     _install_fake_wandb(monkeypatch, store)
-    out = tmp_path / "runs.parquet"
 
-    df = mine_entity("ent", out, since="2026-01-01T00:00:00", until="2026-06-01T00:00:00")
+    df = mine_entities(["ent"], tmp_path / "runs.parquet", now=_at(2027, 1, 1))
 
-    assert len(df) == 1
-    assert df.loc[0, "entity"] == "ent"
-    assert df.loc[0, "run_id"] == "dup1"
+    assert _records(df) == [("ent", "marin", "dup1", "run-one")]
 
 
-def test_mine_entity_skips_closed_window_part_only(tmp_path: Path, monkeypatch):
-    calls: list[tuple[str, str]] = []
+def test_window_is_re_mined_until_closed(tmp_path: Path, monkeypatch):
+    calls: list[tuple[str, str, str, str]] = []
     store = {("ent", "marin"): [_FakeRun("r1", "old-run", "alice", created_at="2026-02-01T00:00:00")]}
     _install_fake_wandb(monkeypatch, store, calls=calls)
     out = tmp_path / "runs.parquet"
+    window = ("ent", "marin", "2026-01-01T00:00:00", "2026-03-01T00:00:00")
 
-    # Closed window: part written after `hi` (2026-03-01) must be skipped on re-run.
-    mine_entity("ent", out, since="2026-01-01T00:00:00", until="2026-03-01T00:00:00")
-    assert len(calls) == 1
-    closed_part = next((tmp_path / "runs-parts").glob("*.parquet"))
-    closed_ts = dt.datetime(2026, 3, 2, tzinfo=dt.timezone.utc).timestamp()
-    os.utime(closed_part, (closed_ts, closed_ts))
+    def mine(now: dt.datetime) -> list[str]:
+        calls.clear()
+        df = mine_entities(["ent"], out, since=window[2], until=window[3], now=now)
+        return list(df["run_id"])
 
-    calls.clear()
-    mine_entity("ent", out, since="2026-01-01T00:00:00", until="2026-03-01T00:00:00")
+    # Open: mined before the window ended, so runs created since then appear.
+    assert mine(_at(2026, 2, 15)) == ["r1"]
+    assert calls == [window]
+    store[("ent", "marin")].append(_FakeRun("r2", "later-run", "alice", created_at="2026-02-20T00:00:00"))
+    assert mine(_at(2026, 2, 25)) == ["r1", "r2"]
+    assert calls == [window]
+    # Within the grace hour after the window's end: still open.
+    assert mine(dt.datetime(2026, 3, 1, 0, 30, tzinfo=UTC)) == ["r1", "r2"]
+    assert calls == [window]
+    # Mined an hour past the end: closed, never asked again.
+    assert mine(_at(2026, 3, 1, 1)) == ["r1", "r2"]
+    assert calls == [window]
+    assert mine(_at(2026, 3, 2)) == ["r1", "r2"]
     assert calls == []
 
-    # Open/incomplete window: part written BEFORE `hi` must be re-mined so newly
-    # created runs inside [lo, hi) are not hidden.
-    open_ts = dt.datetime(2026, 2, 15, tzinfo=dt.timezone.utc).timestamp()
-    os.utime(closed_part, (open_ts, open_ts))
-    store[("ent", "marin")].append(_FakeRun("r2", "later-run", "alice", created_at="2026-02-20T00:00:00"))
 
+def test_part_without_mine_time_is_re_mined(tmp_path: Path, monkeypatch):
+    # A part copied in from elsewhere (or written before parts recorded their
+    # mine time) can't vouch for its window, whatever its file time says.
+    calls: list[tuple[str, str, str, str]] = []
+    store = {("ent", "marin"): [_FakeRun("r1", "run", "alice", created_at="2026-02-01T00:00:00")]}
+    _install_fake_wandb(monkeypatch, store, calls=calls)
+    out = tmp_path / "runs.parquet"
+    part = tmp_path / "runs-parts" / "ent" / "marin__2026-01-01T00_00_00__2026-03-01T00_00_00.parquet"
+    part.parent.mkdir(parents=True)
+    pd.DataFrame([{"entity": "ent", "project": "marin", "run_id": "stale", "name": "stale"}]).to_parquet(part, index=False)
+
+    df = mine_entities(["ent"], out, since="2026-01-01T00:00:00", until="2026-03-01T00:00:00", now=_at(2027, 1, 1))
+
+    assert calls == [("ent", "marin", "2026-01-01T00:00:00", "2026-03-01T00:00:00")]
+    assert _records(df) == [("ent", "marin", "r1", "run")]
+
+
+def test_oversized_window_bisects_and_drops_superseded_part(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("disky_cloud.wandb_mine.WINDOW_MAX_RUNS", 1)
+    calls: list[tuple[str, str, str, str]] = []
+    store = {("ent", "marin"): [_FakeRun("r1", "a", "alice", created_at="2026-01-10T00:00:00")]}
+    _install_fake_wandb(monkeypatch, store, calls=calls)
+    out = tmp_path / "runs.parquet"
+    lo, mid, hi = "2026-01-01T00:00:00", "2026-01-30T12:00:00", "2026-03-01T00:00:00"
+
+    mine_entities(["ent"], out, since=lo, until=hi, now=_at(2026, 2, 1))
+    assert _parts(out) == ["ent/marin__2026-01-01T00_00_00__2026-03-01T00_00_00.parquet"]
+
+    store[("ent", "marin")].append(_FakeRun("r2", "b", "alice", created_at="2026-02-20T00:00:00"))
     calls.clear()
-    df = mine_entity("ent", out, since="2026-01-01T00:00:00", until="2026-03-01T00:00:00")
-    assert len(calls) == 1
-    assert set(df["run_id"]) == {"r1", "r2"}
+    df = mine_entities(["ent"], out, since=lo, until=hi, now=_at(2026, 2, 25))
+
+    assert calls == [("ent", "marin", lo, hi), ("ent", "marin", lo, mid), ("ent", "marin", mid, hi)]
+    assert _parts(out) == [
+        "ent/marin__2026-01-01T00_00_00__2026-01-30T12_00_00.parquet",
+        "ent/marin__2026-01-30T12_00_00__2026-03-01T00_00_00.parquet",
+    ]
+    assert _records(df) == [("ent", "marin", "r1", "a"), ("ent", "marin", "r2", "b")]
+
+
+def test_windows_not_yet_begun_are_not_queried(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("disky_cloud.wandb_mine.WINDOW_MAX_RUNS", 1)
+    calls: list[tuple[str, str, str, str]] = []
+    store = {("ent", "marin"): [
+        _FakeRun("r1", "a", "alice", created_at="2020-01-01T00:00:00"),
+        _FakeRun("r2", "b", "alice", created_at="2026-01-01T00:00:00"),
+        _FakeRun("r3", "c", "alice", created_at="2026-03-01T00:00:00"),
+    ]}
+    _install_fake_wandb(monkeypatch, store, calls=calls)
+
+    df = mine_entities(["ent"], tmp_path / "runs.parquet", now=_at(2026, 6, 1))
+
+    assert calls == [
+        ("ent", "marin", "2019-01-01T00:00:00", "2030-03-20T00:00:00"),
+        ("ent", "marin", "2019-01-01T00:00:00", "2024-08-10T00:00:00"),
+        ("ent", "marin", "2024-08-10T00:00:00", "2030-03-20T00:00:00"),
+        ("ent", "marin", "2024-08-10T00:00:00", "2027-05-31T00:00:00"),
+        ("ent", "marin", "2024-08-10T00:00:00", "2026-01-04T00:00:00"),
+        ("ent", "marin", "2026-01-04T00:00:00", "2027-05-31T00:00:00"),
+    ]
+    assert _records(df) == [("ent", "marin", "r1", "a"), ("ent", "marin", "r2", "b"), ("ent", "marin", "r3", "c")]
+
+
+def test_parts_from_before_entity_dirs_are_ignored(tmp_path: Path, monkeypatch):
+    # Earlier mines wrote flat parts with no entity column; merged with the new
+    # ones, every run would appear twice (entity NULL and entity set).
+    store = {("marin-community", "marin"): [_FakeRun("r1", "run", "alice")]}
+    _install_fake_wandb(monkeypatch, store)
+    out = tmp_path / "runs.parquet"
+    legacy = tmp_path / "runs-parts" / "marin__2019-01-01T00_00_00__2027-01-01T00_00_00.parquet"
+    legacy.parent.mkdir(parents=True)
+    pd.DataFrame([{"project": "marin", "run_id": "r1", "name": "run"}]).to_parquet(legacy, index=False)
+
+    df = mine_entities(["marin-community"], out, now=_at(2027, 1, 1))
+
+    assert _records(df) == [("marin-community", "marin", "r1", "run")]
 
 
 def test_wandb_mine_cli_accepts_multiple_and_comma_separated_entities(tmp_path: Path, monkeypatch):
-    seen: list[list[str]] = []
+    seen: list[tuple[list[str], str | None, str | None]] = []
 
-    def _fake_mine_entities(entities, out_path, project_filter=None, **kwargs):
-        seen.append(list(entities))
+    def _fake_mine_entities(entities, out_path, project_filter=None, since=None, until=None, **kwargs):
+        seen.append((list(entities), since, until))
         return pd.DataFrame()
 
     monkeypatch.setattr("disky_cloud.wandb_mine.mine_entities", _fake_mine_entities)
     runner = CliRunner()
 
-    res1 = runner.invoke(
-        main,
-        ["wandb-mine", "-e", "marin-community", "-e", "gonzalobenegas", "-o", str(tmp_path / "a.parquet")],
-    )
+    res1 = runner.invoke(main, ["wandb-mine", "-e", "marin-community", "-e", "gonzalobenegas", "-o", str(tmp_path / "a.parquet")])
     assert res1.exit_code == 0, res1.output
-
     res2 = runner.invoke(
         main,
-        ["wandb-mine", "-o", str(tmp_path / "b.parquet")],
+        ["wandb-mine", "-o", str(tmp_path / "b.parquet"), "-s", "2019-01-01T00:00:00", "-u", "2024-08-10T00:00:00"],
         env={"WANDB_ENTITY": "marin-community, gonzalobenegas, marin-community"},
     )
     assert res2.exit_code == 0, res2.output
+    res3 = runner.invoke(main, ["wandb-mine", "-e", "ent", "-s", "2019-01-01T00:00:00"])
+    assert res3.exit_code == 2
+    assert res3.output.rstrip().split("\n")[-1] == "Error: -s/--since and -u/--until go together"
 
     assert seen == [
-        ["marin-community", "gonzalobenegas"],
-        ["marin-community", "gonzalobenegas"],
+        (["marin-community", "gonzalobenegas"], None, None),
+        (["marin-community", "gonzalobenegas"], "2019-01-01T00:00:00", "2024-08-10T00:00:00"),
     ]
 
 

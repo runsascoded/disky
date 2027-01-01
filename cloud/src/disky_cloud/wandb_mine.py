@@ -15,11 +15,13 @@ import json
 import re
 import sys
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 err = partial(print, file=sys.stderr)
 
@@ -51,19 +53,80 @@ def _safe(name: str) -> str:
 # each window is a fresh Runs object that goes out of scope after collection.
 WINDOW_MAX_RUNS = 2000
 
+# Windows are fixed intervals of run creation time, so a part's name means the
+# same window in every mine and on every machine: blocks of ``BLOCK`` from
+# ``ROOT_SINCE`` (the first ends 2030-03-20), each halved while it holds more
+# than ``WINDOW_MAX_RUNS`` runs. A mine covers every block that has begun, so
+# there is no end date to move.
+ROOT_SINCE = "2019-01-01T00:00:00"
+BLOCK = timedelta(days=4096)
 
-def _is_closed_part(part: Path, hi: str) -> bool:
-    """True only when ``part`` exists and was written at or after ``hi`` (UTC).
+# A part is final once it was mined this long after its window ended: no run
+# created later can fall inside the window. Earlier, it's re-mined.
+CLOSE_GRACE = timedelta(hours=1)
 
-    An open/in-flight window part written before ``hi`` could miss runs created
-    later inside ``[lo, hi)``, so it must be re-mined instead of skipped.
-    """
+# Parquet metadata key: when a part's query ran (the mine's start, UTC).
+MINED_AT = b"disky.mined_at"
+
+
+def _utc(ts: str) -> datetime:
+    t = datetime.fromisoformat(ts)
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _iso(t: datetime) -> str:
+    return t.astimezone(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+
+
+def _mid(lo: str, hi: str) -> str:
+    t0, t1 = datetime.fromisoformat(lo), datetime.fromisoformat(hi)
+    return (t0 + (t1 - t0) / 2).isoformat(timespec="seconds")
+
+
+def root_windows(now: datetime) -> list[tuple[str, str]]:
+    """The blocks that have begun by ``now``, oldest first."""
+    out = []
+    lo = _utc(ROOT_SINCE)
+    while lo < now:
+        out.append((_iso(lo), _iso(lo + BLOCK)))
+        lo += BLOCK
+    return out
+
+
+def window_edges(depth: int = 4, now: datetime | None = None) -> list[str]:
+    """The bisection-tree edges at ``depth`` across every begun block:
+    consecutive pairs are ``--since/--until`` ranges for parallel workers,
+    whose part names match any other mine's."""
+    edges: list[str] = []
+    for lo, hi in root_windows(now or datetime.now(timezone.utc)):
+        level = [lo, hi]
+        for _ in range(depth):
+            out = [level[0]]
+            for a, b in zip(level, level[1:]):
+                out += [_mid(a, b), b]
+            level = out
+        edges += level[1:] if edges else level
+    return edges
+
+
+def _is_closed(part: Path, hi: str) -> bool:
+    """Whether ``part`` already holds every run its window ever will: its
+    recorded mine time is ``CLOSE_GRACE`` past ``hi``. A part without one
+    (copied in from elsewhere, or from before parts recorded it) is open."""
     if not part.exists():
         return False
-    hi_dt = datetime.fromisoformat(hi)
-    if hi_dt.tzinfo is None:
-        hi_dt = hi_dt.replace(tzinfo=timezone.utc)
-    return datetime.fromtimestamp(part.stat().st_mtime, tz=timezone.utc) >= hi_dt
+    mined_at = (pq.read_schema(part).metadata or {}).get(MINED_AT)
+    return mined_at is not None and _utc(mined_at.decode()) >= _utc(hi) + CLOSE_GRACE
+
+
+def _write_part(part: Path, rows: list[dict], mined_at: datetime) -> None:
+    """Write ``rows`` stamped with their mine time, through a temp file, so an
+    interrupted mine never leaves a partial part behind."""
+    table = pa.Table.from_pandas(pd.DataFrame(rows), preserve_index=False)
+    meta = {**(table.schema.metadata or {}), MINED_AT: mined_at.isoformat().encode()}
+    tmp = part.with_name(part.name + ".tmp")
+    pq.write_table(table.replace_schema_metadata(meta), tmp)
+    tmp.replace(part)
 
 
 def _row_of(entity: str, proj: str, run) -> dict:
@@ -90,8 +153,22 @@ def _row_of(entity: str, proj: str, run) -> dict:
     }
 
 
-def _mine_window(entity: str, proj: str, lo: str, hi: str, parts_dir, depth: int = 0, spawn=None) -> int:
+
+def _mine_window(
+    entity: str,
+    proj: str,
+    lo: str,
+    hi: str,
+    parts_dir: Path,
+    now: datetime,
+    depth: int = 0,
+    spawn=None,
+) -> int:
     """Mine runs created in [lo, hi); bisect when the window is too big.
+
+    A window that hasn't begun by ``now`` is skipped, and a closed part
+    (``_is_closed``) is kept; anything else is queried again, so runs created
+    since the last mine land in their window's part.
 
     Each *leaf* window gets a fresh ``wandb.Api()`` (the SDK accumulates
     tens of GB of internal state across queries on a shared Api — observed
@@ -104,66 +181,47 @@ def _mine_window(entity: str, proj: str, lo: str, hi: str, parts_dir, depth: int
     """
     import wandb
 
-    part = parts_dir / f"{_safe(entity)}__{_safe(proj)}__{_safe(lo)}__{_safe(hi)}.parquet"
-    if _is_closed_part(part, hi):
-        err(f"  window [{lo} .. {hi}): closed part exists, skipping", flush=True)
+    if _utc(lo) >= now:
+        return 0
+    part = parts_dir / f"{_safe(proj)}__{_safe(lo)}__{_safe(hi)}.parquet"
+    if _is_closed(part, hi):
+        err(f"  window [{lo} .. {hi}): closed, skipping", flush=True)
         return 0
 
     filters = {"$and": [{"createdAt": {"$gte": lo}}, {"createdAt": {"$lt": hi}}]}
     api = wandb.Api(timeout=60)
     runs = api.runs(f"{entity}/{proj}", filters=filters, per_page=500)
     n = len(runs)  # count query; does not fetch run payloads
-    if n == 0:
-        pd.DataFrame().to_parquet(part, index=False)
-        return 0
     if n > WINDOW_MAX_RUNS and depth < 20:
-        t0 = datetime.fromisoformat(lo)
-        t1 = datetime.fromisoformat(hi)
-        mid = (t0 + (t1 - t0) / 2).isoformat(timespec="seconds")
+        mid = _mid(lo, hi)
         if lo < mid < hi:
             del runs, api
+            # A part mined while the window was smaller is superseded by its halves'.
+            part.unlink(missing_ok=True)
             if spawn is not None:
                 spawn(lo, mid, depth + 1)
                 spawn(mid, hi, depth + 1)
                 return 0
-            total = _mine_window(entity, proj, lo, mid, parts_dir, depth + 1)
-            total += _mine_window(entity, proj, mid, hi, parts_dir, depth + 1)
+            total = _mine_window(entity, proj, lo, mid, parts_dir, now, depth + 1)
+            total += _mine_window(entity, proj, mid, hi, parts_dir, now, depth + 1)
             return total
         # window no longer splittable (timestamp collision); fall through and fetch
     rows = [_row_of(entity, proj, run) for run in runs]
-    pd.DataFrame(rows).to_parquet(part, index=False)
-    err(f"  window [{lo} .. {hi}): {n} runs", flush=True)
+    _write_part(part, rows, now)
+    if n:
+        err(f"  window [{lo} .. {hi}): {n} runs", flush=True)
     return n
-
-
-ROOT_SINCE = "2019-01-01T00:00:00"
-ROOT_UNTIL = "2027-01-01T00:00:00"
-
-
-def window_edges(lo: str = ROOT_SINCE, hi: str = ROOT_UNTIL, depth: int = 4) -> list[str]:
-    """The bisection-tree node edges at ``depth`` — valid ``--since/--until``
-    values for parallel workers (part names align with any other run)."""
-    from datetime import datetime
-
-    edges = [lo, hi]
-    for _ in range(depth):
-        out = [edges[0]]
-        for a, b in zip(edges, edges[1:]):
-            t0, t1 = datetime.fromisoformat(a), datetime.fromisoformat(b)
-            out += [(t0 + (t1 - t0) / 2).isoformat(timespec="seconds"), b]
-        edges = out
-    return edges
 
 
 def _mine_entity_parts(
     entity: str,
     parts_dir: Path,
+    windows: list[tuple[str, str]],
+    now: datetime,
     project_filter: str | None = None,
-    since: str = ROOT_SINCE,
-    until: str = ROOT_UNTIL,
     jobs: int = 1,
 ) -> int:
-    """Mine every project of ``entity`` into entity-scoped parquet parts."""
+    """Mine ``windows`` of every project of ``entity`` into parts under ``parts_dir``."""
     from concurrent.futures import ThreadPoolExecutor
 
     import wandb
@@ -182,21 +240,10 @@ def _mine_entity_parts(
         err(f"WARNING: unstable project listing ({[len(a) for a in attempts]}); using longest", flush=True)
     if project_filter:
         projects = [p for p in projects if project_filter in p]
-    err(f"{len(projects)} projects under {entity} [{since} .. {until})", flush=True)
+    err(f"{len(projects)} projects under {entity} [{windows[0][0]} .. {windows[-1][1]})", flush=True)
 
     parts_dir.mkdir(parents=True, exist_ok=True)
     total = 0
-
-    # Whole-project closed part means done; window parts are checked inside
-    # _mine_window (closed parts skipped, open/incomplete parts re-mined).
-    todo = []
-    for i, proj in enumerate(projects, 1):
-        whole_part = parts_dir / f"{_safe(entity)}__{_safe(proj)}.parquet"
-        if _is_closed_part(whole_part, until):
-            err(f"[{i}/{len(projects)}] {entity}/{proj}: exists, skipping", flush=True)
-        else:
-            todo.append(proj)
-
     if jobs > 1:
         # Work-queue over (project, window) tasks: an oversized window enqueues
         # its halves via `spawn` and returns, so no task ever waits on another
@@ -214,7 +261,7 @@ def _mine_entity_parts(
                 nonlocal total
                 try:
                     total += _mine_window(
-                        entity, proj, lo, hi, parts_dir, depth,
+                        entity, proj, lo, hi, parts_dir, now, depth,
                         spawn=lambda a, b, d: submit(proj, a, b, d),
                     )
                 except Exception as e:
@@ -222,8 +269,9 @@ def _mine_entity_parts(
             with flock:
                 futures.add(pool.submit(work))
 
-        for proj in todo:
-            submit(proj, since, until)
+        for proj in projects:
+            for lo, hi in windows:
+                submit(proj, lo, hi)
         while True:
             with flock:
                 pending = {f for f in futures if not f.done()}
@@ -231,16 +279,16 @@ def _mine_entity_parts(
                 break
             fwait(pending)
         pool.shutdown()
-        err(f"parallel mine done for {entity}: {total} new runs across {len(todo)} projects", flush=True)
+        err(f"parallel mine done for {entity}: {total} new runs across {len(projects)} projects", flush=True)
     else:
-        for i, proj in enumerate(todo, 1):
+        for i, proj in enumerate(projects, 1):
             try:
-                n = _mine_window(entity, proj, since, until, parts_dir)
+                n = sum(_mine_window(entity, proj, lo, hi, parts_dir, now) for lo, hi in windows)
             except Exception as e:
                 err(f"  {entity}/{proj}: FAILED {type(e).__name__}: {e}", flush=True)
                 continue
             total += n
-            err(f"[{i}/{len(todo)}] {entity}/{proj}: {n} runs ({total} new so far)", flush=True)
+            err(f"[{i}/{len(projects)}] {entity}/{proj}: {n} runs ({total} new so far)", flush=True)
     return total
 
 
@@ -248,59 +296,55 @@ def mine_entities(
     entities: Sequence[str],
     out_path: Path,
     project_filter: str | None = None,
-    since: str = ROOT_SINCE,
-    until: str = ROOT_UNTIL,
+    since: str | None = None,
+    until: str | None = None,
     merge: bool = True,
     jobs: int = 1,
+    now: datetime | None = None,
 ) -> pd.DataFrame:
-    """Mine every project of one or more ``entities`` into ``out_path``.
+    """Mine every project of each of ``entities`` into ``out_path``.
 
-    Parts land under ``<out_path stem>-parts/`` prefixed by entity so entities
-    sharing a project name never collide; only closed window parts
-    (``mtime >= hi``) are skipped on re-runs. The merged output is deduplicated
-    on ``(entity, project, run_id)``.
+    Incremental/resumable: work lands as parquet parts under
+    ``<out_path stem>-parts/<entity>/``, one per project and window, each
+    stamped with its mine time. A re-run keeps closed parts and re-mines the
+    rest (an interrupt loses at most the in-flight windows,
+    ≤``WINDOW_MAX_RUNS`` runs each); the final ``out_path`` is the
+    concatenation of the entities' parts, deduplicated on
+    ``(entity, project, run_id)``.
+
+    Parallelism (network-bound, so threads): ``jobs`` mines that many
+    windows concurrently — each leaf window already uses its own
+    ``wandb.Api``, so tasks share nothing. W&B rate limits are per API key;
+    a single key sustains ~8 workers comfortably (the serial miner is
+    latency-bound, nowhere near quota). For multi-*machine* runs, give each
+    worker a ``since``/``until`` pair of consecutive ``window_edges()`` and a
+    shared parts dir; run once more with neither to fill gaps + merge.
     """
+    if (since is None) != (until is None):
+        raise ValueError("since and until go together")
     unique_entities = list(dict.fromkeys(e.strip() for e in entities if e and e.strip()))
     if not unique_entities:
         raise ValueError("at least one W&B entity is required")
+    now = now or datetime.now(timezone.utc)
+    windows = [(since, until)] if since and until else root_windows(now)
 
-    parts_dir = out_path.parent / (out_path.stem + "-parts")
-    parts_dir.mkdir(parents=True, exist_ok=True)
+    parts_root = out_path.parent / (out_path.stem + "-parts")
+    legacy = sorted(parts_root.glob("*.parquet"))
+    if legacy:
+        err(f"ignoring {len(legacy)} parts in {parts_root} from before per-entity dirs (no entity column)", flush=True)
     total = sum(
-        _mine_entity_parts(entity, parts_dir, project_filter, since, until, jobs)
+        _mine_entity_parts(entity, parts_root / _safe(entity), windows, now, project_filter, jobs)
         for entity in unique_entities
     )
 
     if not merge:
         err(f"worker done ({total} runs); skipping merge", flush=True)
         return pd.DataFrame()
-    parts = sorted(parts_dir.glob("*.parquet"))
+    parts = [p for entity in unique_entities for p in sorted((parts_root / _safe(entity)).glob("*.parquet"))]
     frames = [f for f in (pd.read_parquet(p) for p in parts) if len(f)]
     df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     if len(df):
-        dedup_cols = ["entity", "project", "run_id"] if "entity" in df.columns else ["project", "run_id"]
-        df = df.drop_duplicates(subset=dedup_cols, ignore_index=True)
+        df = df.drop_duplicates(subset=["entity", "project", "run_id"], ignore_index=True)
     df.to_parquet(out_path, index=False)
     err(f"wrote {len(df)} runs to {out_path} (from {len(parts)} part files)", flush=True)
     return df
-
-
-def mine_entity(
-    entity: str,
-    out_path: Path,
-    project_filter: str | None = None,
-    since: str = ROOT_SINCE,
-    until: str = ROOT_UNTIL,
-    merge: bool = True,
-    jobs: int = 1,
-) -> pd.DataFrame:
-    """Mine every project of a single ``entity`` into ``out_path``."""
-    return mine_entities(
-        [entity],
-        out_path,
-        project_filter=project_filter,
-        since=since,
-        until=until,
-        merge=merge,
-        jobs=jobs,
-    )

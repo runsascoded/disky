@@ -287,13 +287,13 @@ def gaps(
 
 @main.command("wandb-mine")
 @option("-e", "--entity", "raw_entities", envvar="WANDB_ENTITY", multiple=True, required=True, help="W&B entity to mine (repeatable or comma-separated; default $WANDB_ENTITY)")
-@option("-E", "--print-edges", is_flag=True, help="Print bisection-tree edges (valid --since/--until values for parallel workers) and exit")
+@option("-E", "--print-edges", is_flag=True, help="Print bisection-tree edges (consecutive pairs are --since/--until ranges for parallel workers) and exit")
 @option("-j", "--jobs", default=1, help="Concurrent (project, window) mining tasks — network-bound threads; ~8 is safe per API key")
 @option("-M", "--no-merge", is_flag=True, help="Skip the final concat (parallel range-workers; run once without to merge)")
 @option("-o", "--out", "out_path", type=Path, default=Path("tmp/wandb-runs.parquet"), help="Output parquet")
 @option("-p", "--project-filter", default=None, help="Substring filter on project names")
-@option("-s", "--since", default=None, help="Window start (bisection-tree edge; see -E)")
-@option("-u", "--until", default=None, help="Window end (bisection-tree edge; see -E)")
+@option("-s", "--since", default=None, help="Window start, with -u (a bisection-tree edge; see -E); default every window up to now")
+@option("-u", "--until", default=None, help="Window end, with -s (a bisection-tree edge; see -E)")
 def wandb_mine(
     raw_entities: tuple[str, ...],
     print_edges: bool,
@@ -305,19 +305,21 @@ def wandb_mine(
     until: str | None,
 ) -> None:
     """Mine W&B run metadata (identity + config gs:// paths) for attribution."""
-    from .wandb_mine import ROOT_SINCE, ROOT_UNTIL, mine_entities, window_edges
+    from .wandb_mine import mine_entities, window_edges
 
     if print_edges:
         for edge in window_edges():
             print(edge)
         return
+    if (since is None) != (until is None):
+        raise UsageError("-s/--since and -u/--until go together")
     entities = list(dict.fromkeys(e.strip() for raw in raw_entities for e in raw.split(",") if e.strip()))
     mine_entities(
         entities,
         out_path,
         project_filter,
-        since=since or ROOT_SINCE,
-        until=until or ROOT_UNTIL,
+        since=since,
+        until=until,
         merge=not no_merge,
         jobs=jobs,
     )
