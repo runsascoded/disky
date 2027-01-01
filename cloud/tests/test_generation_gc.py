@@ -236,6 +236,41 @@ def test_execute_requires_builder_coordinator(tmp_path):
     assert str(result.exception) == 'executing generation GC requires --scratch to coordinate with builders'
 
 
+def test_no_lease_executes_without_scratch_and_keeps_its_receipt_in_the_store(tmp_path, monkeypatch):
+    """`-L`, a store whose builder holds no GCS lease (r2's one-machine `static-names add`, in the scan job before its
+    `store-gc` step): `-x` takes no lease and needs no scratch bucket, and its receipt is in `-o`'s store under
+    `gc/<kind>/`, outside `<kind>/`, so the next plan doesn't read it as a generation."""
+    import json
+    import re
+
+    def lease(*a, **kw):
+        raise AssertionError('took a lease')
+
+    monkeypatch.setattr(gc.ar, 'gcs_coordinator_lease', lease)
+    monkeypatch.setattr(gc.ar, 'compaction_lease', lease)
+    stores = world(tmp_path)
+    result = CliRunner().invoke(gc.command_cmd, ['-o', stores[0].root, '-c', stores[1].root, '-t', P, '-k', 'meta', '-G', '0', '-L', '-x'])
+    assert result.exit_code == 0, result.output
+    out = json.loads(result.stdout)
+    done = [('g0', 'delete', [1, 1]), ('g1', 'delete', [3, 3]), ('g2', 'keep', None), ('meta', 'keep', None), ('src', 'keep', None),
+            ('unlinked', 'keep', None)]
+    assert [(r['gen'], r['action'], [c['deleted'] for c in r['copies']] if r['action'] == 'delete' else None) for r in out['generations']] == done
+    [key] = stores[0].listing('gc')
+    assert re.fullmatch(rf'gc/{P}/\d+-[0-9a-f]{{32}}/plan\.json', key)
+    assert out['audit'] == f'{stores[0].root}/{key}'
+    assert stores[1].listing('gc') == {}
+    receipt = json.loads(stores[0].read_bytes(key))
+    assert (receipt['execute'], [(r['gen'], r['action']) for r in receipt['generations']]) == (True, [(g, a) for g, a, _ in done])
+    assert [r[0] for r in actions(stores)] == ['g2', 'meta', 'src', 'unlinked']
+
+
+def test_no_lease_refuses_a_scratch_bucket(tmp_path):
+    """`-L` with `-s`: a scratch bucket the builder doesn't lease in would coordinate with nothing."""
+    result = CliRunner().invoke(gc.command_cmd, ['-o', str(tmp_path), '-t', P, '-k', 'meta', '-L', '-s', 'scratch', '-x'])
+    assert result.exit_code == 2
+    assert result.output.splitlines()[-1] == 'Error: -L and -s: a store whose builder holds no lease has no scratch bucket to coordinate in'
+
+
 @pytest.mark.parametrize('busy', [False, True])
 def test_execute_holds_both_builder_leases_and_releases_them(tmp_path, monkeypatch, busy):
     from contextlib import contextmanager

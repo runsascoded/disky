@@ -2100,6 +2100,20 @@ def test_store_gc_collects_a_secondary_lineage_by_its_own_pointer(tmp_path, env)
     ]
 
 
+def test_store_gc_executes_a_leaseless_static_lineage_without_scratch(tmp_path, env):
+    """r2's primary profile: its static lineage's builder (a one-machine `static-names add`, in this scan's job) holds no
+    lease, so `no_lease` executes its cleanup with `generation-gc -L` and no scratch bucket."""
+    c = ctx(tmp_path, {**env, "R2_ARCHIVE": "r2://idx"}, steps=['store-gc'], options={**NL_OPTS, 'store-gc': {
+        'static_store': 'r2://idx', 'static_current_key': 'static-names/primary-CURRENT.json', 'static_gens': ['2026-10-15r2b'],
+        'no_lease': True, 'execute': True,
+    }})
+    S.store_gc(c, None)
+    assert c.sh_impl.calls == [
+        'dt-cloud store-gc -t interval-store -l -x -o r2://idx',
+        'dt-cloud generation-gc -t static-names -o r2://idx -k 2026-10-15r2b -u static-names/primary-CURRENT.json -L -x',
+    ]
+
+
 def test_store_gc_defers_static_cleanup_while_a_builder_holds_the_store(tmp_path, env):
     """`generation-gc` exit `BUSY` (2026-11-14T0604: that scan's own compaction held the lease): the phase ends done with a
     note, no failure and no alert; the next scan retries."""

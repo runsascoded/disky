@@ -160,6 +160,8 @@ python -m dt_cloud.static_merge race -i IMAGE [-a] [-t STEP]  # Race the running
                           # publishes it (cancel the rival first); `-a`: the race does that itself if it finishes first. A
                           # generation that moved on meanwhile refuses the loser's fold (`prebuilt_fold`). `-x` prints the spec
 dt-cloud generation-gc -t KIND -o STORE -k PIN…  # Collect verified compaction predecessors: plans by default, `-x -s SCRATCH` executes
+                          # holding the builders' leases there, `-x -L` a store whose builder holds no GCS lease (a one-machine
+                          # `static-names add` in the scan job; receipt in the store's `gc/<kind>/`)
                           # (protocol, receipts, grace and pins: `specs/done/generation-gc-and-r2-copy.md`). One lineage a run:
                           # `CURRENT.json`'s, or `-u KIND/<name>CURRENT.json` a second lineage's own pointer (a meta store's
                           # `static-names add -u`; store-gc's `static_current_key`); every other lineage's generations stay

@@ -16,7 +16,7 @@ from contextlib import ExitStack
 from typing import Callable
 from uuid import uuid4
 
-from click import Choice, IntRange, command, option
+from click import Choice, IntRange, UsageError, command, option
 
 from . import append_runner as ar
 from . import interval_compact_verify as icv
@@ -182,8 +182,9 @@ def collect(
 @option('-c', '--copy', 'copies', multiple=True, help='Additional copy that must agree before any predecessor is deleted')
 @option('-G', '--grace', 'grace_s', default=GRACE_S, type=IntRange(min=0), help='Seconds after cutover/last write to retain predecessors (default 3 days)')
 @option('-k', '--keep', 'pins', multiple=True, required=True, help='Every pinned generation in every environment, including secondary stores')
+@option('-L', '--no-lease', is_flag=True, help='This store\'s builder holds no GCS lease (a one-machine `static-names add` in the scan job, whose `store-gc` step runs after it): execute without --scratch or leases, the receipt in -o\'s store, `gc/<kind>/…/plan.json`')
 @option('-o', '--out', 'root', required=True, help='Primary store URL or local directory')
-@option('-s', '--scratch', help='GCS scratch bucket holding the builders’ coordinator and compaction leases; required to execute')
+@option('-s', '--scratch', help='GCS scratch bucket holding the builders’ coordinator and compaction leases, and the receipts; required to execute, but with -L')
 @option('-t', '--kind', type=Choice(['static-names', 'interval-store']), required=True)
 @option('-u', '--current-key', help='Collect the lineage this pointer names (`<kind>/<name>CURRENT.json`, a second lineage\'s own, as its `add -u` publishes) instead of `<kind>/CURRENT.json`\'s')
 @option('-x', '--execute', is_flag=True, help='Delete verified predecessors (default: plan only)')
@@ -191,41 +192,47 @@ def command_cmd(
     copies: tuple[str, ...],
     grace_s: int,
     pins: tuple[str, ...],
+    no_lease: bool,
     root: str,
     scratch: str | None,
     kind: str,
     current_key: str | None,
     execute: bool,
 ) -> None:
-    if execute and not scratch:
+    if no_lease and scratch:
+        raise UsageError('-L and -s: a store whose builder holds no lease has no scratch bucket to coordinate in')
+    if execute and not scratch and not no_lease:
         raise ValueError('executing generation GC requires --scratch to coordinate with builders')
     pointer_key(kind, current_key)
     stores = [Store(r) for r in dict.fromkeys((root, *copies))]
-    audit_key = f'{kind}/gc/{int(time.time())}-{uuid4().hex}/plan.json' if execute else None
+    # The receipt: the scratch bucket's, beside the leases; with no lease, the store's own, outside `<kind>/` (where it
+    # would read as a generation)
+    receipts, key = (Store(f'gs://{scratch}'), f'{kind}/gc') if scratch else (stores[0], f'gc/{kind}')
+    audit_key = f'{key}/{int(time.time())}-{uuid4().hex}/plan.json' if execute else None
 
     def audit(doc: dict) -> None:
-        Store(f'gs://{scratch}').write_text(audit_key, json.dumps(doc, indent=1) + '\n')
-        err(f'generation-gc audit: gs://{scratch}/{audit_key}')
+        receipts.write_text(audit_key, json.dumps(doc, indent=1) + '\n')
+        err(f'generation-gc audit: {receipts.root}/{audit_key}')
 
     try:
-        records = _collect_leased(stores, kind, pins, grace_s, execute, scratch, audit, current_key)
+        records = _collect_leased(stores, kind, pins, grace_s, execute and not no_lease, scratch, audit, current_key, execute=execute)
     except ar.Busy as e:
         # a builder (an append or a compaction) holds the store: nothing collected; the next run retries
         err(f'generation-gc {kind}: {e}: nothing collected')
         raise SystemExit(ar.BUSY)
-    print(json.dumps({'kind': kind, 'execute': execute, 'audit': f'gs://{scratch}/{audit_key}' if execute else None,
+    print(json.dumps({'kind': kind, 'execute': execute, 'audit': f'{receipts.root}/{audit_key}' if execute else None,
                       'generations': records}, indent=1))
 
 
-def _collect_leased(stores: list[Store], kind: str, pins: tuple[str, ...], grace_s: int, execute: bool, scratch: str | None,
-                    audit: Callable[[dict], None], current_key: str | None = None) -> list[dict]:
-    """`collect`, holding the builders' coordinator and compaction leases when ``execute`` (`ar.Busy` when either is held)."""
+def _collect_leased(stores: list[Store], kind: str, pins: tuple[str, ...], grace_s: int, lease: bool, scratch: str | None,
+                    audit: Callable[[dict], None], current_key: str | None = None, *, execute: bool) -> list[dict]:
+    """`collect`, holding the builders' coordinator and compaction leases when ``lease`` (`ar.Busy` when either is held)."""
     with ExitStack() as stack:
         checks = []
-        if execute:
+        if lease:
             checks.append(stack.enter_context(ar.gcs_coordinator_lease(scratch, kind)))
-            lease = stack.enter_context(ar.compaction_lease(ar.GcsLeaseFile(scratch, f'{kind}/{ar.COMPACT_LEASE}'), 'generation-gc'))
-            checks.append(lease.check)
+            held = stack.enter_context(ar.compaction_lease(ar.GcsLeaseFile(scratch, f'{kind}/{ar.COMPACT_LEASE}'), 'generation-gc'))
+            checks.append(held.check)
         def check_leases() -> None:
             for check in checks:
                 check()

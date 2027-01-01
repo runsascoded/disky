@@ -1903,7 +1903,8 @@ STATIC_GC_DEFERRED = "static cleanup deferred: a builder holds the static-names 
 
 
 @step("store-gc", core=False, soft=True, options={"execute": bool, "grace": int, "store": str, "copies": list, "static_gens": list,
-                                              "static_store": str, "static_copies": list, "static_current_key": str, "scratch": str},
+                                              "static_store": str, "static_copies": list, "static_current_key": str, "scratch": str,
+                                              "no_lease": bool},
       side=True, converges=True, leaves="superseded store generations not collected")
 def store_gc(ctx: Ctx, arg: str | None) -> None:
     """Superseded interval-store generations (`dt-cloud store-gc -l`): what the current generation was compacted or
@@ -1914,7 +1915,9 @@ def store_gc(ctx: Ctx, arg: str | None) -> None:
     lineage to collect). Optional `static_gens` names every live static lineage root: cleanup protects each root and its
     newest successor, plus the native current pointer, before collecting older generations past the grace.
     `static_current_key`: collect the static lineage that pointer names (`generation-gc -u`; a secondary store's
-    `static-names.current_key`, e.g. a meta store beside the primary's index) instead of `static-names/CURRENT.json`'s."""
+    `static-names.current_key`, e.g. a meta store beside the primary's index) instead of `static-names/CURRENT.json`'s.
+    Executing the static lineage's cleanup takes `scratch` (the builders' lease bucket), or `no_lease` (`generation-gc -L`)
+    when its builder holds no lease: a one-machine `static-names add` in this scan's own job, which this step runs after."""
     if ctx.reproc:
         err("store-gc off under REPROC")
         return
@@ -1939,6 +1942,7 @@ def store_gc(ctx: Ctx, arg: str | None) -> None:
                       *(a for root in ctx.opt("store-gc", "static_copies", []) for a in ("-c", root)),
                       *(["-u", ctx.opt("store-gc", "static_current_key")] if ctx.opt("store-gc", "static_current_key") else []),
                       *(["-s", ctx.opt("store-gc", "scratch")] if ctx.opt("store-gc", "scratch") else []),
+                      *(["-L"] if ctx.opt("store-gc", "no_lease") else []),
                       *(["-G", ctx.opt("store-gc", "grace")] if ctx.opt("store-gc", "grace") is not None else []),
                       *(["-x"] if ctx.opt("store-gc", "execute") else [])]
             ctx.sh(static, fatal=False, warn="coordinated static generation cleanup failed (the generations stay)", allowed_codes=(BUSY,))
