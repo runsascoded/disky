@@ -13,6 +13,10 @@
 #   scripts/remote-test --site [opts] [vitest args…]   # site vitest (`site/`)
 #   scripts/remote-test --fleet [opts] [vitest args…]  # fleet vitest (`fleet/`)
 #   scripts/remote-test --executor [opts]              # Node/workerd query parity (`site/executor/`)
+#   scripts/remote-test --gate [opts] [pytest args/paths…]  # the full pre-push gate in one run: the Python suites (as with
+#                                                  # no flag) while the site suite, mypy and tsc run beside them (CI's
+#                                                  # commands; each logged to `tmp/gate/<part>.log` on the node, a
+#                                                  # failed part's tail printed here); exit 1 if any part failed
 # Paths under `cloud/` run in the dt-cloud suite (from `cloud/`, as CI does), others in the engine suite; with no
 # paths, both suites run. Options:
 #   -a        include `slow`-marked tests (default: `-m 'not slow'`)
@@ -47,6 +51,7 @@ changed_since=
 rdir=
 workers=auto
 site=
+gate=
 jsdir=site
 executor=
 sync_only=
@@ -58,6 +63,7 @@ while [ $# -gt 0 ]; do
     --site) site=1; jsdir=site; shift ;;
     --fleet) site=1; jsdir=fleet; shift ;;
     --executor) site=1; jsdir=site; executor=1; shift ;;
+    --gate) gate=1; shift ;;
     -a) all=1; shift ;;
     -s) sync_only=1; shift ;;
     -c) need "$@"; changed_since=$2; shift 2 ;;
@@ -180,7 +186,7 @@ exec 9>.git/remote-test.lock
 flock 9
 git checkout -qf --detach $sha
 git clean -fdq -e .venv -e node_modules -e .pytest_cache -e __pycache__ -e tmp -e .duckdb-tmp -e site/dist
-if [ -n "$site" ] && [ -z "$sync_only" ]; then
+js_env() {
   if ! command -v node >/dev/null; then
     arch=\$(uname -m); case \$arch in aarch64) arch=arm64 ;; x86_64) arch=x64 ;; esac
     v=\$(curl -fsSL https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt | grep -o "node-v[0-9.]*-linux-\$arch.tar.xz" | head -1)
@@ -189,6 +195,9 @@ if [ -n "$site" ] && [ -z "$sync_only" ]; then
   fi
   command -v pnpm >/dev/null || npm install -g --prefix \$HOME/.local/node pnpm@10 >/dev/null
   PUPPETEER_SKIP_DOWNLOAD=1 pnpm install --frozen-lockfile --reporter=silent
+}
+if [ -n "$site" ] && [ -z "$sync_only" ]; then
+  js_env
   if [ -n "$executor" ]; then
     cd site && exec pnpm executor:parity $(q "$@")
   fi
@@ -201,6 +210,18 @@ if [ "\$(cat .venv/.remote-test-key 2>/dev/null)" != "\$key" ]; then
   uv sync -q --frozen --all-packages --all-extras --all-groups -p $py && echo "\$key" > .venv/.remote-test-key || exit 1
 fi
 [ -n "$sync_only" ] && exit 0  # -s: the source and the uv env, so a later direct pytest there runs the lock deps
+parts=()
+if [ -n "$gate" ]; then  # CI's commands (\`.github/workflows/ci.yml\`), beside the Python suites
+  js_env || exit 1
+  mkdir -p tmp/gate && rm -f tmp/gate/*.log
+  part() {  # part <name> <command>: run it in the background, logged, its pid kept
+    (eval "\$2") > tmp/gate/\$1.log 2>&1 &
+    parts+=("\$1:\$!")
+  }
+  part site 'cd site && timeout 900 pnpm vitest run --testTimeout=20000'
+  part mypy 'mypy src/disky --ignore-missing-imports'
+  part tsc 'cd site && pnpm exec tsc -b && pnpm exec tsc -p functions'
+fi
 rc=0; ran=0
 suite() {  # suite <dir> <pytest args…>: run one suite from <dir>, folding its exit code into rc
   local dir=\$1; shift
@@ -212,8 +233,16 @@ suite() {  # suite <dir> <pytest args…>: run one suite from <dir>, folding its
 start=\$(date +%s)
 $( [ ${#engine[@]} -gt 0 ] && echo "suite . $(q "${opts[@]}" "${engine[@]}")" )
 $( [ ${#cloud[@]} -gt 0 ] && echo "suite cloud $(q "${opts[@]}" "${cloud[@]}")" )
-echo "remote-test: \$(( \$(date +%s) - start ))s on \$(hostname) ($sha)"
 [ \$ran = 1 ] || rc=5
+for p in "\${parts[@]}"; do
+  n=\${p%%:*}; wait \${p#*:}; r=\$?
+  if [ \$r = 0 ]; then echo "remote-test: gate \$n ok"
+  else
+    echo "remote-test: gate \$n FAILED (exit \$r; \$PWD/tmp/gate/\$n.log):"; tail -40 tmp/gate/\$n.log
+    [ \$rc != 0 ] || rc=1
+  fi
+done
+echo "remote-test: \$(( \$(date +%s) - start ))s on \$(hostname) ($sha)"
 exit \$rc
 EOF
 )
