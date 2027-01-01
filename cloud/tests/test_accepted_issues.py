@@ -1,16 +1,13 @@
 """`dt-cloud issues` (specs/accepted-issues.md): accept a known gap, end it, list them, over a SQLite stand-in for D1."""
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
 from dt_cloud import accepted_issues as AI
+from dt_cloud.d1_schema import table_ddl
 from dt_cloud.scan_runs import SqliteSink
-
-#: The table's recipe, held until the D1 go (#135; `site/schema.sql` doesn't carry it yet)
-HELD = Path(__file__).parents[2] / 'site/migrations/held/accepted-issues.sql'
 
 
 def ts(iso: str) -> int:
@@ -22,10 +19,10 @@ NOW = ts('2026-12-21T18:00')
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
-    """A D1 stand-in: the scan-run tables (from `site/schema.sql`) and the acceptances' (its held recipe), with cw-like runs."""
+    """A D1 stand-in: the scan-run tables and the acceptances' (from `site/schema.sql`), with cw-like runs."""
     path = tmp_path / 'd1.sqlite'
     sink = SqliteSink(path)
-    sink.con.executescript(HELD.read_text())
+    sink.con.executescript(table_ddl(('accepted_issues',)))
     runs = [('r1', 'primary', '2026-12-08T0700', None, 'schedule', '2026-12-08T07:00'),
             ('r2', 'primary', '2026-12-09T0700', None, 'schedule', '2026-12-09T07:02'),
             ('r2b', 'primary', '2026-12-09T0700', 'r2', None, '2026-12-09T06:00'),

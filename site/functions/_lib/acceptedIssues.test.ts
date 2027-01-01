@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onRequestGet as getRoute } from '../api/scan-runs/[[path]]'
 import { onRequestDelete as delRoute, onRequestPost as postRoute } from '../api/scan-runs/accepted/[[id]]'
 import { loadScanRuns, type ScanRunDetail, type ScanRunsList, withoutStarters } from './scanRuns'
-import { type Sqlite, sqliteD1, withAcceptedIssues } from './testD1'
+import { type Sqlite, sqliteD1 } from './testD1'
 import type { Acceptance } from '../../src/scanRunsModel'
 
 const T = (iso: string) => Date.parse(iso) / 1000
-/** A D1 holding the schema and the acceptances' table (its recipe is held: `withAcceptedIssues`). */
-const d1 = async () => { const r = await sqliteD1(); withAcceptedIssues(r.raw); return r }
+/** A D1 holding the schema, the acceptances' table included. */
+const d1 = () => sqliteD1()
+/** A deployment that hasn't applied the recipe: the schema without the table. */
+const bare = async () => { const r = await sqliteD1(); r.raw.exec('DROP TABLE accepted_issues'); return r }
 const NOW = T('2026-12-22T12:00:00Z')
 const ADMIN = 'admin@example.com'
 
@@ -136,7 +138,7 @@ describe('loading', () => {
   })
 
   it('a D1 without the table reads as no acceptances: the runs grade as before', async () => {
-    const { db, raw } = await sqliteD1()
+    const { db, raw } = await bare()
     seed(raw)
     const l = await list(db)
     expect([l.accepted, graded(l)]).toEqual([[], [
@@ -207,7 +209,7 @@ describe('POST /api/scan-runs/accepted', () => {
   })
 
   it('answers 503 without the table', async () => {
-    const { db, raw } = await sqliteD1()
+    const { db, raw } = await bare()
     seed(raw)
     const msg = 'accepted issues are not set up on this deployment (no accepted_issues table: recipe accepted-issues)'
     expect([await post(db, { phase: 'lifecycle', why: 'x' }), await del(db, '1')]).toEqual([

@@ -3,6 +3,20 @@
 -- plus this file, regenerated with `dt-cloud d1-schema dump site/schema.sql site/migrations/<slug>.sql`.
 -- Canonical form (`dt-cloud d1-schema dump`): edit through a recipe, not by hand.
 
+CREATE TABLE accepted_issues (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  store TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  since_ts INTEGER NOT NULL,
+  why TEXT NOT NULL,
+  ref TEXT,
+  accepted_by TEXT NOT NULL,
+  created_ts INTEGER NOT NULL,
+  ended_ts INTEGER,
+  ended_run TEXT,
+  ended_by TEXT
+);
+
 CREATE TABLE access_log (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   ts          INTEGER NOT NULL,
@@ -262,7 +276,7 @@ CREATE TABLE pending_auth (
   expires_at  INTEGER NOT NULL,
   consumed_at INTEGER,
   attempts    INTEGER NOT NULL DEFAULT 0
-, ip_hash TEXT);
+, ip_hash TEXT, binder_hash TEXT);
 
 CREATE TABLE plans (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -525,6 +539,8 @@ CREATE TABLE thrds_rewrite_receipts (
   error TEXT,
   at INTEGER NOT NULL
 );
+
+CREATE INDEX accepted_issues_store ON accepted_issues (store, phase);
 
 CREATE UNIQUE INDEX access_log_dedupe ON access_log (event, session_sub, sid, path, bucket) WHERE bucket IS NOT NULL;
 
