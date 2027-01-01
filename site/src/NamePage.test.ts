@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NamePage, NamePlanStatus, catalogDomain, nameScanParams, nameUrlParams, scanList, staticDomain } from './NamePage'
 import { nameDiff, nameFixture } from './nameTestFixtures'
 import { NAME_DIRS_ONLY, type NameResult, nameRequest, parseName, parseNameRegistry } from './nameModel'
@@ -14,6 +14,9 @@ import { SUB_DAILY_SCANS, dailyNameFixture, datedNameRegistry, fiveBucketFixture
 vi.mock('./SiteKbd', () => ({ SiteKbd: () => null }))
 const { roots } = vi.hoisted(() => ({ roots: [] as { b: number }[] }))
 vi.mock('@open-athena/treemap', async original => ({ ...await original<typeof import('@open-athena/treemap')>(), Treemap: ({ root }: { root: { b: number } }) => { roots.push(root); return createElement('div') } }))
+// The fixtures' scans are 2026's, and a scan's label drops the year only within the current one (`fmtScan`)
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-07T12:00:00Z') }) })
+afterEach(() => { vi.useRealTimers() })
 /** The store's scan list (`useScans`, newest first): by default the registry's own scans — a name index
  *  that has caught up with the store. */
 const SCANS_KEY = ['scans', DEFAULT_STORE.key]
