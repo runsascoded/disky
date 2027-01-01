@@ -134,7 +134,7 @@ describe('D1', () => {
     /** Three replies (7–9, one batch each: a+b, c+d, e), a real run deleting a, b and c (1 TiB, 10 objects each), then
      *  each re-rendered reply's blocks and lines. `audited`: the batches' stage audit rows exist, as
      *  `stageBatch` writes them, so each reply can tell what of it was deleted. */
-    async function finish(audited: boolean) {
+    async function finish(audited: boolean, band = { bytes: TiB, objects: 10, drift: 0 }) {
       const calls = fakeSlack()
       const { db, raw } = await planDb()
       const reply = (id: number, ts: string) => raw.prepare("INSERT INTO stage_replies (id, plan_id, stager, channel, thread_ts, slack_ts, created_ts, updated_ts) VALUES (?, 1, ?, ?, ?, ?, 1, 1)").run(id, ANN, CH, PARENT, ts)
@@ -147,7 +147,7 @@ describe('D1', () => {
       raw.prepare('UPDATE stage_batches SET reply_id = id + 6 WHERE id IN (1, 2, 3)').run()
       raw.prepare(`INSERT INTO deletion_runs (run_id, ${RUN_DIR}, scan, head, exec_head, actor, mode, started_ts, finished_ts, plan_digest, log_dir, plan_id)
         VALUES ('r1', 'p', ?, 0, 0, ?, 'real', 10, 20, 'D', 'd', 1)`).run(SCAN, ANN)
-      for (const p of ['gs://b/a/', 'gs://b/b/', 'gs://b/c/']) raw.prepare("INSERT INTO deletion_bands (run_id, prefix, bytes, objects, undone_objects) VALUES ('r1', ?, ?, 10, 0)").run(p, TiB)
+      for (const p of ['gs://b/a/', 'gs://b/b/', 'gs://b/c/']) raw.prepare("INSERT INTO deletion_bands (run_id, prefix, bytes, objects, drift_new_objects, undone_objects) VALUES ('r1', ?, ?, ?, ?, 0)").run(p, band.bytes, band.objects, band.drift)
       await announceFinished(env as Parameters<typeof announceFinished>[0], db, [{ run_id: 'r1', ok: true }], SITE)
       return calls.filter(c => c.method === 'chat.update' && String(c.body.ts).startsWith('300.')).map(c => [c.body.ts, (c.body.blocks as { type: string }[]).map(b => b.type), sectionText(c.body.blocks).split('\n')])
     }
@@ -165,6 +165,23 @@ describe('D1', () => {
           'deleted 1 · 1.0 TiB · 10 objects · *left 1 · 1.0 TiB · 10 objects*',
           '• `b/d/` 1.0 TiB',
           '• `b/c/` 1.0 TiB · deleted',
+        ]],
+        ['300.000003', ['section'], [STAGED(3, ['b/e/'])]],
+      ])
+    })
+
+    it('a run that deleted nothing and held it all back (plan #2\'s 12-16 run): reviewed, held back, never "all deleted"', async () => {
+      expect(await finish(true, { bytes: 0, objects: 0, drift: 5 })).toEqual([
+        ['300.000001', ['section'], [
+          `:warning: *Ann Bee* staged ${at(1, '2 paths')} · reviewed · deleted *0 B* · 0 objects · *10 held back* (changed since staging)`,
+          '• `b/a/` 0 B · 5 held back',
+          '• `b/b/` 0 B · 5 held back',
+        ]],
+        ['300.000002', ['section'], [
+          `:wastebasket: *Ann Bee* staged ${at(2, '2 paths')} · *1.0 TiB* · 10 objects`,
+          'deleted 1 · 0 B · 0 objects (5 held back) · *left 1 · 1.0 TiB · 10 objects*',
+          '• `b/d/` 1.0 TiB',
+          '• `b/c/` 0 B · 5 held back',
         ]],
         ['300.000003', ['section'], [STAGED(3, ['b/e/'])]],
       ])

@@ -8,7 +8,7 @@ import { loadLedger } from '../ledger.js'
 import { ownerTotals } from '../ownerTotals.js'
 import { openPlanId } from '../plans.js'
 import { type PrefixStat } from '../prefixes.js'
-import { countedItems, deletedItems, stagedStats, threadBands } from '../stagedSlack.js'
+import { countedItems, deletedItems, stagedStats, threadBands, threadDeleted } from '../stagedSlack.js'
 import { HI_CONTRAST } from '../../../src/colors.js'
 import { filterStaged } from '../../../src/stagedFilter.js'
 import { ownerIndex } from '../../../src/ownerIndex.js'
@@ -145,11 +145,13 @@ export async function stagedCard(env: Env, site: Site, title: string, params: Re
   if (!Object.keys(bands).length && (!rows.length || !at)) return { ...base, subtitle: `plan #${plan}`, total: '', empty: 'nothing staged' }
   const date = at?.scan ?? null
   const stats = at?.stats ?? {}
-  const [reg, ledger, users, deleted] = await Promise.all([
+  const [reg, ledger, users, deleted, done] = await Promise.all([
     regOf(env),
     loadLedger(env).catch(() => ({ ownerRows: [] })),
     date ? scanUsersOf(env, date).catch(() => []) : Promise.resolve([]),
     deletedItems(env.DB, plan),
+    // what the thread's real runs held back (changed since staging): never "all deleted" over it
+    since == null ? Promise.resolve(null) : threadDeleted(env.DB, plan, since, until).catch(() => null),
   ])
   const idx = ownerIndex({ owners: ledger.ownerRows.map(r => ({ ...r, who: r.who ?? '', memo: null })) })
   // The prefixes the Slack parent counts: neither deleted by a real run nor empty at the scan.
@@ -222,7 +224,11 @@ export async function stagedCard(env: Env, site: Site, title: string, params: Re
   const legend = byState ? [{ label: 'deleted', color: DELETED_COLOR, b: goneB }, { label: 'still staged', color: STAGED_COLOR, b: b - goneB }].filter(l => l.b > 0)
     : anyOwner ? [...byOwner].filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]).slice(0, 6)
       .map(([u, v]) => ({ label: u ? (reg[u]?.name ?? u) : 'unowned', color: owners(u), b: v })) : []
-  const state = !byState ? '' : gone.length === items.length ? ' · all deleted' : ` · ${fmtB(goneB)} deleted, ${fmtB(b - goneB)} left`
+  // Thread-wide, so a filtered card leaves it out.
+  const held = !params.q && done?.held ? `${fmtN(done.held)} held back` : ''
+  const state = !byState ? (held ? ` · ${held}` : '')
+    : gone.length === items.length ? (held ? ` · ${fmtB(goneB)} deleted, ${held}` : ' · all deleted')
+      : ` · ${fmtB(goneB)} deleted, ${held ? `${held}, ` : ''}${fmtB(b - goneB)} left`
   return {
     ...base,
     subtitle: `plan #${plan}${date ? ` · scan ${date}` : ''}${params.q ? ` · filter “${params.q}”` : ''}`,

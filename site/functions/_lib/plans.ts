@@ -345,10 +345,13 @@ export interface EmptiedBatch extends StageBatchRow {
   deletion?: BatchDeletion
 }
 
-export interface CompletionBand { run_id: string; prefix: string; bytes: number; objects: number }
+/** A finished real run's band on one prefix: what it deleted there, and `held`, what it left in place (its
+ *  `drift_new_objects` outside the reviewed manifest plus its `overwritten`: changed since staging). */
+export interface CompletionBand { run_id: string; prefix: string; bytes: number; objects: number; held?: number }
 
-/** A path a real run took out of a stage batch (`unstageDeleted`), and the band it recorded for it (null: none). */
-export interface DeletedPath { prefix: string; band: { bytes: number; objects: number } | null }
+/** A path a real run took out of a stage batch (`unstageDeleted`), the band it recorded for it (null: none), and the
+ *  objects it held back there (`CompletionBand.held`; absent: none). */
+export interface DeletedPath { prefix: string; band: { bytes: number; objects: number } | null; held?: number }
 
 interface Fate { prefixes: Set<string>; staged: number; covered: number; absorbed: Map<number, number>; unstaged: number; deleted: DeletedPath[] }
 
@@ -413,7 +416,7 @@ function batchFates(edits: readonly PlanEdit[], bands: readonly CompletionBand[]
           const f = of(was)
           if (byRun) {
             const band = completionBands.get(String(o.deleted_by))?.get(p)
-            f.deleted.push({ prefix: p, band: band ? { bytes: band.bytes, objects: band.objects } : null })
+            f.deleted.push({ prefix: p, band: band ? { bytes: band.bytes, objects: band.objects } : null, ...(band?.held ? { held: band.held } : {}) })
           } else f.unstaged++
         }
         owner.delete(p)
@@ -470,7 +473,7 @@ export async function planDetail(db: D1Database, id: number, staging: boolean): 
 export async function planHistory(db: D1Database, planId: number): Promise<{ edits: PlanEdit[]; bands: CompletionBand[] }> {
   const [edits, bands] = await Promise.all([
     db.prepare("SELECT action, old_json, new_json FROM admin_edits WHERE tbl = 'plan_items' AND pk = ? ORDER BY id").bind(String(planId)).all<PlanEdit>(),
-    db.prepare(`SELECT b.run_id, b.prefix, b.bytes, b.objects FROM deletion_bands b
+    db.prepare(`SELECT b.run_id, b.prefix, b.bytes, b.objects, b.drift_new_objects + b.overwritten AS held FROM deletion_bands b
       JOIN deletion_runs r ON r.run_id = b.run_id
       WHERE r.plan_id = ? AND r.mode = 'real' AND r.finished_ts IS NOT NULL`).bind(planId).all<CompletionBand>(),
   ])
@@ -724,6 +727,10 @@ export interface RunRow {
   deleted_objects: number
   skipped_gone: number
   skipped_overwritten: number
+  /** Objects it left in place outside the reviewed manifest (older directory executors: directories), and those its
+   *  ledger found so (`heldBack`). */
+  drift_dirs?: number
+  ledger_drift_dirs?: number
   plan_digest: string | null
   undo_deadline?: number | null
   /** `none`, or what an undo has restored of it: `partial`, `full` (`sweep_exec.UndoRecord`). */

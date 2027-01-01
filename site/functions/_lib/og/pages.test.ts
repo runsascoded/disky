@@ -128,6 +128,19 @@ describe('stagedCard', () => {
     ])
   })
 
+  it('what the thread\'s runs held back (changed since staging) is said; never "all deleted" over it', async () => {
+    const some = await threadPlan(['s3://b/cw/small/'])
+    const all = await threadPlan(['s3://b/cw/empty/x/'])
+    for (const db of [some, all]) await db.prepare('UPDATE deletion_bands SET drift_new_objects = 5, overwritten = 2').run()
+    const total = async (db: typeof some, q?: string) => (await stagedCard({ DB: db } as never, { name: 'cw', scheme: 's3' }, 'Staged', q ? { q } : {}, 'full')).total
+    expect([await total(some), await total(all), await total(some, 'small')]).toEqual([
+      '2 prefixes · 4.00 TiB · 40 objects · 3.00 TiB deleted, 7 held back, 1.00 TiB left',
+      '1 prefix · 3.00 TiB · 30 objects · 3.00 TiB deleted, 7 held back',
+      // thread-wide, so a filtered card leaves it out
+      '1 prefix · 1.00 TiB · 10 objects',
+    ])
+  })
+
   it('a closed thread\'s card (`th`): only its window\'s runs and the items staged before it ended', async () => {
     const db = await threadPlan(['s3://b/cw/small/'])
     // the thread ended at 250: the run (started 200) is in it, an item staged after it isn't

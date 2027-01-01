@@ -121,9 +121,14 @@ export interface Deleted {
   prefixes: number
   b: number
   o: number
+  /** Objects they held back (`CompletionBand.held`: changed since staging, left in place); absent: none. */
+  held?: number
   runs: number
   actors: string[]
 }
+
+/** What a run, a batch or a thread held back, as each of their posts says it; '' when nothing. */
+const heldNote = (held: number | undefined): string => held ? ` · *${fmtCount(held)} held back* (changed since staging)` : ''
 
 const who = (email: string, names?: Names): string => names?.[email.toLowerCase()] ?? email.replace(/@.*$/, '')
 /** `who`, with their Slack emoji before it when the broker knows one. */
@@ -144,13 +149,15 @@ export const totalLine = (items: number, z?: Sized): string => {
 }
 
 /** The parent's counts. Nothing deleted in its thread: the queue's total (`totalLine`). Once a real run deleted some of
- *  it: what was deleted and by whom, then what is left; everything deleted: one line saying so. */
+ *  it: what was deleted and by whom, then what is left; everything deleted: one line saying so. A run that held objects
+ *  back (changed since staging) never reads as "all deleted": it says what it held back, under a warning. */
 export function tallyLines(items: number, z: Sized | undefined, done: Deleted | undefined, names?: Names, faces?: Faces): string[] {
   if (!done) return [totalLine(items, z)]
   const runs = `${plural(done.runs, 'real run')}: ${done.actors.map(e => whoFace(e, names, faces)).join(', ')}`
   const what = `${plural(done.prefixes, 'prefix', 'prefixes')} · ${fmtCount(done.o)} objects (${runs})`
-  if (!items) return [`:white_check_mark: *all deleted*: *${fmtBytes(done.b)}* · ${what}`]
-  return [`:white_check_mark: deleted *${fmtBytes(done.b)}* · ${what}`, `left: ${totalLine(items, z)}`]
+  const held = heldNote(done.held)
+  if (!items) return [held ? `:warning: *reviewed*: deleted *${fmtBytes(done.b)}* · ${what}${held}` : `:white_check_mark: *all deleted*: *${fmtBytes(done.b)}* · ${what}`]
+  return [`${held ? ':warning:' : ':white_check_mark:'} deleted *${fmtBytes(done.b)}* · ${what}${held}`, `left: ${totalLine(items, z)}`]
 }
 
 /** The lines under the total: the largest owners only when they hold most of it (a few names beside a mostly unowned
@@ -336,13 +343,16 @@ const LISTED_PATHS = 5
 const PATH_CHARS = 160
 const namedPath = (p: string): string => shortPath(p, PATH_CHARS)
 
-/** A path a post names: its size (null: unknown), and whether a real run deleted it. */
-interface PathRow { prefix: string; bytes: number | null; deleted: boolean }
+/** A path a post names: its size (null: unknown), whether a real run deleted it, and what that run held back there. */
+interface PathRow { prefix: string; bytes: number | null; deleted: boolean; held?: number }
+
+/** What a real run did to a path, as its line ends: `deleted`, `deleted, 3 held back`, or (nothing deleted) `3 held back`. */
+const pathFate = (r: PathRow): string => !r.deleted ? '' : !r.held ? ' · deleted' : r.bytes ? ` · deleted, ${fmtCount(r.held)} held back` : ` · ${fmtCount(r.held)} held back`
 
 /** Paths one per line, what is still staged first, then by size: `• b/x/ 1.0 TiB · deleted`. */
 function pathList(rows: readonly PathRow[]): string {
   const order = (a: PathRow, b: PathRow) => Number(a.deleted) - Number(b.deleted) || (b.bytes ?? 0) - (a.bytes ?? 0) || (a.prefix < b.prefix ? -1 : a.prefix > b.prefix ? 1 : 0)
-  return [...rows].sort(order).map(r => `• ${code(namedPath(r.prefix))}${r.bytes == null ? '' : ` ${fmtBytes(r.bytes)}`}${r.deleted ? ' · deleted' : ''}`).join('\n')
+  return [...rows].sort(order).map(r => `• ${code(namedPath(r.prefix))}${r.bytes == null ? '' : ` ${fmtBytes(r.bytes)}`}${pathFate(r)}`).join('\n')
 }
 
 /** A verb and the paths it was done to, linked to `href`: one named (`<staged> path`; the verb is the link, since Slack
@@ -396,7 +406,7 @@ export function stageReply(v: ReplyView): { text: string; blocks: unknown[] } {
 
   const rows: PathRow[] = [
     ...(allEmpty ? v.prefixes : held).map(prefix => ({ prefix, bytes: allEmpty ? null : v.stats?.[prefix]?.bytes ?? null, deleted: false })),
-    ...gone.map(d => ({ prefix: d.prefix, bytes: d.band?.bytes ?? null, deleted: true })),
+    ...gone.map(d => ({ prefix: d.prefix, bytes: d.band?.bytes ?? null, deleted: true, ...(d.held ? { held: d.held } : {}) })),
   ]
   const batches = [...new Set([...(allEmpty ? v.prefixes : held).map(p => v.batchOf[p]), ...gone.map(d => d.batch)])]
   const href = stagedUrl(v.siteUrl, Math.max(...(batches.length ? batches : v.batchIds)))
@@ -420,12 +430,15 @@ export function stageReply(v: ReplyView): { text: string; blocks: unknown[] } {
   const size = sized ? ` · *${fmtBytes(all.bytes)}* · ${objects(all.objects)}` : ''
   const list = one ? '' : `\n${rows.length <= LISTED_PATHS ? pathList(rows) : topFolders(held.length ? held : gone.map(d => d.prefix), held.length ? v.stats : bandStats(gone))}`
   if (!gone.length) return say(':wastebasket:', plain + (sized ? ` · ${fmtBytes(all.bytes)}${emptyNote}` : ''), what + size + emptyNote + list)
+  // What its real runs left in place (changed since staging): a reply never says "all deleted" over it.
+  const kept = gone.reduce((n, d) => n + (d.held ?? 0), 0)
   if (!v.prefixes.length) {
+    if (kept) return say(':warning:', `${plain}: reviewed · deleted ${fmtBytes(lost.bytes)} · ${fmtCount(kept)} held back`, `${what} · reviewed · deleted *${fmtBytes(lost.bytes)}* · ${objects(lost.objects)}${heldNote(kept)}${list}`)
     const done = one ? 'deleted' : 'all deleted'
     return say(':white_check_mark:', `${plain}${sized ? ` · ${fmtBytes(all.bytes)}` : ''}: ${done}`, `${what}${size} · *${done}*${list}`)
   }
   const split = (n: number, t: { bytes: number; objects: number }, known: boolean) => `${fmtN(n)}${known ? ` · ${fmtBytes(t.bytes)} · ${objects(t.objects)}` : ''}`
-  const tally = [`deleted ${split(gone.length, lost, gone.some(d => d.band))}`, `left ${split(held.length, left, !!v.stats)}${emptyNote}`]
+  const tally = [`deleted ${split(gone.length, lost, gone.some(d => d.band))}${kept ? ` (${fmtCount(kept)} held back)` : ''}`, `left ${split(held.length, left, !!v.stats)}${emptyNote}`]
   return say(':wastebasket:', `${plain}: ${tally.join(', ')}`, `${what}${size}\n${tally[0]} · *${tally[1]}*${list}`)
 }
 
@@ -448,8 +461,19 @@ function skipsLine(o?: RunOutcome): string {
   return `${preserved} Skipped, no generation: *${fmtBytes(o.skipped.bytes)}* / ${fmtN(o.skipped.objects)} objects left in place.${notSwept}`
 }
 
+/** What a real run left in place outside the reviewed manifest or overwritten since (changed since staging): its
+ *  `/staged` row's "outside review" (`drift_dirs` + `ledger_drift_dirs`) and "overwritten". */
+export const heldBack = (r: Pick<RunRow, 'drift_dirs' | 'ledger_drift_dirs' | 'skipped_overwritten'>): number =>
+  (r.drift_dirs ?? 0) + (r.ledger_drift_dirs ?? 0) + (r.skipped_overwritten ?? 0)
+
+/** A real run's held-back line; '' when it held nothing back. */
+const heldLine = (r: RunRow): string => {
+  const n = heldBack(r)
+  return n ? ` Held back: *${fmtN(n)}* objects changed since staging, left in place.` : ''
+}
+
 /** A run's thread reply: the actor by name, the run id linking to its row on
- *  `/staged`. */
+ *  `/staged`. A real run that held objects back says so, under a warning. */
 export function runEvent(r: RunRow, phase: 'dispatched' | 'finished' | 'failed', o: { via?: string | null; names?: Names; siteUrl?: string; reason?: string; outcome?: RunOutcome; expected?: { bytes: number; objects: number }; undoUnavailable?: UndoUnavailable | null } = {}): string {
   const kind = r.mode === 'dry' ? 'Dry-run' : '*Real deletion*'
   const id = o.siteUrl ? `<${runUrl(o.siteUrl, r.run_id)}|${r.run_id}>` : `\`${r.run_id}\``
@@ -459,7 +483,7 @@ export function runEvent(r: RunRow, phase: 'dispatched' | 'finished' | 'failed',
     const size = `*${fmtBytes(r.deleted_bytes)}* / ${fmtN(r.deleted_objects)} objects`
     const until = undoNote(r, o.undoUnavailable)
     const why = o.reason ? ` (\`${o.reason.replace(/`/g, "'").replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}\`)` : ''
-    if (o.outcome.totals === 'exact') return `:warning: ${kind} ${id} ended unsuccessfully${why}: ${verb} ${size}${until}.${skipsLine(o.outcome)}`
+    if (o.outcome.totals === 'exact') return `:warning: ${kind} ${id} ended unsuccessfully${why}: ${verb} ${size}${until}.${heldLine(r)}${skipsLine(o.outcome)}`
     const said = o.outcome.totals === 'lower-bound'
       ? `: ${verb} at least ${size}, from its progress files, which can lag what it did`
       : `, and what it wrote couldn't be read, so it may have deleted more than its recorded ${size}`
@@ -470,9 +494,10 @@ export function runEvent(r: RunRow, phase: 'dispatched' | 'finished' | 'failed',
   const skips = skipsLine(o.outcome)
   if (r.mode === 'dry') return `:test_tube: Dry-run ${id} finished: would delete *${fmtBytes(r.deleted_bytes)}* / ${fmtN(r.deleted_objects)} objects (gone since scan: ${fmtN(r.skipped_gone)}, overwritten: ${fmtN(r.skipped_overwritten)}).${skips}`
   if (o.outcome?.unread) return `:warning: Real deletion ${id} finished, totals unread: recorded *${fmtBytes(r.deleted_bytes)}* / ${fmtN(r.deleted_objects)} objects${undoNote(r, o.undoUnavailable)}.`
+  const held = heldLine(r)
   const undo = r.deleted_objects === 0 && r.deleted_bytes === 0 && o.outcome?.totals !== 'lower-bound' && o.outcome?.totals !== 'unread'
-    ? '; nothing to undo (no objects processed)' : undoNote(r, o.undoUnavailable)
-  return `${skips ? ':warning:' : ':white_check_mark:'} Real deletion ${id} finished: ${o.outcome?.attempted ? 'attempted' : 'deleted'} *${fmtBytes(r.deleted_bytes)}* / ${fmtN(r.deleted_objects)} objects${undo}.${skips}`
+    ? held ? '; nothing to undo' : '; nothing to undo (no objects processed)' : undoNote(r, o.undoUnavailable)
+  return `${skips || held ? ':warning:' : ':white_check_mark:'} Real deletion ${id} finished: ${o.outcome?.attempted ? 'attempted' : 'deleted'} *${fmtBytes(r.deleted_bytes)}* / ${fmtN(r.deleted_objects)} objects${undo}.${held}${skips}`
 }
 
 /** No claim that anything is deleted: an XML reply can't prove it, and a run with skips left objects under its prefixes. */
@@ -670,16 +695,18 @@ async function loadView(db: D1Database, planId: number, siteUrl: string): Promis
 }
 
 /** What the plan's real runs started since `since` deleted (`ParentView.done`): the bands `deletedItems` counts (a finished
- *  run, nothing undone), so staged = deleted + left. Null when none deleted anything. */
+ *  run, nothing undone), so staged = deleted + left, and what they held back (a band's `drift_new_objects` + `overwritten`;
+ *  a band that only held back counts its run and actor, not its prefix). Null when none deleted or held back anything. */
 export async function threadDeleted(db: D1Database, planId: number, since: number, until: number | null = null): Promise<Deleted | null> {
   const row = await db.prepare(`
-    SELECT count(DISTINCT b.prefix) AS prefixes, coalesce(sum(b.bytes), 0) AS b, coalesce(sum(b.objects), 0) AS o,
+    SELECT count(DISTINCT CASE WHEN b.bytes > 0 OR b.objects > 0 THEN b.prefix END) AS prefixes, coalesce(sum(b.bytes), 0) AS b,
+      coalesce(sum(b.objects), 0) AS o, coalesce(sum(b.drift_new_objects + b.overwritten), 0) AS held,
       count(DISTINCT r.run_id) AS runs, group_concat(DISTINCT r.actor) AS actors
     FROM deletion_runs r JOIN deletion_bands b ON b.run_id = r.run_id
     WHERE r.plan_id = ? AND r.mode = 'real' AND r.finished_ts IS NOT NULL AND r.started_ts >= ? AND (? IS NULL OR r.started_ts < ?)
-      AND b.undone_objects = 0 AND (b.bytes > 0 OR b.objects > 0)
-  `).bind(planId, since, until, until).first<{ prefixes: number; b: number; o: number; runs: number; actors: string | null }>()
-  return row?.prefixes ? { prefixes: row.prefixes, b: row.b, o: row.o, runs: row.runs, actors: (row.actors ?? '').split(',').filter(Boolean).sort() } : null
+      AND b.undone_objects = 0 AND (b.bytes > 0 OR b.objects > 0 OR b.drift_new_objects > 0 OR b.overwritten > 0)
+  `).bind(planId, since, until, until).first<{ prefixes: number; b: number; o: number; held: number; runs: number; actors: string | null }>()
+  return row?.prefixes || row?.held ? { prefixes: row.prefixes, b: row.b, o: row.o, ...(row.held ? { held: row.held } : {}), runs: row.runs, actors: (row.actors ?? '').split(',').filter(Boolean).sort() } : null
 }
 
 /** What the plan's real runs started since `since` deleted, by prefix (the bands `threadDeleted` sums): the parent's paths

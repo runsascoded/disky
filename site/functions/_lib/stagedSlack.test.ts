@@ -194,6 +194,15 @@ describe('run events', () => {
     it('skips are said, and it no longer reads as a clean success', () => {
       expect(finished({ attempted: true, skipped: SKIPPED, notSwept: [] })).toBe(':warning: Real deletion `r1` finished: attempted *2.0 TiB* / 1,234 objects; undoable until 2026-09-28 14:13Z (www). Skipped, no generation: *3.0 GiB* / 5,678 objects left in place.')
     })
+    it('what it held back (changed since staging) is said, and it no longer reads as a clean success', () => {
+      // cw-sweep-real-20261216-163840z: every reviewed version was NULL, so it deleted nothing and held 1,990,354 objects back
+      expect(finished(undefined, { ...real, deleted_bytes: 0, deleted_objects: 0, undo_deadline: null, drift_dirs: 1_990_354 }))
+        .toBe(':warning: Real deletion `r1` finished: deleted *0 B* / 0 objects; nothing to undo. Held back: *1,990,354* objects changed since staging, left in place.')
+      expect(finished({ attempted: true, skipped: SKIPPED, notSwept: [] }, { ...real, skipped_overwritten: 2, ledger_drift_dirs: 1 }))
+        .toBe(':warning: Real deletion `r1` finished: attempted *2.0 TiB* / 1,234 objects; undoable until 2026-09-28 14:13Z (www). Held back: *3* objects changed since staging, left in place. Skipped, no generation: *3.0 GiB* / 5,678 objects left in place.')
+      expect(runEvent({ ...real, plan_digest: '', drift_dirs: 4 }, 'failed', { outcome: { attempted: false, skipped: null, notSwept: [], totals: 'exact' } }))
+        .toBe(':warning: *Real deletion* `r1` ended unsuccessfully: deleted *2.0 TiB* / 1,234 objects; undoable until 2026-09-28 14:13Z (www). Held back: *4* objects changed since staging, left in place.')
+    })
     it('names the buckets not swept', () => {
       expect(finished({ attempted: true, skipped: SKIPPED, notSwept: ['b1', 'b2'] })).toBe(':warning: Real deletion `r1` finished: attempted *2.0 TiB* / 1,234 objects; undoable until 2026-09-28 14:13Z (www). Skipped, no generation: *3.0 GiB* / 5,678 objects left in place. *Not swept:* `b1`, `b2` (no object in them had a generation; their prefixes stay staged).')
     })
@@ -295,6 +304,16 @@ describe('names and sizes (plain text, never a mention)', () => {
       ['nothing staged', '*1 prefix*'],
     ])
   })
+  it('a thread whose runs held objects back (changed since staging): never "all deleted", under a warning', () => {
+    const names = { 'a.b@example.org': 'Ann Bee' }
+    const heldOnly = { prefixes: 0, b: 0, o: 0, held: 1_990_354, runs: 1, actors: ['a.b@example.org'] }
+    const some = { prefixes: 2, b: 2 * 2 ** 40, o: 10, held: 7, runs: 2, actors: ['a.b@example.org', 'c.d@example.org'] }
+    expect([closedSummary(0, ['a.b@example.org'], { done: heldOnly, names }), closedSummary(0, [], { done: some, names }), closedSummary(1, [], { done: some, names })]).toEqual([
+      ['staged by Ann Bee', ':warning: *reviewed*: deleted *0 B* · 0 prefixes · 0 objects (1 real run: Ann Bee) · *2.0M held back* (changed since staging)'],
+      ['nothing staged', ':warning: *reviewed*: deleted *2.0 TiB* · 2 prefixes · 10 objects (2 real runs: Ann Bee, c.d) · *7 held back* (changed since staging)'],
+      ['nothing staged', ':warning: deleted *2.0 TiB* · 2 prefixes · 10 objects (2 real runs: Ann Bee, c.d) · *7 held back* (changed since staging)', 'left: *1 prefix*'],
+    ])
+  })
   it('sizeOf: totals over every prefix, absent or no bytes and no objects = empty (zero-byte objects are not), owners by attributed bytes', () => {
     const at = { scan: 'S', stats: { 'gs://b/a/': { bytes: 5, objects: 2, owners: [['u1', 3], ['u2', 2]] as [string, number][] }, 'gs://b/c/': { bytes: 4, objects: 1, owners: [['u2', 4]] as [string, number][] }, 'gs://b/z/': { bytes: 0, objects: 0 }, 'gs://b/zb/': { bytes: 0, objects: 3 } } }
     expect(sizeOf(at, ['gs://b/a/', 'gs://b/c/', 'gs://b/z/', 'gs://b/zb/', 'gs://b/gone/'], u => u.toUpperCase(), 1)).toEqual({ scan: 'S', b: 9, o: 6, empty: 2, owners: [{ label: 'U2', b: 6 }] })
@@ -391,6 +410,32 @@ describe('stage replies: what was staged, by name', () => {
           '`b/r0/` (3) 3.0 TiB, `b/r1/` (3) 3.0 TiB',
         ]],
         ['Ann Bee staged b/x/: deleted', [':white_check_mark: *Ann Bee* <https://s/staged#batch-1|staged> `b/x/` · *deleted*']],
+      ])
+    })
+    it('what its real runs held back (changed since staging): never "all deleted"', () => {
+      const kept = (prefix: string, held: number, batch = 1) => ({ prefix, band: { bytes: 0, objects: 0 }, held, batch })
+      // plan #2's 12-15 thread: a real run reviewed 19 paths in 3 batches, deleted nothing and held 1,990,354 objects back
+      const nineteen = Array.from({ length: 19 }, (_, i) => kept(`gs://b/run-${String(i).padStart(2, '0')}/`, i ? 100_000 : 190_354, 1 + (i % 3)))
+      expect([
+        said({ deleted: nineteen, batchIds: [1, 2, 3], stats: {} }),
+        said({ deleted: [kept('gs://b/x/', 5), { ...lost('gs://b/y/', 3), held: 2 }], stats: {} }),
+        said({ prefixes: ['gs://b/x/'], stats: stats({ 'gs://b/x/': 1 }), deleted: [{ ...lost('gs://b/y/', 3), held: 7 }] }),
+      ]).toEqual([
+        ['Ann Bee staged 19 paths in 3 batches: reviewed · deleted 0 B · 2.0M held back', [
+          ':warning: *Ann Bee* staged <https://s/staged#batch-3|19 paths> in 3 batches · reviewed · deleted *0 B* · 0 objects · *2.0M held back* (changed since staging)',
+          '`b/` (19) 0 B',
+        ]],
+        ['Ann Bee staged 2 paths: reviewed · deleted 3.0 TiB · 7 held back', [
+          ':warning: *Ann Bee* staged <https://s/staged#batch-1|2 paths> · reviewed · deleted *3.0 TiB* · 30 objects · *7 held back* (changed since staging)',
+          '• `b/y/` 3.0 TiB · deleted, 2 held back',
+          '• `b/x/` 0 B · 5 held back',
+        ]],
+        ['Ann Bee staged 2 paths: deleted 1 · 3.0 TiB · 30 objects (7 held back), left 1 · 1.0 TiB · 10 objects', [
+          ':wastebasket: *Ann Bee* staged <https://s/staged#batch-1|2 paths> · *4.0 TiB* · 40 objects',
+          'deleted 1 · 3.0 TiB · 30 objects (7 held back) · *left 1 · 1.0 TiB · 10 objects*',
+          '• `b/x/` 1.0 TiB',
+          '• `b/y/` 3.0 TiB · deleted, 7 held back',
+        ]],
       ])
     })
     it('some of it: what went and what is left, the paths left first', () => {
@@ -670,6 +715,20 @@ describe('threadDeleted', () => {
     run.run('running', 'cy', 'real', 500, null); band.run('running', 'gs://b/e/', 99, 9, 0)
     expect([await threadDeleted(db, 1, 100), await threadDeleted(db, 1, 1000)]).toEqual([
       { prefixes: 2, b: 100, o: 10, runs: 2, actors: ['ann', 'bo'] },
+      null,
+    ])
+  })
+  it('counts what bands held back (outside review + overwritten), and a run that only held back by its run and actor, not its prefix', async () => {
+    const { db, raw } = await sqliteD1()
+    raw.exec("INSERT INTO plans (id, name, state, created_by, created_ts) VALUES (1, 'Staged', 'open', 'ann', 1)")
+    const run = raw.prepare(`INSERT INTO deletion_runs (run_id, ${RUN_DIR}, scan, head, exec_head, actor, mode, started_ts, finished_ts, plan_digest, log_dir, plan_id) VALUES (?, 'p', 'S', 0, 0, ?, 'real', ?, ?, 'D', 'd', 1)`)
+    const band = raw.prepare('INSERT INTO deletion_bands (run_id, prefix, bytes, objects, drift_new_objects, overwritten, undone_objects) VALUES (?, ?, ?, ?, ?, ?, 0)')
+    run.run('r1', 'bo', 100, 200); band.run('r1', 'gs://b/a/', 50, 5, 2, 1)
+    run.run('r2', 'lu', 300, 400); band.run('r2', 'gs://b/k/', 0, 0, 1_990_354, 0)
+    run.run('r3', 'cy', 500, 600); band.run('r3', 'gs://b/z/', 0, 0, 0, 0)
+    expect([await threadDeleted(db, 1, 100), await threadDeleted(db, 1, 300), await threadDeleted(db, 1, 500)]).toEqual([
+      { prefixes: 1, b: 50, o: 5, held: 1_990_357, runs: 2, actors: ['bo', 'lu'] },
+      { prefixes: 0, b: 0, o: 0, held: 1_990_354, runs: 1, actors: ['lu'] },
       null,
     ])
   })
