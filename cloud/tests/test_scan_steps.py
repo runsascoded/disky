@@ -889,6 +889,7 @@ def test_soft_steps_classification():
         "over-time": "side converges",
         "index-gc": "side converges",
         "dups": "side",
+        "wandb-attr": "side converges",
         "age-store": "converges",
         "retire": "side converges",
         "store-gc": "side converges",
@@ -2146,6 +2147,7 @@ def test_wandb_attr_profile_needs_dir_out_listing_and_identities(tmp_path):
     with pytest.raises(ProfileError) as e:
         profile(tmp_path, steps=["wandb-attr"], options={**WB_OPTS, "wandb-attr": {}})
     assert e.value.problems == [
+        "layout.listing: required unless options.list.import is true (index reads the listings from the data store)",
         "options.wandb-attr.dir: required",
         "options.wandb-attr.out: required",
         "wandb-attr: needs layout.listing (it joins the runs to this scan's listings in the data store)",
