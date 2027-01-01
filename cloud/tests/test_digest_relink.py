@@ -11,8 +11,8 @@ import pytest
 from click.testing import CliRunner
 from thrds.slack import SlackClient
 
-from dt_cloud import cli
-from dt_cloud import digest as E
+from disky_cloud import cli
+from disky_cloud import digest as E
 
 from conftest import thrds_fake
 from digest_examples import GCS_EXAMPLE, config_file

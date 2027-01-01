@@ -6,7 +6,7 @@
   `pathStore.test.ts`. The current writer no longer produces this shape, so it
   is never regenerated here; only its D1 rows are re-extracted.
 - `v2/`: a **version-2** store generation (specs/done/path-store.md phase 1) cut by
-  the current `dt_cloud.index.write_index` — every row, objects included, the
+  the current `disky_cloud.index.write_index` — every row, objects included, the
   layer-2 column names, no wire aliases, both sorts — over a listing shaped
   like `tests/test_tiers_plan.py`'s: a flat dir of `N_FLAT` objects whose sizes
   cycle 16 log2 buckets (so a `path` group of consecutive children spans every
@@ -63,10 +63,10 @@ from os.path import dirname, join
 import duckdb
 import pandas as pd
 
-import dt_cloud.index as ix
-from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-from disk_tree.listing import prepare_listing
-from dt_cloud.index_footer import extract, groups_blob, write_groups_parquet
+import disky_cloud.index as ix
+from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+from disky.listing import prepare_listing
+from disky_cloud.index_footer import extract, groups_blob, write_groups_parquet
 
 TS = datetime(2026, 9, 1, tzinfo=timezone.utc)
 N_FLAT = 8000

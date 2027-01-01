@@ -1,4 +1,4 @@
-"""`dt_cloud.scan_backend_fray` (specs/orchestrator-abstraction.md §4): the scan's DAG scheduled over a fray `Client`.
+"""`disky_cloud.scan_backend_fray` (specs/orchestrator-abstraction.md §4): the scan's DAG scheduled over a fray `Client`.
 A fake client scripts each job's statuses; `test_local_client` runs real subprocesses through fray's `LocalClient`
 where fray is installed."""
 from __future__ import annotations
@@ -11,11 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from dt_cloud.scan_backend import Run
-from dt_cloud.scan_backend_fray import FrayBackend, job_name, machine_shape, task_script
-from dt_cloud.scan_dag import build
-from dt_cloud.scan_head import params, session_id
-from dt_cloud.scan_profile import Disk, Machine, parse
+from disky_cloud.scan_backend import Run
+from disky_cloud.scan_backend_fray import FrayBackend, job_name, machine_shape, task_script
+from disky_cloud.scan_dag import build
+from disky_cloud.scan_head import params, session_id
+from disky_cloud.scan_profile import Disk, Machine, parse
 
 SCAN = "2026-11-21T1200"
 
@@ -140,7 +140,7 @@ def test_interrupt_terminates_the_running_tasks(tmp_path):
 
 def test_task_script(tmp_path):
     """A task's env, then each call through `secrets exec` with its bindings: a source's own for its list call."""
-    from dt_cloud.scan_steps import profile_env_value
+    from disky_cloud.scan_steps import profile_env_value
 
     prof = profile(tmp_path, sources=[{"uri": "s3://a", "secrets": {"AWS_ACCESS_KEY_ID": "a-key"}}, "s3://b"],
                    secrets={"AWS_ACCESS_KEY_ID": "base-key"})
@@ -174,7 +174,7 @@ def test_machine_shape(m: Machine, shape: tuple[float, str]):
 
 @pytest.mark.parametrize("ram, size", [("32g", "32GB"), ("4g", "4GB"), ("512mi", "512MiB"), ("1.5t", "1.5TB")])
 def test_mem_size(ram: str, size: str):
-    from dt_cloud.scan_backend_fray import mem_size
+    from disky_cloud.scan_backend_fray import mem_size
 
     assert mem_size(ram) == size
 
@@ -201,7 +201,7 @@ def test_local_client(tmp_path, monkeypatch):
     marks = tmp_path / "marks"
     shim = tmp_path / "bin"
     shim.mkdir()
-    (shim / "dt-cloud").write_text(f"#!/bin/sh\nexec {sys.executable} -m dt_cloud.cli \"$@\"\n")
+    (shim / "dt-cloud").write_text(f"#!/bin/sh\nexec {sys.executable} -m disky_cloud.cli \"$@\"\n")
     (shim / "dt-cloud").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("DT_SCAN_STEP_FAKE", str(marks))
@@ -307,7 +307,7 @@ def test_fray_request_on_iris():
     pytest.importorskip("fray.types")
     from rigging.secrets import SecretBehavior
 
-    from dt_cloud.scan_backend_fray import fray_request
+    from disky_cloud.scan_backend_fray import fray_request
 
     req = fray_request("disky-x", "set -e\n", 2.0, "8g", "100g", "img@sha256:1", 1, {"slack": "S"})
     env = req.environment
@@ -320,8 +320,8 @@ def test_fray_request_on_iris():
 
 
 def test_backend_for_iris(tmp_path):
-    from dt_cloud import iris_cluster
-    from dt_cloud.scan_head import backend_for
+    from disky_cloud import iris_cluster
+    from disky_cloud.scan_head import backend_for
 
     b = backend_for(iris_profile(tmp_path, executor={"kind": "iris", "cluster": "cw-x", "image": "i", "user": "disky"},
                                  queue_size=7), tmp_path / "nf")
@@ -331,7 +331,7 @@ def test_backend_for_iris(tmp_path):
 
 def test_iris_head_records_its_job(tmp_path):
     """A head in an Iris task: its run id names the engine, and the run record its Iris job, where `reconcile` looks."""
-    from dt_cloud.scan_head import local_run_id, start_args
+    from disky_cloud.scan_head import local_run_id, start_args
 
     prof = iris_profile(tmp_path)
     rid = local_run_id(prof, SCAN)
@@ -376,7 +376,7 @@ def test_local_client_iris(tmp_path, monkeypatch):
         'if [ "$1" = scan ] && [ "$2" = step ]; then\n'
         f'  echo "$3${{4:+ $4}}|$AWS_ACCESS_KEY_ID|$SLACK_BOT_TOKEN|${{R2_KEY-}}" >> {shlex.quote(str(seen))}; exit 0\n'
         "fi\n"
-        f'exec {sys.executable} -m dt_cloud.cli "$@"\n')
+        f'exec {sys.executable} -m disky_cloud.cli "$@"\n')
     (shim / "dt-cloud").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "inherited")

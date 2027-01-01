@@ -9,9 +9,9 @@ import duckdb
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli as C
-from dt_cloud.cli import main
-from dt_cloud.index import AGE_PYRAMID_BINS
+from disky_cloud import cli as C
+from disky_cloud.cli import main
+from disky_cloud.index import AGE_PYRAMID_BINS
 
 T1, T2 = 1_790_000_000, 1_790_100_000
 
@@ -84,7 +84,7 @@ def test_verify_refuses_an_unknown_bucket(scan, logged):
 
 def test_age_pyramid_check_catches_a_wrong_tier(scan, tmp_path):
     """A tier that doesn't sum to the path sort's dated files fails the check."""
-    from dt_cloud.index_verify import Mismatch, check_age_pyramid, connect
+    from disky_cloud.index_verify import Mismatch, check_age_pyramid, connect
 
     assert CliRunner().invoke(main, ["age-pyramid", "-o", str(scan / "index"), str(scan / "index/path-index.parquet")]).exit_code == 0
     con = connect()

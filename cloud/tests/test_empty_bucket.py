@@ -15,18 +15,18 @@ import pandas as pd
 import pytest
 from click.testing import CliRunner
 
-from disk_tree.find.bulk import SUCCESS_MARKER, write_empty_shard
+from disky.find.bulk import SUCCESS_MARKER, write_empty_shard
 from conftest import tree_mem
-from dt_cloud import interval_local as il
-from dt_cloud import interval_read as ir
-from dt_cloud import interval_store as ist
-from dt_cloud import static_append as sa
-from dt_cloud import static_local as sl
-from dt_cloud import static_names as sn
-from dt_cloud.cli import main
-from dt_cloud.index_verify import verify_index
-from dt_cloud.interval_verify import Scan, compare
-from dt_cloud.viz import write_path_index
+from disky_cloud import interval_local as il
+from disky_cloud import interval_read as ir
+from disky_cloud import interval_store as ist
+from disky_cloud import static_append as sa
+from disky_cloud import static_local as sl
+from disky_cloud import static_names as sn
+from disky_cloud.cli import main
+from disky_cloud.index_verify import verify_index
+from disky_cloud.interval_verify import Scan, compare
+from disky_cloud.viz import write_path_index
 
 from test_static_append import _combine, _sx
 

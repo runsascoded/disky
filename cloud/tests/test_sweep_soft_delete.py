@@ -11,10 +11,10 @@ import pytest
 from click.testing import CliRunner
 from google.cloud import storage
 
-from dt_cloud import cli, index_footer
-from dt_cloud.sweep_exec import execute_plan, narrowest_retention, record_run
-from dt_cloud.sweep_job import reviewed_job_spec
-from dt_cloud.sweep_reviewed import execute_manifest
+from disky_cloud import cli, index_footer
+from disky_cloud.sweep_exec import execute_plan, narrowest_retention, record_run
+from disky_cloud.sweep_job import reviewed_job_spec
+from disky_cloud.sweep_reviewed import execute_manifest
 from test_sweep_exec import FakeClient, _client, _plan_dir
 from test_sweep_execute_manifest import (  # noqa: F401 (fixtures)
     acknowledge, d1, generation_run, generation_source, refuse, reviewed_source, source, two_buckets,
@@ -76,7 +76,7 @@ class TestExecuteManifest:
         assert str(refused.value) == REFUSED
 
     def test_a_missing_permission_still_refuses_at_a_minimum_of_zero(self, source, tmp_path, monkeypatch):  # noqa: F811
-        monkeypatch.setattr("dt_cloud.sweep_reviewed._missing_perms", lambda _: ["storage.objects.delete"])
+        monkeypatch.setattr("disky_cloud.sweep_reviewed._missing_perms", lambda _: ["storage.objects.delete"])
         with pytest.raises(ValueError) as refused:
             self.run(source, tmp_path, 7, min_soft_delete_days=0, deleter=refuse)
         assert str(refused.value) == REFUSED
@@ -95,7 +95,7 @@ def run_cli(generation_source, tmp_path, monkeypatch, d1):  # noqa: F811
     def invoke(days: int, *flags: str):
         storage.Client().soft_days = days  # `generation_run`'s one client
         started = []
-        monkeypatch.setattr("dt_cloud.sweep_progress.write_samples", lambda *_: started.append(run_row(d1)))
+        monkeypatch.setattr("disky_cloud.sweep_progress.write_samples", lambda *_: started.append(run_row(d1)))
         result = CliRunner().invoke(cli.main, [*args[:-1], *flags, args[-1]])
         return result, calls, started
     return invoke
@@ -145,7 +145,7 @@ class TestRecord:
         (plan_dir / "plan-summary.json").write_text(json.dumps({**summary, "plan_id": 1, "plan_name": "p", "date": "2026-01-01"}))
         monkeypatch.setattr(cli, "_hard_exit", lambda: None)
         monkeypatch.setattr("google.cloud.storage.Client", lambda **_: client_at(0))
-        monkeypatch.setattr("dt_cloud.sweep_progress.write_samples", lambda *_: None)
+        monkeypatch.setattr("disky_cloud.sweep_progress.write_samples", lambda *_: None)
         result = CliRunner().invoke(cli.main, ["sweep", "execute", "-s", "0", str(plan_dir)])
         assert (result.exit_code, result.exception) == (0, None)
         row = run_row(d1)
@@ -157,7 +157,7 @@ def test_record_run_deadline_is_the_narrowest_measured_retention(monkeypatch, da
     sent = []
     monkeypatch.setattr(index_footer, "_creds", lambda: ("token", "account"))
     monkeypatch.setattr(index_footer, "_d1_query", lambda sql, *_: sent.append(sql) or [])
-    monkeypatch.setattr("dt_cloud.sweep_exec.record_bands", lambda *_: 0)
+    monkeypatch.setattr("disky_cloud.sweep_exec.record_bands", lambda *_: 0)
     record_run({"for_real": True, "plan": "gs://x", "buckets": {}}, {"date": "2026-01-01", "plan_id": 1}, "ann", 50, 100, days, 0)
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE deletion_runs (run_id TEXT PRIMARY KEY, plan, scan, head, exec_head, actor, mode, started_ts, finished_ts, deleted_bytes, deleted_objects, skipped_gone, skipped_overwritten, drift_dirs, ledger_drift_dirs, undo_deadline, log_dir, plan_id, min_soft_delete_days, soft_delete_days)")
@@ -210,7 +210,7 @@ class TestUndoCli:
         monkeypatch.setattr(cli, "_hard_exit", lambda: None)
         monkeypatch.setattr(index_footer, "_creds", lambda: ("token", "account"))
         monkeypatch.setattr(index_footer, "_d1_query", lambda *_: [row])
-        monkeypatch.setattr("dt_cloud.sweep_exec.undo_run", lambda log_dir, **kwargs: restored.append(kwargs["only_buckets"]) or {})
+        monkeypatch.setattr("disky_cloud.sweep_exec.undo_run", lambda log_dir, **kwargs: restored.append(kwargs["only_buckets"]) or {})
         return CliRunner().invoke(cli.main, ["sweep", "undo", *flags, row["run_id"]]), restored
 
     def test_refuses_a_run_with_soft_delete_off(self, monkeypatch):

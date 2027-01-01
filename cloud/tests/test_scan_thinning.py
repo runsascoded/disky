@@ -5,7 +5,7 @@ from itertools import product
 
 import pytest
 
-from dt_cloud.scan_thinning import (
+from disky_cloud.scan_thinning import (
     AgeBand, ChangeMetric, GeometricPlan, RemovalCandidate, RemovalStep, ThinningPlan,
     plan_geometric, plan_low_change, plan_manual, removal_candidates,
 )

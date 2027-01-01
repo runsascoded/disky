@@ -1,4 +1,4 @@
-"""`dt_cloud.iris_cluster` (specs/cw2.md §2.1, §2.5): an Iris head's own job, and what `reconcile` learns of it. A fake
+"""`disky_cloud.iris_cluster` (specs/cw2.md §2.1, §2.5): an Iris head's own job, and what `reconcile` learns of it. A fake
 `IrisClient` stands in for the cluster (no Iris job runs)."""
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dt_cloud.iris_cluster import cluster_of, head_job, lookup, lost_reason, region
+from disky_cloud.iris_cluster import cluster_of, head_job, lookup, lost_reason, region
 
 
 def test_head_job():

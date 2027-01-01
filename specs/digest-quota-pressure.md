@@ -1,6 +1,6 @@
 # Digest: quota pressure at a glance
 
-**Status:** proposal, 2026-11-02, direction approved by Ryan ("circles sg"); drafted by the cw session. Shared (`[cloud]`: `cloud/src/dt_cloud/digest.py`, `digest_quota.py`; the other templates where they have quotas). Builds on `digest-rolling-window.md`: same previews-before-posts rollout.
+**Status:** proposal, 2026-11-02, direction approved by Ryan ("circles sg"); drafted by the cw session. Shared (`[cloud]`: `cloud/src/disky_cloud/digest.py`, `digest_quota.py`; the other templates where they have quotas). Builds on `digest-rolling-window.md`: same previews-before-posts rollout.
 
 ## Problem
 

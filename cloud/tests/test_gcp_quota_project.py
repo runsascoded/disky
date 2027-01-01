@@ -6,7 +6,7 @@ from __future__ import annotations
 from google.auth import compute_engine
 from google.oauth2 import credentials
 
-from dt_cloud import gcp
+from disky_cloud import gcp
 
 
 def test_user_credentials_get_the_deployment_project(monkeypatch):

@@ -13,13 +13,13 @@ from types import SimpleNamespace
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import heartbeat
-from dt_cloud import scan_head as H
-from dt_cloud.cli import main
-from dt_cloud.scan_backend import Backend
-from dt_cloud.scan_dag import build
-from dt_cloud.scan_dag_nf import render
-from dt_cloud.scan_profile import load
+from disky_cloud import heartbeat
+from disky_cloud import scan_head as H
+from disky_cloud.cli import main
+from disky_cloud.scan_backend import Backend
+from disky_cloud.scan_dag import build
+from disky_cloud.scan_dag_nf import render
+from disky_cloud.scan_profile import load
 
 FIX = Path(__file__).parent / "fixtures" / "scan_profiles"
 #: The head's `nf_dir` (`job/nf`): `base.config` and the prelude each run's `scan.nf` starts with.
@@ -133,7 +133,7 @@ def test_params_golden():
 def test_a_static_machine_gets_its_label():
     from dataclasses import replace
 
-    from dt_cloud.scan_profile import Machine
+    from disky_cloud.scan_profile import Machine
 
     default = load(FIX / "cw-s3.yml")
     sized = replace(default, machines={**default.machines, "static": Machine(type="e2-standard-4", cpus=4, memory="14 GB")})
@@ -143,7 +143,7 @@ def test_a_static_machine_gets_its_label():
 
 
 def test_params_reproc_and_fresh():
-    from dt_cloud.scan_profile import parse
+    from disky_cloud.scan_profile import parse
 
     p = parse({"deployment": "fix", "executor": {"kind": "local"}, "work": "/w", "data": "/d",
                "layout": {"layer2": "l2/{scan}/", "snapshots": ""}, "sources": ["gs://a"],
@@ -160,7 +160,7 @@ def test_params_reproc_and_fresh():
 
 
 def test_local_executor_config():
-    from dt_cloud.scan_profile import parse
+    from disky_cloud.scan_profile import parse
 
     p = parse({"deployment": "fix", "executor": {"kind": "local"}, "work": "/w/nf", "data": "/d",
                "layout": {"layer2": "l2/{scan}/", "snapshots": ""}, "sources": ["gs://a"],
@@ -200,7 +200,7 @@ def test_first_failed_skips_retried(tmp_path):
 def test_fallback_executor_config():
     """A label with fallbacks (spec §7): its machine by submit attempt, a queue timeout on every attempt but the last, and
     a retry only on Nextflow's submit timeout."""
-    from dt_cloud.scan_profile import parse
+    from disky_cloud.scan_profile import parse
 
     p = parse({"deployment": "fix", "executor": {"kind": "google-batch", "project": "p", "region": "r", "image": "img"},
                "work": "gs://w/nf", "data": "gs://w", "layout": {"layer2": "l2/{scan}/", "snapshots": ""}, "sources": ["gs://a"],
@@ -245,7 +245,7 @@ def test_fallback_executor_config():
 def test_params_source_fallback():
     """A source with fallbacks: its list task's machines by submit attempt and its queue timeout (a Nextflow duration), and the most
     fallbacks any source has as the list tasks' retry bound."""
-    from dt_cloud.scan_profile import parse
+    from disky_cloud.scan_profile import parse
 
     p = parse({"deployment": "fix", "executor": {"kind": "google-batch", "project": "p", "region": "r", "image": "img"},
                "work": "gs://w/nf", "data": "gs://w", "layout": {"layer2": "l2/{scan}/", "snapshots": ""},
@@ -293,7 +293,7 @@ def test_dry_run_writes_the_launch_files(tmp_path, monkeypatch):
 def test_head_refuses_without_cost_labels(tmp_path, labels, missing):
     """No unlabelled scan (specs/done/cost-labels-required.md): `head` refuses before it writes or records anything when
     `$DISKY_LABELS` lacks `app` or `deployment` (the profile's own `labels` don't count)."""
-    from dt_cloud.cost_labels import MissingCostLabels
+    from disky_cloud.cost_labels import MissingCostLabels
 
     env = {"SNAP_ID": "2026-10-16T1200", "GEN": "G1", "DT_JOB_START": "100", **({"DISKY_LABELS": labels} if labels else {})}
     launch = tmp_path / "launch"
@@ -367,7 +367,7 @@ def test_head_records_into_the_profiles_database_and_store(tmp_path, monkeypatch
     """`head()` with `D1_DB_ID` (and `SCAN_RUNS_PROFILE`) only in the profile's `env` (cw's first prod run on the generic
     head: its own start / finish found no database), and a non-primary `store`: both writes go to the profile's D1, the
     run filed under the store. Nextflow is a fake process that exits 0."""
-    from dt_cloud import index_footer, scan_runs
+    from disky_cloud import index_footer, scan_runs
 
     for k in ("D1_DB_ID", "SCAN_RUNS_PROFILE", "DT_RECORD", "BATCH_JOB_UID", "DT_RUN_ID", "SNAP_ID", "GEN", "DT_JOB_START",
               "REPROC", "DT_TRIGGER"):
@@ -420,7 +420,7 @@ def test_head_records_into_the_profiles_database_and_store(tmp_path, monkeypatch
 def test_head_stores_the_dag_before_the_run(tmp_path, monkeypatch):
     """The run's DAG is stored from a `-preview` right after `start`, before Nextflow runs a task, so the site draws the
     pipeline while the run is going; a preview that fails leaves the run unaffected."""
-    from dt_cloud import index_footer, scan_runs
+    from disky_cloud import index_footer, scan_runs
 
     for k in ("D1_DB_ID", "SCAN_RUNS_PROFILE", "DT_RECORD", "BATCH_JOB_UID", "DT_RUN_ID", "SNAP_ID", "GEN", "DT_JOB_START",
               "REPROC", "DT_TRIGGER"):
@@ -469,7 +469,7 @@ def test_head_stores_the_dag_before_the_run(tmp_path, monkeypatch):
 
 
 def test_head_publishes_cache_hits_while_nextflow_is_running(tmp_path, monkeypatch):
-    from dt_cloud import run_dag
+    from disky_cloud import run_dag
 
     launch = tmp_path / 'launch'
     profile = tmp_path / 'p.yml'
@@ -610,7 +610,7 @@ def test_profile_json_survives_nextflows_task_export(tmp_path):
     The value the head puts there must come through that export, and the task decode it to the same profile."""
     import subprocess
 
-    from dt_cloud import scan_steps as S
+    from disky_cloud import scan_steps as S
 
     profile_json = '{"deployment": "d", "say": "it\'s \\"q\\" $HOME `x` \\\\ \\n"}'
     run_id = "oa-r2-scan-manual-c51e504f-ecbc-495200"
@@ -625,7 +625,7 @@ def test_profile_json_survives_nextflows_task_export(tmp_path):
 def test_reproc_still_fetches_an_adopted_listing():
     """REPROC runs from `index`, but a source adopting its listing (`sources[].listing`) keeps its `list` task: on a
     local data dir the shards have no other copy. Without one, `list` is skipped as before."""
-    from dt_cloud.scan_profile import parse
+    from disky_cloud.scan_profile import parse
 
     def prof(sources):
         return parse({"deployment": "fix", "executor": {"kind": "local"}, "work": "/w", "data": "/d",
@@ -822,7 +822,7 @@ def test_the_heads_liveness_detail_names_the_tasks_running():
 def test_boot_image_executor_config():
     """`executor.boot_image`: the task VMs' image as Nextflow's `google.batch.bootDiskImage` (gcs pins `batch-debian`
     since Batch's default COS build 18867.757.30 left a multi-SSD task's `/tmp` a RAM tmpfs, 2026-12-18)."""
-    from dt_cloud.scan_profile import parse
+    from disky_cloud.scan_profile import parse
 
     p = parse({"deployment": "fix", "executor": {"kind": "google-batch", "project": "p", "region": "r", "image": "img",
                                                  "boot_disk": 50, "boot_image": "batch-debian"},

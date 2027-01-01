@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import requests
 
-from dt_cloud import gcp
+from disky_cloud import gcp
 
 LIST = "https://logging.googleapis.com/v2/entries:list"
 

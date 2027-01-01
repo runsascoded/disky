@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from dt_cloud.job_metadata import MetadataServer
+from disky_cloud.job_metadata import MetadataServer
 
 SA = "job@p.iam.gserviceaccount.com"
 SCOPE = "https://www.googleapis.com/auth/cloud-platform"
@@ -73,7 +73,7 @@ def test_it_also_answers_the_hosts_own_address():
 
 def test_local_addresses_are_every_ipv4_the_host_owns():
     """`ip -j -4 addr`'s inet `local`s, every interface (loopback, the VM's primary, docker bridges)."""
-    from dt_cloud.job_metadata import local_addresses
+    from disky_cloud.job_metadata import local_addresses
 
     ip_json = json.dumps([
         {"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1", "prefixlen": 8}]},

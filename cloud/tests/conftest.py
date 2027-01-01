@@ -1,5 +1,5 @@
 """Every test runs as a deployment with a neutral data bucket and site
-(`dt_cloud.deploy`): dt-cloud has no default of its own. A test of the unset
+(`disky_cloud.deploy`): dt-cloud has no default of its own. A test of the unset
 case removes them with `monkeypatch.delenv`. The layer-2 template and the
 static-names profile start unset. The Batch region is a neutral one too (`BATCH_REGION=my-region`: no default
 either), with no cross-region override. Cost labels are required (specs/done/cost-labels-required.md):
@@ -9,7 +9,7 @@ a test of the missing case removes or replaces it.
 A test against the D1 schema takes `d1_db`: a fresh SQLite holding the branch's
 schema (`site/schema.sql`), foreign keys ON (as D1 enforces them).
 
-The engine's root (`$DISKY_ROOT`) is a throwaway dir, set before anything imports `disk_tree` (its `config` binds
+The engine's root (`$DISKY_ROOT`) is a throwaway dir, set before anything imports `disky` (its `config` binds
 paths at import), so no test records a Scan or writes a blob in the user's `~/.config/disk-tree`."""
 import sqlite3
 from os import environ
@@ -48,7 +48,7 @@ def _cap_threads_per_worker() -> None:
 
 _cap_threads_per_worker()
 
-from dt_cloud.d1_schema import replay, schema_file  # noqa: E402 (after the root is set)
+from disky_cloud.d1_schema import replay, schema_file  # noqa: E402 (after the root is set)
 
 
 #: Tests per xdist group sharing one build of a module-scoped fixture (`pytest_collection_modifyitems`); `slow` ones
@@ -86,7 +86,7 @@ def tree_mem(extra_mib: int = 1024) -> str:
     sizes the box), and under xdist this process is a worker that has run other tests already, so a fixed `-M` left
     DuckDB a share that depended on the worker's history (`interval-store add -M 1GB` refused, `TooSmall`, in a worker
     at 593 MiB: 2026-12-07). Read when the entry is invoked, never at import."""
-    from dt_cloud.tree_mem import own_bytes
+    from disky_cloud.tree_mem import own_bytes
 
     return f"{(own_bytes() >> 20) + extra_mib}MiB"
 
@@ -107,15 +107,15 @@ def _deployment_env(monkeypatch):
               "DISKY_JOB_BACKEND"):
         monkeypatch.delenv(v, raising=False)
     # the cw digest's scan triggers come from the site (`/api/scan-runs`): none recorded, unless a test says otherwise
-    from dt_cloud import digest_quota
+    from disky_cloud import digest_quota
 
     monkeypatch.setattr(digest_quota, "site_triggers", lambda cfg: {})
     # …and its live settings (`/api/digest-settings`): none, so the config file's stand
-    from dt_cloud import digest
+    from disky_cloud import digest
 
     monkeypatch.setattr(digest, "live_settings", lambda cfg: None)
     # …and its thread rows (`/api/digest-threads`, an admin's switch): none, so each thread keeps its live variant
-    from dt_cloud import digest_switch
+    from disky_cloud import digest_switch
 
     monkeypatch.setattr(digest_switch, "thread_row", lambda cfg, channel, month: None)
 
@@ -124,7 +124,7 @@ def fake_site_render(cfg, rows: dict, month, plot_url=None, prev_url=None, next_
     """A stand-in for the site's OP render (`POST /api/digest-op`; the site's renderer has its own goldens,
     `site/src/digest/parity.test.ts`): a line naming what it was asked to render, the previous / next thread and plot
     lines as the OP carries them, and a plot request naming the same."""
-    from dt_cloud.digest import month_links
+    from disky_cloud.digest import month_links
 
     last = rows["rows"][-1]
     upto = last.get("scan") or last["date"]
@@ -141,7 +141,7 @@ def _site_render(request, monkeypatch):
     """The OP is the site's to render: tests get `fake_site_render`, unless marked `real_site_render`."""
     if request.node.get_closest_marker("real_site_render"):
         return
-    from dt_cloud import digest, digest_quota, digest_cost
+    from disky_cloud import digest, digest_quota, digest_cost
 
     for m in (digest, digest_quota, digest_cost):
         monkeypatch.setattr(m, "site_render", fake_site_render)
@@ -149,14 +149,14 @@ def _site_render(request, monkeypatch):
 
 @pytest.fixture
 def fake_r2(monkeypatch, tmp_path) -> Path:
-    """`r2://<bucket>/<key>` resolved by `disk_tree.blobfs` exactly as in a
+    """`r2://<bucket>/<key>` resolved by `disky.blobfs` exactly as in a
     deployment (scheme → endpoint from `DISK_TREE_R2_ENDPOINT_URL` → its
     s3fs filesystem), with that filesystem swapped for a local dir: object
     `<bucket>/<key>` lives at `<returned dir>/<bucket>/<key>`. No network."""
     from fsspec.implementations.dirfs import DirFileSystem
     from fsspec.implementations.local import LocalFileSystem
 
-    from disk_tree import blobfs
+    from disky import blobfs
 
     root = tmp_path / "r2"
     root.mkdir()

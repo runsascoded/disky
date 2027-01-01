@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud import digest as E
-from dt_cloud import digest_quota as DC
+from disky_cloud import digest as E
+from disky_cloud import digest_quota as DC
 
 from digest_examples import CW_EXAMPLE
 

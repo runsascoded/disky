@@ -6,7 +6,7 @@ Step 1 of the gcs/cw unification sequence in [`branch-layout.md`] ("Open": diges
 
 ## Before
 
-Two forks of one mechanism in `cloud/src/dt_cloud/`:
+Two forks of one mechanism in `cloud/src/disky_cloud/`:
 
 | | gcs | cw |
 |---|---|---|
@@ -27,7 +27,7 @@ Duplicated: arrow math, formatters, snapshot listing + lead-in windowing, state 
 | `digest.py` | 680 | the engine: `deg`, formatters, scan ids + `?d=` tokens (`scan_ts`, `_dlink`, `_span`), `Reply`/`Unit`, `emoji_name`/`discordify`, `list_scans`/`load_window`, `state_path`/`load_state`/`save_state`, `pages_deploy`, `converge_slack`, `redo_replies`, `converge_discord`/`post_digest_discord`, `dry_run`; `DigestConfig` + `PRESETS` + `load_config`; the `Template` protocol + `template(cfg)` |
 | `digest_gcs.py` | 188 | `Gcs`: rows from `class_bytes` priced by `cfg.prices`, OP + per-scan reply |
 | `digest_cw.py` | 349 | `Cw`: primary/extra buckets, `day_rows`, OP + `sender`/`body` replies, quota clauses from `cfg.buckets` |
-| `digest_plot.py` | 494 | `render_tiers` (mosaic), `render_quota` (sparkline, quota optional) + `diff_tree`/`squarify`/treemap drawing, one shared style; `python -m dt_cloud.digest_plot -T gcs\|cw` |
+| `digest_plot.py` | 494 | `render_tiers` (mosaic), `render_quota` (sparkline, quota optional) + `diff_tree`/`squarify`/treemap drawing, one shared style; `python -m disky_cloud.digest_plot -T gcs\|cw` |
 | `discord_api.py` | 83 | unchanged (the Discord twin; any template can use it) |
 
 Code lines moved, not grown: engine + templates 1217 vs the two digests' 1219; plots 494 vs 401 (the quota-optional path and the merged ad-hoc CLI). The duplicated converge shells are one each now; the added surface is the config.
@@ -93,7 +93,7 @@ Other non-posted differences: the dry-run plot's temp filename (`<slug>-YYYYMM.p
 - **cw-s3** (`job/cw-run.sh`): nothing required — `cw-digest` keeps working. Then: switch to `dt-cloud digest -T cw [-C job/digest.yml]`, after which `cw-digest` can be deleted; cw could also gain the Discord twin (`-P discord -w …`) with no code change.
 - **`cloud`** once both pass `-C`: drop the deployment presets (or keep one neutral example) — the OA values (buckets, quotas, prices, icons project) then live only on their branches.
 - **Owners/users section**: neither digest has one today (gcs's owner attribution lives in the site and the retired weekly report). If wanted, it is an optional template section fed from config (on/off) + gcs's owner data — a gcs-branch input, not engine code.
-- [`comms-notify.md`] describes an earlier `disk_tree.notify` engine (plotly, `DigestProfile`), deleted from `cloud` as dead code (`be4e0d1`); this spec supersedes it for the deployed digests.
+- [`comms-notify.md`] describes an earlier `disky.notify` engine (plotly, `DigestProfile`), deleted from `cloud` as dead code (`be4e0d1`); this spec supersedes it for the deployed digests.
 
 [`branch-layout.md`]: ../branch-layout.md
 [branches carry exactly their code]: ../branch-layout.md#2-proposed-tree

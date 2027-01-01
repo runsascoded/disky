@@ -7,9 +7,9 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from dt_cloud import cli
-from dt_cloud import digest as E
-from dt_cloud import quota_snapshot as QS
+from disky_cloud import cli
+from disky_cloud import digest as E
+from disky_cloud import quota_snapshot as QS
 
 TIB = 2**40
 TB = 10**12

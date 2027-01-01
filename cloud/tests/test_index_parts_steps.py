@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-import disk_tree
-import dt_cloud
-from dt_cloud import scan_steps as S
-from dt_cloud.scan_profile import ProfileError, parse
+import disky
+import disky_cloud
+from disky_cloud import scan_steps as S
+from disky_cloud.scan_profile import ProfileError, parse
 
 from test_index_parts import _listing, _objects
 from test_scan_steps import Runner
@@ -127,10 +127,10 @@ def test_gcs_parts_then_merge_commands(tmp_path, env, monkeypatch):
 
 def _cli(tmp: Path):
     """A `subprocess.run` running `dt-cloud` as this checkout's module (the venv's entry point may be another tree's)."""
-    pypath = os.pathsep.join(str(Path(m.__file__).parents[1]) for m in (dt_cloud, disk_tree))
+    pypath = os.pathsep.join(str(Path(m.__file__).parents[1]) for m in (disky_cloud, disky))
 
     def run(argv, env, stdout=None, text=True):
-        argv = [sys.executable, "-m", "dt_cloud.cli", *argv[1:]] if argv[0] == "dt-cloud" else list(argv)
+        argv = [sys.executable, "-m", "disky_cloud.cli", *argv[1:]] if argv[0] == "dt-cloud" else list(argv)
         return subprocess.run(argv, env={**env, "PYTHONPATH": pypath, "PATH": os.environ["PATH"]}, stdout=stdout, text=text)
     return run
 

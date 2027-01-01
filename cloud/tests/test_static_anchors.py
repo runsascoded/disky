@@ -1,4 +1,4 @@
-"""`dt_cloud.static_anchors`: anchored name search (`^q`, `q$`, `^q$`) over a base generation and per-scan runs —
+"""`disky_cloud.static_anchors`: anchored name search (`^q`, `q$`, `^q$`) over a base generation and per-scan runs —
 every key's view at every directory on every scan, through the reader's dispatch (light, scoped roots, rollups,
 stacked over the tiers; each run apart and merged), equals brute force from the versions; the name index holds
 exactly one row per version; the scan-file brute force SQL equals the version brute force."""
@@ -13,11 +13,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_anchors as an
-from dt_cloud import static_append as sa
-from dt_cloud import static_catalog as sc
-from dt_cloud import static_names as sn
-from dt_cloud import static_roots as sr
+from disky_cloud import static_anchors as an
+from disky_cloud import static_append as sa
+from disky_cloud import static_catalog as sc
+from disky_cloud import static_names as sn
+from disky_cloud import static_roots as sr
 
 from test_static_catalog import _gen
 from test_static_names import _coalesced_oracle, _merged, _oracle, _scan_rows, _write

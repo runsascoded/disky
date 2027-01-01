@@ -5,8 +5,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from dt_cloud import image_pin as ip
-from dt_cloud import scan_head as H
+from disky_cloud import image_pin as ip
+from disky_cloud import scan_head as H
 
 TAG = "us-central1-docker.pkg.dev/p/cw-s3-usage/scan:latest"
 D = "sha256:" + "ab" * 32
@@ -63,7 +63,7 @@ def test_a_pinned_runs_tasks_dont_export_the_profiles_image_tags(tmp_path):
     exported env, which would override `run.config`'s digest; without one, the profile's stays."""
     from pathlib import Path
 
-    from dt_cloud.scan_profile import load
+    from disky_cloud.scan_profile import load
 
     prof = tmp_path / "p.yml"
     prof.write_text(f"deployment: fix\nexecutor: {{kind: local}}\nwork: {tmp_path}/nf\ndata: {tmp_path}/data\n"

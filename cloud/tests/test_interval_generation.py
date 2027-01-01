@@ -22,18 +22,18 @@ import pytest
 from click.testing import CliRunner
 
 from conftest import tree_mem
-from dt_cloud import interval_backfill as ib
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_export as ie
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
-from dt_cloud import interval_verify as iv
-from dt_cloud import static_names as sn
-from dt_cloud.append_runner import latest_key
-from dt_cloud.blobstore import Store
-from dt_cloud.staged_plan import parse_plan
-from dt_cloud.sweep_manifest import MANIFEST_SCHEMA, AsOfHold, HoldSource, apply_hold, build_manifests, hold_ref
-from dt_cloud.viz import write_path_index
+from disky_cloud import interval_backfill as ib
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_export as ie
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
+from disky_cloud import interval_verify as iv
+from disky_cloud import static_names as sn
+from disky_cloud.append_runner import latest_key
+from disky_cloud.blobstore import Store
+from disky_cloud.staged_plan import parse_plan
+from disky_cloud.sweep_manifest import MANIFEST_SCHEMA, AsOfHold, HoldSource, apply_hold, build_manifests, hold_ref
+from disky_cloud.viz import write_path_index
 
 B = "b"
 SCANS = ["2026-10-05", "2026-10-06", "2026-10-08", "2026-10-09", "2026-10-10", "2026-10-11", "2026-10-12"]
@@ -466,7 +466,7 @@ def test_verify_generation_checks_the_store_against_each_listing(world, backfill
 def test_gen_index_since_skips_unread_and_a_url_root_copies_only_scans_it_reads(world, tmp_path, monkeypatch):
     """`since`: earlier scans are skipped without a listing call. Over a URL root, a scan's shards are judged by their
     footers (ranged reads), so a scan without generations copies nothing; one with them is copied, every shard."""
-    from dt_cloud import blobstore
+    from disky_cloud import blobstore
 
     root = Store("memory://ivg-since")
     for p in sorted((world / "listing").rglob("*.parquet")):
@@ -580,7 +580,7 @@ def test_a_held_item_resolves_from_the_store_as_from_the_listing(world, on, off,
 
 
 def test_sweep_manifest_cli_reads_the_store(world, on, tmp_path, monkeypatch):
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     monkeypatch.setattr(cli, "_hard_exit", lambda: None)  # the command ends the process (`os._exit`) after its writes
     main = cli.main

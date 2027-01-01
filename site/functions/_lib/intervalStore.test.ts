@@ -18,7 +18,7 @@ vi.mock('@rdub/file-tree/stores/s3', async () => ({ S3Store: (await import('./te
 // The change-interval path store read as of a scan (`PATH_STORE=intervals`, specs/interval-store.md):
 // `fixtures/iv/` is one generation over six synthetic scans (three v1 indexes, three v2 store
 // generations; owner slices, paths that come and go, moving read days), 4 rows per group, built by
-// `dt_cloud.interval_store` (`fixtures/iv/gen.py`). `expected.json` holds each view computed by the
+// `disky_cloud.interval_store` (`fixtures/iv/gen.py`). `expected.json` holds each view computed by the
 // Python per-scan reference from that scan's own rows; the Worker's view over the store must equal it.
 
 type Tiles = Record<string, Record<string, unknown>>

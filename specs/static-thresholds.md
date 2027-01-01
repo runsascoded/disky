@@ -4,7 +4,7 @@ A reference list of every threshold and tunable constant in the static name inde
 
 Columns:
 - **Default**: the code default. Where a deployment profile overrides it, the profile value appears in the "Override" column.
-- **Defined**: `file:line`. Python paths are relative to `cloud/src/dt_cloud/`; TS paths are relative to `site/functions/_lib/`.
+- **Defined**: `file:line`. Python paths are relative to `cloud/src/disky_cloud/`; TS paths are relative to `site/functions/_lib/`.
 - **Override**: CLI flag, env var, profile field (`job/static-names.json` / `STATIC_NAMES_*`), or a generation's `meta.json`.
 - **Baked?**:
   - **gen**: recorded in a generation's files and fixed until a rebuild or compaction.

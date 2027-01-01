@@ -1,5 +1,5 @@
 // POST /api/scan-runs/month-op[?store=<key>] — a deployment's monthly admin thread's opening post (OP;
-// specs/admin-monthly-thread.md), for the scan job (`dt_cloud.nominal`) to post in `#<deploy>-admin`:
+// specs/admin-monthly-thread.md), for the scan job (`disky_cloud.nominal`) to post in `#<deploy>-admin`:
 //
 //   {month: 'YYYY-MM', prev_url?, next_url?, color?, emoji?}
 //     → {text, card_url}      viewer (the job's grant), as `/api/scan-runs/card-url`

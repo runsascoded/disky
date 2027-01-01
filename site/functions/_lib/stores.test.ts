@@ -275,7 +275,7 @@ describe('cache keys', () => {
   })
 })
 
-// Rows as the writers leave them (`dt_cloud.index_footer.sync_d1`): the
+// Rows as the writers leave them (`disky_cloud.index_footer.sync_d1`): the
 // primary's with no `store` column named (its SQL predates stores), a
 // secondary store's with `store` set and its variant namespaced. Each case
 // uses its own scan ids: `openIndex` memoizes handles per isolate.

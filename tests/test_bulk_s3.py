@@ -18,8 +18,8 @@ import boto3
 import pytest
 from botocore.stub import Stubber
 
-from disk_tree.find.bulk import BlobRow
-from disk_tree.find.bulk_s3 import S3BulkLister
+from disky.find.bulk import BlobRow
+from disky.find.bulk_s3 import S3BulkLister
 
 
 _LM = datetime(2026, 8, 1, tzinfo=timezone.utc)

@@ -13,7 +13,7 @@ From cw-s3 (`~/c/oa/marin-gcs-usage/wt/cw-s3`, branch `cw-s3`, HEAD `aa0e97b`). 
    - Tests: `_lib/index.test.ts` "store seam" specs are generic.
 
 2. **`a602991` cloud: `dt-cloud publish-r2` — copy a scan's served subset GCS→R2, idempotent on size+md5.**
-   - Generic "publish a scan's served subset from one S3-compatible store to another" (`cloud/src/dt_cloud/publish.py`, `tests/test_publish.py`, the `cli.py` command). The prefix set is parameterized (`-p`); the defaults are cw's layout (`snapshots/<subdir>/<scan>/`, `cw-l2/<scan>/`) — adapt the defaults to the base's (`listing/<date>/index/<gen>/`) or leave them to `-p`.
+   - Generic "publish a scan's served subset from one S3-compatible store to another" (`cloud/src/disky_cloud/publish.py`, `tests/test_publish.py`, the `cli.py` command). The prefix set is parameterized (`-p`); the defaults are cw's layout (`snapshots/<subdir>/<scan>/`, `cw-l2/<scan>/`) — adapt the defaults to the base's (`listing/<date>/index/<gen>/`) or leave them to `-p`.
    - `boto3` via the existing `s3` extra (lazy import). cw-s3 `541de55` separately re-locks `uv.lock` for the `overtime` extra (pyarrow 22); your lock post-`0b82648` presumably already carries those pins — take it only if yours is also stale.
 
 ## Not for CP (cw deployment delta)

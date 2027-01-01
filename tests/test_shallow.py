@@ -11,9 +11,9 @@ import pyarrow.parquet as pq
 import pytest
 from pandas.testing import assert_frame_equal
 
-from disk_tree import blobfs, shallow
-from disk_tree.storage.base import BLOB_ROW_GROUP_SIZE
-from disk_tree.storage.hybrid import HybridBackend
+from disky import blobfs, shallow
+from disky.storage.base import BLOB_ROW_GROUP_SIZE
+from disky.storage.hybrid import HybridBackend
 
 N_LARGE = 100
 

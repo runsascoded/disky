@@ -22,7 +22,7 @@ Status: 2026-10-15, built on `cloud` (Ryan's model). `site/schema.sql` replaced 
 - **Checking a live database:** `dt-cloud d1-schema check -d <db> [-c <wrangler config>]` (from the repo; runs `wrangler d1 execute <db> --remote --json` from `site/`, a read-only `sqlite_master` query) prints a unified diff and exits 1 on any drift.
 - **Local and test databases** are disposable: rebuilt from `schema.sql` (`site/dev --local-db` creates a fresh local D1 with `wrangler d1 execute <db> --local --file schema.sql`; `site/refresh-db` seeds one from a prod export, which carries its own schema).
 
-## `dt-cloud d1-schema` (`cloud/src/dt_cloud/d1_schema.py`)
+## `dt-cloud d1-schema` (`cloud/src/disky_cloud/d1_schema.py`)
 
 - `dump [-o OUT] SOURCES…`: the canonical DDL of `.sql` files replayed in order (a schema, or a schema then recipes), or of one SQLite database file.
 - `check [-s SCHEMA] [SOURCES… | -d DB [-c CONFIG] | -p]`: the schema file (default `site/schema.sql`) is canonical (loads with foreign keys ON, every foreign key names an existing table, dumps to itself) and, given one, equals the other side: SOURCES, a live D1, or the pending recipes over their pre-image. Exit 1 with a unified diff on any difference.

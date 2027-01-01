@@ -14,8 +14,8 @@ from click.testing import CliRunner
 from test_interval_local import DATES, local, world  # noqa: F401 (fixtures)
 from test_viz import IDENTITIES_YAML, attribution, listing  # noqa: F401 (fixtures)
 
-from dt_cloud import interval_export as ie
-from dt_cloud.viz import write_path_index
+from disky_cloud import interval_export as ie
+from disky_cloud.viz import write_path_index
 
 GOLDEN = Path(__file__).parent / "golden" / "generation-off.json"
 

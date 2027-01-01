@@ -5,8 +5,8 @@ import pytest
 from requests import Response
 from requests.exceptions import ConnectionError, HTTPError
 
-from dt_cloud.sweep_exec import execution_progress_message, log_execution_progress
-from dt_cloud.sweep_progress import log_sample, retry_read, sample, write_samples
+from disky_cloud.sweep_exec import execution_progress_message, log_execution_progress
+from disky_cloud.sweep_progress import log_sample, retry_read, sample, write_samples
 
 
 def snapshot() -> dict:
@@ -36,15 +36,15 @@ def test_failed_progress_is_error(capsys) -> None:
 
 
 def test_d1_history_insert_is_idempotent_and_quotes_ids(monkeypatch) -> None:
-    from dt_cloud import index_footer
-    from dt_cloud.d1_schema import table_ddl
+    from disky_cloud import index_footer
+    from disky_cloud.d1_schema import table_ddl
 
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE deletion_runs(run_id TEXT PRIMARY KEY)")
     db.executescript(table_ddl(["deletion_progress"]))
     monkeypatch.setattr(index_footer, "_creds", lambda: ("token", "account"))
-    monkeypatch.setattr("dt_cloud.sweep_progress._creds", lambda: ("token", "account"))
-    monkeypatch.setattr("dt_cloud.sweep_progress._d1_query", lambda sql, *_: db.executescript(sql))
+    monkeypatch.setattr("disky_cloud.sweep_progress._creds", lambda: ("token", "account"))
+    monkeypatch.setattr("disky_cloud.sweep_progress._d1_query", lambda sql, *_: db.executescript(sql))
     row = sample(snapshot())
     write_samples("r'1", [row, row])
     assert db.execute("SELECT * FROM deletion_progress").fetchall() == [("r'1", "b", 1791194400.0, 2000, 2345678901234, 2, 3, 0, 0, 1)]
@@ -52,7 +52,7 @@ def test_d1_history_insert_is_idempotent_and_quotes_ids(monkeypatch) -> None:
 
 def test_monitoring_read_retries_transient_failures_only(monkeypatch, capsys) -> None:
     sleeps = []
-    monkeypatch.setattr("dt_cloud.sweep_progress.time.sleep", sleeps.append)
+    monkeypatch.setattr("disky_cloud.sweep_progress.time.sleep", sleeps.append)
     results = iter([ConnectionError("reset"), HTTPError(response=response(429)), {"ok": True}])
 
     def operation() -> dict:
@@ -81,7 +81,7 @@ def response(status: int) -> Response:
 
 def test_monitoring_retry_limit_is_bounded(monkeypatch, capsys) -> None:
     sleeps = []
-    monkeypatch.setattr("dt_cloud.sweep_progress.time.sleep", sleeps.append)
+    monkeypatch.setattr("disky_cloud.sweep_progress.time.sleep", sleeps.append)
 
     def fail() -> None:
         raise ConnectionError("reset")

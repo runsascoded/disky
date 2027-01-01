@@ -20,7 +20,7 @@ const COLS = ['depth', 'path', 'b', 'o', '__scan_lo', '__scan_hi']
 
 /** The store's manifest dataset: `over-time` for the primary, `<store>:over-time`
  * for a secondary store (pyrmts owns `pyramid_multiscans`, whose `(dataset,
- * key)` PK already namespaces it; `dt_cloud.overtime.multiscan_dataset`). */
+ * key)` PK already namespaces it; `disky_cloud.overtime.multiscan_dataset`). */
 export const overTimeDataset = (env: Env): string => {
   const s = storeKey(env)
   return s === PRIMARY_STORE ? 'over-time' : `${s}:over-time`

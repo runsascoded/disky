@@ -20,9 +20,9 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
-from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-from disk_tree.find.tiers import connect, ROW_GROUP_STEP, parse_tiers, size_bucket, tier_path, write_tiers
-from disk_tree.listing import prepare_listing
+from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+from disky.find.tiers import connect, ROW_GROUP_STEP, parse_tiers, size_bucket, tier_path, write_tiers
+from disky.listing import prepare_listing
 
 TS = dt.datetime(2026, 7, 28, tzinfo=dt.timezone.utc)
 
@@ -38,9 +38,9 @@ _LISTING = [
 
 #: A tier inherits its v2 layer-2's listing-format metadata (spec `listing-slim.md`).
 V2_KV = {
-    'disk_tree.listing_format': '2',
-    'disk_tree.scan_root': 'gcs://b1',
-    'disk_tree.columns': '["path","size","mtime","n_desc","n_files","n_children","kind","parent","uri","depth"]',
+    'disky.listing_format': '2',
+    'disky.scan_root': 'gcs://b1',
+    'disky.columns': '["path","size","mtime","n_desc","n_files","n_children","kind","parent","uri","depth"]',
 }
 
 
@@ -277,7 +277,7 @@ def test_cli_import_writes_tiers(tmp_path: Path):
     env = {**os.environ, 'DISKY_ROOT': str(root)}
     # Bare `-i` cuts both sorts.
     r = subprocess.run(
-        [sys.executable, '-m', 'disk_tree.cli.main', 'import',
+        [sys.executable, '-m', 'disky.cli.main', 'import',
          '-e', 'duckdb', '-l', str(listing), '-b', 'b1', '-t', TS.isoformat(),
          '-i', '-O', str(tiers_dir), '-r', '2048'],
         env=env, capture_output=True, text=True, check=False,
@@ -293,7 +293,7 @@ def test_cli_import_writes_tiers(tmp_path: Path):
 
 
 def test_cli_tiers_need_a_dir_and_a_disk_engine(tmp_path: Path):
-    from disk_tree.cli.import_listing import TierOpts, import_bucket
+    from disky.cli.import_listing import TierOpts, import_bucket
     with pytest.raises(ValueError, match="--tiers needs a blob on disk: use the duckdb or stream engine"):
         import_bucket(
             db=None, storage=None, con=None, engine='pandas', listings=('x',), bucket='b1',
@@ -301,7 +301,7 @@ def test_cli_tiers_need_a_dir_and_a_disk_engine(tmp_path: Path):
         )
     listing = _listing(tmp_path, [('a', 1)], 'listing.parquet')
     r = subprocess.run(
-        [sys.executable, '-m', 'disk_tree.cli.main', 'import',
+        [sys.executable, '-m', 'disky.cli.main', 'import',
          '-e', 'duckdb', '-l', str(listing), '-b', 'b1', '-i', 'path'],
         env={**os.environ, 'DISKY_ROOT': str(tmp_path / 'root')}, capture_output=True, text=True, check=False,
     )

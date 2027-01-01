@@ -6,9 +6,9 @@ import pytest
 from click import BadParameter
 from click.testing import CliRunner
 
-from dt_cloud import fleet_status
-from dt_cloud.cli import main
-from dt_cloud.site import SiteError
+from disky_cloud import fleet_status
+from disky_cloud.cli import main
+from disky_cloud.site import SiteError
 
 
 def test_a_cancelled_run_is_its_own_mark_not_a_failure():

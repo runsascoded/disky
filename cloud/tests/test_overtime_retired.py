@@ -4,7 +4,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import overtime as ot
+from disky_cloud import overtime as ot
 from test_interval_generation import ON, SCANS, _build, world  # noqa: F401
 
 

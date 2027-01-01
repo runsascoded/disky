@@ -1,4 +1,4 @@
-"""`dt_cloud.static_catalog`: the census finds exactly the prefixes above a floor, membership is exactly
+"""`disky_cloud.static_catalog`: the census finds exactly the prefixes above a floor, membership is exactly
 "one or two characters, or more than V range rows", and every member's catalog answer equals brute force
 on every date (and every non-member's range is at most V)."""
 from __future__ import annotations
@@ -7,8 +7,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_catalog as sc
-from dt_cloud import static_names as sn
+from disky_cloud import static_catalog as sc
+from disky_cloud import static_names as sn
 
 from test_static_names import _brute_answer, _build, _oracle, fixture, scan_ids  # noqa: F401
 

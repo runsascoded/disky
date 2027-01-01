@@ -13,14 +13,14 @@ import pytest
 from click.testing import CliRunner
 
 from conftest import tree_mem
-from dt_cloud import append_runner as ar
-from dt_cloud import index_footer as fx
-from dt_cloud import interval_append as ia
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_compact_verify as icv
-from dt_cloud import interval_store as ist
-from dt_cloud.blobstore import Store
-from dt_cloud.owner_carry import OwnerCarry, tag
+from disky_cloud import append_runner as ar
+from disky_cloud import index_footer as fx
+from disky_cloud import interval_append as ia
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_compact_verify as icv
+from disky_cloud import interval_store as ist
+from disky_cloud.blobstore import Store
+from disky_cloud.owner_carry import OwnerCarry, tag
 
 from test_compact_stage import _gens
 from test_interval_append import Fake as IvFake

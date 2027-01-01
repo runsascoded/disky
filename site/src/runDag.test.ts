@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { brushRole, type Dag, dagLayers, dagNodes } from './runDag'
 import type { ScanRunPhase } from './scanRunsModel'
 
-// What `dt_cloud.run_dag.from_nextflow` stores for job/nf/scan.nf over cw's profile (cloud/tests/test_run_dag.py)
+// What `disky_cloud.run_dag.from_nextflow` stores for job/nf/scan.nf over cw's profile (cloud/tests/test_run_dag.py)
 const node = (id: string) => ({ id, label: id })
 const DAG: Dag = {
   nodes: ['list_source', 'index', 'static_names', 'publish_r2', 'interval_store', 'index_rows', 'post'].map(node),

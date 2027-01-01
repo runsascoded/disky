@@ -1,6 +1,6 @@
 """Tests for the DuckDB out-of-core aggregation path (spec Item B).
 
-Parity target: byte-identical output to `disk_tree.find.index.aggregate`
+Parity target: byte-identical output to `disky.find.index.aggregate`
 (pandas) on the same input, and to `import_listing` on the same listing.
 """
 
@@ -15,13 +15,13 @@ from pathlib import Path
 
 import duckdb
 import pandas as pd
-from disk_tree.blobfs import read_parquet as read_listing
+from disky.blobfs import read_parquet as read_listing
 import pytest
 
-from disk_tree.find import aggregate as aggregate_pandas
-from disk_tree.find.aggregate_duckdb import aggregate_duckdb, aggregate_listing_to_parquet
-from disk_tree.find.import_listing import import_listing
-from disk_tree.listing import prepare_listing
+from disky.find import aggregate as aggregate_pandas
+from disky.find.aggregate_duckdb import aggregate_duckdb, aggregate_listing_to_parquet
+from disky.find.import_listing import import_listing
+from disky.listing import prepare_listing
 
 
 TS = dt.datetime(2026, 7, 28, tzinfo=dt.timezone.utc)
@@ -307,7 +307,7 @@ def test_cli_engine_duckdb_creates_scan(tmp_path: Path):
     root = tmp_path / 'dt-root'
     env = {**os.environ, 'DISKY_ROOT': str(root)}
     r = subprocess.run(
-        [sys.executable, '-m', 'disk_tree.cli.main', 'import',
+        [sys.executable, '-m', 'disky.cli.main', 'import',
          '-e', 'duckdb', '-l', str(listing), '-b', 'b1', '-t', TS.isoformat()],
         env=env, capture_output=True, text=True, check=False,
     )
@@ -477,7 +477,7 @@ def test_oversized_keys_split_recursively(tmp_path: Path, partition_files: int, 
 
 
 def test_batch_partitions_packing():
-    from disk_tree.find.aggregate_duckdb import _batch_partitions
+    from disky.find.aggregate_duckdb import _batch_partitions
     parts = [('a', 1), ('b', 1), ('c', 4), ('d', 1), ('e', 2), ('f', 20), ('g', 1)]
     assert _batch_partitions(parts, 5) == [['a', 'b'], ['c', 'd'], ['e'], ['f'], ['g']]
     assert _batch_partitions(parts, 0) == [[k] for k, _ in parts]
@@ -562,7 +562,7 @@ def test_cli_engine_duckdb_partitioned_file_backed_creates_scan(tmp_path: Path):
     db_dir.mkdir()
     env = {**os.environ, 'DISKY_ROOT': str(root)}
     r = subprocess.run(
-        [sys.executable, '-m', 'disk_tree.cli.main', 'import',
+        [sys.executable, '-m', 'disky.cli.main', 'import',
          '-e', 'duckdb', '-l', str(listing), '-b', 'b1', '-t', TS.isoformat(),
          '-k', '1', '-P', '1', '-d', str(db_dir)],
         env=env, capture_output=True, text=True, check=False,

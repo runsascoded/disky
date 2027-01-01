@@ -10,7 +10,7 @@ A static name index run's drill (`static_drill build -k task`, one Batch job of 
 
 ### Mechanism
 
-`dt_cloud.checkpoint` (generic, not drill-specific):
+`disky_cloud.checkpoint` (generic, not drill-specific):
 
 - `Checkpoint(root, prefix, every_s=, work=)`: a `blobstore.Store` root (a dir, or `gs://` / `r2://` / `s3://`) and a key prefix. `sub(name)` nests (`prefix/name/`).
 - **Steps** — `save(con, step, tables, doc)` / `done(step)` / `load(con, step)`: DuckDB tables as parquet (staged through `work`), then `<step>/done.json` last (the completeness marker: column names + DuckDB types, and the doc). A load recreates each table with its recorded types and casts into it; `HUGEINT`/`UHUGEINT` columns ride as text (DuckDB's parquet writer turns `HUGEINT` into a double, which would corrupt the digests).

@@ -90,7 +90,7 @@ const starter = (r: FleetRun, have: Have): string =>
   (r.trigger_emoji && renders(r.trigger_emoji, have) && r.trigger_emoji) || code('trigger.manual')
 
 /** How many runs a deployment's reply under the post lists: as many as its quiet run thread's rolling reply
- *  (`dt_cloud.nominal` `trail`). */
+ *  (`disky_cloud.nominal` `trail`). */
 export const TRAIL_RUNS = 10
 
 const two = (n: number) => String(n).padStart(2, '0')
@@ -120,7 +120,7 @@ function why(r: FleetRun): string | null {
   }
 }
 
-/** A run's line in its deployment's reply, as its quiet run thread's rolling reply lists it (`dt_cloud.nominal`
+/** A run's line in its deployment's reply, as its quiet run thread's rolling reply lists it (`disky_cloud.nominal`
  *  `reply` / `running`): its outcome's emoji, its trigger (a manual run's starter, `starter`), its start linked to its
  *  record, then `running`, or its duration and, when it isn't ok, why. */
 export function runLine(d: Pick<FleetDeployment, 'url'>, r: FleetRun, emoji: Emoji = DEFAULT_EMOJI, have: Have = null): string {

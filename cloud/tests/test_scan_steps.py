@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import scan_steps as S
-from dt_cloud.cli import main
-from dt_cloud.scan_profile import parse
+from disky_cloud import scan_steps as S
+from disky_cloud.cli import main
+from disky_cloud.scan_profile import parse
 
 
 def profile(tmp_path: Path, **kw):
@@ -88,8 +88,8 @@ def test_list_imports_and_skips_when_done(tmp_path, env, monkeypatch):
     c = ctx(tmp_path, env)
     S.list_source(c, "s3://a")
     assert c.sh_impl.calls == [
-        "<python> -m disk_tree bulk-list -a s3://a -E https://s3.example.org -o <tmp>/t/dt-scan/2026-10-16T1200/listing/a -P 4 -w 8 -x clear",
-        "<python> -m disk_tree import -e stream -j 16 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/a/shard-*.parquet -b a",
+        "<python> -m disky bulk-list -a s3://a -E https://s3.example.org -o <tmp>/t/dt-scan/2026-10-16T1200/listing/a -P 4 -w 8 -x clear",
+        "<python> -m disky import -e stream -j 16 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/a/shard-*.parquet -b a",
     ]
     assert (tmp_path / "data/l2/2026-10-16T1200/a.parquet").read_text() == "l2 of a"
     again = ctx(tmp_path, env)
@@ -154,8 +154,8 @@ def test_index_imports_listings_when_list_does_not(tmp_path, env, monkeypatch):
     S.index(c, None)
     w = "<tmp>/t/dt-scan/2026-10-16T1200"
     assert c.sh_impl.calls == [
-        "<python> -m disk_tree import -e stream -j 2 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/lst/2026-10-16T1200/a/shard-*.parquet -b a",
-        "<python> -m disk_tree import -e stream -j 2 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/lst/2026-10-16T1200/b/shard-*.parquet -b b",
+        "<python> -m disky import -e stream -j 2 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/lst/2026-10-16T1200/a/shard-*.parquet -b a",
+        "<python> -m disky import -e stream -j 2 -m -s s3 -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/lst/2026-10-16T1200/b/shard-*.parquet -b b",
         f"dt-cloud index-write -t 2 -o {w}/index a={w}/l2/a/scans/u1.parquet b={w}/l2/b/scans/u1.parquet",
     ]
 
@@ -525,7 +525,7 @@ def test_static_names_catchup_cmd_hands_a_backlog_off(tmp_path, env, monkeypatch
 
 def test_static_names_catchup_cmd_is_the_staged_paths():
     """`catchup_cmd` hands a backlog to a coordinator of the staged path's (`runs add`): not with `gen`."""
-    from dt_cloud.scan_profile import ProfileError
+    from disky_cloud.scan_profile import ProfileError
 
     d = hf_profile()
     with pytest.raises(ProfileError) as e:
@@ -691,9 +691,9 @@ def test_list_weights_from_the_newest_earlier_listing(tmp_path, env, monkeypatch
     S.list_source(c, "gcs://east")
     S.list_source(c, "gcs://eu")
     assert c.sh_impl.calls == [
-        "<python> -m disk_tree bulk-list gcs://east -o gs://dvx/listing/2026-10-16T1200/east -P 32 -w 10 -x clear "
+        "<python> -m disky bulk-list gcs://east -o gs://dvx/listing/2026-10-16T1200/east -P 32 -w 10 -x clear "
         "-W <tmp>/mnt/dvx/listing/2026-10-16T0701/east/*.parquet",
-        "<python> -m disk_tree bulk-list gcs://eu -o gs://dvx/listing/2026-10-16T1200/eu -P 32 -w 10 -x clear",
+        "<python> -m disky bulk-list gcs://eu -o gs://dvx/listing/2026-10-16T1200/eu -P 32 -w 10 -x clear",
     ]
 
 
@@ -914,7 +914,7 @@ def test_soft_steps_classification():
 
 
 def test_receipt_step_uses_a_durable_checkpoint_and_separate_writer_binding(tmp_path, env):
-    from disk_tree.env import name as env_name
+    from disky.env import name as env_name
 
     env.update(R2_ENDPOINT='https://index.example.org')
     opts = {**NL_OPTS, 'access-r2': {'state': 'r2://archive/state.json'},
@@ -940,7 +940,7 @@ def test_the_sites_step_table_is_the_registrys():
 
 
 def test_interval_store_staged_append(tmp_path, env, monkeypatch):
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     ran = []
 
@@ -960,7 +960,7 @@ def test_interval_store_busy_is_a_skip(tmp_path, env, monkeypatch):
     """Exit 4: another coordinator holds the store's lease, and this run appended nothing. The phase is done with a
     skip clause, so /scans reads the scan short until an append holds it, and never takes this run's step for one that
     did an earlier run's work."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     monkeypatch.setattr(scan_runs, "run_grouped", lambda cmd, timeout, grace, **kw: scan_runs.Ran(4, False, None))
     c = gcs_ctx(tmp_path, env, monkeypatch, **{"interval-store": {"profile": "/app/job/interval-store.json"}})
@@ -975,7 +975,7 @@ def test_interval_store_busy_is_a_skip(tmp_path, env, monkeypatch):
 
 def test_interval_store_busy_names_its_holder(tmp_path, env, monkeypatch):
     """Exit 4 with the holder written (`$DT_BUSY_OUT`): the skip clause names the coordinator's job, region and start."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     rec = {"lease": "coordinator", "holder": "iv-catchup-x", "since": "2026-11-25T21:58:00+00:00", "region": "us-east1"}
 
@@ -1018,7 +1018,7 @@ def test_interval_store_compacting_is_deferred(tmp_path, env, monkeypatch, episo
     """Exit 6 (`COMPACTING`): a live compaction holds the generation. Not a skip nor a failure: the phase is done with a
     `deferred:` clause naming the compaction (`interval-store deferral`), and an earlier run's scan still out behind it
     is one warn alert per episode, the scans themselves the trigger."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     monkeypatch.setattr(scan_runs, "run_grouped", lambda cmd, timeout, grace, **kw: scan_runs.Ran(6, False, None))
     c = gcs_ctx(tmp_path, env, monkeypatch, **{"interval-store": {"profile": "/app/job/interval-store.json"}})
@@ -1039,7 +1039,7 @@ def test_interval_store_compacting_is_deferred(tmp_path, env, monkeypatch, episo
 
 def test_interval_store_deferral_unread_is_still_deferred(tmp_path, env, monkeypatch):
     """`deferral` failing leaves only the note's detail out: the phase is still done and deferred, never failed."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     monkeypatch.setattr(scan_runs, "run_grouped", lambda cmd, timeout, grace, **kw: scan_runs.Ran(6, False, None))
     c = gcs_ctx(tmp_path, env, monkeypatch, **{"interval-store": {"profile": "/app/job/interval-store.json"}})
@@ -1054,7 +1054,7 @@ def test_interval_store_deferral_unread_is_still_deferred(tmp_path, env, monkeyp
 
 def test_interval_store_not_next_is_passed_over(tmp_path, env, monkeypatch):
     """Exit 3: the staged append refused the scan, as static-names' does: failed, with the `passed over:` clause."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     monkeypatch.setattr(scan_runs, "run_grouped", lambda cmd, timeout, grace, **kw: scan_runs.Ran(3, False, None))
     c = gcs_ctx(tmp_path, env, monkeypatch, **{"interval-store": {"profile": "/app/job/interval-store.json"}})
@@ -1068,7 +1068,7 @@ def test_interval_store_not_next_is_passed_over(tmp_path, env, monkeypatch):
 
 def _compact_job_ctx(tmp_path, env, monkeypatch, run_grouped):
     """The one-machine append (`interval-store add`) with `compact_job`, over an R2 store whose generation is `g`."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     monkeypatch.setattr(scan_runs, "run_grouped", run_grouped)
     c = gcs_ctx(tmp_path, env, monkeypatch, **{"interval-store": {"store": "r2://x", "timeout": "150m",
@@ -1085,7 +1085,7 @@ def test_interval_store_hands_a_due_compaction_to_a_job(tmp_path, env, monkeypat
     """`compact_job`: the append is `add -J` with the job's profile, this task's image over the profile's; when `add`
     submitted the generation's compaction (`$DT_COMPACT_OUT`), the phase's note names the job, whose run and outcome are
     its own (`/scans`, `batch-events`), and the step is done without waiting on it."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     doc = {"job": "iv-compact-fix-g-2026-10-16t1200-m001", "region": "us-east1", "gen": "g", "manifest": "manifests/2026-10-16T1200.m001.json",
            "why": "level 5: two runs at level 4 (deltas/a, deltas/b)", "submitted": True}
@@ -1109,7 +1109,7 @@ def test_interval_store_hands_a_due_compaction_to_a_job(tmp_path, env, monkeypat
 def test_interval_store_compaction_job_not_submitted_is_a_warning(tmp_path, env, monkeypatch):
     """Exit 7 from `add -J`: the scan is appended and published, but its compaction's job couldn't be submitted. The
     phase is done (no `publish_on_failure` copy, no failed scan), with a note and a warning naming the error."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     doc = {"job": "iv-compact-fix-g-2026-10-16t1200-m001", "region": "us-east1", "gen": "g", "manifest": "manifests/2026-10-16T1200.m001.json",
            "why": "level 5: two runs at level 4 (deltas/a, deltas/b)", "submitted": False, "error": "SubmitFailed: 503 past 300 s"}
@@ -1131,7 +1131,7 @@ def test_interval_store_compaction_job_not_submitted_is_a_warning(tmp_path, env,
 def test_interval_store_compaction_job_defers_the_append(tmp_path, env, monkeypatch):
     """Exit 6 from `add -J`: a live compaction job holds the generation (its holder in `$DT_BUSY_OUT`), nothing was
     appended. Deferred, not failed: the next run's append catches the scan up on the successor."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     rec = {"lease": "compaction", "holder": "iv-compact-fix-g-x", "since": "2026-12-03T20:31:06+00:00", "gen": "g", "to": "g.c001",
            "region": "us-east1", "project": "p"}
@@ -1153,7 +1153,7 @@ def test_interval_store_compaction_job_defers_the_append(tmp_path, env, monkeypa
     (1, {}, []),
 ])
 def test_interval_store_failure_publishes_the_scans_sorts_when_asked(tmp_path, env, monkeypatch, rc, opts, published):
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     monkeypatch.setattr(scan_runs, "run_grouped", lambda cmd, timeout, grace, **kw: scan_runs.Ran(rc, False, None))
     env["R2_ARCHIVE"] = "r2://idx"
@@ -1167,7 +1167,7 @@ def test_interval_store_failure_publishes_the_scans_sorts_when_asked(tmp_path, e
 def test_interval_store_warms_the_series_once_its_append_lands(tmp_path, env, monkeypatch, rc, token, warmed):
     """A landed append changes every size-over-time series' cache key: the step warms them then (`warm-cache -S`, two at a
     time), not hours later at `warm-cache`; only with the site's token, never after a failed append."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     monkeypatch.setattr(scan_runs, "run_grouped", lambda cmd, timeout, grace, **kw: scan_runs.Ran(rc, False, None))
     env["R2_ARCHIVE"] = "r2://idx"
@@ -1184,7 +1184,7 @@ def test_interval_store_adds_from_the_store_or_the_data_store(tmp_path, env, mon
     """The one-machine `add` reads the scans' sorts from the store by default, and from the data store with
     `source: data` (so `publish-r2 -S` needn't copy them; specs/lean-scans.md §1.1); `compact` passes the policy (`-C`);
     a bad `source` is refused."""
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     ran = []
     monkeypatch.setattr(scan_runs, "run_grouped", lambda cmd, timeout, grace, env=None, **kw: (ran.append(" ".join(cmd)), scan_runs.Ran(0, False, None))[1])
@@ -1260,8 +1260,8 @@ def test_hf_list_then_index(tmp_path, env, monkeypatch):
     S.index(c, None)
     w = "<tmp>/t/dt-scan/2026-10-16T1200"
     assert c.sh_impl.calls == [
-        "<python> -m disk_tree bulk-list hf://ns -o <tmp>/data/raw/2026-10-16T1200/ns -w 3 -x clear",
-        "<python> -m disk_tree import -e duckdb -n 4 -m -p storage_class_id -s hf -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/raw/2026-10-16T1200/ns/shard-*.parquet -b ns",
+        "<python> -m disky bulk-list hf://ns -o <tmp>/data/raw/2026-10-16T1200/ns -w 3 -x clear",
+        "<python> -m disky import -e duckdb -n 4 -m -p storage_class_id -s hf -t 2026-10-16T00:00:00+00:00 -l <tmp>/data/raw/2026-10-16T1200/ns/shard-*.parquet -b ns",
         f"dt-cloud path-index -d 2026-10-16T1200 -l <tmp>/data/raw/2026-10-16T1200/ns/*.parquet -o {w}/web",
         f"dt-cloud index-write -t 4 -o {w}/index -T {w}/duckdb-tmp ns={w}/l2/ns/scans/u1.parquet",
     ]
@@ -1289,7 +1289,7 @@ def test_hf_lists_against_the_last_listing(tmp_path, env, monkeypatch, capsys, o
     p["options"]["list"].update(option)
     c = ctx(tmp_path, env, **p)
     S.list_source(c, "hf://ns")
-    assert c.sh_impl.calls == [f"<python> -m disk_tree bulk-list hf://ns -o <tmp>/data/raw/2026-10-16T1200/ns -w 3 -x clear{args}"]
+    assert c.sh_impl.calls == [f"<python> -m disky bulk-list hf://ns -o <tmp>/data/raw/2026-10-16T1200/ns -w 3 -x clear{args}"]
     assert [line for line in capsys.readouterr().err.splitlines() if "earlier completed listing" in line] == logged
 
 
@@ -1359,7 +1359,7 @@ def test_static_names_one_machine_alerts_a_stranded_pin(tmp_path, env, monkeypat
 
 def test_static_names_profile_checks():
     """One path or the other: the staged profile, or the one-machine `gen`; their keys don't mix."""
-    from dt_cloud.scan_profile import ProfileError
+    from disky_cloud.scan_profile import ProfileError
 
     def problems(opts: dict) -> str:
         d = hf_profile()
@@ -1612,8 +1612,8 @@ def test_a_failed_digests_note_says_why(tmp_path, env, monkeypatch, arg, stored,
     only `failed (exit 1)`), and the late call's says how both ended; a recovery's note reads as done, not failed."""
     from contextlib import nullcontext
 
-    from dt_cloud.heartbeat import Tail
-    from dt_cloud.scan_runs import phase_status
+    from disky_cloud.heartbeat import Tail
+    from disky_cloud.scan_runs import phase_status
 
     env.update(SLACK_BOT_TOKEN="x", SLACK_CHANNEL="C1")
     monkeypatch.setattr(S, "digest_handoff", lambda ctx: None)
@@ -1819,7 +1819,7 @@ def test_store_has_reads_with_the_steps_credentials(tmp_path, env, monkeypatch):
             seen.append((self.root, key, os.environ.get("AWS_SHARED_CREDENTIALS_FILE"), os.environ.get("AWS_PROFILE")))
             return True
 
-    import dt_cloud.blobstore as B
+    import disky_cloud.blobstore as B
     monkeypatch.setattr(B, "Store", Store)
     c = ctx(tmp_path, {**env, "AWS_SHARED_CREDENTIALS_FILE": "/t/r2-credentials", "AWS_PROFILE": "step"})
     assert c.store_has("r2://idx", "static-names/G/scans.json") is True
@@ -1836,10 +1836,10 @@ def test_list_r2_source_defaults_to_the_deployments_endpoint(tmp_path, env, monk
     S.list_source(c, "r2://idx")
     S.list_source(c, "r2://other")
     assert c.sh_impl.calls == [
-        "<python> -m disk_tree bulk-list -a r2://idx -E https://r2.example -o <tmp>/t/dt-scan/2026-10-16T1200/listing/idx -P 2 -w 8 -x clear",
-        "<python> -m disk_tree import -e stream -j 2 -m -s r2 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/idx/shard-*.parquet -b idx",
-        "<python> -m disk_tree bulk-list -a r2://other -E https://other.example -o <tmp>/t/dt-scan/2026-10-16T1200/listing/other -P 2 -w 8 -x clear",
-        "<python> -m disk_tree import -e stream -j 2 -m -s r2 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/other/shard-*.parquet -b other",
+        "<python> -m disky bulk-list -a r2://idx -E https://r2.example -o <tmp>/t/dt-scan/2026-10-16T1200/listing/idx -P 2 -w 8 -x clear",
+        "<python> -m disky import -e stream -j 2 -m -s r2 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/idx/shard-*.parquet -b idx",
+        "<python> -m disky bulk-list -a r2://other -E https://other.example -o <tmp>/t/dt-scan/2026-10-16T1200/listing/other -P 2 -w 8 -x clear",
+        "<python> -m disky import -e stream -j 2 -m -s r2 -t 2026-10-16T00:00:00+00:00 -l <tmp>/t/dt-scan/2026-10-16T1200/listing/other/shard-*.parquet -b other",
     ]
 
 
@@ -2608,7 +2608,7 @@ class Notes(Ends):
 def test_vm_pack_on_another_store_needs_its_own_store(tmp_path):
     """Another store's `vm-pack` writes beside its own interval store (its own pointer, a vmd tenant of its own), so its
     profile names that store; one that doesn't would write over the primary's `R2_ARCHIVE` pointer and is refused."""
-    from dt_cloud.scan_profile import ProfileError
+    from disky_cloud.scan_profile import ProfileError
 
     skip = ["bucket-check", "over-time", "warm-cache", "probe", "digest"]
     base = {"list": {"import": True}, "static-names": {"profile": "sn.json"}, "digest": {"template": "t", "config": "c.yml"}}
@@ -2713,7 +2713,7 @@ def test_vm_pack_submits_its_own_batch_job(tmp_path, env):
 
 def test_vm_pack_batch_profile_check():
     """`options.vm-pack.batch`'s keys and types are checked when the profile is read."""
-    from dt_cloud.scan_profile import ProfileError
+    from disky_cloud.scan_profile import ProfileError
 
     def problems(batch) -> str:
         d = hf_profile()

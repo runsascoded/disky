@@ -108,8 +108,9 @@ export const PLAN_SWEEP_RUN_INSERT = `
 `
 
 /** The Batch task's script: expand the run dir's `plan.json` into a manifest (`plan-sweep manifest PLAN_PATH`, the
- *  plan positional), then execute it, pinging the site on exit (success or failure) so it reflects the run now, and
- *  every minute meanwhile, so it records the run's progress file as a sample (`mirrorProgress`) with no page open. */
+ *  plan positional; through the old import name `dt_cloud`, as `sweepDispatch`'s `R2_DT_CLOUD`), then execute it,
+ *  pinging the site on exit (success or failure) so it reflects the run now, and every minute meanwhile, so it records
+ *  the run's progress file as a sample (`mirrorProgress`) with no page open. */
 export const planSweepScript = (runMnt: string, forReal: boolean, minSoftDeleteDays: number): string => [
   'set -euo pipefail',
   `site_refresh() { curl -fsS -m 60 -o /dev/null -H "Authorization: Bearer $SITE_TOKEN" "$SITE_URL/api/plan-sweep/jobs" || true; }`,

@@ -292,7 +292,7 @@ describe('phase spans', () => {
   })
 })
 
-describe('a succeeded run\'s issues, by what their steps declare (`scanSteps.json`: `dt_cloud.scan_steps`)', () => {
+describe('a succeeded run\'s issues, by what their steps declare (`scanSteps.json`: `disky_cloud.scan_steps`)', () => {
   const failed = (name: string, seq = 0, at = 2500): ScanRunPhase => ({ ...phase('b', name, seq, at - 100, at), note: 'failed (exit 1)' })
   const issue = (name: string, recovery: ScanRun | null = null): PhaseIssue => ({ phase: name, outcome: 'failed', recovery })
   const later = run({ run_id: 'c', scan: '2026-10-08', started_ts: 3000, finished_ts: 3600 })
@@ -633,7 +633,7 @@ describe('taskLogsHref', () => {
   })
 })
 
-describe('maintenance runs (compactions, merges: `dt_cloud.maint_runs`)', () => {
+describe('maintenance runs (compactions, merges: `disky_cloud.maint_runs`)', () => {
   const scanRun = run({ run_id: 'scan-1', scan: '2026-10-20T0700', kind: 'scan', started_ts: 1000, finished_ts: 2000 })
   const compact = run({
     run_id: 'iv-1', scan: '2026-10-20T0700', kind: 'compact', status: 'running', started_ts: 3000, finished_ts: null,

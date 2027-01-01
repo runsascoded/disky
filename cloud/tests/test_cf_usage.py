@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.cf_usage import (
+from disky_cloud.cf_usage import (
     CPU_QUANTILES,
     GRAPHQL_URL,
     PRICES,
@@ -162,7 +162,7 @@ def test_generation_sql():
 
 
 def test_generation_cli(tmp_path, monkeypatch):
-    from dt_cloud import cf_usage
+    from disky_cloud import cf_usage
 
     config = tmp_path / 'wrangler.toml'
     config.write_text(WRANGLER)
@@ -354,7 +354,7 @@ def test_snapshot_shape():
 
 
 def test_cli_writes_the_missing_days_to_each_root(tmp_path, monkeypatch):
-    import dt_cloud.cf_usage as M
+    import disky_cloud.cf_usage as M
 
     monkeypatch.setenv("CF_ANALYTICS_TOKEN", "tok\n")
     monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)

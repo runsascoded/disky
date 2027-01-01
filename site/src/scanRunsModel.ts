@@ -76,7 +76,7 @@ export interface OutputDelta extends ScanRunOutput {
   delta_rows: number | null
 }
 
-/** The maintenance kinds (`dt_cloud.maint_runs`): a store's compaction and its merges, each its own Batch job and its own
+/** The maintenance kinds (`disky_cloud.maint_runs`): a store's compaction and its merges, each its own Batch job and its own
  * row on /scans. Their `scan` is the newest scan they fold or carry (so they sort beside it) and their `gen` is
  * `<store>/<gen>` (a compaction's finish: `<store>/<gen> → <new gen>`); they are never a scan's run (`scanRunOf`, the
  * paging, /health's running scans skip them). */
@@ -307,7 +307,7 @@ export const overlappingFailures = (spans: readonly PhaseSpan[]): PhaseSpan[] =>
   spans.filter(s => s.lane !== 0 && phaseStatus(s) === 'failed')
 
 /** A closed phase's explicit skip: its note's `skipped[ (kind)]: reason` clause (at the start or after a comma, e.g.
- * `overlapped, skipped (busy): …`; `dt_cloud.scan_runs.phase_skip`), else null. The phase is done, its work is not.
+ * `overlapped, skipped (busy): …`; `disky_cloud.scan_runs.phase_skip`), else null. The phase is done, its work is not.
  * A verdict's `2 skipped (…)` is no skip clause, nor is a running phase's heartbeat line. */
 export function phaseSkip(p: Pick<ScanRunPhase, 'status' | 'note'>): string | null {
   if (p.status === 'running') return null
@@ -435,7 +435,7 @@ export function defaultSince(phase: string, rows: readonly RunEntries[]): number
   return since
 }
 
-/** A soft step's failure as its step declares it (`dt_cloud.scan_steps.Step`): what it `leaves` short, whether it is a
+/** A soft step's failure as its step declares it (`disky_cloud.scan_steps.Step`): what it `leaves` short, whether it is a
  * `side` step (the scan's data and serving are whole without it), whether a later run's same step `converges` it
  * (does this run's work too), and whether it `checks` (a check, not work: nothing redoes it, a later run's passes or
  * doesn't). */
@@ -495,14 +495,14 @@ export function issueNext(i: Pick<PhaseIssue, 'phase' | 'outcome' | 'detail' | '
   return step?.checks ? `A check: no later run redoes it for this scan, and no later run's ${i.phase} has passed yet.` : 'Not retried: no later run redoes it.'
 }
 
-/** A failed append's `passed over: …` clause (`dt_cloud.scan_steps.PASSED_OVER`: the store's append refused the scan,
+/** A failed append's `passed over: …` clause (`disky_cloud.scan_steps.PASSED_OVER`: the store's append refused the scan,
  * a newer one being in already), at the start of a note's verdict or after a comma. */
 const PASSED_OVER = /(?:^|,\s*)passed over\b/
 
 /** Whether a store's append passed the phase's scan over: no later run's append takes it, so it never converges. */
 export const phasePassedOver = (p: Pick<ScanRunPhase, 'status' | 'note'>): boolean => phaseStatus(p) === 'failed' && PASSED_OVER.test(p.note ?? '')
 
-/** A done phase's `search behind: …` clause (`dt_cloud.scan_steps.probe`: every failure was the search's
+/** A done phase's `search behind: …` clause (`disky_cloud.scan_steps.probe`: every failure was the search's
  * `scan-not-indexed` refusal), else null. */
 export function phaseBehind(p: Pick<ScanRunPhase, 'status' | 'note'>): string | null {
   return p.status === 'done' ? /^search behind: (.+)$/.exec(p.note ?? '')?.[1] ?? null : null
@@ -510,7 +510,7 @@ export function phaseBehind(p: Pick<ScanRunPhase, 'status' | 'note'>): string | 
 
 export const BEHIND = 'search behind'
 
-/** A done phase's `deferred: …` clause (`dt_cloud.scan_steps.deferred_note`: a live compaction held the interval store's
+/** A done phase's `deferred: …` clause (`disky_cloud.scan_steps.deferred_note`: a live compaction held the interval store's
  * generation, so the append waits for a later run's), else null. Neither a skip nor a failure: the scan is published,
  * its store append comes later, and a later run's append marks it recovered (`convergedBy`). */
 export function phaseDeferred(p: Pick<ScanRunPhase, 'status' | 'note'>): string | null {
@@ -827,7 +827,7 @@ export const mapHref = (scan: string, storePath = '/', slug: (id: string) => str
 export const batchHref = (project: string, region: string, job: string, tab: 'details' | 'logs' = 'details'): string =>
   `https://console.cloud.google.com/batch/jobsDetail/regions/${region}/jobs/${job}/${tab}?project=${encodeURIComponent(project)}`
 
-/** The Batch job a busy skip's reason names (`dt_cloud.scan_steps.busy_reason`: `compaction g.c003 → c004 (job <name> in
+/** The Batch job a busy skip's reason names (`disky_cloud.scan_steps.busy_reason`: `compaction g.c003 → c004 (job <name> in
  * <region>, since 21:58Z) holds …`): its name, its region when said, and where the name sits in `text`; else null. */
 export interface ReasonJob { job: string; region: string | null; start: number; end: number }
 export function reasonJob(text: string): ReasonJob | null {
@@ -837,7 +837,7 @@ export function reasonJob(text: string): ReasonJob | null {
   return { job: m[1], region: m[2] ?? null, start, end: start + m[1].length }
 }
 
-/** Where a job a reason names goes: the run it recorded on /scans (`run`: a compaction's or a merge's, `dt_cloud.maint_runs`;
+/** Where a job a reason names goes: the run it recorded on /scans (`run`: a compaction's or a merge's, `disky_cloud.maint_runs`;
  * the newest by that job name), else its Batch console page (`href`: with the project and its region), else null. */
 export function jobTarget(job: string, region: string | null, runs: readonly Pick<ScanRun, 'run_id' | 'job_name' | 'started_ts'>[],
   project: string | null): { run: string } | { href: string } | null {

@@ -9,8 +9,8 @@ import urllib.request
 
 import pytest
 
-from dt_cloud import index_footer
-from dt_cloud.index_footer import D1_RETRIES, _d1_query
+from disky_cloud import index_footer
+from disky_cloud.index_footer import D1_RETRIES, _d1_query
 
 
 def _http_error(code: int) -> urllib.error.HTTPError:
@@ -86,7 +86,7 @@ import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from dt_cloud.index_footer import _group_rows, _schema_json
+from disky_cloud.index_footer import _group_rows, _schema_json
 
 
 def _write_index(path) -> "pq.FileMetaData":
@@ -130,7 +130,7 @@ def test_store_sort_is_version_2_and_sizes_resolve_to_size(tmp_path):
     """A sort the engine cut (`tier` in its metadata; `size`, `kind` columns)
     syncs as `index_schema.version` 2 — how a reader learns the generation has
     objects and a `bysize` sibling — with the group stats off `size`."""
-    from dt_cloud.index_footer import INDEX_VERSION_STORE, extract
+    from disky_cloud.index_footer import INDEX_VERSION_STORE, extract
 
     t = pa.table({
         "path": ["b", "b/x.bin", "b/y"], "size": pa.array([30, 20, 10], pa.int64()),
@@ -146,7 +146,7 @@ def test_store_sort_is_version_2_and_sizes_resolve_to_size(tmp_path):
 
 
 def test_sync_d1_packs_inserts_greedily_under_the_byte_limit(tmp_path, monkeypatch):
-    from dt_cloud.index_footer import sync_d1
+    from disky_cloud.index_footer import sync_d1
 
     md = _write_index(tmp_path / "i.parquet")
     rows = [dict(r) for r in _group_rows(md) * 6]  # 12 group rows (copies; packing only cares about size)
@@ -195,7 +195,7 @@ def test_gc_d1_deletes_only_generations_no_pointer_names(monkeypatch, d1_db):
     every other gen of that date goes, other dates untouched."""
     import re
 
-    from dt_cloud.index_footer import gc_d1
+    from disky_cloud.index_footer import gc_d1
 
     con = d1_db
     row = "(?, ?, ?, ?, 1, 1, 'a', 'b', 1, NULL, NULL, 0, 1, '[]')"
@@ -246,7 +246,7 @@ def test_retire_d1_drops_sort_groups_of_scans_past_the_retention_window(monkeypa
     pointers are untouched."""
     import sqlite3
 
-    from dt_cloud.index_footer import SORT_VARIANTS, retire_d1
+    from disky_cloud.index_footer import SORT_VARIANTS, retire_d1
 
     assert SORT_VARIANTS == ("path", "bysize", "user", "bysize-user")
     con = sqlite3.connect(":memory:")
@@ -297,7 +297,7 @@ def test_retire_d1_refuses_without_a_cold_footer_on_disk(tmp_path, monkeypatch):
     (and reported), written → retired."""
     import sqlite3
 
-    from dt_cloud.index_footer import retire_d1, write_groups_parquet
+    from disky_cloud.index_footer import retire_d1, write_groups_parquet
 
     con = sqlite3.connect(":memory:")
     con.executescript("""
@@ -326,7 +326,7 @@ def test_retire_d1_refuses_without_a_cold_footer_on_disk(tmp_path, monkeypatch):
 
 
 def test_groups_blob_is_the_synced_rows_as_one_document(tmp_path):
-    from dt_cloud.index_footer import groups_blob_path, write_groups_blob
+    from disky_cloud.index_footer import groups_blob_path, write_groups_blob
 
     md = _write_index(tmp_path / "i.parquet")
     schema = {**_schema_json(md), "floor_bytes": 4096}
@@ -352,9 +352,9 @@ def test_groups_parquet_is_the_synced_rows_typed_in_small_stat_groups(tmp_path):
     """The cold footer tier holds exactly the rows `sync_d1` sends D1 (and the
     blob holds, `b_min` included), in rg order, in `row_group_rows`-row
     groups with min/max stats on every pruning column — none on `rg_json`."""
-    from disk_tree.find.groups import FOOTER_COLS, FOOTER_STAT_COLS, read_groups_parquet
+    from disky.find.groups import FOOTER_COLS, FOOTER_STAT_COLS, read_groups_parquet
 
-    from dt_cloud.index_footer import groups_parquet_path, write_groups_parquet
+    from disky_cloud.index_footer import groups_parquet_path, write_groups_parquet
 
     t = pa.table({
         "path": pa.array([f"b/d{i:02d}" for i in range(10)]),
@@ -402,9 +402,9 @@ def test_engine_and_index_sync_write_the_same_cold_footers(tmp_path):
     """The engine's footers (`tiers -g`, the `index` step) and `index-sync -r`'s rewrite of them are byte-identical,
     so a copy racing the rewrite (`publish-r2`, 2026-10-29: a 404 on the replaced generation) reads what it listed, and
     R2 never keeps a footer saying `version` 1 (the dir-only index) for a store sort."""
-    from disk_tree.find.groups import write_groups
+    from disky.find.groups import write_groups
 
-    from dt_cloud.index_footer import groups_blob_path, groups_parquet_path, write_groups_blob, write_groups_parquet
+    from disky_cloud.index_footer import groups_blob_path, groups_parquet_path, write_groups_blob, write_groups_parquet
 
     t = pa.table({"path": pa.array([f"b/d{i:02d}" for i in range(6)]), "depth": pa.array([2] * 6, pa.int64()),
                   "size": pa.array(range(100, 106), pa.int64())})
@@ -439,11 +439,11 @@ def test_index_blob_backfills_the_cold_footer_from_json(tmp_path, monkeypatch):
     beside a tier, never reading the tier's footer — byte-identical to the
     one written from the footer."""
     from click.testing import CliRunner
-    from disk_tree.find.groups import read_groups_parquet
+    from disky.find.groups import read_groups_parquet
 
-    from dt_cloud import cli as C
-    from dt_cloud.cli import main
-    from dt_cloud.index_footer import write_groups_blob, write_groups_parquet
+    from disky_cloud import cli as C
+    from disky_cloud.cli import main
+    from disky_cloud.index_footer import write_groups_blob, write_groups_parquet
 
     logged: list[str] = []  # `err` binds stderr at import: record it instead
     monkeypatch.setattr(C, "err", lambda *a: logged.append(" ".join(map(str, a))))
@@ -483,7 +483,7 @@ def test_d1_queries_read_the_database_id_when_they_run(monkeypatch):
     goes to; none at all is refused."""
     import urllib.request
 
-    from dt_cloud import index_footer as F
+    from disky_cloud import index_footer as F
 
     urls: list[str] = []
 

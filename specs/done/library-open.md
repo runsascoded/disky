@@ -17,7 +17,7 @@ This is also the clean answer to "make the scan location changeable from within 
 - `server.py` — `_cache` dict, `DB_PATH`, per-request reads.
 - `diff_index.py` — reads `_config.SQLITE_PATH` / `_config.ROOT_DIR` **live** (attribute access) → already follows a swap.
 
-One-shot CLIs that `from disk_tree.config import SQLITE_PATH` freeze the value at import — fine, they never swap.
+One-shot CLIs that `from disky.config import SQLITE_PATH` freeze the value at import — fine, they never swap.
 
 ## Design
 

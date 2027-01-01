@@ -14,12 +14,12 @@ import pytest
 from click.testing import CliRunner
 
 from conftest import tree_mem
-from dt_cloud import append_runner as ar
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_store as ist
-from dt_cloud import static_compact as sk
-from dt_cloud import static_names as sn
-from dt_cloud.blobstore import Store
+from disky_cloud import append_runner as ar
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_store as ist
+from disky_cloud import static_compact as sk
+from disky_cloud import static_names as sn
+from disky_cloud.blobstore import Store
 
 from test_compact_level import _static_runner
 from test_interval_append import COMMON, G1, Fake as IvFake
@@ -220,7 +220,7 @@ def test_a_candidate_runners_compact_jobs_pass_n():
 def _compact_params(command: str) -> dict:
     """The `static_merge compact` job command `command`'s arguments as `compact` itself parses them (`-b`: the profile's
     bucket, from the job's env)."""
-    from dt_cloud.static_merge import compact_cmd
+    from disky_cloud.static_merge import compact_cmd
 
     args = command.split("dt_cloud.static_merge compact ", 1)[1].split()
     return compact_cmd.make_context("compact", ["-b", "data", *args]).params
@@ -230,7 +230,7 @@ def test_a_fanned_out_compaction_gets_its_task_count_and_the_profile():
     """`measure_tasks` 3: the compaction runs `-D 3` (not `-F`: `compact_options`' `--read-from`, which refused `3`),
     which `compact` parses as its measure tasks, with the profile inline in `$STATIC_NAMES_PROFILE` (its helper jobs are
     built from it, as the runner's are), which loads back as the runner's own."""
-    from dt_cloud.static_profile import load_profile
+    from disky_cloud.static_profile import load_profile
 
     r = _static_runner(1)
     r.cfg = replace(r.cfg, measure_tasks=3)
@@ -245,7 +245,7 @@ def test_a_fanned_out_compaction_gets_its_task_count_and_the_profile():
 def test_an_anchors_fanned_out_compaction_gets_its_task_count_and_the_profile():
     """`anchor_tasks` 4: the compaction runs `-A 4` (parsed by `compact` as its anchor tasks), with the profile inline
     in `$STATIC_NAMES_PROFILE`, which loads back as the runner's own; with `measure_tasks` too, both flags."""
-    from dt_cloud.static_profile import load_profile
+    from disky_cloud.static_profile import load_profile
 
     r = _static_runner(1)
     r.cfg = replace(r.cfg, anchor_tasks=4)
@@ -307,7 +307,7 @@ def test_r2_publish_gen_order(monkeypatch):
 def test_run_compaction_static(fixture, tmp_path):  # noqa: F811
     """The static store's job (`static_merge compact`'s) over a store dir: forced (`-K`) with runs, its pointer moved,
     no predecessor pruned (`Compactor.prune` off: readers pin `STATIC_GEN`); the CLI reads the same."""
-    from dt_cloud import static_local as sl
+    from disky_cloud import static_local as sl
 
 
     root, scans, _ = fixture
@@ -461,7 +461,7 @@ def test_the_static_promote_checks_r2_for_its_runs_served_files_only(monkeypatch
     """`static_merge promote -r` asks R2 for each run's `R2_SERVED` files, what `r2_publish` copies: a run merged into a
     candidate while it caught up keeps its census and drill state on GCS alone (cw's c005, 12-06: 5 such files refused
     the promote, `static-names/<gen>/deltas/<run>/anchors/census-end.parquet` first)."""
-    from dt_cloud import static_merge as sm
+    from disky_cloud import static_merge as sm
 
     got: dict[str, object] = {}
     monkeypatch.setattr(ar, "promote_gen", lambda store, prefix, gen, **kw: (got.update(gen=gen, **kw), {"gen": gen})[1])
@@ -567,8 +567,8 @@ def test_the_fan_outs_helper_job_is_a_real_stage_job_named_by_the_compactions_sc
     `measure-shard` over the plan, on the `measure` stage's machine, no mount."""
     import re
 
-    from dt_cloud.append_runner import duckdb_args
-    from dt_cloud.static_merge import helper_job
+    from disky_cloud.append_runner import duckdb_args
+    from disky_cloud.static_merge import helper_job
 
     r = _static_runner(1)
     name, spec = helper_job(r, "gs://scr/static-names/compact-checkpoints/g.c001/abc/fold", "measured/plan-2.json", 15, "c0de", "2026-10-23T0702")
@@ -589,8 +589,8 @@ def test_the_fold_fan_outs_helper_job_is_a_real_stage_job_named_by_the_compactio
     mount, spot with retries, recorded under the scan; the arguments parse back through `fold-shard`'s own command."""
     import re
 
-    from dt_cloud.append_runner import duckdb_args
-    from dt_cloud.static_merge import FOLD_STAGE, fold_helper_job, fold_shard_cmd
+    from disky_cloud.append_runner import duckdb_args
+    from disky_cloud.static_merge import FOLD_STAGE, fold_helper_job, fold_shard_cmd
 
     r = _static_runner(1)
     r.cfg = replace(r.cfg, machines={**r.cfg.machines, FOLD_STAGE: "n2-highmem-32"}, ssd_gbs={**r.cfg.ssd_gbs, FOLD_STAGE: 1500})
@@ -617,7 +617,7 @@ def test_a_fold_fanned_out_compaction_gets_its_task_count_and_the_profile():
     """`fold_tasks` 3: the compaction runs `-L 3`, which `compact` parses as its fold tasks (no collision with its other
     options or `compact_options`'), with the profile inline in `$STATIC_NAMES_PROFILE`, which loads back as the
     runner's own; with every fan-out on, all three flags."""
-    from dt_cloud.static_profile import load_profile
+    from disky_cloud.static_profile import load_profile
 
     r = _static_runner(1)
     r.cfg = replace(r.cfg, fold_tasks=3)
@@ -638,7 +638,7 @@ def test_a_fold_fanned_out_compaction_gets_its_task_count_and_the_profile():
 def test_a_profiles_keep_is_the_compactions_k():
     """`keep` 1024: the compaction runs `-k 1024`, which `compact` parses as its new generation's K; unset, no `-k` (the
     generation's K). `STATIC_NAMES_KEEP` sets it too."""
-    from dt_cloud.static_profile import load_profile
+    from disky_cloud.static_profile import load_profile
 
     r = _static_runner(1)
     plain = r.compact_jobs("2026-10-10")[0][1]["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["commands"][1]
@@ -656,8 +656,8 @@ def test_the_anchors_fan_outs_helper_job_is_a_real_stage_job_named_by_the_compac
     `anchor-shard` stage's machine (the profile's `machines` entry when set), no mount, spot with retries."""
     import re
 
-    from dt_cloud.append_runner import duckdb_args
-    from dt_cloud.static_merge import ANCHOR_STAGE, anchor_helper_job
+    from disky_cloud.append_runner import duckdb_args
+    from disky_cloud.static_merge import ANCHOR_STAGE, anchor_helper_job
 
     r = _static_runner(1)
     r.cfg = replace(r.cfg, machines={**r.cfg.machines, ANCHOR_STAGE: "n2-highmem-32"}, ssd_gbs={**r.cfg.ssd_gbs, ANCHOR_STAGE: 1500})

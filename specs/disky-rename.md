@@ -28,7 +28,7 @@ Today there are two: the Python engine CLI `disk-tree` (on PATH via the venv) an
 - `~/Library/Logs/disk-tree/` → `~/Library/Logs/disky/` (the app writes these; app session).
 
 ### 4. Code identifiers (mechanical)
-- Python package `disk_tree` → `disky` (dist name `disk-tree` → `disky`). The `dt-cloud` command is `disky cloud` (Ryan, 2026-12-31; `cli-consolidation.md` P1: the `disky.commands` plugin, `dt-cloud` kept as an alias); whether its package `dt_cloud` / dist `dt-cloud` move too, and with this commit, is open.
+- Python package `disk_tree` → `disky` (dist name `disk-tree` → `disky`). The `dt-cloud` command is `disky cloud` (Ryan, 2026-12-31; `cli-consolidation.md` P1: the `disky.commands` plugin, `dt-cloud` kept as an alias); its package `dt_cloud` → `disky_cloud` and dist `dt-cloud` → `disky-cloud` in the same commit (Ryan, 2027-01-01, #143).
 - npm `@disk-tree/react` → `@disky/react` (dist branch `dist/react` frozen legacy already; `@open-athena/treemap` is unaffected), site package name.
 - Do this in one commit on `cloud` (pure rename + import rewrite), right after a round of merges so deployment branches carry few deltas; git rename detection carries the rest.
 
@@ -52,9 +52,10 @@ The presentation (~10/19) sets a freeze: until then, only changes no deployment 
 | after 10/19 | 3b: deployments set `DISKY_*` | each deployment's `.envrc` / job defs / Batch env, at its own pace; the config dir moves to `~/.config/disky` (one `mv` per Mac) | each session |
 | after a merge round | 4: `disk_tree` → `disky` package rename | one pure-rename commit on `cloud` right after every deployment has merged it, so their deltas are small | root, announced to all sessions first |
 | last | 5: resource names | new deploys born `disky-*` now (examples); existing stacks only alongside another migration of the same resource | each session |
-| after 2–4 everywhere | remove fallbacks | aliases, `DISK_TREE_*` | root |
+| after 2–4 everywhere | remove fallbacks | aliases, `DISK_TREE_*`; once every deployment's live image has step 4: the image-run commands to `disky_cloud` (`IMAGE_PKG`, `static-names.sh`, the site's sweep dispatchers), then the `disk_tree` / `dt_cloud` stubs | root |
 
 Docs (README, AGENTS.md) follow each step: prose says "disky" now; command lines say `disk-tree` until step 2 makes `disky` the command.
 
 ## Status
 - 2026-10-17: spec written (from disky-m3). Step 1: trash folder done on `local` (56a7fe38), laptop/capture tab titles on `local` (f9053265), demo title/description on `cloud`. Step 3a on `cloud`: `disk_tree.env` (`get` reads `DISKY_X`, else `DISK_TREE_X`; children are handed `DISKY_X`); every engine read goes through it (`ROOT`, `SCAN_DIRS`, `R2_ENDPOINT_URL`, `PARQUET_CODEC`, `NOTIFY`, `BACKEND`, `SCAN_BATCH_ROWS`, `PARALLEL_FINALIZE_MIN_ROWS`). No deprecation warning yet: it would only add noise until 3b gives deployments a reason to switch. The config dir waits for 3b (the rule is in step 3: a one-time move, no fallback).
+- 2027-01-01: step 4 on `cloud` (#143, after every deployment merged b59d3f7c7): packages `disk_tree` → `disky`, `dt_cloud` → `disky_cloud`, dists `disk-tree` → `disky`, `dt-cloud` → `disky-cloud` (`uv sync --package disky-cloud`), every reference rewritten. The commands (`disk-tree`, `dt-cloud`, `disky`) are unchanged. The old import names stay as stub packages aliasing the new (`disky.renamed`: the modules themselves, and `python -m`), so job specs, scripts and commands that name them keep working, and commands an image runs keep naming `dt_cloud` (AGENTS.md "The old import names"): a site release and an image release are apart, and gcs's image moves per sha. Deployments: after merging, `git grep -nw -e dt_cloud -e disk_tree` over their own files; move any module still under `cloud/src/dt_cloud/` (hf's `hf_sweep*.py`) to `cloud/src/disky_cloud/`.

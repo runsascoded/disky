@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import pytest
 
-from disk_tree import blobfs, config
+from disky import blobfs, config
 
 pytest.importorskip('fsspec')
 

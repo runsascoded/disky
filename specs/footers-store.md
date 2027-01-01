@@ -497,15 +497,15 @@ Ryan's question was whether every store should move onto one blessed FS. **Mostl
 
 [`0001_init.sql`]: ../site/migrations/cw/0001_init.sql
 [`0006_store_scoped_index.sql`]: ../site/migrations/cw/0006_store_scoped_index.sql
-[`index_footer.py`]: ../cloud/src/dt_cloud/index_footer.py
-[`cli.py`]: ../cloud/src/dt_cloud/cli.py
-[`interval_store.py`]: ../cloud/src/dt_cloud/interval_store.py
-[`interval_append.py`]: ../cloud/src/dt_cloud/interval_append.py
-[`static_names.py`]: ../cloud/src/dt_cloud/static_names.py
-[`static_catalog.py`]: ../cloud/src/dt_cloud/static_catalog.py
-[`static_drill.py`]: ../cloud/src/dt_cloud/static_drill.py
-[`groups.py`]: ../src/disk_tree/find/groups.py
-[`tiers.py`]: ../src/disk_tree/cli/tiers.py
+[`index_footer.py`]: ../cloud/src/disky_cloud/index_footer.py
+[`cli.py`]: ../cloud/src/disky_cloud/cli.py
+[`interval_store.py`]: ../cloud/src/disky_cloud/interval_store.py
+[`interval_append.py`]: ../cloud/src/disky_cloud/interval_append.py
+[`static_names.py`]: ../cloud/src/disky_cloud/static_names.py
+[`static_catalog.py`]: ../cloud/src/disky_cloud/static_catalog.py
+[`static_drill.py`]: ../cloud/src/disky_cloud/static_drill.py
+[`groups.py`]: ../src/disky/find/groups.py
+[`tiers.py`]: ../src/disky/cli/tiers.py
 [`index.ts`]: ../site/functions/_lib/index.ts
 [`view.ts`]: ../site/functions/_lib/view.ts
 [`shared.ts`]: ../site/functions/_lib/shared.ts

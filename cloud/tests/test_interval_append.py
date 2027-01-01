@@ -1,4 +1,4 @@
-"""`dt_cloud.interval_append`: a base generation plus per-scan runs is, version for version, a full rebuild through the
+"""`disky_cloud.interval_append`: a base generation plus per-scan runs is, version for version, a full rebuild through the
 same scan — for the folded path versions (`pvl`), the owner slices (`sv`) and the slices with their path's total
 (`svt`) — with each run read alone and with runs merged on the binary counter; every view at every path and scan read
 over base + runs is the per-scan reference's; and the comparison catches a broken run (mutations). The deferred carries
@@ -22,13 +22,13 @@ import pytest
 from test_interval_store import V2_FROM, _scan_rows, _slice_oracle, _universe, _write
 
 from conftest import tree_mem
-from dt_cloud import append_runner as ar
-from dt_cloud import interval_append as ia
-from dt_cloud import interval_churn as ich
-from dt_cloud import interval_store as ist
-from dt_cloud import static_names as sn
-from dt_cloud.static_append import push_run, run_key
-from dt_cloud.static_profile import Profile, parse_compact_level
+from disky_cloud import append_runner as ar
+from disky_cloud import interval_append as ia
+from disky_cloud import interval_churn as ich
+from disky_cloud import interval_store as ist
+from disky_cloud import static_names as sn
+from disky_cloud.static_append import push_run, run_key
+from disky_cloud.static_profile import Profile, parse_compact_level
 
 #: Four scans in the base (three v1 indexes, one v2 store generation), then four appended (v2, a timed id among them).
 DATES = ["2026-07-30", "2026-07-31", "2026-08-02", "2026-08-03", "2026-08-04", "2026-08-04T1236", "2026-08-05", "2026-08-07"]
@@ -342,7 +342,7 @@ MANIFEST = {"runs": [{"key": "deltas/a_b"}, {"key": "deltas/c"}, {"key": "deltas
 
 
 def test_the_marker_sums_the_ranges_checks():
-    from dt_cloud.interval_verify import failure
+    from disky_cloud.interval_verify import failure
 
     m = ia.append_marker("g", "d", MANIFEST, [_doc(["deltas/a_b", "deltas/c"])] * 2, CUT)
     assert m == {"scan": "d", "gen": "g", "how": "append", "pass": True, "manifest": "manifests/d.json", "runs": ["deltas/a_b", "deltas/c"],
@@ -445,7 +445,7 @@ def served(world):
 
 
 def _views_equal(world, store_for, paths: list[str]) -> int:
-    from dt_cloud.interval_verify import Scan, compare
+    from disky_cloud.interval_verify import Scan, compare
 
     root = world["root"]
     checked = 0
@@ -465,7 +465,7 @@ def _views_equal(world, store_for, paths: list[str]) -> int:
 def test_every_view_at_every_path_and_scan_over_base_and_runs(world, served):
     """The newest manifest's stack (one merged run) and the runs read alone: at every scan, base or appended, every
     path's view (three sizes, whole and one level deep) is the per-scan reference's, tile for tile."""
-    from dt_cloud import interval_read as ir
+    from disky_cloud import interval_read as ir
 
     paths = ["", *sorted({p for p in world["paths"] if "." not in p.rsplit("/", 1)[-1]})]
     last = [served["cut"][r["key"]] for r, _ in world["stacks"]["2026-08-07"]]
@@ -478,8 +478,8 @@ def test_every_view_at_every_path_and_scan_over_base_and_runs(world, served):
 def test_a_view_over_runs_missing_a_close_record_differs(world, served, tmp_path):
     """The reader's half of the mutation check: a run whose close records are dropped leaves versions live past their
     end, and the views at that scan change."""
-    from dt_cloud import interval_read as ir
-    from dt_cloud.interval_verify import Scan, compare
+    from disky_cloud import interval_read as ir
+    from disky_cloud.interval_verify import Scan, compare
 
     s = world["scans"][BASE]
     bad = tmp_path / "bad"
@@ -569,7 +569,7 @@ def test_deferred_carries_end_at_the_pairwise_stacks_byte_for_byte(world, served
     or a merge's revision) lists the old inline pairwise stack — the L2 one N-way merge of three runs, not an L1 then an L2
     — each merged run byte for byte the pairwise one's (deltas and served sorts), the manifest the old publish's but for
     its revision fields; and every view over the last stack is the per-scan reference's."""
-    from dt_cloud import interval_read as ir
+    from disky_cloud import interval_read as ir
 
     a, b, c, d = _ids(world)
     store = _ivstore(laid, tmp_path)

@@ -1,4 +1,4 @@
-"""The path store's search sidecars (`disk_tree.find.search`, spec
+"""The path store's search sidecars (`disky.find.search`, spec
 `path-store-search.md` §2, layout v2): exact name-major rows, postings and
 directory rows for a hand-built `path` sort spanning three 2048-row groups."""
 
@@ -10,7 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from disk_tree.find.search import search_paths, tri_code, write_search
+from disky.find.search import search_paths, tri_code, write_search
 
 N_FILL = 4500
 #: (path, size) in `(depth, path)` order — the `path` sort's order.

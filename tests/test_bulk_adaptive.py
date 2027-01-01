@@ -1,6 +1,6 @@
 """Tests for adaptive range-splitting bulk listing (spec: specs/done/adaptive-listing.md).
 
-The engine runs against :class:`disk_tree.find.bulk_fake.FakeLister` — an
+The engine runs against :class:`disky.find.bulk_fake.FakeLister` — an
 in-memory PagedLister with S3 semantics — so the full worker/donation/merge
 machinery (including real multiprocessing in one smoke test) is exercised
 with zero cloud SDKs. Correctness bar: the union of all shards equals the
@@ -11,10 +11,10 @@ import json
 from pathlib import Path
 
 import pandas as pd
-from disk_tree.blobfs import read_parquet as read_listing
+from disky.blobfs import read_parquet as read_listing
 import pytest
 
-from disk_tree.find.bulk_adaptive import (
+from disky.find.bulk_adaptive import (
     DuplicateKeysError,
     _assert_no_duplicate_keys,
     key_midpoint,
@@ -22,7 +22,7 @@ from disk_tree.find.bulk_adaptive import (
     load_warm_ranges,
     next_prefix,
 )
-from disk_tree.find.bulk_fake import FakeLister, _row
+from disky.find.bulk_fake import FakeLister, _row
 
 
 # ---------- key_midpoint / next_prefix ----------
@@ -70,7 +70,7 @@ def test_open_split_hot_prefix():
     """Unbounded splits bisect at the *observed* divergence position: for keys
     sharing a hot prefix, the split lands inside the prefix (generic
     first-divergence bisection would land past the entire keyspace)."""
-    from disk_tree.find.bulk_adaptive import open_split
+    from disky.find.bulk_adaptive import open_split
     m = open_split('datakit/part000200.bin', 'datakit/part000399.bin')
     assert m is not None
     assert m.startswith('datakit/part000')          # split inside the hot prefix
@@ -202,8 +202,8 @@ def test_stream_import_over_adaptive_shards(tmp_path: Path):
     """Adaptive shards interleave ranges (piecewise-sorted) — exactly what
     `-e stream`'s run-splitting merge consumes. End-to-end identity vs the
     pandas engine over the same shards."""
-    from disk_tree.find.aggregate_stream import aggregate_stream
-    from disk_tree.find.import_listing import import_listing
+    from disky.find.aggregate_stream import aggregate_stream
+    from disky.find.import_listing import import_listing
     from test_aggregate_duckdb import _normalize
 
     _run(_SKEWED, tmp_path, out='listing', threads=4, page_size=5)

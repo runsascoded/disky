@@ -12,7 +12,7 @@ Each long-lived branch differs from its parent only where it must: config, migra
 - **Code scope**: everything except `specs/*`, `screenshots/*`, `*/fixtures/*`, `*/vendor/*`, `*/dist/*`, `site/bench/baselines/*`, `static-names/*` (gcs's DVX outputs), lockfiles and binaries. It is the scope of `~/c/oa/disky-deep-dive/scripts/branch_similarity.py`, so its 10-17 numbers compare a2a (the script reproduces them exactly for gcs, hf, r2, local, m3 and app).
 - **Lag**: `merge-base..parent`, the parent's work not yet merged: commits, lines and the oldest commit's age. Lag is not own delta. A file whose blob already equals the parent's counts as `lag` (the next merge clears it), not as delta.
 - **Lanes** (child → parent): `o/gcs`, `o/cw`, `o/hf`, `o/r2`, `r/local` → `r/cloud`; `r/m3`, `tauri-native-app` (app) → `r/local`.
-- **Parity surfaces** (`one-clone-layout.md`): `packages/*/src`, `src/disk_tree`, `cloud/src`, `site/src`, `site/functions`. An own-delta file there is a **leak** until a rule says why it's intrinsic.
+- **Parity surfaces** (`one-clone-layout.md`): `packages/*/src`, `src/disky`, `cloud/src`, `site/src`, `site/functions`. An own-delta file there is a **leak** until a rule says why it's intrinsic.
 
 ## Numbers
 

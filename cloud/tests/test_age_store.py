@@ -10,10 +10,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import age_store as age
-from dt_cloud.append_runner import GRACE_S
-from dt_cloud.blobstore import Store
-from dt_cloud.interval_export import export_scan, store_gen
+from disky_cloud import age_store as age
+from disky_cloud.append_runner import GRACE_S
+from disky_cloud.blobstore import Store
+from disky_cloud.interval_export import export_scan, store_gen
 
 LAYOUT = "listing/{id}/index/{gen}/age-pyramid-1h.parquet"
 
@@ -158,7 +158,7 @@ def test_first_publication_can_retry_after_data_uploaded(
 
 
 def test_retirement_requires_marker_manifest_and_d1_before_deleting(tmp_path: Path, monkeypatch) -> None:
-    from dt_cloud import index_footer as F
+    from disky_cloud import index_footer as F
 
     src, dst = tmp_path / "source", tmp_path / "age"
     dates = ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"]
@@ -191,7 +191,7 @@ def test_each_retired_scans_footers_go_once_whichever_copy_holds_it(tmp_path: Pa
     its files; a scan on both is cleared once. `--no-d1` clears none."""
     from click.testing import CliRunner
 
-    from dt_cloud import index_footer as F
+    from disky_cloud import index_footer as F
 
     src, copy, dst = tmp_path / "source", tmp_path / "copy", tmp_path / "age"
     for date in ("2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"):

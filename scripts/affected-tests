@@ -2,7 +2,7 @@
 """The test files affected by the changes since REV (committed, staged, unstaged and untracked), one per line,
 relative to the repo root: what `scripts/remote-test -c REV` runs.
 
-A static import graph over `src/disk_tree`, `cloud/src/dt_cloud` and the two test dirs (stdlib `ast`, every
+A static import graph over `src/disky`, `cloud/src/disky_cloud` and the two test dirs (stdlib `ast`, every
 `import` anywhere in a file, function-local ones included; importing `a.b.c` depends on `a`, `a.b` and `a.b.c`):
 - a changed module affects every module that imports it, transitively; a test file is selected when it, or a
   module it reaches, is affected. A suite's `conftest.py` counts as imported by each of its tests.
@@ -18,9 +18,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip())
-PKGS = {"disk_tree": ROOT / "src", "dt_cloud": ROOT / "cloud" / "src"}
+PKGS = {"disky": ROOT / "src", "disky_cloud": ROOT / "cloud" / "src"}
 SUITES = {"tests": ROOT / "tests", "cloud/tests": ROOT / "cloud" / "tests"}
-CLIS = {"dt-cloud": "dt_cloud.cli", "disk-tree": "disk_tree.cli.main"}
+CLIS = {"dt-cloud": "disky_cloud.cli", "disk-tree": "disky.cli.main"}
 WHOLE = {"pyproject.toml", "uv.lock", "cloud/pyproject.toml"}
 err = lambda *a: print(*a, file=sys.stderr)
 

@@ -1,4 +1,4 @@
-"""`dt_cloud.interval_local`: the single-machine `interval-store build` writes the generation the staged path's stages
+"""`disky_cloud.interval_local`: the single-machine `interval-store build` writes the generation the staged path's stages
 write over the same ranges (range files and served sorts, byte for byte), and `interval-store add` appends scans as runs
 that are the staged path's appends byte for byte (the open versions refolded from the published generation, not kept),
 read version for version as a full rebuild, and serve every view at every scan as the per-scan reference does. A URL
@@ -19,13 +19,13 @@ from test_interval_append import _rows, _views_equal, build_full, combine
 from test_interval_store import V2_FROM, _scan_rows, _universe, _write
 
 from conftest import tree_mem
-from dt_cloud import append_runner as ar
-from dt_cloud import blobstore as bs
-from dt_cloud import interval_append as ia
-from dt_cloud import interval_churn as ich
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
-from dt_cloud import static_names as sn
+from disky_cloud import append_runner as ar
+from disky_cloud import blobstore as bs
+from disky_cloud import interval_append as ia
+from disky_cloud import interval_churn as ich
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
+from disky_cloud import static_names as sn
 
 #: Four scans in the base (three v1 indexes, one v2 store generation), then four appended (v2, a timed id among them).
 DATES = ["2026-07-30", "2026-07-31", "2026-08-02", "2026-08-03", "2026-08-04", "2026-08-04T1236", "2026-08-05", "2026-08-07"]
@@ -204,7 +204,7 @@ def test_add_writes_each_scans_parity_marker(world, local, tmp_path):
 def test_changes_counts_the_same_a_group_at_a_time(world, local):
     """`Store.changes` (verify's diff stat) reads its groups in chunks: any chunk size counts what one read does, between
     every pair of consecutive scans, at the root and below."""
-    from dt_cloud import interval_read as ir
+    from disky_cloud import interval_read as ir
 
     st = ir.Store(local["gen"] / "served")
     ts = [s["ts"] for s in world["scans"]]
@@ -217,7 +217,7 @@ def test_changes_counts_the_same_a_group_at_a_time(world, local):
 def test_every_view_at_every_scan_is_the_per_scan_readers(world, local):
     """The generation as the reader opens it (the base's served sorts, the newest manifest's runs' served sorts): at
     every scan, base or appended, every directory's view is the per-scan reference's, tile for tile."""
-    from dt_cloud import interval_read as ir
+    from disky_cloud import interval_read as ir
 
     gen = local["gen"]
     newest = json.loads((gen / "manifests" / f"{DATES[-1]}.m001.json").read_text())
@@ -273,7 +273,7 @@ def test_publish_order():
             "manifests/a.m001.json", "deltas/a_b/meta.json"]
     assert il.publish_order(keys) == ["deltas/a/scans.json", "deltas/a/served/path.parquet", "served/path.parquet", "deltas/a/meta.json",
                                       "deltas/a_b/meta.json", "scans.json", "manifests/a.json", "manifests/a.m001.json"]
-    from dt_cloud.blobstore import publish_steps
+    from disky_cloud.blobstore import publish_steps
 
     assert publish_steps(il.publish_order(keys), il.publish_tier) == [
         ["deltas/a/scans.json", "deltas/a/served/path.parquet", "served/path.parquet"], ["deltas/a/meta.json"], ["deltas/a_b/meta.json"],
@@ -494,7 +494,7 @@ def test_prune_refuses_while_another_holds_the_compaction_lease(world, tmp_path)
     released, `prune` deletes and leaves no lease behind."""
     from datetime import datetime, timezone
 
-    from dt_cloud import interval_compact_job as icj
+    from disky_cloud import interval_compact_job as icj
 
     store = tmp_path / "store"
     _build(world, store, tmp_path / "work-build")
@@ -573,7 +573,7 @@ def test_an_unowned_generation_builds_and_appends_no_slices(unowned):
 def test_an_unowned_generation_is_a_full_rebuild(unowned, tmp_path):
     """Base + the newest manifest's run (merged), and base + the level-0 runs: `build`/`fold` over every scan, version for
     version (`pvl`), and every directory's view at every scan is the per-scan reference's."""
-    from dt_cloud import interval_read as ir
+    from disky_cloud import interval_read as ir
 
     gen, world = unowned["gen"], unowned["world"]
     full = build_full(world["scans"], world["root"], tmp_path / "full", churn=True)
@@ -668,7 +668,7 @@ def test_verify_reads_a_non_gcs_store(world, local, tmp_path):
 def test_verify_keeps_the_markers_of_scans_it_finished_when_killed_later(world, local, tmp_path, monkeypatch):
     """Each scan's marker and the task's summaries so far go up as the scan completes: a task killed on a later scan (an
     OOM in its diffs) keeps every scan before it."""
-    from dt_cloud import interval_verify as iv
+    from disky_cloud import interval_verify as iv
 
     store = tmp_path / "store"
     shutil.copytree(local["store"], store)
@@ -709,7 +709,7 @@ def test_lookup_many_reads_each_group_once_for_what_lookup_answers(world, local,
     """`Store.lookup_many` (verify's diff lookups, base + the newest manifest's runs): at every scan, every path's answer
     is `lookup`'s (a path with no live version, or never listed, is absent), from exactly the groups the per-path
     lookups read, each decoded once."""
-    from dt_cloud import interval_read as ir
+    from disky_cloud import interval_read as ir
 
     gen = local["gen"]
     newest = json.loads((gen / "manifests" / f"{DATES[-1]}.m001.json").read_text())
@@ -733,7 +733,7 @@ def test_lookup_many_reads_each_group_once_for_what_lookup_answers(world, local,
 
 
 def test_one_sided_is_what_diff_looks_up():
-    from dt_cloud import interval_read as ir
+    from disky_cloud import interval_read as ir
 
     a = {"kept": {"x": (5, 1, "dir"), "x/f": (3, 1, "file"), "y": (2, 1, "dir")}}
     b = {"kept": {"x": (6, 1, "dir"), "z": (4, 2, "dir"), "z/g": (4, 1, "file")}}
@@ -751,7 +751,7 @@ def test_one_sided_is_what_diff_looks_up():
 def test_scan_table_reads_as_the_parquet(world, tmp_path, j):
     """`Scan(…, table=)` (verify's per-scan reference, loaded once): every view, lookup and pick is the in-place parquet
     read's, `lookup_many` is `lookup` per path, and `drop` frees the table."""
-    from dt_cloud.interval_verify import Scan, cases_for, compare
+    from disky_cloud.interval_verify import Scan, cases_for, compare
 
     s = world["scans"][j]
     f = str(world["root"] / s["src"])
@@ -786,7 +786,7 @@ def test_verify_diffs_count_changes_only_when_asked(world, local, tmp_path):
     that reads every group with an open or close in the span — only with `-c`, where it is `changes`' count. Either way
     every diff is equal, the one-sided lookups are exercised, and each per-scan sort is gone (its copy deleted, its table
     dropped) once the task moves past it."""
-    from dt_cloud import interval_read as ir
+    from disky_cloud import interval_read as ir
 
     keys = ["changed", "eq", "fold", "from", "iv_cost", "kind", "mismatch", "one_sided", "path", "rows", "t_iv", "t_ref", "to"]
     for extra, with_changes in (((), False), (("-c",), True)):

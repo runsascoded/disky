@@ -31,7 +31,7 @@ Checked on 2026-10-09 around 12:00 UTC (read-only ssh, `gcloud … describe/list
 | VM `ch-store` | us-east1-c, n2-highmem-8 (8 vCPU, 64 GB), on-demand (not spot), RUNNING since 2026-10-04, label `purpose=ch-store`, ephemeral premium external IP (in `tmp/ch-store-ip`, untracked) | `job/ch-store.sh create` (gcloud, **not Pulumi**; nothing in `infra/gcp` references it) | gcs session | see below |
 | Disk `ch-store` | the boot disk, **2,000 GB pd-ssd**, `autoDelete: true`, no snapshot schedule, no snapshots. 505 GB used: ClickHouse 475 GB (`default` 174 GiB, `narrow_fleet_stream_oct05*` 202 GiB, `narrow_central2_*` 61 GiB, `daily_scalar_oct06_*` 28 GiB, smaller experiment DBs), `/data` 20 GB (of which `/data/in` 15 GB is ingest staging) | same | gcs session | the VM |
 | Service account | the VM runs as `gcs-usage-job` (the shared job account; also Batch's). No VM-only account, no key files | `infra/gcp` | gcs | **keep**: Batch uses it |
-| GCS staging | `gs://oa-gcs-usage-dvx/scratch/bench/ch-store/` (1.53 GiB: staged `dt_cloud` / `disk_tree` sources, node scripts, test checkout) | `job/ch-store.sh push`/`test` | gcs session | the VM only |
+| GCS staging | `gs://oa-gcs-usage-dvx/scratch/bench/ch-store/` (1.53 GiB: staged `disky_cloud` / `disky` sources, node scripts, test checkout) | `job/ch-store.sh push`/`test` | gcs session | the VM only |
 | Firewall, static IP | none specific (default `default-allow-ssh` only; the tunnel needs no inbound port) | | | |
 
 ### On the VM
@@ -65,8 +65,8 @@ On `cloud` (shared base; every deployment merges it):
 
 | Path | Size | Live caller |
 |---|---|---|
-| `cloud/src/dt_cloud/chstore/` | 76 modules | `cli.py` only (lazy imports) |
-| `cloud/src/dt_cloud/box/` (`server.py`, `view.py`: the `mem` / `ch` serving box) | 3 modules (chstore + box: 19.4K lines) | `cli.py serve-query` |
+| `cloud/src/disky_cloud/chstore/` | 76 modules | `cli.py` only (lazy imports) |
+| `cloud/src/disky_cloud/box/` (`server.py`, `view.py`: the `mem` / `ch` serving box) | 3 modules (chstore + box: 19.4K lines) | `cli.py serve-query` |
 | `dt-cloud` CLI: `serve-query` + 73 `ch-*` commands (`ch-ingest`, `ch-narrow-*`, `ch-hot-*`, `ch-mega-*`, `ch-dated-*`, `ch-daily-*`, `ch-order-key-*`, …) | in `cli.py` (5,355 lines total) | the VM's scripts |
 | Tests: `cloud/tests/test_ch*.py` (83, incl. `test_chstore.py`, `test_chserve.py`, `test_chnarrow.py`), `test_box{,_admission,_stream}.py`, `test_name_summary.py`, `chserver.py` | 22.2K lines | — |
 | `deploy/serve-query/Dockerfile` | | — |
@@ -133,8 +133,8 @@ Run from `wt/gcs` (its direnv carries the OA CF / GCP credentials) unless noted.
 
 Recommendation: delete the code from the trees, keep it reachable by tag. Nothing live calls it after the cuts above; it is ~19K lines of source and ~22K lines of tests that every `pytest` collection and every reader still pays for.
 
-- **Tag first:** `git tag ch-store-final <cloud commit before the deletion>` (and `ch-store-final-gcs` on `gcs`), so `git show ch-store-final:cloud/src/dt_cloud/chstore/narrow.py` recovers any of it.
-- **Delete on `cloud`:** `cloud/src/dt_cloud/chstore/`, `cloud/src/dt_cloud/box/`, `serve-query` and the 73 `ch-*` commands in `cli.py`, `cloud/tests/test_ch*.py`, `test_box*.py`, `test_name_summary.py`, `chserver.py`, `deploy/serve-query/`; on the site, `_lib/queryBox.ts` and the hand-offs in `api/{subtree,diff,series}.ts`, `api/coarse.ts`, `_lib/hotL1.ts` / `hotL2.ts` and `api/hot-l1.ts` / `hot-l2.ts` (keep `hotParams` / `privateHeaders` / `HOT_SCOPE`, which the static path imports: move them), `askNameBackend` in `_lib/nameSummary.ts` (the static index becomes the only backend; `QUERY_BOX_*` disappear from `NameSummaryEnv`), the `/coarse` and `/hot` pages and their models and tests (`/names` imports from `hotModel.ts`: keep what it uses), the box lines of `wrangler.example.toml`, and `no-box.test.ts` itself once there is no box code left to call.
+- **Tag first:** `git tag ch-store-final <cloud commit before the deletion>` (and `ch-store-final-gcs` on `gcs`), so `git show ch-store-final:cloud/src/disky_cloud/chstore/narrow.py` recovers any of it.
+- **Delete on `cloud`:** `cloud/src/disky_cloud/chstore/`, `cloud/src/disky_cloud/box/`, `serve-query` and the 73 `ch-*` commands in `cli.py`, `cloud/tests/test_ch*.py`, `test_box*.py`, `test_name_summary.py`, `chserver.py`, `deploy/serve-query/`; on the site, `_lib/queryBox.ts` and the hand-offs in `api/{subtree,diff,series}.ts`, `api/coarse.ts`, `_lib/hotL1.ts` / `hotL2.ts` and `api/hot-l1.ts` / `hot-l2.ts` (keep `hotParams` / `privateHeaders` / `HOT_SCOPE`, which the static path imports: move them), `askNameBackend` in `_lib/nameSummary.ts` (the static index becomes the only backend; `QUERY_BOX_*` disappear from `NameSummaryEnv`), the `/coarse` and `/hot` pages and their models and tests (`/names` imports from `hotModel.ts`: keep what it uses), the box lines of `wrangler.example.toml`, and `no-box.test.ts` itself once there is no box code left to call.
 - **Delete on `gcs`:** `job/ch-store.sh`, `job/ch-store/`, `static-names.sh r2` and `ch-answers`, `job/static-names/ch-answers.py`, `catalog-ch-terms.txt`, the `CH_STORE_URL` block in `job/run.sh` and its `batch-submit.sh` passthrough, `job/serving-exp-ch.sh` (and `serving-box-*.sh` if no other experiment needs them), the `infra/cf` query-box block (step 6), the `CLAUDE.md` ClickHouse section.
 - **Keep:** `specs/ch-store.md` (the measurement journal), `filter-query-service*.md`, `serving-options.md`, `specs/architecture/*` (update their status lines to "retired 2026-10-xx"), and the DVX stages under `static-names/2026-10-08{,c}/` whose `cmd`s name `static-names.sh r2` / `ch-answers`: they are provenance for cached outputs and are not rerun.
 

@@ -99,7 +99,8 @@ export const sweepScript = ({ cfg, mode, jobId, buckets, plan, store, reviewed, 
 }
 
 /** `dt-cloud`, reading an `r2://` store: `r2_profile` turns the job's `R2_*` env into the credentials and endpoint a store
- * read takes. */
+ * read takes. Under the package's old import name `dt_cloud`, which every image answers to (newer ones through
+ * `disky.renamed`'s alias), since a site and its image are released apart. */
 const R2_DT_CLOUD = `python -c 'from os import environ; from dt_cloud.scan_steps import r2_profile; env = dict(environ); r2_profile(env); environ.update(env); from dt_cloud.cli import main; main()'`
 
 /** The trap every gcs executor job sets: on exit (success or failure) ping

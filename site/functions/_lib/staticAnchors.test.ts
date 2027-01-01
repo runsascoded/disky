@@ -10,7 +10,7 @@ import { fixture, readJson } from './testStore'
 import { abandoned, BOUND, hangFirst } from './testHang'
 
 // Anchored search (`staticAnchors.ts`) over `fixtures/static-anchors/` (`gen.py`): a base generation of four scans and
-// two runs, built by `dt_cloud.static_anchors` (R = 3, K = 2; 4-row name groups, 5-row suffix groups, 4-row rollup
+// two runs, built by `disky_cloud.static_anchors` (R = 3, K = 2; 4-row name groups, 5-row suffix groups, 4-row rollup
 // groups, 3-entry index groups). Every key's view at every path on every scan of each stack (the base alone, the
 // first run, both) — light, scoped roots and rollups, at three whole-range bounds — equals brute force from the
 // versions (`expected.json`).

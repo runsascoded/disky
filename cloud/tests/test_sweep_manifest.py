@@ -15,8 +15,8 @@ import pytest
 from click.testing import CliRunner
 from pyarrow import fs as pafs
 
-from dt_cloud.staged_plan import CATEGORIES, StagedPlan, parse_plan
-from dt_cloud.sweep_manifest import MANIFEST_SCHEMA, ManifestProgress, build_manifests, minimal_bands, scan_shard
+from disky_cloud.staged_plan import CATEGORIES, StagedPlan, parse_plan
+from disky_cloud.sweep_manifest import MANIFEST_SCHEMA, ManifestProgress, build_manifests, minimal_bands, scan_shard
 
 DATE = "2026-09-01"
 B1, B2, B3 = "data-us-central2", "data-eu-west4", "data-us-west4"
@@ -143,7 +143,7 @@ def test_minimal_bands_drops_nested() -> None:
 
 
 def test_progress_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
-    from dt_cloud import sweep_manifest
+    from disky_cloud import sweep_manifest
 
     monkeypatch.setattr(sweep_manifest.time, "monotonic", lambda: 10.0)
     progress = ManifestProgress(4, 8)
@@ -169,7 +169,7 @@ def test_progress_reports_while_io_blocked(
     monkeypatch: pytest.MonkeyPatch,
     blocked: str,
 ) -> None:
-    from dt_cloud import sweep_manifest
+    from disky_cloud import sweep_manifest
 
     root = tmp_path / "input"
     shard = root / "listing" / DATE / B2 / "shard-00.parquet"
@@ -285,7 +285,7 @@ def test_object_store_output_needs_no_directory_creation(
     monkeypatch: pytest.MonkeyPatch,
     fs_type: str,
 ) -> None:
-    from dt_cloud import sweep_manifest
+    from disky_cloud import sweep_manifest
 
     plan = parse_plan(PLAN)
     buckets = list(plan.buckets)
@@ -355,7 +355,7 @@ def test_pruning_reads_only_sizes_outside_bands(listing: Path) -> None:
 
 
 def test_cli_writes_summary(listing: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     monkeypatch.setattr(cli, "_hard_exit", lambda: None)
     plan_path = tmp_path / "plan.json"
@@ -500,7 +500,7 @@ def test_as_of_nested_items_are_a_union(tmp_path: Path) -> None:
 
 
 def test_cli_summary_names_held_items(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     monkeypatch.setattr(cli, "_hard_exit", lambda: None)
     root = _as_of_root(tmp_path, AS_OF_ROWS)

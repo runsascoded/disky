@@ -1,13 +1,13 @@
-"""`index-gc -F` (`dt_cloud.gen_gc`): delete the files of index generations no
+"""`index-gc -F` (`disky_cloud.gen_gc`): delete the files of index generations no
 D1 pointer names — only under scans that have a `path` pointer, never a
 pointed dir, never one inside the grace period; dry runs delete nothing."""
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli as C
-from dt_cloud import gen_gc as G
-from dt_cloud import index_footer as F
-from dt_cloud.cli import main
+from disky_cloud import cli as C
+from disky_cloud import gen_gc as G
+from disky_cloud import index_footer as F
+from disky_cloud.cli import main
 
 DAY = 86400.0
 NOW = 1_790_000_000.0
@@ -143,7 +143,7 @@ def test_dates_and_store_scope_the_sweep():
 def test_open_store_by_target(monkeypatch):
     """`r2`/`r2://` reach R2 with publish-r2's client; another URL or a dir
     goes through `blobfs`; a bare word is refused, never taken for a dir."""
-    import dt_cloud.publish as P
+    import disky_cloud.publish as P
 
     monkeypatch.setattr(P, "r2_client", lambda: "client")
     monkeypatch.setenv("R2_BUCKET", "serve")
@@ -201,7 +201,7 @@ def test_cli_files_only_over_a_blobfs_root(monkeypatch, tmp_path, url):
 def test_cli_files_only_over_r2_alone(monkeypatch):
     """`index-gc -R -F r2://<bucket>`: the R2 store alone — no GCS store is
     opened and no data bucket is consulted."""
-    import dt_cloud.publish as P
+    import disky_cloud.publish as P
 
     r2 = FakeStore("r2://serve", objects())
     monkeypatch.setattr(P, "r2_client", lambda: None)

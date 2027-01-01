@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from dt_cloud.extras import ATTR_FILE, write_blocked, write_extras
+from disky_cloud.extras import ATTR_FILE, write_blocked, write_extras
 
 
 def test_write_extras(tmp_path: Path):
@@ -23,7 +23,7 @@ def test_write_extras_without_attribution(tmp_path: Path):
 
 
 def test_write_blocked_cuts_at_line_boundaries(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr("dt_cloud.extras.BLOCK", 10)
+    monkeypatch.setattr("disky_cloud.extras.BLOCK", 10)
     lines = ["a/1", "a/2", "b/1", "b/2", "c/1"]  # 4 bytes each with the newline
     assert write_blocked(tmp_path / "x.txt", lines) == {"lines": 5, "bytes": 20, "blocks": 2}
     # block 0 spans a/1..b/1 (0–12 ≥ 10 → cut before b/2), block 1 the rest

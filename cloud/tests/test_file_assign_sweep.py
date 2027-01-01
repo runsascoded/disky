@@ -15,10 +15,10 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.staged_plan import PlanError, StagedPlan, parse_plan, split_object
-from dt_cloud.sweep import Plan, SweepError, build_manifest, execute_plan as cw_execute, load_plan as cw_load_plan
-from dt_cloud.sweep_exec import execute_plan, list_roots, undo_run
-from dt_cloud.sweep_manifest import build_manifests, minimal_items
+from disky_cloud.staged_plan import PlanError, StagedPlan, parse_plan, split_object
+from disky_cloud.sweep import Plan, SweepError, build_manifest, execute_plan as cw_execute, load_plan as cw_load_plan
+from disky_cloud.sweep_exec import execute_plan, list_roots, undo_run
+from disky_cloud.sweep_manifest import build_manifests, minimal_items
 from test_sweep import _FakeStore, _write_l2
 from test_sweep_exec import FakeBlob, FakeClient, _UndoClient, _UndoHandle
 
@@ -130,7 +130,7 @@ def test_manifest_as_of_pins_an_exact_item(tmp_path: Path) -> None:
 
 
 def test_cli_summary_lists_approved_objects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     monkeypatch.setattr(cli, "_hard_exit", lambda: None)
     _shard(tmp_path / "root", DATE, ROWS)

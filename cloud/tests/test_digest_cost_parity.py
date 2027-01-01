@@ -10,9 +10,9 @@ import json
 import os
 from pathlib import Path
 
-from dt_cloud import digest as E
-from dt_cloud import digest_cost as DCo
-from dt_cloud import digest_quota as DC
+from disky_cloud import digest as E
+from disky_cloud import digest_cost as DCo
+from disky_cloud import digest_quota as DC
 
 from digest_examples import GCS_EXAMPLE
 

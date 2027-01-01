@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from dt_cloud import scan_ownership as O
-from dt_cloud.blobstore import Store
-from dt_cloud.scan_profile import parse
+from disky_cloud import scan_ownership as O
+from disky_cloud.blobstore import Store
+from disky_cloud.scan_profile import parse
 
 HEADER = 'task_id\thash\tnative_id\tname\tstatus\texit\tworkdir\n'
 TAIL = 'ab/' + 'c' * 30

@@ -14,11 +14,11 @@ import pytest
 from click.testing import CliRunner
 from requests import Response
 
-from dt_cloud import sweep_reviewed
-from dt_cloud.sweep_exec import undo_run
-from dt_cloud.sweep_manifest import MANIFEST_SCHEMA
-from dt_cloud.sweep_reviewed import execute_manifest, prepare_manifest
-from dt_cloud.sweep_xml import XmlDeleter
+from disky_cloud import sweep_reviewed
+from disky_cloud.sweep_exec import undo_run
+from disky_cloud.sweep_manifest import MANIFEST_SCHEMA
+from disky_cloud.sweep_reviewed import execute_manifest, prepare_manifest
+from disky_cloud.sweep_xml import XmlDeleter
 from test_sweep_exec import FakeBlob, FakeClient, T0, _decisions, _UndoClient, _UndoHandle
 from test_sweep_manifest import AS_OF_PLAN, AS_OF_ROWS, B1, NOW, _as_of_root
 
@@ -396,7 +396,7 @@ def test_a_resume_keeps_a_whole_bucket_of_nulls_flagged(source, tmp_path):
 
 def test_a_refused_run_leaves_its_reason_in_the_run_dir(source, tmp_path, monkeypatch):
     """No `deletion_runs` row yet: `/api/sweep/jobs` reads this for the row and the Slack thread."""
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     directory, plan = source
     rewrite(directory, NULLS)
@@ -415,7 +415,7 @@ def test_a_refused_run_leaves_its_reason_in_the_run_dir(source, tmp_path, monkey
 
 
 def test_a_refused_manifest_step_leaves_its_reason_in_its_output_dir(tmp_path):
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     out = tmp_path / "run" / "source"
     plan = tmp_path / "plan.json"
@@ -630,7 +630,7 @@ D1_PROGRESS = """CREATE TABLE deletion_progress (
 @pytest.fixture
 def d1(monkeypatch):
     """gcs's run tables (the `[cloud]` schema is cw's lineage), behind the executor's `_d1_query`."""
-    from dt_cloud import index_footer
+    from disky_cloud import index_footer
 
     db = sqlite3.connect(":memory:", check_same_thread=False)
     db.row_factory = sqlite3.Row
@@ -650,7 +650,7 @@ def d1(monkeypatch):
 
 def test_a_prefix_with_only_nulls_records_no_band_so_it_stays_staged(source, tmp_path, d1):
     # `unstageDeleted` unstages any item with a band on a succeeded run: a band here would read as swept.
-    from dt_cloud.sweep_exec import record_bands
+    from disky_cloud.sweep_exec import record_bands
 
     directory, plan = source
     two_buckets(directory, plan)
@@ -661,7 +661,7 @@ def test_a_prefix_with_only_nulls_records_no_band_so_it_stays_staged(source, tmp
 
 def test_a_partly_null_prefix_records_no_band_beside_a_clean_one(monkeypatch):
     # With no band it stays staged; the run's totals and `deleted/` log still hold its deletes.
-    from dt_cloud import index_footer, sweep_exec
+    from disky_cloud import index_footer, sweep_exec
 
     sent: list[str] = []
     monkeypatch.setattr(index_footer, "_creds", lambda: ("tok", "acct"))
@@ -678,7 +678,7 @@ def test_a_partly_null_prefix_records_no_band_beside_a_clean_one(monkeypatch):
 
 def test_a_run_with_no_cut_records_every_bucket_undo_must_read(tmp_path, d1):
     # `runBuckets` falls back to the bands' buckets only for a NULL `buckets`, and a bucket can have no band.
-    from dt_cloud.sweep_exec import record_run_start
+    from disky_cloud.sweep_exec import record_run_start
 
     plan = {"date": "2026-01-01", "plan_id": 1, "head": 0, "buckets": {"b2": {}, "b1": {}}}
     record_run_start(plan, "gs://x/nocut", "ann", 1000, True)
@@ -692,7 +692,7 @@ def test_a_run_with_no_cut_records_every_bucket_undo_must_read(tmp_path, d1):
 def test_manifest_then_execute_closes_the_run_with_its_totals(tmp_path, monkeypatch, d1):
     """The dispatched script's two commands, end to end: `sweep manifest` into the run's `source/`, `execute-manifest` into
     the run, as_of holds honored, and the D1 row `sweepReflect` closes keyed by the run dir."""
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     calls = []
     client = FakeClient(blobs={})
@@ -749,7 +749,7 @@ def failure_of(run: Path) -> dict:
 
 def generation_run(command: str, directory: Path, plan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list, Path, list[str]]:
     """The dispatched real run's command line, its real delete seam counted (no `deleter=`: this is what the CLI wires)."""
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     calls = []
     client = FakeClient(blobs={})
@@ -783,12 +783,12 @@ def generation_source(request, source, reviewed_source):
 
 def test_a_real_run_with_no_start_record_refuses_before_any_delete(generation_source, tmp_path, monkeypatch):
     """With no row, a job that then failed would be closed by `sweepReflect` as a real run that deleted nothing."""
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     command, directory, plan = generation_source
     calls, run, args = generation_run(command, directory, plan, tmp_path, monkeypatch)
-    monkeypatch.setattr("dt_cloud.sweep_exec.record_run_start", fail_to_record)
-    monkeypatch.setattr("dt_cloud.sweep_exec.record_run", fail_to_record)
+    monkeypatch.setattr("disky_cloud.sweep_exec.record_run_start", fail_to_record)
+    monkeypatch.setattr("disky_cloud.sweep_exec.record_run", fail_to_record)
     executed = CliRunner().invoke(cli.main, args)
     assert executed.exit_code == 1
     assert calls == []
@@ -798,14 +798,14 @@ def test_a_real_run_with_no_start_record_refuses_before_any_delete(generation_so
 
 def test_a_real_run_with_its_start_record_goes_on_to_delete(generation_source, tmp_path, monkeypatch):
     """The other side of the refusal: the same command line, the same seam, recorded first and then deleting."""
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     command, directory, plan = generation_source
     calls, run, args = generation_run(command, directory, plan, tmp_path, monkeypatch)
     order = []
-    monkeypatch.setattr("dt_cloud.sweep_exec.record_run_start", lambda *_: order.append(len(calls)) or "run")
-    monkeypatch.setattr("dt_cloud.sweep_exec.record_run", lambda *_: "run")
-    monkeypatch.setattr("dt_cloud.sweep_progress.write_samples", lambda *_: None)
+    monkeypatch.setattr("disky_cloud.sweep_exec.record_run_start", lambda *_: order.append(len(calls)) or "run")
+    monkeypatch.setattr("disky_cloud.sweep_exec.record_run", lambda *_: "run")
+    monkeypatch.setattr("disky_cloud.sweep_progress.write_samples", lambda *_: None)
     executed = CliRunner().invoke(cli.main, args)
     assert (executed.exit_code, executed.exception) == (0, None)
     assert order == [0]
@@ -821,11 +821,11 @@ def sweep_plan_dir(tmp_path: Path) -> Path:
 
 
 def test_the_older_execute_refuses_a_real_run_with_no_start_record(tmp_path, monkeypatch):
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     executed_plans = []
-    monkeypatch.setattr("dt_cloud.sweep_exec.record_run_start", fail_to_record)
-    monkeypatch.setattr("dt_cloud.sweep_exec.execute_plan", lambda *args, **kwargs: executed_plans.append(args))
+    monkeypatch.setattr("disky_cloud.sweep_exec.record_run_start", fail_to_record)
+    monkeypatch.setattr("disky_cloud.sweep_exec.execute_plan", lambda *args, **kwargs: executed_plans.append(args))
     plan_dir = sweep_plan_dir(tmp_path)
     executed = CliRunner().invoke(cli.main, ["sweep", "execute", "--for-real", str(plan_dir)])
     assert executed.exit_code == 1
@@ -834,7 +834,7 @@ def test_the_older_execute_refuses_a_real_run_with_no_start_record(tmp_path, mon
 
 
 def test_a_dry_run_goes_on_past_a_failed_start_record(tmp_path, monkeypatch):
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     executed_plans = []
 
@@ -845,9 +845,9 @@ def test_a_dry_run_goes_on_past_a_failed_start_record(tmp_path, monkeypatch):
     logged = []
     monkeypatch.setattr(cli, "err", logged.append)
     monkeypatch.setattr(cli, "_hard_exit", lambda: None)
-    monkeypatch.setattr("dt_cloud.sweep_exec.record_run_start", fail_to_record)
-    monkeypatch.setattr("dt_cloud.sweep_exec.record_run", lambda *_, **__: "run")
-    monkeypatch.setattr("dt_cloud.sweep_exec.execute_plan", execute_plan)
+    monkeypatch.setattr("disky_cloud.sweep_exec.record_run_start", fail_to_record)
+    monkeypatch.setattr("disky_cloud.sweep_exec.record_run", lambda *_, **__: "run")
+    monkeypatch.setattr("disky_cloud.sweep_exec.execute_plan", execute_plan)
     plan_dir = sweep_plan_dir(tmp_path)
     executed = CliRunner().invoke(cli.main, ["sweep", "execute", str(plan_dir)])
     assert (executed.exit_code, executed.exception) == (0, None)
@@ -860,9 +860,9 @@ def test_an_unanswered_delete_ends_the_job_red_after_recording_bands_that_leave_
     """What D1 holds of a run with a failed directory: a finished row and a band counting only the answered deletes, with no
     column for the unanswered one. The nonzero exit is what says the run ended without a result (Batch: FAILED, so
     `sweepReflect` writes the empty digest), and what keeps the site from discounting the run's bands (`scanDeletions`)."""
-    from dt_cloud import cli
+    from disky_cloud import cli
 
-    monkeypatch.setattr("dt_cloud.sweep_progress.write_samples", lambda *_: None)
+    monkeypatch.setattr("disky_cloud.sweep_progress.write_samples", lambda *_: None)
     directory, plan = source
     rows = ROWS[:6]
     rewrite(directory, rows)

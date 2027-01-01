@@ -1,6 +1,6 @@
 # ClickHouse store: append-only history behind the Worker
 
-Status: **retired 2026-10-10.** The VM and its disk are deleted, and the code (`dt_cloud/chstore/`, `box/`, `serve-query`, the `ch-*` commands, the site's box hand-off and the `/hot` and `/coarse` previews) left `cloud` at tag `ch-store-final`. Name search is served by the [static name index](../architecture/static-name-search.md).
+Status: **retired 2026-10-10.** The VM and its disk are deleted, and the code (`disky_cloud/chstore/`, `box/`, `serve-query`, the `ch-*` commands, the site's box hand-off and the `/hot` and `/coarse` previews) left `cloud` at tag `ch-store-final`. Name search is served by the [static name index](../architecture/static-name-search.md).
 
 For the high-level designs, diagrams and production/development distinctions, start with [the architecture overview][architecture-overview].
 
@@ -20,7 +20,7 @@ For the high-level designs, diagrams and production/development distinctions, st
 
 **Incremental feasibility gates:** stable root-to-node ID keys preserve subtree bounds when descendants are added; a bounded real 100K-leaf geometry sample passes exact range sums at 1.73× scalar-only table bytes. Signed own-leaf deltas pass synthetic update/delete/resurrection checks and complete scoped real historical scalar oracles, including a changed full-fleet basename cohort. A persistent single-node reservation journal and isolated identity publisher pass process-death, partial-write, marker interruption, concurrent-reader and pinned-generation checks. A 100K-path identity-only screen takes 0.369 s for bootstrap, 0.153 s for 100 appends and 0.104 s for a no-write retry; an immutable-baseline overlay avoids copying old identity bindings. These are components of a candidate incremental design, not an incremental fleet service or evidence of full-history latency. The next gate is a bounded end-to-end scalar/summary generation using that publication barrier, with maintained range summaries and interrupted-publication/concurrent-reader tests; no billion-row replay is needed to test those failure semantics.
 
-Built on branch `ch-store`: `dt_cloud.chstore`, `serve-query -e ch`, `ch-ingest`, `ch-bench`, `site/functions/_lib/queryBox.ts`, and `job/ch-store.sh`. Earlier central2 results and experiment details remain in §6; production gates are in §7. Architecture references: [serving-options] §4.6 (SCD-2) and §5–6 (suspend/resume, ClickHouse measured), and [filter-query-service] §6.3 (`serve-query`), §7 (code layout) and §8 (serving tiers).
+Built on branch `ch-store`: `disky_cloud.chstore`, `serve-query -e ch`, `ch-ingest`, `ch-bench`, `site/functions/_lib/queryBox.ts`, and `job/ch-store.sh`. Earlier central2 results and experiment details remain in §6; production gates are in §7. Architecture references: [serving-options] §4.6 (SCD-2) and §5–6 (suspend/resume, ClickHouse measured), and [filter-query-service] §6.3 (`serve-query`), §7 (code layout) and §8 (serving tiers).
 
 | Global request | Numeric response (s) | Canonical response (s) | Complete body equal |
 | --- | ---: | ---: | --- |
@@ -41,7 +41,7 @@ The Worker stays in front (auth, edge cache, fallback). It forwards the box-serv
 
 One small VM, suspendable. RAM page cache → the VM's persistent disk (the big middle tier: every scan, every version) → GCS of record (the per-scan path stores, from which the store can always be rebuilt).
 
-## 2. Schema (`dt_cloud.chstore.schema`)
+## 2. Schema (`disky_cloud.chstore.schema`)
 
 ### 2.1 Tables
 
@@ -100,10 +100,10 @@ SRC is the scan's path store `path` sort (a v2 generation's or a v1 index; defau
 
 ## 4. Serving (`dt-cloud serve-query -e ch <clickhouse-url>`)
 
-`dt_cloud.chstore.serve` answers, in the Worker's response shapes, at any ingested scan:
+`disky_cloud.chstore.serve` answers, in the Worker's response shapes, at any ingested scan:
 
 - `/api/subtree`, plain: P's own slices give the threshold `P.b · minArea / (w·h)`; then one read per depth of the children of the paths kept one level up, grouped per path with `sum(size) ≥ thr(depth)`. Exact: bytes are monotone up the tree, so whatever clears a level's threshold has a parent that cleared the shallower one.
-- `/api/subtree?q=`, filtered: the `mem` box's semantics (`dt_cloud.box.view`) in SQL on one session's temporary tables. Candidates by name (`names` → `by_name`), full-path flags, roots = candidates with no matching strict ancestor (a path-only membership set rather than a 20M-row window), and exclusions = the outermost of `neg` charged to their root; net aggregates, synthesized ancestors, and the per-root attenuated subtree level by level. Candidate/root/ancestor intermediates are session-scoped disk-backed MergeTrees and are explicitly dropped as the streamed response ends, keeping those persisted intermediates off RAM and avoiding retention until session expiry. This alone does not bound aggregation memory: the dev server's external GROUP BY spilling threshold is disabled. A positive-only query writes its root rows once. The HTTP box caps response-only match lists at 5,000 and reports `matchesTotal` / `matchesTruncated`; the tree and totals remain exact. The client disables series, table actions and bulk assignment when that auxiliary list is incomplete, and shows the exact count rather than only the drawn roots.
+- `/api/subtree?q=`, filtered: the `mem` box's semantics (`disky_cloud.box.view`) in SQL on one session's temporary tables. Candidates by name (`names` → `by_name`), full-path flags, roots = candidates with no matching strict ancestor (a path-only membership set rather than a 20M-row window), and exclusions = the outermost of `neg` charged to their root; net aggregates, synthesized ancestors, and the per-root attenuated subtree level by level. Candidate/root/ancestor intermediates are session-scoped disk-backed MergeTrees and are explicitly dropped as the streamed response ends, keeping those persisted intermediates off RAM and avoiding retention until session expiry. This alone does not bound aggregation memory: the dev server's external GROUP BY spilling threshold is disabled. A positive-only query writes its root rows once. The HTTP box caps response-only match lists at 5,000 and reports `matchesTotal` / `matchesTruncated`; the tree and totals remain exact. The client disables series, table actions and bulk assignment when that auxiliary list is incomplete, and shows the exact count rather than only the drawn roots.
 - `/api/diff`, plain and filtered: both sides' views at one threshold, the Worker's walk, exact point lookups for the names one side lacks.
 - `/api/series`: every version of P's slices (or of `paths=`, or the depth-1 rows for `split=roots`), summed per scan.
 

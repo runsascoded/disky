@@ -6,8 +6,8 @@ from pathlib import Path
 import pandas as pd
 from click.testing import CliRunner
 
-from dt_cloud.scan_started import listing_started, stamp_started
-from dt_cloud.viz import write_path_index
+from disky_cloud.scan_started import listing_started, stamp_started
+from disky_cloud.viz import write_path_index
 
 STARTS = {"b1": "2026-10-09T04:31:02.123456+00:00", "b2": "2026-10-09T04:30:12.345678+00:00"}
 

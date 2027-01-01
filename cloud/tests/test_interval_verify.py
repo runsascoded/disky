@@ -4,8 +4,8 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from dt_cloud import interval_read as ir
-from dt_cloud.interval_verify import Scan, verify_budget
+from disky_cloud import interval_read as ir
+from disky_cloud.interval_verify import Scan, verify_budget
 
 
 def test_scan_lookup_v2_without_optional_columns(tmp_path):

@@ -1,10 +1,10 @@
 import pytest
 
-from dt_cloud import deploy
-from dt_cloud.access import access_buckets, access_log_bucket
-from dt_cloud.deploy import data_bucket, env, site_token, site_url
-from dt_cloud.gcp import sii_project
-from dt_cloud.sweep import sweep_bucket, sweep_endpoint
+from disky_cloud import deploy
+from disky_cloud.access import access_buckets, access_log_bucket
+from disky_cloud.deploy import data_bucket, env, site_token, site_url
+from disky_cloud.gcp import sii_project
+from disky_cloud.sweep import sweep_bucket, sweep_endpoint
 
 
 def test_set(monkeypatch):

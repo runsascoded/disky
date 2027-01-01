@@ -1,4 +1,4 @@
-"""`dt-cloud interval-store export` (`dt_cloud.interval_export`): every scan of a store — v1 indexes in the base, a v2
+"""`dt-cloud interval-store export` (`disky_cloud.interval_export`): every scan of a store — v1 indexes in the base, a v2
 scan in the base, v2 scans appended as runs (merged by carries) — exported from the store reads back as its original
 per-scan sort, in the store's terms (count and Σ hash of its owner slices, `interval_store.slice_rows_sql`): export ∘
 append is the identity. The v2 exports are `write_tiers`' cut (`path` and `bysize`, the same rows)."""
@@ -11,9 +11,9 @@ import pyarrow.parquet as pq
 from click.testing import CliRunner
 from test_interval_local import DATES, local, world  # noqa: F401 (fixtures)
 
-from dt_cloud import interval_export as ie
-from dt_cloud import interval_store as ist
-from dt_cloud.static_names import U64
+from disky_cloud import interval_export as ie
+from disky_cloud import interval_store as ist
+from disky_cloud.static_names import U64
 
 
 def _digest(path: str, version: int) -> tuple[int, int]:

@@ -56,7 +56,7 @@ Per-parent `unchanged` context (`unchanged: {top, rest}` in today's response) is
 
 ## Status
 
-Implemented 2026-08-28 (`src/disk_tree/diff_index.py`, `cli/diff_index.py`, server `/api/diff/status` + index-backed `/api/compare?recursive=1`, UI poll-and-refetch):
+Implemented 2026-08-28 (`src/disky/diff_index.py`, `cli/diff_index.py`, server `/api/diff/status` + index-backed `/api/compare?recursive=1`, UI poll-and-refetch):
 
 - Build is Arrow-native (scans loaded as Arrow tables with chunks expanded — ~1 GB each vs ~4 GB as pandas — then a full-outer join *per depth*, since rows only ever match at their own depth). Home dir, 6.8M ↔ 7.4M rows: ~4 s load + ~12 s diff, 1.33M index rows, 59 MB. Depths stream to parquet as they finish (`iter_diff_depths`), so only one depth's join output is live at a time: peak RSS 7.3 → 3.8 GB, same bytes out.
 - Serving: root slice 1.5 s (row budget 20K by |Δ| + ancestor spines, `pruned` marks dirs with trimmed descendants), `c/oa` 0.3 s, a leaf dir 30 ms. Before: 45 s / 24 s / 2 s walks.

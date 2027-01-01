@@ -1,4 +1,4 @@
-"""`dt_cloud.heartbeat`: a running phase's live note (its command's latest line, the latest runner stage), written every
+"""`disky_cloud.heartbeat`: a running phase's live note (its command's latest line, the latest runner stage), written every
 interval on a thread that stops with the command, never failing it; secrets scrubbed; output teed unchanged."""
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud import heartbeat as H
-from dt_cloud import scan_steps as S
-from dt_cloud.heartbeat import Heartbeat, Tail, fmt_secs, interval_of, run_teed, scrub
+from disky_cloud import heartbeat as H
+from disky_cloud import scan_steps as S
+from disky_cloud.heartbeat import Heartbeat, Tail, fmt_secs, interval_of, run_teed, scrub
 
 
 class Clock:
@@ -143,7 +143,7 @@ def test_run_teed_without_a_tail_is_subprocess_run():
 def test_the_heads_poll_loop_beats_once_an_interval_unless_supervised(monkeypatch, tmp_path):
     """`scan head` run as the container's entrypoint (no `supervise -H`) beats its run from its 10 s poll loop: at once,
     then once each `$DT_HEARTBEAT_S`; under `supervise` (`$DT_SUPERVISE`) or with the heartbeat off, not at all."""
-    from dt_cloud import scan_head, scan_runs
+    from disky_cloud import scan_head, scan_runs
 
     beats: list[str] = []
     monkeypatch.setattr(scan_runs.JobRun, "beat", lambda self: beats.append(self.run_id))

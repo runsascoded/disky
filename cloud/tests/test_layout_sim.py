@@ -29,9 +29,9 @@ from pathlib import Path
 import pyarrow.parquet as pq
 from click.testing import CliRunner
 
-from dt_cloud.blobstore import Store
-from dt_cloud.cli import main
-from dt_cloud.layout_sim import RUN_BYTES, RUN_GAP, RUN_READS, level_cost, plan_runs, summary
+from disky_cloud.blobstore import Store
+from disky_cloud.cli import main
+from disky_cloud.layout_sim import RUN_BYTES, RUN_GAP, RUN_READS, level_cost, plan_runs, summary
 
 ROOT = Path(__file__).parents[2]
 GEN = ROOT / "site/functions/_lib/fixtures/iv-churn/interval-store/g"

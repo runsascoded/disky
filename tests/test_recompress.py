@@ -14,12 +14,12 @@ import pytest
 from click.testing import CliRunner
 from pandas.testing import assert_frame_equal
 
-from disk_tree import blobfs
-from disk_tree import listing_format as lf
-from disk_tree import recompress as rc
-from disk_tree.cli import cli
-from disk_tree.cli.recompress import _hr
-from disk_tree.storage.base import BLOB_ROW_GROUP_SIZE
+from disky import blobfs
+from disky import listing_format as lf
+from disky import recompress as rc
+from disky.cli import cli
+from disky.cli.recompress import _hr
+from disky.storage.base import BLOB_ROW_GROUP_SIZE
 
 ROOT = 'gcs://b1'
 V1_COLUMNS = [
@@ -125,10 +125,10 @@ def test_v1_to_v2_lossless(tmp_path: Path, codec, writer):
     ]
     assert _ls(str(tmp_path)) == ['a.parquet']
     assert _kv(path) == {
-        'disk_tree.listing_format': '2',
-        'disk_tree.scan_root': 'gcs://b1',
-        'disk_tree.implied': '{"sum_storage_class_id_1":"size"}',
-        'disk_tree.columns': json.dumps(V1_COLUMNS, separators=(',', ':')),
+        'disky.listing_format': '2',
+        'disky.scan_root': 'gcs://b1',
+        'disky.implied': '{"sum_storage_class_id_1":"size"}',
+        'disky.columns': json.dumps(V1_COLUMNS, separators=(',', ':')),
     }
     assert blobfs.read_schema(path).names == [c for c in V1_COLUMNS if c not in ('uri', 'sum_storage_class_id_1')]
     assert _codecs(path) == {codec}
@@ -154,9 +154,9 @@ def test_two_classes_keep_both_pivots(tmp_path: Path):
     path = write_v1(df, str(tmp_path / 'a.parquet'))
     assert rc.recompress(path).implied == {}
     assert _kv(path) == {
-        'disk_tree.listing_format': '2',
-        'disk_tree.scan_root': 'gcs://b1',
-        'disk_tree.columns': json.dumps(list(df.columns), separators=(',', ':')),
+        'disky.listing_format': '2',
+        'disky.scan_root': 'gcs://b1',
+        'disky.columns': json.dumps(list(df.columns), separators=(',', ':')),
     }
     assert blobfs.read_schema(path).names == [c for c in df.columns if c != 'uri']
     assert_frame_equal(blobfs.read_parquet(path), df)

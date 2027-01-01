@@ -1,4 +1,4 @@
-"""`dt_cloud.static_merge`: deferred carries. A scan's `publish` only adds its level-0 run; the counter's carries run apart,
+"""`disky_cloud.static_merge`: deferred carries. A scan's `publish` only adds its level-0 run; the counter's carries run apart,
 each merged run published as a revision `manifests/<id>.m<NNN>.json` of the newest manifest. Over real runs (the
 `test_static_append` fixture's scans, a one-scan base and four runs): the stack after each publish and merge, readers over
 every manifest (old and revised) against the rebuild, a merge interrupted at each step leaving the store servable and
@@ -14,10 +14,10 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_append as sa
-from dt_cloud import static_catalog as sc
-from dt_cloud import static_merge as sm
-from dt_cloud import static_names as sn
+from disky_cloud import static_append as sa
+from disky_cloud import static_catalog as sc
+from disky_cloud import static_merge as sm
+from disky_cloud import static_names as sn
 
 from test_static_append import TERMS, V, _catalog, _combine, _reader, _sx
 from test_static_catalog import _gen
@@ -471,7 +471,7 @@ def test_a_tier_killed_in_the_pool_reruns_alone(chain, tmp_path, monkeypatch):
         calls.append((args[0], False))
         return real(*args)
 
-    from disk_tree import spawned
+    from disky import spawned
 
     spawn_pool = spawned.spawn_pool
 
@@ -639,7 +639,7 @@ def test_publish_refuses_a_rewrite_and_a_run_without_its_files(chain, tmp_path):
 
 def test_anchors_and_drill_readers_take_the_newest_revision(chain, tmp_path):
     """The Python readers that find the newest manifest on a mount (`static_anchors`) take revisions as the Worker does."""
-    from dt_cloud.static_anchors import _manifest_runs
+    from disky_cloud.static_anchors import _manifest_runs
 
     a, b, c = chain["runs"][:3]
     store = _store(chain, tmp_path / "static-names")

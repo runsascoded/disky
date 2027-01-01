@@ -2,7 +2,7 @@
 per page); the lookup follows the pages (one task in five missed its job on 2026-10-16 when it read only the first)."""
 from __future__ import annotations
 
-from dt_cloud import gcp
+from disky_cloud import gcp
 
 URL = "https://batch.googleapis.com/v1/projects/p/locations/r/jobs"
 

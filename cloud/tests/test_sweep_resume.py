@@ -6,7 +6,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud.sweep_reviewed import execute_reviewed
+from disky_cloud.sweep_reviewed import execute_reviewed
 from test_sweep_exec import FakeClient, _decisions
 from test_sweep_reviewed import source
 

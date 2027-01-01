@@ -128,7 +128,7 @@ jobs:
         run: uv sync --frozen --all-extras
 
       - name: Run mypy
-        run: uv run mypy src/disk_tree --ignore-missing-imports
+        run: uv run mypy src/disky --ignore-missing-imports
 
   treemap-widget:
     if: github.event_name != 'workflow_dispatch'
@@ -209,7 +209,7 @@ jobs:
     steps:
       # Full history: a pending D1 recipe (`site/migrations/*.sql`) is checked
       # against `site/schema.sql` as it was before the recipe landed
-      # (`test_d1_schema.py`, `dt_cloud.d1_schema.pre_image`).
+      # (`test_d1_schema.py`, `disky_cloud.d1_schema.pre_image`).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0

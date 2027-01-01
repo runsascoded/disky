@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud import vm_pack as V
+from disky_cloud import vm_pack as V
 
 GEN = "2026-10-09b.g3.c001"
 
@@ -72,7 +72,7 @@ def test_build_mirrors_the_newest_manifest_and_publishes(tmp_path, fsb):
 def test_build_names_the_stores_class_columns(tmp_path, monkeypatch, cols, given, arg):
     """`fsb pack-slim -C`: the deployment's `interval_store.CLASS_COLS`, by class id, unless `build` is given the
     store's (`vm-pack build -C`: a shared box's checkout packing another deployment's store; specs/vm-mode.md §6.1)."""
-    from dt_cloud import interval_store as ist
+    from disky_cloud import interval_store as ist
     monkeypatch.setattr(ist, "CLASS_COLS", cols)
     p = tmp_path / "fsb"
     p.write_text("""#!/usr/bin/env python3
@@ -316,7 +316,7 @@ def test_job_spec_standard_boot_disk_env_and_secrets():
 def test_submit_once_per_pack(tmp_path, monkeypatch):
     """A job per generation and manifest through `batch.submit_job` (its id idempotent, retried, not waited on); none
     once the pointer names them; `dry_run` submits nothing."""
-    from dt_cloud import batch
+    from disky_cloud import batch
 
     calls = []
     monkeypatch.setattr(batch, "submit_job", lambda spec, jid, region, project, **kw: calls.append((spec, jid, region, project, kw)) or jid)

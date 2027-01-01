@@ -32,7 +32,7 @@ Each deploy differs only in **config** (a `Store` row + wrangler vars/secrets + 
      prices: boolean; marks: boolean; sweep: 'owner'|'plan'; lifecycle?; peer? }
    ```
    gcs vs cw = which rows ship + these flags (`marks`/`sweep`/`prices`/`lifecycle`/`scheme`).
-2. **Env config** (denovo 11/12's real win — per-deploy constants → env): `INDEX_VARIANTS` (which parquet tiers: gcs `path,user`, cw `path`), `BASE_SCOPE`, `EDGE_TRUSTED`, `D1_DB_ID/NAME`, `WARM_PATHS`, `ROOT_LABEL`. Python writer (`cloud/src/dt_cloud/index_footer.py`) + TS reader (`site/functions/_lib/index.ts:indexKey`) mirror the variant set.
+2. **Env config** (denovo 11/12's real win — per-deploy constants → env): `INDEX_VARIANTS` (which parquet tiers: gcs `path,user`, cw `path`), `BASE_SCOPE`, `EDGE_TRUSTED`, `D1_DB_ID/NAME`, `WARM_PATHS`, `ROOT_LABEL`. Python writer (`cloud/src/disky_cloud/index_footer.py`) + TS reader (`site/functions/_lib/index.ts:indexKey`) mirror the variant set.
 3. **Auth as config**: server `BASE_SCOPE` + `EDGE_TRUSTED` (whole-host CF-Access edge gate vs app-gated D1 session); client `VITE_AUTH_MODE` (`edge`|`app`).
 
 ## Division of labor
@@ -52,13 +52,13 @@ gcs's fold-in BASE features (all mgu-owned): guest-chip/grant-subject auth + rea
 
 1. **Public/no-gate auth mode.** Every mgu deploy requires a `baseScope`; `requireViewer` always gates; there is no anonymous mode (only read-only guest share links). r2.rbw.sh + future public clouds need a real `BASE_SCOPE=public` / gate-bypass. **Build it in `site/functions/_lib/auth.ts` + client `AUTH_MODE`.**
 2. **Env-generalize `makeStore`.** `site/functions/_lib/index.ts` hardcodes `endpoint: 'storage.googleapis.com'` + `BUCKET = 'oa-gcs-usage-dvx'` (only HMAC creds are env-driven). Lift `endpoint`/`bucket`/`region`/`prefixes` into `Env` or the `Store` descriptor so r2/s3/gcs each point at their own store. `S3Store` is already S3-compatible; just thread the config.
-3. **r2 variant + D1 + ingestion.** Add an `r2` `Store` row (ctbk/crashes/jc-taxes) + wrangler vars; stand up a D1 + the `dt_cloud` tier/index-sync ingestion (trivial at ctbk/crashes scale) over R2. Deploy `site/` at r2.rbw.sh.
+3. **r2 variant + D1 + ingestion.** Add an `r2` `Store` row (ctbk/crashes/jc-taxes) + wrangler vars; stand up a D1 + the `disky_cloud` tier/index-sync ingestion (trivial at ctbk/crashes scale) over R2. Deploy `site/` at r2.rbw.sh.
 4. **Shared packages as the superset.** `@rdub/treemap` + `@disk-tree/react` live here. cw-s3's `site/` uses `pendingCell` + `tipMode:'dock'` (cw additions) — keep DT's packages a superset (port the deltas; `tipMode` already ported in `76a07ad`).
 5. **Dynamic edge-OG** into `site/` (DT owns it; mgu has only static per-user avatars) — later.
 
 ### Adoption / merge protocol
 
-- disk-tree `cloud` re-seeds `site/`+`cloud/` from `m/cw-s3` (union tip), on top of DT's `main` (`ui/` superset, packages with DT's 199 commits, `src/disk_tree`).
+- disk-tree `cloud` re-seeds `site/`+`cloud/` from `m/cw-s3` (union tip), on top of DT's `main` (`ui/` superset, packages with DT's 199 commits, `src/disky`).
 - DT builds its lane on that base. When mgu lands its converged `main`, DT adopts it (shared cw-s3 ancestry → tractable merge).
 - Endgame (convergence.md step 4 + this doc): DT `cloud` = converged app + DT's generalization layer = the base gcs/cw/r2/future all fork off. gcs/cw history retired.
 
@@ -115,14 +115,14 @@ Caveat: the union was adopted by file-copy (`git checkout m/cw-s3 -- site cloud`
 
 `keep_last_ckpt` (KLC) — the "keep the latest checkpoint, sweep older ones" mark action — is being phased out everywhere (base + gcs + cw). It only made sense in the old mark+sweep world; agent-driven keep marks (e.g. "keep every 10th, back from latest") replaced the need. Removal splits by blast radius:
 
-- **Plumbing — done on `cloud` (`76cdd17`).** The `ck.txt` index-extras sidecar only fed `node.k`, the precise checkpoint-shape flag gating the KLC button. Excised edge/ingestion-only (no marks schema): `dt_cloud.extras` stops emitting `ck.txt` (`write_extras(pfx_df, out_dir)` → `attr.tsv` only); `_lib/extras.ts` `ExtrasView` drops `ck`; `view.ts` stops setting `node.k`; client drops `TreeNode.k`. `looksCkpt` keeps offering the (still-present) button via its heuristics. **`attr.tsv` provenance is untouched** (separate owners concern). Also fixed an r2 500 (empty `ck.txt` on checkpoint-free buckets; reader hardened in `74c48b2`).
+- **Plumbing — done on `cloud` (`76cdd17`).** The `ck.txt` index-extras sidecar only fed `node.k`, the precise checkpoint-shape flag gating the KLC button. Excised edge/ingestion-only (no marks schema): `disky_cloud.extras` stops emitting `ck.txt` (`write_extras(pfx_df, out_dir)` → `attr.tsv` only); `_lib/extras.ts` `ExtrasView` drops `ck`; `view.ts` stops setting `node.k`; client drops `TreeNode.k`. `looksCkpt` keeps offering the (still-present) button via its heuristics. **`attr.tsv` provenance is untouched** (separate owners concern). Also fixed an r2 500 (empty `ck.txt` on checkpoint-free buckets; reader hardened in `74c48b2`).
 - **The mark action — rides mgu's convergence.** `keep_last_ckpt` is a persisted enum with live rows in gcs/cw D1s, in the `CHECK` constraints (all three lineages), edge validators + `totals` decomposition, the client `klcSplits`/`Treemap` barber-pole ring, and a parallel Python planner (`sweep_plan.py`). Enum removal + row migration (`keep_last_ckpt` → `keep`) belongs in the D1-lineage merge, not a separate pass that races it. When the enum is gone, DT does the base-side cleanup of `looksCkpt` + the KLC button/CSS/glyph.
 
 ## US'd from cw-s3 + CI (2026-09-22)
 
 Adoption content-boundary is **`eb3fb63`**. US'd the stable, non-age part of cw-s3's post-boundary delta onto `cloud`: `6b742e2` (diff drawer hover→movement table), `009e6fd` (lifecycle sort), `c4ac05a` (over-time index / obs-axis Phase 1). **Held** the age-index Phase B pyramid redesign (`0519ab7`/`7813a03`/`8f70e51`/`f93024d`) per the phase-7 deferral. The 1C diff treemap + its `contrastEdge` adaptive borders were already here (the `packages/treemap/src/diff/` module + edge logic are byte-identical to cw-s3's; only the core diverges — cloud's superset vs cw-s3's `inlineSizeMinWidth`, a US-next candidate).
 
-CI: `.github/workflows/deploy-r2.yml` gates an auto-deploy to r2.rbw.sh on push to `cloud` behind the hermetic suites (site vitest+tsc, `dt_cloud`+engine pytest incl. e2e backends) + a post-deploy smoke. `dev.r2.rbw.sh` (a Pages preview target for the pre-deploy Playwright e2e) is the next infra step.
+CI: `.github/workflows/deploy-r2.yml` gates an auto-deploy to r2.rbw.sh on push to `cloud` behind the hermetic suites (site vitest+tsc, `disky_cloud`+engine pytest incl. e2e backends) + a post-deploy smoke. `dev.r2.rbw.sh` (a Pages preview target for the pre-deploy Playwright e2e) is the next infra step.
 
 ## pyrmts adoption (2026-09-22) — the age/diff/over-time engine + redundant-scan compression
 
@@ -146,4 +146,4 @@ mgu convergence lives in `m/cw-s3:specs/convergence.md` (+ `denovo-factor.md`, `
 
 ## Naming
 
-`dt_cloud` (renamed from `gcs_usage` on mgu, CLI `dt-cloud`). ✅ **DONE (2026-09-22):** its `webdata` verb was renamed to **`dt-cloud path-index`** (it builds the served path-index tiers + snapshot; `index` would collide with `disk-tree index` = "scan a source"). The function `write_webdata`→`write_path_index`, the CLI command function `build_path_index`; callers (`r2-ingest.sh`, `daily-ingest.yml`) updated. Applied on `cloud` (the base) rather than waiting for convergence — mgu absorbs it on rebase; recorded in the mgu handoff (`specs/disk-tree-as-base.md`).
+`disky_cloud` (renamed from `gcs_usage` on mgu, CLI `dt-cloud`). ✅ **DONE (2026-09-22):** its `webdata` verb was renamed to **`dt-cloud path-index`** (it builds the served path-index tiers + snapshot; `index` would collide with `disk-tree index` = "scan a source"). The function `write_webdata`→`write_path_index`, the CLI command function `build_path_index`; callers (`r2-ingest.sh`, `daily-ingest.yml`) updated. Applied on `cloud` (the base) rather than waiting for convergence — mgu absorbs it on rebase; recorded in the mgu handoff (`specs/disk-tree-as-base.md`).

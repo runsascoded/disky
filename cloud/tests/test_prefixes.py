@@ -7,9 +7,9 @@ import duckdb
 import pandas as pd
 import pytest
 
-from dt_cloud.identity import load_identities
-from disk_tree.listing import prepare_listing
-from dt_cloud.prefixes import deepest_lookup, load_prefix_map
+from disky_cloud.identity import load_identities
+from disky.listing import prepare_listing
+from disky_cloud.prefixes import deepest_lookup, load_prefix_map
 
 IDENTITIES_YAML = """\
 users:
@@ -131,7 +131,7 @@ def test_write_labels_one_table_per_bucket_prefixes_relative(tmp_path: Path, ide
     """DT's `import --label` tables: `(prefix, usr)` per bucket — the bucket-
     wide glob rule lands as `''`, deeper rules lose the bucket, users resolve
     to canonical ids, and a bucket with no rule gets an empty table."""
-    from dt_cloud.viz import write_labels
+    from disky_cloud.viz import write_labels
 
     identities_path = tmp_path / "identities.yaml"
     identities_path.write_text(IDENTITIES_YAML)

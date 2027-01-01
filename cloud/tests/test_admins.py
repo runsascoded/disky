@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import admins
-from dt_cloud.admins import EXIT_UNAVAILABLE, HANDLES_SQL, Drift, HandlesUnavailable, check_cmd, drift, list_handles, org_owners, render
-from dt_cloud.cli import main
+from disky_cloud import admins
+from disky_cloud.admins import EXIT_UNAVAILABLE, HANDLES_SQL, Drift, HandlesUnavailable, check_cmd, drift, list_handles, org_owners, render
+from disky_cloud.cli import main
 
 
 def test_drift_both_directions_case_insensitive() -> None:

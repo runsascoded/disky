@@ -1,6 +1,6 @@
 import pytest
 
-from dt_cloud.age_bench import capture
+from disky_cloud.age_bench import capture
 
 
 def test_capture_records_first_and_repeat_timings_and_exact_answer_parity():
@@ -38,8 +38,8 @@ def test_cli_does_not_hide_cold_failures_with_automatic_retries(tmp_path, monkey
     import json
 
     from click.testing import CliRunner
-    from dt_cloud import deploy, diff_check
-    from dt_cloud.age_bench import age_bench_cmd
+    from disky_cloud import deploy, diff_check
+    from disky_cloud.age_bench import age_bench_cmd
 
     query = {'date': '2026-11-07T1944'}
     cases = tmp_path / 'cases.json'

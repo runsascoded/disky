@@ -2,8 +2,8 @@
 
 import pytest
 
-from dt_cloud.append_runner import latest_pending
-from dt_cloud.interval_append import with_events
+from disky_cloud.append_runner import latest_pending
+from disky_cloud.interval_append import with_events
 
 TOPIC = "projects/p/topics/d-scan-events"
 

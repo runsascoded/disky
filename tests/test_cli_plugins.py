@@ -1,4 +1,4 @@
-"""The engine's root command and its `disky.commands` plugins (`disk_tree.cli.base`): a plugin runs under its name and
+"""The engine's root command and its `disky.commands` plugins (`disky.cli.base`): a plugin runs under its name and
 its aliases, is listed in `--help` under its distribution's summary, and is imported only when it runs."""
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ import pytest
 from click import command, echo
 from click.testing import CliRunner
 
-from disk_tree.cli import base
-from disk_tree.cli.main import cli
+from disky.cli import base
+from disky.cli.main import cli
 
 LOADS: list[str] = []
 

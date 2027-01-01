@@ -1,4 +1,4 @@
-"""The per-path created-day age index (`dt_cloud.index.write_age_index`) and its
+"""The per-path created-day age index (`disky_cloud.index.write_age_index`) and its
 footer extraction (`index_footer` with no `usr` column) — specs/done/age-index.md.
 Both read the store's union (`write_store`), not the per-bucket layer-2s."""
 from pathlib import Path
@@ -8,8 +8,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud.index import AGE_INDEX, write_age_index, write_store
-from dt_cloud.index_footer import extract, groups_blob
+from disky_cloud.index import AGE_INDEX, write_age_index, write_store
+from disky_cloud.index_footer import extract, groups_blob
 
 DAY = 86400
 
@@ -133,7 +133,7 @@ def _read_bin(path: Path) -> list[tuple]:
 def test_age_pyramid_floor_fixed_or_from_the_total(tmp_path: Path):
     """By default the per-path floor is the power of two nearest the fleet's total, over 2^24, so a path just over it comes
     and goes as the total crosses a 2^(n+½) (here 2^30.5, either side); a fixed floor keeps it in both scans."""
-    from dt_cloud.index import write_age_pyramid
+    from disky_cloud.index import write_age_pyramid
 
     def kept(total: int, floor: int | None) -> tuple[int, list[str]]:
         out = tmp_path / f"{total}-{floor}"
@@ -149,7 +149,7 @@ def test_age_pyramid_floor_fixed_or_from_the_total(tmp_path: Path):
 
 
 def test_age_pyramid_bins_and_cascade(tmp_path: Path):
-    from dt_cloud.index import write_age_pyramid
+    from disky_cloud.index import write_age_pyramid
     H = 3600  # one hour of seconds
     # Two objects one hour apart on the same day/month under marin/x, one under
     # marin/y a day later — exercises 1h buckets cascading to 1d and 1mo.

@@ -4,10 +4,10 @@ import os
 
 import pytest
 
-from dt_cloud import interval_compact_verify as icv
-from dt_cloud import scan_retire as sr
-from dt_cloud import store_gen_gc as gc
-from dt_cloud.blobstore import Store
+from disky_cloud import interval_compact_verify as icv
+from disky_cloud import scan_retire as sr
+from disky_cloud import store_gen_gc as gc
+from disky_cloud.blobstore import Store
 
 P = 'interval-store'
 NOW = 1_000_000

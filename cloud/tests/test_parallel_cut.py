@@ -12,11 +12,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_level as ilv
-from dt_cloud import interval_store as ist
-from dt_cloud import static_names as sn
-from dt_cloud.parquet_pages import concat, decode, encode, footer
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_level as ilv
+from disky_cloud import interval_store as ist
+from disky_cloud import static_names as sn
+from disky_cloud.parquet_pages import concat, decode, encode, footer
 
 STAMPS = [1000 * (i + 1) for i in range(6)]
 RG, PAGE = 32, 8
@@ -333,7 +333,7 @@ def test_concat_is_one_writer(page, tmp_path):
 def test_empty_sort_sidecar_bytes(tmp_path) -> None:
     """A sort with no rows: `write_groups` writes one empty row group, the sidecar a fresh build has always had. The
     reference is that writer's whole sequence over the same empty sort, so a change to the empty case changes bytes."""
-    from disk_tree.find.groups import schema_json
+    from disky.find.groups import schema_json
 
     schema = ist.PVL_SCHEMA
     out = tmp_path / "reads.parquet"

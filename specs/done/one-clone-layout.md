@@ -33,7 +33,7 @@ Ryan's decision, 2026-09-28. Consequences:
 Before and after every `git merge cloud` on a deployment branch, run `scripts/branch-audit` (git-didi per surface since the pair's merge-base; pairs and surfaces from `.claude/cp.yml`) and compare.
 
 - **Intrinsic delta** = what a deployment *must* differ in: `site/wrangler.toml` (+ `[env.preview]`), `site/migrations/<store>/`, `site/index.html` + `public/og.jpg`, `cf/__main__.py` (never `cf/cfn_dashboard.py`), `job/` (its cloud's snapshot pipeline), deployment specs and the two READMEs, the deploy/health workflows.
-- **Parity surfaces** — `packages/*/src`, `src/disk_tree`, `cloud/src`, `site/src`, `site/functions` — must print `parity`. A diff there is either base-bound work not yet cherry-picked up, or a regression from a merge. A new surface in the "differ" column after a merge is the alarm.
+- **Parity surfaces** — `packages/*/src`, `src/disky`, `cloud/src`, `site/src`, `site/functions` — must print `parity`. A diff there is either base-bound work not yet cherry-picked up, or a regression from a merge. A new surface in the "differ" column after a merge is the alarm.
 - **Trend**: the intrinsic delta's `--stat` total, appended to the ledger (`specs/branch-parity-discipline.md`) at each merge, should only go down as seams widen (the `Store` registry, `wrangler.toml` `[vars]`, `cf/` per-deployment wiring exist to pull code out of the delta). `tauri-native-app` is the opposite case: a large code delta expected to shrink as pieces merge into `cloud`.
 
 ## Push safety
@@ -46,11 +46,11 @@ Both repos are public, so this is about clutter and confusion, not leakage, but 
 
 ## The rename: disk-tree → disky
 
-Done 2026-09-28: the directory, the GitHub repo (`gh repo rename`; `runsascoded/disk-tree` redirects), the remote URLs, and the Claude session dirs. **Not renamed**: the package and CLI names (`disk_tree` / `disk-tree` on PyPI, `@disk-tree/react`, `dt-cloud`), the `~/.config/disk-tree/` index dir, and the in-repo prose. A project name that differs from its package names is fine indefinitely; renaming those is a code change with its own compat story (no PyPI redirects; `pip install disk-tree` users; the `pip install git+…#subdirectory=cloud` line in the OA docs). Name check that day: PyPI `disky` is free; npm `disky` is taken (a Discord bot framework), so the react package would need the `@disky` org; GitHub `runsascoded/disky` was free. Own spec if ever wanted.
+Done 2026-09-28: the directory, the GitHub repo (`gh repo rename`; `runsascoded/disk-tree` redirects), the remote URLs, and the Claude session dirs. **Not renamed**: the package and CLI names (`disky` / `disk-tree` on PyPI, `@disk-tree/react`, `dt-cloud`), the `~/.config/disk-tree/` index dir, and the in-repo prose. A project name that differs from its package names is fine indefinitely; renaming those is a code change with its own compat story (no PyPI redirects; `pip install disk-tree` users; the `pip install git+…#subdirectory=cloud` line in the OA docs). Name check that day: PyPI `disky` is free; npm `disky` is taken (a Discord bot framework), so the react package would need the `@disky` org; GitHub `runsascoded/disky` was free. Own spec if ever wanted.
 
 ## Open
 
-- **`m3`'s upstream cadence**: the cleanup loop changes the CLI faster than the OA sites change the site, so the root should survey `m3` (`git cp m3`) more often than the OA pair; a growing `m3` delta on `src/disk_tree` means upstream is falling behind, not that `m3` is wrong.
+- **`m3`'s upstream cadence**: the cleanup loop changes the CLI faster than the OA sites change the site, so the root should survey `m3` (`git cp m3`) more often than the OA pair; a growing `m3` delta on `src/disky` means upstream is falling behind, not that `m3` is wrong.
 - **Project auto-approve rules in a linked worktree**: confirm the hook resolves `.claude/hooks/auto-approve.yml` from the worktree root, else the deployments' project rules merge into the root's file.
 - **Memory is shared across worktrees** (Claude Code keys the auto-memory dir by the main worktree), so one `MEMORY.md` serves every session in the clone, sectioned by deployment.
 - **`pre-public-original`** stays local-only (it predates the history purge; never push).

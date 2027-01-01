@@ -1,5 +1,5 @@
 [project]
-name = "disk-tree"
+name = "disky"
 version = "0.1.0"
 description = "Disk/Cloud space usage analyzer"
 readme = "README.md"
@@ -54,12 +54,12 @@ bulk = [
 ]
 
 [project.scripts]
-disky = "disk_tree.cli.main:cli"
-disky-engine = "disk_tree.cli.main:cli"
-disk-tree = "disk_tree.cli.main:cli"
+disky = "disky.cli.main:cli"
+disky-engine = "disky.cli.main:cli"
+disk-tree = "disky.cli.main:cli"
 
 [project.entry-points."fsspec.specs"]
-r2 = "disk_tree.r2fs.R2FileSystem"
+r2 = "disky.r2fs.R2FileSystem"
 
 [dependency-groups]
 dev = [
@@ -84,7 +84,7 @@ members = ["cloud"]
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-packages = ["disk_tree"]
+packages = ["disky", "disk_tree"]
 
 [build-system]
 requires = ["hatchling"]
@@ -102,4 +102,4 @@ exclude = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/disk_tree"]
+packages = ["src/disky", "src/disk_tree"]

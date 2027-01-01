@@ -2,10 +2,10 @@ import json
 
 import pytest
 from click.testing import CliRunner
-from disk_tree.blobfs import read_text
+from disky.blobfs import read_text
 
-from dt_cloud.blobstore import Store
-from dt_cloud.store_audit import audit, store_audit_cmd
+from disky_cloud.blobstore import Store
+from disky_cloud.store_audit import audit, store_audit_cmd
 
 
 def test_inventory_reports_exact_keys_sizes_and_prefix_groups(tmp_path):

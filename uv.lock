@@ -15,8 +15,8 @@ resolution-markers = [
 
 [manifest]
 members = [
-    "disk-tree",
-    "dt-cloud",
+    "disky",
+    "disky-cloud",
 ]
 
 [[package]]
@@ -647,7 +647,7 @@ wheels = [
 ]
 
 [[package]]
-name = "disk-tree"
+name = "disky"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
@@ -739,12 +739,12 @@ dev = [
 ]
 
 [[package]]
-name = "dt-cloud"
+name = "disky-cloud"
 version = "0.1.0"
 source = { editable = "cloud" }
 dependencies = [
     { name = "click" },
-    { name = "disk-tree", extra = ["gcs", "s3"] },
+    { name = "disky", extra = ["gcs", "s3"] },
     { name = "duckdb" },
     { name = "fsspec" },
     { name = "gcsfs" },
@@ -784,7 +784,7 @@ test = [
 requires-dist = [
     { name = "boto3", marker = "extra == 's3'", specifier = ">=1.34" },
     { name = "click", specifier = ">=8.1" },
-    { name = "disk-tree", extras = ["gcs", "s3"], editable = "." },
+    { name = "disky", extras = ["gcs", "s3"], editable = "." },
     { name = "duckdb", specifier = ">=1.0" },
     { name = "fsspec", specifier = ">=2024.0.0" },
     { name = "gcsfs", specifier = ">=2024.0.0" },

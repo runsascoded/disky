@@ -1,5 +1,5 @@
-"""Specs for the `quota` digest template (`dt_cloud.digest_quota`, over the engine
-`dt_cloud.digest`): the pure helpers, the
+"""Specs for the `quota` digest template (`disky_cloud.digest_quota`, over the engine
+`disky_cloud.digest`): the pure helpers, the
 framing-A content (OP + both reply variants, exact strings), the daily keying
 rule, and the monthly-thread converge against a fake Slack client over a local
 snapshot tree.
@@ -19,8 +19,8 @@ import pytest
 from thrds.mrkdwn import to_slack
 from thrds.slack import SlackClient
 
-from dt_cloud import digest as E
-from dt_cloud import digest_quota as D
+from disky_cloud import digest as E
+from disky_cloud import digest_quota as D
 
 from conftest import thrds_fake
 from digest_examples import CW_EXAMPLE, config_file
@@ -879,7 +879,7 @@ def test_scan_triggers():
 
 
 def test_site_triggers(monkeypatch):
-    from dt_cloud import site
+    from disky_cloud import site
 
     calls = []
     res = {"configured": True, "runs": [{"run": {"scan": "2026-09-01T1300", "started_ts": 1, "trigger": "schedule"}}]}
@@ -1016,7 +1016,7 @@ def test_cli_template_alias(alias: str, name: str, tmp_path: Path, monkeypatch):
     """`digest -T cw` converges the `quota` template (`-T gcs`: `cost`), its config's template the name."""
     from click.testing import CliRunner
 
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     calls: list[tuple] = []
     monkeypatch.setattr(E, "converge_slack", lambda *a, **k: calls.append((a, k)) or {})
@@ -1237,7 +1237,7 @@ def test_load_month_as_of(tmp_path: Path):
 def test_as_of_previews_only(tmp_path: Path):
     from click.testing import CliRunner
 
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     r = CliRunner().invoke(cli.main, ["cw-digest", "-C", str(config_file(CFG, tmp_path / "digest.yml")), "-A", "2026-09-01", "-r", str(tmp_path / "snapshots" / "cw"), "-c", "C1", "-t", "xoxb"])
     assert (r.exit_code, r.output.splitlines()[-1]) == (2, "Error: -A/--as-of previews (with -n or -W), never posts or edits (not with -o, -d or -y)")
@@ -1475,7 +1475,7 @@ def test_digest_cli_reply_selector_dry_run(tmp_path: Path, monkeypatch):
     import thrds.slack
     from click.testing import CliRunner
 
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     root = tmp_path / "snapshots" / "cw"
     _publish(root, LEAD + SEPT)
@@ -1510,7 +1510,7 @@ def test_digest_cli_plan(tmp_path: Path, monkeypatch):
     from click.testing import CliRunner
     from thrds.rewrite import Content, Found, Plan
 
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     root = tmp_path / "snapshots" / "cw"
     _publish(root, LEAD + SEPT)
@@ -1544,8 +1544,8 @@ def test_digest_cli_plan(tmp_path: Path, monkeypatch):
 def test_live_settings_override_the_file(monkeypatch):
     """The site's live settings (`GET /api/digest-settings?template=quota`, edited on /admin/slack) replace the file's
     `params` and `quota_marks`; no row, no token or an unreachable site leave the file's; a bad value raises."""
-    from dt_cloud import site
-    from dt_cloud.digest import with_settings
+    from disky_cloud import site
+    from disky_cloud.digest import with_settings
 
     calls: list = []
     rows = {"quota": {"params": "qh,pp", "quota_marks": "runway-hue", "updated_by": "admin", "updated_at": 1}}
@@ -1715,7 +1715,7 @@ def test_backlinks_land_under_the_replies_and_alert_they_name(tmp_path: Path, mo
     scheduled run; none is written twice."""
     import thrds.rewrite
 
-    from dt_cloud.digest_backlinks import Backlink
+    from disky_cloud.digest_backlinks import Backlink
 
     monkeypatch.setattr(thrds.rewrite.time, "sleep", lambda s: None)  # thrds paces its rewrites
     tpl = E.template(replace(CFG, alert_pct=78.3))
@@ -1801,7 +1801,7 @@ class _EditedMeanwhile(_ThreadStore):
 def test_a_backlink_rewrite_that_isnt_written_says_why(capsys):
     """A message the backlinks rewrite doesn't write (here: changed between its read and the write) is a warning naming
     the rewrite's outcome, and doesn't count as showing its backlinks, so the next run tries again."""
-    from dt_cloud.digest_backlinks import Backlink
+    from disky_cloud.digest_backlinks import Backlink
 
     fake = _EditedMeanwhile()
     ts = fake.post("body", "1000.000000").id
@@ -2097,7 +2097,7 @@ def test_cli_pins_only_the_current_month(tmp_path: Path, monkeypatch):
     """`digest -m` names its month: only the current UTC month's converge is `current` (pins)."""
     from click.testing import CliRunner
 
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     calls: list[bool] = []
     monkeypatch.setattr(E, "converge_slack", lambda *a, **k: calls.append(k["current"]) or {})
@@ -2305,7 +2305,7 @@ def test_cli_cw_digest_binds_cw_template(tmp_path: Path, monkeypatch):
     the scan job still reported success) — no `#cw-s3-usage` post for 2026-09-17."""
     from click.testing import CliRunner
 
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     calls: list[tuple] = []
     monkeypatch.setattr(E, "converge_slack", lambda *a, **k: calls.append((a, k)) or {})
@@ -2327,7 +2327,7 @@ def test_cli_cw_digest_binds_cw_template(tmp_path: Path, monkeypatch):
 
 
 def test_render_plot_posts_to_site(monkeypatch, tmp_path: Path):
-    from dt_cloud import site
+    from disky_cloud import site
 
     calls = []
     monkeypatch.setenv("SITE_TOKEN", "tok")
@@ -2349,7 +2349,7 @@ def test_op_sender():
 def test_icons_dir_resolves_beside_the_config_from_a_task_work_dir(tmp_path, monkeypatch):
     """A Nextflow step runs in its task work dir, not /app: the config's relative `icons_dir` resolves against the
     config's repo root (`<app>/job/digest.yml` → `<app>/job/icons-x`), ahead of the cwd (hf's first NF scan: no digest)."""
-    from dt_cloud.cli import _icons_dir
+    from disky_cloud.cli import _icons_dir
 
     app, work = tmp_path / "app", tmp_path / "work" / "ab" / "cd12"
     (app / "job" / "icons-x").mkdir(parents=True)

@@ -251,7 +251,7 @@ impl Default for HexRuns {
     }
 }
 
-/// The static name index's hex-run rule (`site/functions/_lib/hexRuns.ts`, `cloud/src/dt_cloud/hex_runs.py`).
+/// The static name index's hex-run rule (`site/functions/_lib/hexRuns.ts`, `cloud/src/disky_cloud/hex_runs.py`).
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct HexRule {

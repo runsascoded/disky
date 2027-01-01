@@ -1,4 +1,4 @@
-"""`dt_cloud.static_compact_verify`: a compacted static-names generation checked against its predecessor before it is
+"""`disky_cloud.static_compact_verify`: a compacted static-names generation checked against its predecessor before it is
 published (specs/compaction-verify.md, phase 3). A clean compaction passes with every component equal on both sides
 (each key range's versions, the suffix shards per prefix, the name index, the catalog's cells and members, every
 member's drill roots and its recorded digest); each corruption of the new generation (a version dropped, a suffix row
@@ -23,16 +23,16 @@ import pytest
 from click.testing import CliRunner
 
 from conftest import tree_mem
-from dt_cloud import append_runner as ar
-from dt_cloud import generation_gc as ggc
-from dt_cloud import interval_compact_verify as icv
-from dt_cloud import static_append as sa
-from dt_cloud import static_compact as sk
-from dt_cloud import static_compact_verify as scv
-from dt_cloud import static_local as sl
-from dt_cloud import static_names as sn
-from dt_cloud import store_gen_gc as sg
-from dt_cloud.blobstore import Store
+from disky_cloud import append_runner as ar
+from disky_cloud import generation_gc as ggc
+from disky_cloud import interval_compact_verify as icv
+from disky_cloud import static_append as sa
+from disky_cloud import static_compact as sk
+from disky_cloud import static_compact_verify as scv
+from disky_cloud import static_local as sl
+from disky_cloud import static_names as sn
+from disky_cloud import store_gen_gc as sg
+from disky_cloud.blobstore import Store
 
 from test_static_local import _build, _layout, _small_groups
 from test_static_names import fixture, scan_ids  # noqa: F401

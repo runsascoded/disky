@@ -10,11 +10,11 @@ import fsspec
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_anchors as an
-from dt_cloud import static_append as sa
-from dt_cloud import static_names as sn
-from dt_cloud import static_roots as sr
-from dt_cloud.hex_runs import segment_occurs
+from disky_cloud import static_anchors as an
+from disky_cloud import static_append as sa
+from disky_cloud import static_names as sn
+from disky_cloud import static_roots as sr
+from disky_cloud.hex_runs import segment_occurs
 
 from test_static_hex import DATES, H64, R, _gen, _versions, hexfx  # noqa: F401
 
@@ -174,7 +174,7 @@ def test_first_hit_sql_end_equals_segment_occurs(world):
     con = sn.connect(2, "1GB", None)
     con.execute("CREATE TABLE r (k VARCHAR, path VARCHAR)")
     con.executemany("INSERT INTO r VALUES (?, ?)", rows)
-    from dt_cloud.static_catalog import PARENT
+    from disky_cloud.static_catalog import PARENT
 
     got = sorted(con.execute(f"SELECT k, path FROM (SELECT k, path, {PARENT} AS par FROM r) WHERE {an.first_hit_sql('end', 'k', rule=R)}").fetchall())
 

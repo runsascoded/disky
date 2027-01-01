@@ -33,7 +33,7 @@ Each worktree has its own `.venv`: `UV_PROJECT_ENVIRONMENT=$PWD/.venv uv sync --
 
 ## Original open items (2026-10-09; integration items now completed)
 
-1. **The drill stage in `runs add`** (`static_runner.py` `Runner.one`). Put it after shards ∥ catalog and before publish. Make it one Batch job with 2 tasks: `python -m dt_cloud.static_drill build -g GEN -d SCAN_ID -k task` (task 0 long, task 1 short). It is done once `deltas/<id>/drill/meta.json` exists. The R2 job already copies `drill/` with each run (`R2_SERVED`). Add a fake-runner test in `tests/test_static_runner.py`.
+1. **The drill stage in `runs add`** (`static_runner.py` `Runner.one`). Put it after shards ∥ catalog and before publish. Make it one Batch job with 2 tasks: `python -m disky_cloud.static_drill build -g GEN -d SCAN_ID -k task` (task 0 long, task 1 short). It is done once `deltas/<id>/drill/meta.json` exists. The R2 job already copies `drill/` with each run (`R2_SERVED`). Add a fake-runner test in `tests/test_static_runner.py`.
 2. **`publish` merges drill tiers.**
    - `merge_drills` is in place but untested end to end. Test it: publish-style merge (`merge_tiers`), then base ⊕ merged run = base ⊕ separate runs for every view. `test_static_drill.py`'s `merged` stack already checks it against the rebuild and brute force, so add the direct merged-vs-separate equality.
    - The cw agent was applying a quick fix ("no merging of runs that carry `drill/`"). Reconcile it, since `merge_drills` supersedes it.

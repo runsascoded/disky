@@ -11,11 +11,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_append as sa
-from dt_cloud import static_catalog as sc
-from dt_cloud import static_names as sn
-from dt_cloud import static_roots as sr
-from dt_cloud.hex_runs import HexRule, kept_positions, occurs, rule_json
+from disky_cloud import static_append as sa
+from disky_cloud import static_catalog as sc
+from disky_cloud import static_names as sn
+from disky_cloud import static_roots as sr
+from disky_cloud.hex_runs import HexRule, kept_positions, occurs, rule_json
 
 from test_static_names import _coalesced_oracle, _merged, _oracle, _read, _scan_rows, _write
 

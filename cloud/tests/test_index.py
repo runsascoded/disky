@@ -1,4 +1,4 @@
-"""Specs for the store writer (`dt_cloud.index`, specs/done/path-store.md §4.2): a
+"""Specs for the store writer (`disky_cloud.index`, specs/done/path-store.md §4.2): a
 synthetic layer-2 parquet (disk-tree's names, objects and dirs) → the union
 bucket-prefixed, every row, cut into the `path` and `bysize` sorts under
 their served names, footer sidecars beside them, the age pyramid from the
@@ -11,7 +11,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import index as X
+from disky_cloud import index as X
 
 BUCKET = "marin-us-east-02a"
 GIB = 1024**3

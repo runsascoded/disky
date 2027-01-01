@@ -4,7 +4,7 @@ from __future__ import annotations
 import duckdb
 import pytest
 
-from dt_cloud import static_measure as sme
+from disky_cloud import static_measure as sme
 
 
 @pytest.mark.parametrize("cuts", [[], ["b"], ["b", "d"], ["b", "d", "f"], ["b", "d", "f", "h", "j"]])

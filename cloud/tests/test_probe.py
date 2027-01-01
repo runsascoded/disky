@@ -5,8 +5,8 @@ import random
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.diff_bench import CV
-from dt_cloud.probe import (
+from disky_cloud.diff_bench import CV
+from disky_cloud.probe import (
     Resp,
     Result,
     Targets,
@@ -333,8 +333,8 @@ def test_exact_requests_refuse_other_origins_and_non_api_paths(path):
 
 
 def test_exact_request_cli_skips_discovery_and_records_details(monkeypatch):
-    from dt_cloud.cli import probe
-    from dt_cloud import probe as lib, site
+    from disky_cloud.cli import probe
+    from disky_cloud import probe as lib, site
 
     calls = []
     logs = []
@@ -345,7 +345,7 @@ def test_exact_request_cli_skips_discovery_and_records_details(monkeypatch):
     monkeypatch.setattr(site, "creds", lambda token, url: ("https://gcs.test", None))
     monkeypatch.setattr(lib, "http_fetch", lambda base, token: fetch)
     monkeypatch.setattr(lib, "cold_min_area", lambda rng: "12.000042")
-    monkeypatch.setattr("dt_cloud.cli.err", logs.append)
+    monkeypatch.setattr("disky_cloud.cli.err", logs.append)
     result = CliRunner().invoke(probe, ["-c", "-S", "-j", "-d", "2026-10-13T1300", "-R", "/api/subtree?path=&o=unowned", "-R", "/api/series?o=unowned"])
     assert result.exit_code == 0
     assert calls == ["/api/subtree?path=&o=unowned&minArea=12.000042", "/api/series?o=unowned"]
@@ -367,22 +367,22 @@ def test_exact_request_cli_skips_discovery_and_records_details(monkeypatch):
 def test_cli_not_indexed_verdict(monkeypatch, unindexed, code, verdict):
     """`-i REASON` (the scan step passes its run's static-names skip): a `scan-not-indexed` refusal is skipped, named
     in the verdict; without it, the refusal fails the probe."""
-    from dt_cloud.cli import probe
-    from dt_cloud import probe as lib, site
+    from disky_cloud.cli import probe
+    from disky_cloud import probe as lib, site
 
     logs = []
     resp = {"/api/series?path=": ok(ms=10), "/api/subtree?path=&q=ckpt": refused()}
     monkeypatch.setattr(site, "creds", lambda token, url: ("https://gcs.test", None))
     monkeypatch.setattr(lib, "http_fetch", lambda base, token: resp.__getitem__)
-    monkeypatch.setattr("dt_cloud.cli.err", logs.append)
+    monkeypatch.setattr("disky_cloud.cli.err", logs.append)
     result = CliRunner().invoke(probe, ["-S", *unindexed, *(a for p in resp for a in ("-R", p))])
     assert (result.exit_code, logs[-1]) == (code, verdict)
 
 
 @pytest.mark.parametrize("option", ["-Q", "-T", "-x", "-k", "-q", "-s", "-r"])
 def test_exact_request_cli_refuses_automatic_scenario_options(monkeypatch, option):
-    from dt_cloud.cli import probe
-    from dt_cloud import site
+    from disky_cloud.cli import probe
+    from disky_cloud import site
 
     monkeypatch.setattr(site, "creds", lambda token, url: ("https://gcs.test", None))
     value = "2" if option == "-r" else "value"

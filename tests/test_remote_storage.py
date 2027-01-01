@@ -15,10 +15,10 @@ import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
 
-from disk_tree import blobfs
-from disk_tree.storage.base import PathStats
-from disk_tree.storage.hybrid import HybridBackend
-from disk_tree.storage.parquet import ParquetBackend
+from disky import blobfs
+from disky.storage.base import PathStats
+from disky.storage.hybrid import HybridBackend
+from disky.storage.parquet import ParquetBackend
 
 pytest.importorskip('fsspec')
 

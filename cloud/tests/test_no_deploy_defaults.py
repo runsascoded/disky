@@ -12,13 +12,13 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli as C
-from dt_cloud import digest as D
-from dt_cloud import index_footer as F
-from dt_cloud.cli import main
-from dt_cloud.deploy import layer2_prefix
-from dt_cloud.static_profile import ENV, from_mapping, load_profile, to_mapping
-from dt_cloud.static_profile_examples import CW, EXAMPLES, GCS
+from disky_cloud import cli as C
+from disky_cloud import digest as D
+from disky_cloud import index_footer as F
+from disky_cloud.cli import main
+from disky_cloud.deploy import layer2_prefix
+from disky_cloud.static_profile import ENV, from_mapping, load_profile, to_mapping
+from disky_cloud.static_profile_examples import CW, EXAMPLES, GCS
 
 NO_L2 = "no layer-2 dir: pass {flag} or export LAYER2_PREFIX (the deployment's layer-2 dir template, `{{scan}}` = the scan id)"
 
@@ -54,7 +54,7 @@ def test_layer2_commands_refuse_without_a_template(monkeypatch, args, flag):
 
 
 def test_publish_r2_uses_the_given_template(monkeypatch):
-    from dt_cloud import publish as P
+    from disky_cloud import publish as P
 
     seen: list[str] = []
     monkeypatch.setattr(P, "publish", lambda scan, **kw: seen.append(kw["layer2"]) or P.Report())
@@ -94,7 +94,7 @@ def test_variants_are_not_configured():
     """`$INDEX_VARIANTS` (once defaulting to gcs's `path,user`) is not read: every sort is in the registry whatever it
     says, and a generation's absent files are skipped (`test_index_sync_cli`). A fresh interpreter, so the import-time
     registry sees the env."""
-    code = "from dt_cloud.index_footer import INDEX_VARIANTS, SORT_VARIANTS; print(list(SORT_VARIANTS), list(INDEX_VARIANTS)[:4])"
+    code = "from disky_cloud.index_footer import INDEX_VARIANTS, SORT_VARIANTS; print(list(SORT_VARIANTS), list(INDEX_VARIANTS)[:4])"
     out = [subprocess.run([sys.executable, "-c", code], env={**os.environ, **env}, capture_output=True, text=True, check=True).stdout
            for env in ({"INDEX_VARIANTS": "path"}, {"INDEX_VARIANTS": "path,user"})]
     want = "['path', 'bysize', 'user', 'bysize-user'] ['path', 'bysize', 'user', 'bysize-user']\n"
@@ -138,8 +138,8 @@ def test_profile_file_round_trips(tmp_path: Path, example):
 
 
 def test_profile_cmd_prints_the_file_and_its_fields(tmp_path: Path, monkeypatch):
-    from dt_cloud.static_names import cli as sn
-    from dt_cloud.static_profile import profile
+    from disky_cloud.static_names import cli as sn
+    from disky_cloud.static_profile import profile
 
     f = tmp_path / "static-names.json"
     f.write_text(json.dumps({**to_mapping(CW), "gen": "2026-10-10cw"}))

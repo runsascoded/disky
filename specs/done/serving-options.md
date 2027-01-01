@@ -286,7 +286,7 @@ The reload read 40.4 GB from the 500 GB pd-ssd in 103 s (about 390 MB/s) into fu
 
 ## 6. Measured: B, self-hosted ClickHouse with SCD-2 history (2026-10-03)
 
-Setup: one n2-standard-8 (8 vCPU, 32 GB) in us-east1-c with a 500 GB pd-ssd boot disk, labelled `purpose=serving-exp`, running ClickHouse 26.9.8 (the stable channel, text index GA). `job/serving-exp-ch.sh` drove it; its SQL and scripts are in `job/serving-exp-ch/`. The bench client is `dt-cloud bench-engine -e ch` (new, `dt_cloud.bench.ch`) in the gcs job image on the same VM, so its latencies include the HTTP round trips to ClickHouse but no network hop.
+Setup: one n2-standard-8 (8 vCPU, 32 GB) in us-east1-c with a 500 GB pd-ssd boot disk, labelled `purpose=serving-exp`, running ClickHouse 26.9.8 (the stable channel, text index GA). `job/serving-exp-ch.sh` drove it; its SQL and scripts are in `job/serving-exp-ch/`. The bench client is `dt-cloud bench-engine -e ch` (new, `disky_cloud.bench.ch`) in the gcs job image on the same VM, so its latencies include the HTTP round trips to ClickHouse but no network hop.
 
 ### 6.1 Measured: the latest scan's tables and the 105-query bench
 

@@ -1,6 +1,6 @@
 import pytest
 
-from dt_cloud.r2_access import calculation_body, capture_sampling, export_window, query_body, query_events
+from disky_cloud.r2_access import calculation_body, capture_sampling, export_window, query_body, query_events
 
 START = 1791676800000  # 2026-10-11T00:00:00Z
 END = 1791763200000  # 2026-10-12T00:00:00Z
@@ -20,7 +20,7 @@ BODY = query_body("jc-taxes", "2026-10-11T00:00:00Z", "2026-10-12T00:00:00Z", li
 
 
 def test_collector_status_reads_only_state_and_manifest():
-    from dt_cloud.r2_access import collector_status
+    from disky_cloud.r2_access import collector_status
 
     account = "a" * 32
     state = {
@@ -52,7 +52,7 @@ def test_collector_status_reads_only_state_and_manifest():
 
 
 def test_collector_status_rejects_cross_account_state():
-    from dt_cloud.r2_access import collector_status
+    from disky_cloud.r2_access import collector_status
 
     with pytest.raises(ValueError, match="^collector state must match the account and schema version 2$"):
         collector_status("a" * 32, "test-token", "archive", fetch=lambda key: {"account": "b" * 32, "schema_version": 2})
@@ -61,8 +61,8 @@ def test_collector_status_rejects_cross_account_state():
 def test_collector_status_cli(monkeypatch):
     import json
     from click.testing import CliRunner
-    from dt_cloud.cli import main
-    from dt_cloud import r2_access
+    from disky_cloud.cli import main
+    from disky_cloud import r2_access
 
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "archive-token")
     calls = []
@@ -159,8 +159,8 @@ def test_export_cli_saves_private_archive_and_only_prints_summary(monkeypatch, t
     import json
     from stat import S_IMODE
     from click.testing import CliRunner
-    from dt_cloud.cli import main
-    from dt_cloud import r2_access
+    from disky_cloud.cli import main
+    from disky_cloud import r2_access
 
     monkeypatch.setenv("CF_OBSERVABILITY_TOKEN", "dedicated-test-token")
     responses = iter([page(["a"]), page([])])
@@ -264,8 +264,8 @@ def test_missing_provider_success_is_an_error():
 def test_cli_prefers_dedicated_token_and_preserves_json(monkeypatch, tmp_path):
     import json
     from click.testing import CliRunner
-    from dt_cloud.cli import main
-    from dt_cloud import r2_access
+    from disky_cloud.cli import main
+    from disky_cloud import r2_access
 
     monkeypatch.setenv("CF_OBSERVABILITY_TOKEN", "dedicated-test-token")
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "other-test-token")

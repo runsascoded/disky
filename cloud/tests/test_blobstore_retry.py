@@ -8,8 +8,8 @@ import pytest
 from aiohttp import ClientPayloadError
 from fsspec.exceptions import FSTimeoutError
 
-from dt_cloud import blobstore
-from dt_cloud.blobstore import Store
+from disky_cloud import blobstore
+from disky_cloud.blobstore import Store
 
 
 class FlakyFs:
@@ -213,7 +213,7 @@ def test_fetch_raises_when_a_file_fails_its_lone_retry_too(monkeypatch, tmp_path
 def test_read_tree_stages_a_url_stores_generation_in_slices(monkeypatch, tmp_path: Path):
     """A compaction reading its generation from the store itself (`read_from="store"`, `interval-store compact`, the job
     `add -J` submits) copies through `fetch`: off R2, in ranged slices, not a stream a file."""
-    from dt_cloud import append_runner as ar
+    from disky_cloud import append_runner as ar
 
     src = _url_store(monkeypatch, "read-tree", BODIES)
     reads: list[tuple[str, int, int]] = []

@@ -1,11 +1,11 @@
-"""`dt_cloud.run_dag`: Nextflow's own `-with-dag` Mermaid for job/nf/scan.nf reduced to the engine-neutral graph."""
+"""`disky_cloud.run_dag`: Nextflow's own `-with-dag` Mermaid for job/nf/scan.nf reduced to the engine-neutral graph."""
 from __future__ import annotations
 
 import json
 
 import pytest
 
-from dt_cloud.run_dag import Dag, cached_tasks, from_nextflow, read, read_file
+from disky_cloud.run_dag import Dag, cached_tasks, from_nextflow, read, read_file
 
 # `nextflow run job/nf/scan.nf -preview -with-dag` over cw's profile (bucket-check + index-sync folded), Nextflow 26.10.2
 MERMAID = """flowchart TB

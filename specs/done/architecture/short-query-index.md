@@ -419,18 +419,18 @@ Active Oct 6 tables total **19,566,121,249 bytes**, of which final nodes use **3
 
 [hot-local]: http://127.0.0.1:3269/hot?name=.JSON&date=2026-10-05&from=2026-10-04
 [hot-dev]: https://dev.gcs.oa.dev/hot?name=.json&date=2026-10-05&from=2026-10-04
-[owner-writer]: ../../cloud/src/dt_cloud/viz.py
-[owner-prefixes]: ../../cloud/src/dt_cloud/prefixes.py
+[owner-writer]: ../../cloud/src/disky_cloud/viz.py
+[owner-prefixes]: ../../cloud/src/disky_cloud/prefixes.py
 [owner-claims]: ../../site/functions/_lib/claims.ts
 [owner-totals]: ../../site/functions/_lib/ownerTotals.ts
 [owner-ledger]: ../../site/functions/_lib/ledger.ts
-[owner-ch]: ../../cloud/src/dt_cloud/chstore/serve.py
+[owner-ch]: ../../cloud/src/disky_cloud/chstore/serve.py
 [doc-count]: https://users.dcc.uchile.cl/~gnavarro/ps/dcc15.1.pdf
 [colored-range]: https://users.dcc.uchile.cl/~gnavarro/ps/tcs12.3.pdf
 [ch-joins]: https://clickhouse.com/docs/concepts/features/operations/select/joining-tables
 [ch-ngrams]: https://clickhouse.com/docs/reference/functions/regular-functions/splitting-merging-functions#ngrams
-[hot-frequency-source]: ../../cloud/src/dt_cloud/chstore/hot_frequency.py
-[batch-catalog]: ../../cloud/src/dt_cloud/chstore/hot_l1_batch_catalog.py
+[hot-frequency-source]: ../../cloud/src/disky_cloud/chstore/hot_frequency.py
+[batch-catalog]: ../../cloud/src/disky_cloud/chstore/hot_l1_batch_catalog.py
 
 ## Oct 6 at the complete length domain, keyed by match set
 

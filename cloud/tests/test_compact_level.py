@@ -10,12 +10,12 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import append_runner as ar
-from dt_cloud import interval_append as ia
-from dt_cloud import static_merge as sm
-from dt_cloud import static_runner as sd
-from dt_cloud.static_profile import COMPACT_LEVEL, Profile, from_mapping, load_profile
-from dt_cloud.static_profile_examples import CW, GCS
+from disky_cloud import append_runner as ar
+from disky_cloud import interval_append as ia
+from disky_cloud import static_merge as sm
+from disky_cloud import static_runner as sd
+from disky_cloud.static_profile import COMPACT_LEVEL, Profile, from_mapping, load_profile
+from disky_cloud.static_profile_examples import CW, GCS
 
 from test_interval_append import G1, Fake as IvFake
 from test_static_runner import CFG, GEN, _py
@@ -104,7 +104,7 @@ def test_carry_clis_parse_the_level(monkeypatch, args, level):
     monkeypatch.setattr(sm, "merge_pending", lambda *a, **kw: seen.append(kw["max_level"]) or {})
     monkeypatch.setattr(sm, "gcs_store", lambda *a: None)
     monkeypatch.setattr(ar, "prune_folded", lambda *a, **kw: {"keys": [], "bytes": 0, "runs": [], "grace": []})
-    monkeypatch.setattr("dt_cloud.static_names.gen_rule_at", lambda bucket, gen: None)
+    monkeypatch.setattr("disky_cloud.static_names.gen_rule_at", lambda bucket, gen: None)
     r = CliRunner().invoke(sm.cli, ["carry", "-b", "b", "-S", "s", "-g", "g", "-m", "/m", *args])
     assert (r.exit_code, seen) == (0, [level])
     monkeypatch.setattr(ar, "merge_pending", lambda *a, **kw: seen.append(kw["max_level"]) or {})

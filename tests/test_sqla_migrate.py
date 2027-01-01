@@ -1,4 +1,4 @@
-"""Specs for the schema catch-up pass (`disk_tree.sqla.migrate`): a model gains a
+"""Specs for the schema catch-up pass (`disky.sqla.migrate`): a model gains a
 column, an existing DB is missing it, and the pass adds it — otherwise every ORM
 select against the older DB fails with `no such column`."""
 from __future__ import annotations
@@ -8,9 +8,9 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from disk_tree.sqla.base import Base
-from disk_tree.sqla.migrate import add_missing_columns, missing_columns
-from disk_tree.sqla.model import Scan
+from disky.sqla.base import Base
+from disky.sqla.migrate import add_missing_columns, missing_columns
+from disky.sqla.model import Scan
 
 
 def _cols(eng, table: str) -> list[str]:

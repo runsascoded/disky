@@ -1,5 +1,5 @@
 """`disky cloud` (alias `disky c`): `dt-cloud`'s commands under the engine's root command, through the `disky.commands`
-entry points `cloud/pyproject.toml` registers (`disk_tree.cli.base`), with `dt-cloud` kept beside it."""
+entry points `cloud/pyproject.toml` registers (`disky.cli.base`), with `dt-cloud` kept beside it."""
 
 from __future__ import annotations
 
@@ -11,16 +11,16 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from disk_tree.cli import base
-from disk_tree.cli.main import cli
-from dt_cloud.cli import main
+from disky.cli import base
+from disky.cli.main import cli
+from disky_cloud.cli import main
 
 BIN = Path(sys.executable).parent
 
 
 def test_the_cloud_plugin_is_registered():
     assert {name: (ep.value, aliases) for name, (ep, aliases) in base.plugins().items()} == {
-        "cloud": ("dt_cloud.cli:main", ["c"]),
+        "cloud": ("disky_cloud.cli:main", ["c"]),
     }
 
 
@@ -48,11 +48,11 @@ def test_the_console_scripts():
 
 
 def test_the_engines_help_lists_cloud_without_importing_it():
-    """`disky --help` (and any engine command) never imports `dt_cloud.cli` (duckdb, pandas, every subcommand); it lists
+    """`disky --help` (and any engine command) never imports `disky_cloud.cli` (duckdb, pandas, every subcommand); it lists
     `cloud (c)` under `dt-cloud`'s distribution summary."""
-    probe = ("import json, sys\nfrom click import Context, HelpFormatter\nfrom disk_tree.cli.main import cli\n"
+    probe = ("import json, sys\nfrom click import Context, HelpFormatter\nfrom disky.cli.main import cli\n"
              "f = HelpFormatter(width=200)\ncli.format_commands(Context(cli), f)\n"
-             "print(json.dumps(['dt_cloud.cli' in sys.modules, f.getvalue().splitlines()]))")
+             "print(json.dumps(['disky_cloud.cli' in sys.modules, f.getvalue().splitlines()]))")
     out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True).stdout
     imported, lines = json.loads(out)
     summary = "Cloud storage usage: scans, indexes, attribution and reporting over a deployment's buckets"

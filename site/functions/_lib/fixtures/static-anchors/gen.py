@@ -1,5 +1,5 @@
 """The anchored search fixture (`staticAnchors.test.ts`): a base generation (four scans) and two per-scan runs, built by
-`dt_cloud.static_anchors` itself (`cloud/tests/test_static_anchors.py` `build_world`: R = 3, K = 2, 4-row name-index
+`disky_cloud.static_anchors` itself (`cloud/tests/test_static_anchors.py` `build_world`: R = 3, K = 2, 4-row name-index
 groups, 5-row suffix groups), laid out as on R2 — `scans.json`, `shards.json`, `sx/`, `sidecar.parquet`, `catalog/`,
 `names/`, `anchors/`, `deltas/<scan>/{sx,names,anchors,catalog}/…`, `manifests/<last scan>.json` (both runs) — plus
 `expected.json`: `dates`, `paths` (`''`, every directory and path, `nope`), `keys` (`termKey`s), and `views[key][P][d]`, brute
@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from dt_cloud import static_anchors as an
-from dt_cloud import static_names as sn
+from disky_cloud import static_anchors as an
+from disky_cloud import static_names as sn
 from test_static_anchors import BASE, IDS, KEYS, V, _dirs, _prefixes, build_world
 
 HERE = Path(__file__).parent

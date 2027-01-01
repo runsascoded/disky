@@ -1,5 +1,5 @@
 """The heavy-term drilldown runs fixture (`staticDrillRuns.test.ts`): a base generation's `drill/` plus two per-scan
-runs' `deltas/<scan>/drill/`, built by `dt_cloud.static_drill` itself (`build_drill`, `build_day`) over the scans of
+runs' `deltas/<scan>/drill/`, built by `disky_cloud.static_drill` itself (`build_drill`, `build_day`) over the scans of
 `cloud/tests/test_static_drill.py` (`_files`), so the Worker's tiered reader is checked against the Python builder's
 layout, the Python reader (`TieredDrill`) and brute force from the versions.
 
@@ -20,7 +20,7 @@ layout, the Python reader (`TieredDrill`) and brute force from the versions.
   `py[stack][t][P]`, the Python `TieredDrill` over the base and the first run (`run1`) or both (`run2`), for every
   `P` but the fleet root (it reads the catalog): `[source, upper]` and for a rollup `[kept, rows, children]`.
 
-Regenerate from the repo root, with a `dt_cloud` that has `static_drill` (branch `drill-append`) first on the path:
+Regenerate from the repo root, with a `disky_cloud` that has `static_drill` (branch `drill-append`) first on the path:
 `PYTHONPATH=<drill-append>/cloud/src:<drill-append>/cloud/tests:<drill-append>/src .venv/bin/python site/functions/_lib/fixtures/static-drill-runs/gen.py`
 """
 import json
@@ -30,11 +30,11 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from dt_cloud import static_append as sa
-from dt_cloud import static_catalog as sc
-from dt_cloud import static_drill as sd
-from dt_cloud import static_names as sn
-from dt_cloud import static_roots as sr
+from disky_cloud import static_append as sa
+from disky_cloud import static_catalog as sc
+from disky_cloud import static_drill as sd
+from disky_cloud import static_names as sn
+from disky_cloud import static_roots as sr
 from test_static_catalog import _gen
 from test_static_drill import V, _drill, _files, _members, _reader, _rows, _sx_files
 from test_static_names import _coalesced_oracle, _merged, _oracle, _write

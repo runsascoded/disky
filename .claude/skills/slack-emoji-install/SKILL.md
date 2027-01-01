@@ -6,7 +6,7 @@ argument-hint: "[deployment, or the workspace's slack.com URL] [-k family …]"
 
 # `/slack-emoji-install` — put disky's emoji pack in a Slack workspace
 
-disky's posts name custom emoji from its vocabulary (`cloud/src/dt_cloud/emoji_vocab.py`, specs/emoji-vocabulary.md): `:arrow_degN:`, `:runway-N:` / `:runway-<shape>-N:`, `:pool-chip-N-D:`. A workspace without one gets its stock emoji instead (the writers' fallback), so nothing breaks; installing the pack makes the posts look as designed. Slack adds workspace emoji by API only on Enterprise Grid (`admin.emoji.add`); everywhere else it's the upload page, one emoji at a time. This skill does everything but the Saves.
+disky's posts name custom emoji from its vocabulary (`cloud/src/disky_cloud/emoji_vocab.py`, specs/emoji-vocabulary.md): `:arrow_degN:`, `:runway-N:` / `:runway-<shape>-N:`, `:pool-chip-N-D:`. A workspace without one gets its stock emoji instead (the writers' fallback), so nothing breaks; installing the pack makes the posts look as designed. Slack adds workspace emoji by API only on Enterprise Grid (`admin.emoji.add`); everywhere else it's the upload page, one emoji at a time. This skill does everything but the Saves.
 
 ## 1. Which workspace, which emoji
 

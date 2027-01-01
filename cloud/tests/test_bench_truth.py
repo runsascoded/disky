@@ -1,4 +1,4 @@
-"""`dt_cloud.bench.truth`: match roots, exclusions and net totals per view
+"""`disky_cloud.bench.truth`: match roots, exclusions and net totals per view
 (the Worker's filter semantics), by names-first and by scan, on the site's
 v2-search fixture store (`site/functions/_lib/fixtures/v2-search`)."""
 
@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud.bench import truth as bt
-from dt_cloud.bench.query import compile_query, parse, parse_simple
-from dt_cloud.bench.queryset import Case, parse_set
-from dt_cloud.bench.truth import Cand, view_truth
+from disky_cloud.bench import truth as bt
+from disky_cloud.bench.query import compile_query, parse, parse_simple
+from disky_cloud.bench.queryset import Case, parse_set
+from disky_cloud.bench.truth import Cand, view_truth
 
 FIX = Path(__file__).resolve().parents[2] / "site/functions/_lib/fixtures/v2-search"
 PATH_F = str(FIX / "path-index.parquet")

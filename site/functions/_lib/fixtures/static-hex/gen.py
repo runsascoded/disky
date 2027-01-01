@@ -6,7 +6,7 @@
 """The static name index's fixture under the hex-run rule (`staticHex.test.ts`; specs/done/static-hex-runs.md): suffix
 shards and a catalog in `static-names/gen.py`'s layout, built with the rule `{min: 16, tail: 8}` — suffix rows only at
 the positions the rule keeps, catalog members and cells by `occurs` — and `catalog/meta.json` / `scans.json` recording
-`hex_runs`. The rule itself is `cloud/src/dt_cloud/hex_runs.py` (loaded by path: one definition).
+`hex_runs`. The rule itself is `cloud/src/disky_cloud/hex_runs.py` (loaded by path: one definition).
 
 - `expected.json`: the brute-force first-hit oracle under the rule (a live slice whose lowercase name has an
   occurrence of the term and whose lowercase parent has none), per (term, date);
@@ -28,7 +28,7 @@ HERE = Path(__file__).parent
 spec = importlib.util.spec_from_file_location("names_gen", HERE.parent / "static-names" / "gen.py")
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
-hspec = importlib.util.spec_from_file_location("hex_runs", HERE.parents[4] / "cloud" / "src" / "dt_cloud" / "hex_runs.py")
+hspec = importlib.util.spec_from_file_location("hex_runs", HERE.parents[4] / "cloud" / "src" / "disky_cloud" / "hex_runs.py")
 h = importlib.util.module_from_spec(hspec)
 sys.modules["hex_runs"] = h
 hspec.loader.exec_module(h)

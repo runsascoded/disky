@@ -57,7 +57,7 @@ same-account.
 
 ```
 packages/treemap, packages/react   shared widgets                    (unchanged)
-src/disk_tree                       shared core + CLI + offline jobs  (unchanged)
+src/disky                       shared core + CLI + offline jobs  (unchanged)
 ui/ + server.py                     Flask localhost peer              (stays at root)
 apps/cfn/                           Vite SPA + Pages Functions + publish job  (new)
 ```

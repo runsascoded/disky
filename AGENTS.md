@@ -13,7 +13,7 @@ Key goals:
 
 ## Architecture
 
-### Python Backend (`src/disk_tree/`)
+### Python Backend (`src/disky/`)
 
 **Listing** (`find/bulk*.py`): `bulk-list` shards a bucket's object listing (`gcs://`, `s3://`,
 `r2://` via its S3 endpoint) across worker processes into layer-1 listing parquet shards
@@ -32,7 +32,7 @@ dir (`<DISK_TREE_ROOT>/scans/<uuid>.parquet`, or `--to <dir|url>`) and recorded 
 (`path`, `time`, `blob`, root `size`/`n_children`/`n_desc`/`mtime`) in `<DISK_TREE_ROOT>/disk-tree.db`.
 cw-s3's jobs read that blob back (`ls $DISK_TREE_ROOT/scans/*.parquet`) as `dt-cloud index-write`'s input.
 
-**CLI** (`cli/`): `disky` (= `disky-engine` = `disk-tree`, kept until every deployment has moved) is the engine's root command, `disk_tree.cli.base.PluginGroup`, which adds the installed `disky.commands` entry points, each imported only when run: `dt-cloud` registers `cloud` (alias `c`), so `disky cloud <cmd>` = `dt-cloud <cmd>`.
+**CLI** (`cli/`): `disky` (= `disky-engine` = `disk-tree`, kept until every deployment has moved) is the engine's root command, `disky.cli.base.PluginGroup`, which adds the installed `disky.commands` entry points, each imported only when run: `disky-cloud` registers `cloud` (alias `c`), so `disky cloud <cmd>` = `dt-cloud <cmd>`.
 ```bash
 disk-tree bulk-list URI    # Shard URI's object listing (gcs:// | s3:// | r2:// with `-E <endpoint>`) into
                           # layer-1 parquet shards at `-o` (`-a` adaptive range-splitting, `-P` procs;
@@ -153,7 +153,7 @@ dt-cloud static-names verify-compaction -o STORE -g GEN [-F ROOT]  # A static-na
                           # until its successor's marker passes and names it (the successor too). `-F`: a held predecessor.
                           # The predecessor's shards and roots are staged on the work disk first when it is read off a mount
                           # (`-s auto`; the compaction's check copies from the store URL, as its fold does)
-python -m dt_cloud.static_merge race -i IMAGE [-a] [-t STEP]  # Race the running static-names compaction with IMAGE: its Batch
+python -m disky_cloud.static_merge race -i IMAGE [-a] [-t STEP]  # Race the running static-names compaction with IMAGE: its Batch
                           # spec cloned (machine, disks, env; the profile's image too, for the fan-out helpers), `compact-probe`
                           # seeded from its checkpoint through STEP (default `fold/spilled`), the new generation uploaded under
                           # `gs://<scratch>/races/<new gen>-<name>/`; no lease or publish. `compact --prebuilt <that>/upload`
@@ -428,7 +428,7 @@ When another agent sends a useful, in-scope handoff, proactively review, impleme
 
 ```bash
 # Python setup — one uv workspace: the engine (root) + the cloud overlay
-# (`cloud/`, package `dt-cloud`) share ONE `uv.lock` and one `.venv`.
+# (`cloud/`, package `disky-cloud`, command `dt-cloud`) share ONE `uv.lock` and one `.venv`.
 uv sync                                                 # engine only
 uv sync --all-packages --all-extras --all-groups        # engine + dt-cloud, every extra, test groups
 disk-tree bulk-list -a s3://<bucket> -o work/listing/<bucket>
@@ -441,8 +441,16 @@ cd site && pnpm dev
 
 ## Packaging / Distribution
 
-`uv build` builds the engine's wheel (`src/disk_tree`; CLI only); there is no release workflow.
-`dt-cloud` (`cloud/`) is a workspace member installed from the lock, not published.
+`uv build` builds the engine's wheel (distribution `disky`, package `src/disky`; CLI only); there is no release workflow.
+`disky-cloud` (`cloud/`, package `disky_cloud`, command `dt-cloud`) is a workspace member installed from the lock, not published.
+
+**The old import names** (`specs/disky-rename.md` step 4): `disk_tree` and `dt_cloud` are stub packages (`src/disk_tree/`,
+`cloud/src/dt_cloud/`) that alias the new ones (`disky.renamed`): every `dt_cloud.X` is the module `disky_cloud.X` itself,
+and `python -m dt_cloud.X` runs it. A command an image runs still says `dt_cloud`, since every image answers to that name,
+built before the rename or after, and a site or coordinator can be newer than the image it sends to:
+`append_runner.IMAGE_PKG` (stage tasks; a staged tree runs under its own dir's name), `job/static-names.sh SRC=image`, the
+site's sweep dispatchers (`R2_DT_CLOUD`, `planSweepScript`). They switch to `disky_cloud`, and the stubs go, once every
+deployment's live image has the rename.
 
 ## Data Flow
 
@@ -476,7 +484,7 @@ pytest tests/                    # engine
 cd cloud && pytest               # dt-cloud (same venv; sync with --all-packages first)
 ```
 
-Tests build their listing fixtures inline (`tmp_path` parquets). CI and the job images install `--frozen` from the workspace lock (`deploy/sheet-mirror/Dockerfile` is the reference recipe: `uv sync --frozen --no-dev --no-editable --package dt-cloud --extra …` into `UV_PROJECT_ENVIRONMENT=/usr/local`); a plain `pip install .` resolves fresh and ships pins the tests never ran.
+Tests build their listing fixtures inline (`tmp_path` parquets). CI and the job images install `--frozen` from the workspace lock (`deploy/sheet-mirror/Dockerfile` is the reference recipe: `uv sync --frozen --no-dev --no-editable --package disky-cloud --extra …` into `UV_PROJECT_ENVIRONMENT=/usr/local`); a plain `pip install .` resolves fresh and ships pins the tests never ran.
 
 ## Performance
 

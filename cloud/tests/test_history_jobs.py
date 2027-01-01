@@ -11,18 +11,18 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import append_runner as ar
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
-from dt_cloud import static_local as sl
-from dt_cloud import static_names as sn
-from dt_cloud.blobstore import Store
-from dt_cloud.history_jobs import (
+from disky_cloud import append_runner as ar
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
+from disky_cloud import static_local as sl
+from disky_cloud import static_names as sn
+from disky_cloud.blobstore import Store
+from disky_cloud.history_jobs import (
     ObjectChanges, assert_source, build_candidate, check_job_id, digest, estimate_retention, fingerprint,
     make_plan, run_job, source_state, storage_report, transition_pins, validate_plan,
 )
-from dt_cloud.scan_id import scan_epoch
-from dt_cloud.scan_thinning import ChangeMetric
+from disky_cloud.scan_id import scan_epoch
+from disky_cloud.scan_thinning import ChangeMetric
 from test_interval_compact import make_world
 from test_interval_store import V2_FROM
 

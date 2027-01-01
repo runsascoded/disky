@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli
-from dt_cloud import digest as E
-from dt_cloud import quota_check as Q
+from disky_cloud import cli
+from disky_cloud import digest as E
+from disky_cloud import quota_check as Q
 
 TIB = 2**40
 NOW = dt.datetime(2026, 12, 5, tzinfo=dt.timezone.utc)

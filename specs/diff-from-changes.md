@@ -1,6 +1,6 @@
 # Δ-mode diffs from the interval store's changes, not from two as-of views
 
-**Status:** revision 3 (2026-11-01) supersedes the `changes` design below; kept for the record. Originally a proposal, 2026-10-31. Shared (`[cloud]`: `site/functions/_lib/view.ts`, `_lib/index.ts`, `cloud/src/dt_cloud/interval_store.py` / `interval_compact.py`). Nothing is implemented.
+**Status:** revision 3 (2026-11-01) supersedes the `changes` design below; kept for the record. Originally a proposal, 2026-10-31. Shared (`[cloud]`: `site/functions/_lib/view.ts`, `_lib/index.ts`, `cloud/src/disky_cloud/interval_store.py` / `interval_compact.py`). Nothing is implemented.
 
 ## Problem
 

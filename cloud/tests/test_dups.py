@@ -9,8 +9,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from click.testing import CliRunner
 
-from dt_cloud.cli import main
-from dt_cloud.dups import Listing, compare, find_dups
+from disky_cloud.cli import main
+from disky_cloud.dups import Listing, compare, find_dups
 
 G = 1 << 30
 DAY = 86400

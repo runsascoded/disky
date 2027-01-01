@@ -8,9 +8,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import interval_store as ist
-from dt_cloud.interval_thinning import project_parquet, project_ranges, project_sql, retained_stamps
-from dt_cloud.static_names import OPEN
+from disky_cloud import interval_store as ist
+from disky_cloud.interval_thinning import project_parquet, project_ranges, project_sql, retained_stamps
+from disky_cloud.static_names import OPEN
 
 
 SCHEMA = pa.schema([

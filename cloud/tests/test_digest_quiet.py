@@ -1,7 +1,7 @@
 from dataclasses import replace
 
-from dt_cloud import digest as E
-from dt_cloud import digest_quota as D
+from disky_cloud import digest as E
+from disky_cloud import digest_quota as D
 
 TIB = 1024 ** 4
 CFG = E.DigestConfig(root="unused", state="unused", template="quota", title="T", site_url="https://x.test", primary="main", quota_marks="arrow-chip", reply_lines=True,

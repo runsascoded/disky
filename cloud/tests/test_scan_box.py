@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from dt_cloud import job_backend as jb
-from dt_cloud import scan_box as B
+from disky_cloud import job_backend as jb
+from disky_cloud import scan_box as B
 
 SA = "demo-vm@proj.iam.gserviceaccount.com"
 IMAGE = "us-west1-docker.pkg.dev/proj/repo/scan@sha256:" + "a" * 64

@@ -1,4 +1,4 @@
-"""Specs for the cross-scan over-time index (`dt_cloud.overtime`): synthetic
+"""Specs for the cross-scan over-time index (`disky_cloud.overtime`): synthetic
 per-scan `path-index`es → an SCD-2 interval table whose runs reconstruct every
 scan's `(depth, path)` totals, with a synthesized depth-0 fleet root."""
 import json
@@ -9,8 +9,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from click.testing import CliRunner
 
-from dt_cloud import overtime as OT
-from dt_cloud.cli import main
+from disky_cloud import overtime as OT
+from disky_cloud.cli import main
 
 
 def _write_path_index(path: Path, rows: list[tuple]) -> None:
@@ -224,7 +224,7 @@ def test_manifest_sql_is_one_idempotent_upsert():
 
 
 def test_over_time_groups_cli_dry_run_lists_unsealed_groups(monkeypatch, tmp_path: Path):
-    from dt_cloud import index_footer as IF
+    from disky_cloud import index_footer as IF
 
     dates = [f"2026-09-{d:02d}T0001" for d in range(1, 19)]  # 18 scans → 2 groups of 8, tail of 2
     asked: list[tuple[str, str]] = []

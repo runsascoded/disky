@@ -1,4 +1,4 @@
-"""`dt_cloud.bench.score`: an engine's answers against a truth set, with an
+"""`disky_cloud.bench.score`: an engine's answers against a truth set, with an
 injected fetch and a truth fixture."""
 
 import datetime as dt
@@ -8,9 +8,9 @@ import urllib.parse
 
 import pytest
 
-from dt_cloud.bench.queryset import Case
-from dt_cloud.bench.score import Answer, SubtreeEngine, Truth, line, md5_paths, record, run, score, tally
-from dt_cloud.probe import Resp
+from disky_cloud.bench.queryset import Case
+from disky_cloud.bench.score import Answer, SubtreeEngine, Truth, line, md5_paths, record, run, score, tally
+from disky_cloud.probe import Resp
 
 DATE = "2026-10-01"
 

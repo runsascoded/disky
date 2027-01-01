@@ -6,10 +6,10 @@ from __future__ import annotations
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import image_sha
-from dt_cloud import interval_store as ist
-from dt_cloud.cli import main
-from dt_cloud.image_sha import Stamp, mismatch, stamp
+from disky_cloud import image_sha
+from disky_cloud import interval_store as ist
+from disky_cloud.cli import main
+from disky_cloud.image_sha import Stamp, mismatch, stamp
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 OTHER = "fedcba9876543210fedcba9876543210fedcba98"
@@ -88,7 +88,7 @@ def test_mismatch():
 
 
 def log_line(label: str, sha: str) -> str:
-    return f"{label}: image {sha} (dt_cloud: {image_sha.code_dir()})"
+    return f"{label}: image {sha} (disky_cloud: {image_sha.code_dir()})"
 
 
 def test_cut_refuses_another_build(tmp_path):

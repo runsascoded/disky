@@ -12,7 +12,7 @@ from google.cloud.storage import Client
 from google.cloud.storage import retry as storage_retry
 from requests import Request, Response
 
-from dt_cloud.access import sweep_ingested
+from disky_cloud.access import sweep_ingested
 
 
 SOURCE = "usage/bucket_usage_2026_11_08_11_00_00_source_v0"

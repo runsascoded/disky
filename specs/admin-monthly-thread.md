@@ -4,7 +4,7 @@ Open question #92; Ryan's go 2026-11-24.
 
 ## Why
 
-Today `nominal` (`cloud/src/dt_cloud/nominal.py`) groups a deployment's scan runs into threads in `#<deploy>-admin` by status: a thread opens on a status change (`clean`, `issues`, `failed`) and lasts until the next one. A quiet clean thread already keeps a single rolling runs reply (`trail`) that is edited in place. So the status grouping no longer buys anything, a quiet thread can run for weeks, and its head is a wall of text.
+Today `nominal` (`cloud/src/disky_cloud/nominal.py`) groups a deployment's scan runs into threads in `#<deploy>-admin` by status: a thread opens on a status change (`clean`, `issues`, `failed`) and lasts until the next one. A quiet clean thread already keeps a single rolling runs reply (`trail`) that is edited in place. So the status grouping no longer buys anything, a quiet thread can run for weeks, and its head is a wall of text.
 
 `#<deploy>-usage` already has the right shape: one thread a month, a rolling 30-day window in its opening post (OP), pinned, linked to the months either side. The admin channel should match. The OP covers the job's side (runs, outcomes, cost, run time, metadata size) the way the usage OP covers the data's side.
 

@@ -1,4 +1,4 @@
-"""The sheet mirror (`dt_cloud.sheet_mirror`, specs/done/sheet-mirror.md).
+"""The sheet mirror (`disky_cloud.sheet_mirror`, specs/done/sheet-mirror.md).
 
 - exporters: each named source's column contract, read from canned endpoint
   JSON (`fixtures/sheet_mirror/<deployment>.json`, keyed by request path +
@@ -21,8 +21,8 @@ from urllib.parse import urlencode
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.cli import main
-from dt_cloud.sheet_mirror import (
+from disky_cloud.cli import main
+from disky_cloud.sheet_mirror import (
     ConfigError,
     ExportArgs,
     ExportError,
@@ -36,7 +36,7 @@ from dt_cloud.sheet_mirror import (
     render_config,
     write_csv,
 )
-from dt_cloud.site import SiteError
+from disky_cloud.site import SiteError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "sheet_mirror"
 

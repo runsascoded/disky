@@ -1,5 +1,5 @@
 [project]
-name = "dt-cloud"
+name = "disky-cloud"
 version = "0.1.0"
 description = "Cloud storage usage: scans, indexes, attribution and reporting over a deployment's buckets"
 requires-python = ">=3.12"
@@ -17,16 +17,16 @@ dependencies = [
     # GitHub tarball (not git+…) so `pip install ./marin` works in the git-less
     # python:slim image. Bump the SHA to update.
     "thrds @ https://github.com/Open-Athena/thrds/archive/748642922652dd37154ca836428ed66069b2e454.tar.gz",
-    # The shared engine: `dt_cloud` builds on `disk_tree` (listing normalization,
+    # The shared engine: `disky_cloud` builds on `disky` (listing normalization,
     # aggregation, backends). Workspace member of the parent repo (one lockfile;
     # specs/done/union-of-roots.md). The `gcs` + `s3` extras are what the overlay's
     # jobs read and write through (`gs://` via gcsfs, `r2://`/CAIOS via s3fs +
     # boto3), so an image built from this package alone has them.
-    "disk-tree[gcs,s3]",
+    "disky[gcs,s3]",
     # `pyrmts.intervals` (core pyrmts + its `duckdb` extra; no engine, no polars):
-    # the static-names interval kernel (`dt_cloud.static_names`). A GitHub tarball
+    # the static-names interval kernel (`disky_cloud.static_names`). A GitHub tarball
     # (not git+…) for the git-less job image; bump the SHA to update. It also
-    # carries `pyrmts.multiscan_index`, the over-time manifest's D1 DDL (`dt_cloud.overtime`).
+    # carries `pyrmts.multiscan_index`, the over-time manifest's D1 DDL (`disky_cloud.overtime`).
     "pyrmts[duckdb] @ https://github.com/runsascoded/pyrmts/archive/f786ba8c3b5a51be428ef0bbe2360dad799778cf.tar.gz#subdirectory=python/pyrmts",
 ]
 
@@ -43,12 +43,12 @@ sheets = ["gspread>=6.0"]  # `sheet-push` → Google Sheets (ADC auth)
 fray = ["marin-fray[iris]==0.2.329.dev44910398524; python_version < '3.14'"]
 
 [project.scripts]
-dt-cloud = "dt_cloud.cli:main"
+dt-cloud = "disky_cloud.cli:main"
 
-# `disky cloud …` (alias `disky c`): the engine's root command loads it (`disk_tree.cli.base.plugins`)
+# `disky cloud …` (alias `disky c`): the engine's root command loads it (`disky.cli.base.plugins`)
 [project.entry-points."disky.commands"]
-cloud = "dt_cloud.cli:main"
-c = "dt_cloud.cli:main"
+cloud = "disky_cloud.cli:main"
+c = "disky_cloud.cli:main"
 
 [dependency-groups]
 test = ["pytest>=8.3", "pytest-timeout>=2.3", "pytest-xdist>=3.6"]
@@ -58,14 +58,14 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.uv.sources]
-disk-tree = { workspace = true }
+disky = { workspace = true }
 
 [tool.hatch.metadata]
 # the direct-URL `thrds` pin above
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/dt_cloud"]
+packages = ["src/disky_cloud", "src/dt_cloud"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

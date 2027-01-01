@@ -126,7 +126,7 @@ User registers a scheme once; URLs resolve against the scheme table. Unknown sch
 
 ## Dispatch
 
-Central function `backend_for(url)` in `disk_tree/backends/__init__.py`:
+Central function `backend_for(url)` in `disky/backends/__init__.py`:
 
 1. Parse URL, identify scheme
 2. If scheme has registered backend class: construct + return (with any endpoint config)

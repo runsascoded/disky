@@ -12,14 +12,14 @@ from pathlib import Path
 import duckdb
 import numpy as np
 import pandas as pd
-from disk_tree.blobfs import read_parquet as read_listing
+from disky.blobfs import read_parquet as read_listing
 import pytest
 
-from disk_tree.find.agg_ext import PIVOT_MAX
-from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-from disk_tree.find.aggregate_stream import aggregate_stream
-from disk_tree.find.import_listing import import_listing
-from disk_tree.listing import prepare_listing
+from disky.find.agg_ext import PIVOT_MAX
+from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+from disky.find.aggregate_stream import aggregate_stream
+from disky.find.import_listing import import_listing
+from disky.listing import prepare_listing
 
 from test_aggregate_duckdb import _normalize as _normalize_base, NUMERIC
 
@@ -241,9 +241,9 @@ def test_mtime_mean_hugeint_rounding(tmp_path):
     wsum = 35_825_252_633_236_108_800 (65 bits, tie-ish pattern)."""
     import duckdb
     import pandas as pd
-    from disk_tree.find.aggregate_stream import aggregate_stream
-    from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-    from disk_tree.listing import prepare_listing
+    from disky.find.aggregate_stream import aggregate_stream
+    from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+    from disky.listing import prepare_listing
 
     listing = str(tmp_path / 'l.parquet')
     pd.DataFrame({
@@ -436,7 +436,7 @@ def test_label_table_validation(tmp_path: Path):
 
 
 def test_label_requires_duckdb_engine(tmp_path: Path):
-    from disk_tree.cli.import_listing import import_bucket
+    from disky.cli.import_listing import import_bucket
     with pytest.raises(ValueError, match="--label is a duckdb-engine feature; got engine='pandas'"):
         import_bucket(
             db=None, storage=None, con=None, engine='pandas', listings=('x',), bucket='b1',
@@ -548,7 +548,7 @@ def test_side_validation(tmp_path: Path):
     pd.DataFrame({'p': ['a']}).to_parquet(tmp_path / 'nopath.parquet')
     with pytest.raises(ValueError, match=r"no `path` column \(has \['p'\]\)"):
         _run_side(tmp_path, listing, str(tmp_path / 'nopath.parquet'), 'x', max_cols=('p',))
-    from disk_tree.cli.import_listing import import_bucket
+    from disky.cli.import_listing import import_bucket
     with pytest.raises(ValueError, match="--side/--max-col is a duckdb-engine feature; got engine='stream'"):
         import_bucket(
             db=None, storage=None, con=None, engine='stream', listings=('x',), bucket='b1',
@@ -558,7 +558,7 @@ def test_side_validation(tmp_path: Path):
 
 # ---------- Size histogram column (spec specs/done/mgu-scale-unification.md, item E) ----------
 
-from disk_tree.find.agg_ext import SIZE_HIST_BINS, size_bin
+from disky.find.agg_ext import SIZE_HIST_BINS, size_bin
 
 
 def _none(x):
@@ -665,7 +665,7 @@ def test_size_hist_under_labels_and_partitions(tmp_path: Path):
 
 
 def test_size_hist_requires_duckdb_engine():
-    from disk_tree.cli.import_listing import import_bucket
+    from disky.cli.import_listing import import_bucket
     with pytest.raises(ValueError, match="--size-hist is a duckdb-engine feature; got engine='pandas'"):
         import_bucket(
             db=None, storage=None, con=None, engine='pandas', listings=('x',), bucket='b1',

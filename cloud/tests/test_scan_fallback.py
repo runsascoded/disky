@@ -21,10 +21,10 @@ from pathlib import Path
 
 import pytest
 
-import disk_tree
-import dt_cloud
-from dt_cloud import scan_head as H
-from dt_cloud.scan_head import NF_GOOGLE
+import disky
+import disky_cloud
+from disky_cloud import scan_head as H
+from disky_cloud.scan_head import NF_GOOGLE
 
 from test_scan_nf import _nextflow_works
 
@@ -77,7 +77,7 @@ def test_queued_task_falls_back_and_a_real_failure_does_not(tmp_path):
     q = tmp_path / "slurm"
     q.mkdir()
     marks = tmp_path / "marks"
-    pypath = os.pathsep.join(str(Path(m.__file__).parents[1]) for m in (dt_cloud, disk_tree))
+    pypath = os.pathsep.join(str(Path(m.__file__).parents[1]) for m in (disky_cloud, disky))
     e = {k: v for k, v in os.environ.items() if k not in ("SCAN_RUNS_PROFILE", "DT_SCAN_STEP_FAIL", "DISKY_LABELS")}
     e.update(PATH=os.pathsep.join([str(FAKE_SLURM), str(Path(sys.executable).parent), e["PATH"]]), PYTHONPATH=pypath,
              NXF_OFFLINE="true", NXF_ANSI_LOG="false", DT_SCAN_STEP_FAKE=str(marks), DT_SCAN_STEP_FAIL="interval-store",

@@ -8,7 +8,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud.sweep_batch import build_batch_manifests, submit_batch_jobs
+from disky_cloud.sweep_batch import build_batch_manifests, submit_batch_jobs
 
 
 def _dry_run(tmp_path):

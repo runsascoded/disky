@@ -36,7 +36,7 @@ A deployment's facts live in its profile JSON (`-c` / `$SCAN_RUNS_PROFILE`, chec
 - `record SCAN` — the job's incremental write, idempotent, and never fatal (an error prints and exits 0): `-S` start, `-P NAME` a phase just ended (measures the outputs tied to it), `-x RC` finish (0 = succeeded, else failed with `-F` phase and `-e` reason), `-N` a NOP, `-g GEN`, `-J JOB -R REGION` fill the Batch facts and cost, `-o KEY=URI` ad-hoc outputs. A job outside GCP Batch states its own facts instead (`-j` name, `-R` region, `-m` machine, `--spot/--no-spot`, `-T` tasks, `-i` image; a `-m` the profile prices gets the run a cost at `-x`, over its time less the profile's `unbilled` phases), its step times (`-t EPOCH`: the start with `-S`, a phase's end with `-P`, the finish with `-x`) and its store (`-K`, over the profile's); the run id defaults to the first set of the profile's `run_id_env` vars (`["BATCH_JOB_UID"]`). Sinks: D1 over the HTTP API (`$D1_DB_ID` + the `index-sync` credentials), `-s FILE` a local SQLite file (tables from the migration file), `-n` the SQL on stdout (`wrangler d1 execute --file` takes it).
 - `backfill` — reconstruct past runs (§Backfill), same sinks; `-w DIR` saves the fetched jobs and log lines, `-j` / `-l` replay them; `-M` skips the store reads; `-S` from a scan id on.
 
-Scan ids go through `dt_cloud.scan_id` (no private regexes, no "daily"): a job's scan source must yield `is_scan_id`.
+Scan ids go through `disky_cloud.scan_id` (no private regexes, no "daily"): a job's scan source must yield `is_scan_id`.
 
 ### The UI
 

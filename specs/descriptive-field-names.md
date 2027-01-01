@@ -35,7 +35,7 @@ Names that are already clear (`depth`, `path`, `size`, `mtime`, `n_files`, …) 
 
 ### 1. Served-store files
 
-Abbreviations: py = `cloud/src/dt_cloud/`, `ct/` = `cloud/tests/`, `_lib/` = `site/functions/_lib/`, `fx/` = `_lib/fixtures/`. Reader lists are from grep (a few may be false positives). Any column rename regenerates the binary fixtures (`fx/iv*`, `fx/static-*`, `fx/v2*`, `fx/dups`).
+Abbreviations: py = `cloud/src/disky_cloud/`, `ct/` = `cloud/tests/`, `_lib/` = `site/functions/_lib/`, `fx/` = `_lib/fixtures/`. Reader lists are from grep (a few may be false positives). Any column rename regenerates the binary fixtures (`fx/iv*`, `fx/static-*`, `fx/v2*`, `fx/dups`).
 
 **What the index rethink would retire** (the "retire?" column):
 - `specs/lean-scans.md` (partly built): the per-scan `path`/`bysize`/`-by-user` sorts, their `.groups.json`/`.groups.parquet` footers, the D1 footer rows and the search sidecars become transient; per-scan `attr.tsv` moves into the interval store's `attribution` table. Kept per scan: `meta.json`, `age.json`, the age pyramids (until an interval age index), `ck.txt`, over-time. → **retire**.
@@ -90,7 +90,7 @@ Writers py `static_names.py`, `static_catalog.py`, `static_drill.py`, `static_ro
 
 #### 1c. Per-scan path index and sidecars
 
-Writers py `viz.py` (`write_path_index`, `snapshot_meta`, `age_rows`), `index.py`, `index_parts.py`, `src/disk_tree/find/tiers.py`, `find/groups.py`, py `extras.py`, `dups.py`.
+Writers py `viz.py` (`write_path_index`, `snapshot_meta`, `age_rows`), `index.py`, `index_parts.py`, `src/disky/find/tiers.py`, `find/groups.py`, py `extras.py`, `dups.py`.
 
 | file | name | meaning | proposed | readers | retire? |
 |---|---|---|---|---|---|
@@ -108,7 +108,7 @@ Cross-cutting collisions: `version` means three things (`scans.json` listing for
 
 ### 2. D1 tables and columns
 
-From `site/schema.sql` (cloud) and each deployment branch's. Paths are under `site/functions/` unless noted; py = `cloud/src/dt_cloud/`.
+From `site/schema.sql` (cloud) and each deployment branch's. Paths are under `site/functions/` unless noted; py = `cloud/src/disky_cloud/`.
 
 **Keep (a third party owns them):** `@open-athena/auth` (its `dist/adapters/d1.js`) reads and writes `access_log` (`ts`, `ua`, `bucket` = `ts/3600`, `session_sub`, `as_org`), `access_log_daily` (`day`, `clients`), `access_requests`, `allowed_emails` (`who`, `ts`), `grants`, `pending_auth`, `profiles`, `session_log` (`sid`, `via`, `build`, `ua`, `n_events`/`n_errors`/`n_batches`, `last_ms`), `session_log_batches` (`sid` per tab, `pid` per page load, `n`), `session_log_switch` (`who`, `ts`). A rename there starts in that package. `pyrmts` owns `pyramid_multiscans` (`tier`, `shard_dur`, `key`; py `overtime.py` writes, `_lib/overTime.ts` reads). **Every table the admin DB console shows** has its column list in `_lib/tables.ts` (served by `api/db/[[path]].ts`, drawn by `site/src/AdminDbPage.tsx`/`DbTable.tsx`): a rename updates it too.
 
@@ -116,7 +116,7 @@ From `site/schema.sql` (cloud) and each deployment branch's. Paths are under `si
 
 | table | column | meaning | proposed | writers | readers |
 |---|---|---|---|---|---|
-| `index_row_groups` | `date` | scan id | `scan` | py `index_footer.py` (`index-sync`); `_lib/footerCache.ts` | `_lib/index.ts`, py `index_footer.py`, `scan_retire.py`, `src/disk_tree/find/groups.py` (+~19 tests) |
+| `index_row_groups` | `date` | scan id | `scan` | py `index_footer.py` (`index-sync`); `_lib/footerCache.ts` | `_lib/index.ts`, py `index_footer.py`, `scan_retire.py`, `src/disky/find/groups.py` (+~19 tests) |
 | | `gen` | generation id | `generation` | same | same |
 | | `rg` | row-group ordinal | `row_group` | same | `index.ts` (`FOOTER_COLS`), py `cli.py`, `scan_retire.py`, `static_drill.py`, `static_roots.py`, `groups.py` |
 | | `d_min`/`d_max` | group's `depth` range | `depth_min`/`depth_max` | same | `index.ts`, `groups.py` |
@@ -168,7 +168,7 @@ Sampled live from the r2 demo (`https://r2.rbw.sh/api/…`, 2026-11-12) and read
 
 #### 3a. Map node (`/api/subtree` `tree`, nested; also `unionRoot`, `stagedTree`, `/user` estate)
 
-Defined: server `site/functions/_lib/view.ts` (`ViewNode`, `nodeOf`, `display`, `build`), `_lib/union.ts` (`unionRoot`: `src`, `at`); client `site/src/types.ts` (`TreeNode`). Python mirror: `cloud/src/dt_cloud/interval_read.py` (`interval-store verify`'s reference view, compared key by key in `interval_verify.py`).
+Defined: server `site/functions/_lib/view.ts` (`ViewNode`, `nodeOf`, `display`, `build`), `_lib/union.ts` (`unionRoot`: `src`, `at`); client `site/src/types.ts` (`TreeNode`). Python mirror: `cloud/src/disky_cloud/interval_read.py` (`interval-store verify`'s reference view, compared key by key in `interval_verify.py`).
 
 | key | meaning | proposed | readers beyond the definitions |
 |---|---|---|---|
@@ -253,7 +253,7 @@ Three `[cloud]` commits, each with its cache bumps (`CACHE_V` 12 → 13 → 14 i
 Internal shapes keep their short names where they never reach a body (the view reader's `Agg`, `RootRow`, the ledger's stored totals, the client's table rows): the rename is the wire's.
 
 **Dual-read follow-ups (remove once every deployment's site serves the descriptive names):**
-- `cloud/src/dt_cloud/api_names.py`: `node`/`tree` (read by `probe`, `warm`, `bench/score`, `sheet_mirror`, `diff_bench`), `diff` (`diff_check`, `diff_bench`), `owner` (`sheet_mirror`).
+- `cloud/src/disky_cloud/api_names.py`: `node`/`tree` (read by `probe`, `warm`, `bench/score`, `sheet_mirror`, `diff_bench`), `diff` (`diff_check`, `diff_bench`), `owner` (`sheet_mirror`).
 - `fleet/functions/_lib/fleet.ts` `SeriesWire`: `bytes ?? b` from each deployment's `/api/series?store=meta`.
 
 **Not done:** `/api/name-summary` (the `/names` page's hot views: `root`, `buckets[]`, `delta` as `b`/`o`). Its `dated-name-summary-v1` contract is validated key-for-key on the client (`nameModel.ts` `weights`, `hotModel.ts`) with its own fixtures (`nameTestFixtures.ts`, `datedNameTestFixtures.ts`, ~200 uses across 16 files); renaming it is a contract change that should come with a `-v2` schema, as its own commit.

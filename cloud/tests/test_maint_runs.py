@@ -10,12 +10,12 @@ from dataclasses import replace
 import pytest
 
 from conftest import tree_mem
-from dt_cloud import append_runner as ar
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_store as ist
-from dt_cloud import maint_runs as mr
-from dt_cloud import scan_runs as sr
-from dt_cloud.blobstore import Store
+from disky_cloud import append_runner as ar
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_store as ist
+from disky_cloud import maint_runs as mr
+from disky_cloud import scan_runs as sr
+from disky_cloud.blobstore import Store
 
 from test_interval_append import Fake as IvFake
 from test_interval_compact import DATES, RG, add, build, make_world

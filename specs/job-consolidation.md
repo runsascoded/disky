@@ -32,7 +32,7 @@ cw's copy pinned `CLOUDSDK_CORE_ACCOUNT` to a person's address; with the shared 
 
 ## 2. `job/static-names.sh`: one launcher over the deployment's static-names profile
 
-On `cloud`: `job/static-names.sh`, gcs's launcher (`stage-src`, `run`, `wait`, `resume-after`, `r2-batch`, the drill / anchors exit diagnostics, cost labels) with cw's additions (`NO_SCRATCH`, the R2 copy as the profile's R2 account), and every deployment value read from the static-names profile the runner already reads (`dt_cloud.static_profile`, through `dt-cloud static-names profile`):
+On `cloud`: `job/static-names.sh`, gcs's launcher (`stage-src`, `run`, `wait`, `resume-after`, `r2-batch`, the drill / anchors exit diagnostics, cost labels) with cw's additions (`NO_SCRATCH`, the R2 copy as the profile's R2 account), and every deployment value read from the static-names profile the runner already reads (`disky_cloud.static_profile`, through `dt-cloud static-names profile`):
 
 | Launcher value | Profile field | Was (gcs / cw) |
 | --- | --- | --- |
@@ -87,7 +87,7 @@ On `cloud`: `infra/cf/run`, cw's and hf's byte-identical wrapper (`pulumi -C inf
 
 On `cloud`:
 - `job/Dockerfile`: one image for every deployment. The differences are build args: `SITE` (`build`: the static site into `/app/dist`, gcs and cw; `none`), `APT_PACKAGES`, `UV_SYNC_ARGS` (the `dt-cloud` extras), `ENTRYPOINT` (the container's command, its args appended: run via `bash -c 'exec $DISKY_ENTRYPOINT "$@"'`, so it is PID 1). A Batch spec that sets its own `entrypoint` (r2's scheduled heads set `dt-cloud`) bypasses the wrapper; it applies only to submits that don't. The stamp (`DISKY_GIT_SHA` / `DISKY_GIT_DIRTY` → OCI labels `org.opencontainers.image.revision`, `disky.dirty` and env) is the build's own; a config can't set it. `DT_NF_DIR=/app/job/nf` everywhere (r2 set it; it is where every image has the pipeline).
-- `dt-cloud image build` / `dt-cloud image promote` (`cloud/src/dt_cloud/image_build.py`, tests `cloud/tests/test_image_build.py`), configured by the deployment's `job/build.json`. `job/build.sh` is `dt-cloud image build -c job/build.json "$@"` (`job/build.sh promote TAG` for the other). No `cloudbuild.yaml`: the Cloud Build config is generated per build into the staged context.
+- `dt-cloud image build` / `dt-cloud image promote` (`cloud/src/disky_cloud/image_build.py`, tests `cloud/tests/test_image_build.py`), configured by the deployment's `job/build.json`. `job/build.sh` is `dt-cloud image build -c job/build.json "$@"` (`job/build.sh promote TAG` for the other). No `cloudbuild.yaml`: the Cloud Build config is generated per build into the staged context.
 
 What a build does:
 1. Refuse a cwd in another checkout (`-O` overrides): the image is the config's checkout. Refuse a tree with uncommitted changes to tracked files unless `-D` (and never where `allow_dirty: false`).

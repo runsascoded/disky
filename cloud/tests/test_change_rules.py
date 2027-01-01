@@ -1,4 +1,4 @@
-"""`dt_cloud.change_rules` (specs/done/change-metrics.md §1.2): the added / deleted / modified classification over hand-made
+"""`disky_cloud.change_rules` (specs/done/change-metrics.md §1.2): the added / deleted / modified classification over hand-made
 path versions: the identity rule (token over size over mtime), the mtime rule (`write` | `coarse`), touches, a file → dir
 flip, and a run's deltas opened by `op`."""
 from __future__ import annotations
@@ -6,8 +6,8 @@ from __future__ import annotations
 import duckdb
 import pytest
 
-from dt_cloud import change_rules as cr
-from dt_cloud.static_names import OPEN
+from disky_cloud import change_rules as cr
+from disky_cloud.static_names import OPEN
 
 #: Path versions over stamps 0..4, as a generation's pieces:
 #: - a/x: 10 B throughout, its version split at 2 (a read-day change: a touch);

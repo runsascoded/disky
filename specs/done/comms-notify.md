@@ -1,10 +1,10 @@
-# Comms: a generic `disk_tree` notify/digest engine (seam 4)
+# Comms: a generic `disky` notify/digest engine (seam 4)
 
-**From:** mgu `gcs` session, 2026-09-17 — `specs/gcs-toward-union.md` §5 "Seam 4 — digest content", routed here as **DT comms roadmap item 1** (`specs/done/mgu-cp-2026-09-16.md`). Never gated on the gcs↔cw-s3 union; startable now. Cross-repo peer, so this is a **generalize-and-upstream** (`/cp` `handoff: spec`), not a cherry-pick: DT holds the reusable engine, each deployment keeps its own profile, and mgu eventually imports the engine from `disk_tree` in place of its local copy.
+**From:** mgu `gcs` session, 2026-09-17 — `specs/gcs-toward-union.md` §5 "Seam 4 — digest content", routed here as **DT comms roadmap item 1** (`specs/done/mgu-cp-2026-09-16.md`). Never gated on the gcs↔cw-s3 union; startable now. Cross-repo peer, so this is a **generalize-and-upstream** (`/cp` `handoff: spec`), not a cherry-pick: DT holds the reusable engine, each deployment keeps its own profile, and mgu eventually imports the engine from `disky` in place of its local copy.
 
 ## What mgu built (the source to generalize)
 
-`cloud/src/dt_cloud/` (gcs branch), ~900 LOC:
+`cloud/src/disky_cloud/` (gcs branch), ~900 LOC:
 - `discord_api.py` (83) — thin Discord REST helpers `thrds` doesn't cover: application-emoji upload (the trend-arrow avatars), webhook introspection, guild/channel/webhook management. Pure `urllib`, no deps. **Almost entirely generic** — only `USER_AGENT` names the repo.
 - `digest.py` (473) — a shape-C monthly digest: one thread per calendar month (an OP edited in place as the month progresses + one reply per scan), posted to Slack (`thrds.slack.SlackClient`) or its Discord twin (`thrds.discord.{DiscordClient,DiscordWebhookClient}`). Converge state is a per-month JSON in the data bucket. The **pure content functions** (`deg`, `op_body`, `reply`, `rows_from_meta`, `discordify`) are unit-tested; `post_digest`/`post_digest_discord` are thin side-effecting shells.
 - `digest_plot.py` (135) — the 2-panel mosaic plot (plotly), hosted as an image the OP references.
@@ -16,7 +16,7 @@
 
 So the split is **mechanism (generic, upstreamed) vs profile (per-deployment)**:
 
-| generic engine (→ `disk_tree`) | profile (per-deployment) |
+| generic engine (→ `disky`) | profile (per-deployment) |
 |---|---|
 | converge state (per-period JSON), post/edit OP, post new replies, persist | `rows_from_meta` — turn scan metadata into the digest's row model |
 | Slack + Discord adapters over `thrds` (webhook + bot clients, thread lifecycle) | `op_body` / `reply` — the message text (interpolation) |
@@ -28,7 +28,7 @@ The gcs-specific bits in `digest.py` today — `PRICE` by storage class, `total_
 
 ## Proposed DT module layout
 
-`src/disk_tree/notify/`:
+`src/disky/notify/`:
 - `discord_api.py` — port of mgu's verbatim, with `USER_AGENT` parameterized (default names disk-tree). Generic, no profile coupling.
 - `digest.py` — the **engine**: `Digest` (converge state, OP/reply lifecycle, Slack+Discord via `thrds`), `post(profile, rows, state_store)` shell, the shared `deg`/threshold arrow math, `discordify`. Takes a `DigestProfile`.
 - `profile.py` — the `DigestProfile` `Protocol`: `rows_from_meta(dated_meta) -> list[Row]`, `op_body(rows) -> str`, `reply(row) -> (sender, body, avatar)`, `plot_panels() -> list[...]`, plus the period key. A reference profile (bytes-over-time, no cloud pricing) ships so DT has a runnable default and a test fixture.
@@ -49,7 +49,7 @@ A `digest:` block per bucket in `~/.config/disk-tree/buckets.yml` (or `defaults`
 
 ## Staging
 
-1. **`discord_api` port** — self-contained, stdlib-only, unit-testable in isolation. **Done** (`9833200`): `src/disk_tree/notify/discord_api.py` + 7 specs, `USER_AGENT` parameterized, `_request -> Any` (Discord collections return arrays), errors never leak the webhook token.
+1. **`discord_api` port** — self-contained, stdlib-only, unit-testable in isolation. **Done** (`9833200`): `src/disky/notify/discord_api.py` + 7 specs, `USER_AGENT` parameterized, `_request -> Any` (Discord collections return arrays), errors never leak the webhook token.
 2. **Engine + `DigestProfile` Protocol + reference profile + `plot`** — the mechanism, with mgu's content functions as the shape to preserve; port `test_digest.py`'s pure-function specs against the reference profile. **Done**:
    - `notify/digest.py` — the engine: shared arrow/emoji math (`deg`, `THRESH`, `emoji_name`, `discordify`), the `Period` model (`month`/`week`/`day` keys) + `select_window` (lead-in windowing), converge-state IO (via `blobfs`, so `r2://`/local both work), and the two profile-driven lifecycles `converge_slack` / `converge_discord` + the real-client `post_digest_discord` shell (guarded `thrds` import).
    - `notify/profile.py` — the `DigestProfile` `Protocol` (opaque `Row`) + the reference `BytesProfile` (bytes-over-time monthly digest, no cloud pricing; `icons_base=None` degrades to plain senders).

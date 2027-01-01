@@ -3,7 +3,7 @@
 // plus each job's `component`. `allocationPolicy.labels` is what reaches the VMs and
 // disks a job creates (their Compute cost lines); the job's own `labels` stay on the
 // job. Unset `DISKY_LABELS` = no labels, and the spec is unchanged. The twin of
-// `dt_cloud/cost_labels.py`.
+// `disky_cloud/cost_labels.py`.
 
 const KEY_RE = /^[a-z][a-z0-9_-]{0,62}$/
 const VALUE_RE = /^[a-z0-9_-]{0,63}$/

@@ -10,7 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import egress as E
+from disky_cloud import egress as E
 
 DAY = dt.date(2026, 12, 5)
 UTC = dt.timezone.utc

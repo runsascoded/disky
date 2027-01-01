@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from dt_cloud import nominal as N
-from dt_cloud.append_runner import Busy, LocalLeaseFile, coordinator_lease
+from disky_cloud import nominal as N
+from disky_cloud.append_runner import Busy, LocalLeaseFile, coordinator_lease
 
 T0 = int(datetime(2026, 11, 1, 8, tzinfo=timezone.utc).timestamp())
 #: `clean` grouping with a reply per run, each post the app's: most tests below pin its copy; `color` (the default) is
@@ -396,7 +396,7 @@ def test_second_writer_cannot_enter_while_generation_lease_is_held(tmp_path):
 
 
 def test_reporting_failure_keeps_job_result_and_redacts_error(monkeypatch):
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     said, alerts = [], []
     monkeypatch.setattr(scan_runs, 'err', said.append)
@@ -421,7 +421,7 @@ def test_reporting_failure_keeps_job_result_and_redacts_error(monkeypatch):
 
 @pytest.mark.parametrize('facts, ran', [({}, [None]), ({'parent': 'p0'}, []), ({'kind': 'reproc'}, [])])
 def test_start_report_reads_the_live_ledger_for_top_level_runs_and_never_fails_the_job(monkeypatch, facts, ran):
-    from dt_cloud import scan_runs
+    from disky_cloud import scan_runs
 
     said, calls = [], []
     monkeypatch.setattr(scan_runs, 'err', said.append)
@@ -453,7 +453,7 @@ def test_preview_never_calls_slack_or_writes_state_and_execute_is_idempotent(tmp
     import json
     from dataclasses import asdict, replace
 
-    from dt_cloud import probe
+    from disky_cloud import probe
 
     cfg = replace(CFG, state=str(tmp_path / 'state'))
     slack = Slack()
@@ -506,7 +506,7 @@ def test_each_runs_reply_link_is_written_once_retried_after_a_failed_write_and_m
 def test_supervisor_reports_after_signal_overrides_early_success(tmp_path, monkeypatch):
     import signal
 
-    from dt_cloud import scan_runs as S
+    from disky_cloud import scan_runs as S
 
     events = []
     job = SimpleNamespace(state=lambda: {'finished': 0},
@@ -521,7 +521,7 @@ def test_adoption_review_proposes_only_missing_replies_and_writes_nothing(tmp_pa
     import json
     from dataclasses import asdict, replace
 
-    from dt_cloud import probe
+    from disky_cloud import probe
 
     w = Writer()
     w.run(history(2))
@@ -538,7 +538,7 @@ def test_adoption_review_proposes_only_missing_replies_and_writes_nothing(tmp_pa
 def test_finish_defers_report_until_supervisor_and_plain_finish_reports_after_record(tmp_path, monkeypatch):
     from click.testing import CliRunner
 
-    from dt_cloud import scan_runs as S
+    from disky_cloud import scan_runs as S
 
     events = []
     job = SimpleNamespace(finish=lambda *args: events.append(('finish',)),
@@ -768,7 +768,7 @@ def test_clean_grouping_never_threads_failures():
 def deferring_job(tmp_path, group, monkeypatch, env=None):
     from dataclasses import asdict, replace
 
-    from dt_cloud import scan_runs as S
+    from disky_cloud import scan_runs as S
 
     monkeypatch.setenv('TMPDIR', str(tmp_path))
     posted = []
@@ -1200,7 +1200,7 @@ def test_a_thread_from_before_quiet_mode_converges_to_its_head_and_rolling_reply
 def test_a_quiet_preview_renders_the_head_and_the_rolling_reply(tmp_path, monkeypatch):
     import json
 
-    from dt_cloud import probe
+    from disky_cloud import probe
 
     cfg = replace(QUIET, state=str(tmp_path / 'state'))
     monkeypatch.setattr(probe, 'http_fetch', lambda *args: lambda path: SimpleNamespace(status=200, body=json.dumps(dict(configured=True, runs=history(2)))))
@@ -1532,7 +1532,7 @@ def test_a_head_posted_before_senders_keeps_its_full_text():
 def test_a_preview_shows_each_posts_sender(tmp_path, monkeypatch):
     import json
 
-    from dt_cloud import probe
+    from disky_cloud import probe
 
     cfg = replace(SENT, state=str(tmp_path / 'state'), quiet=False)
     monkeypatch.setattr(probe, 'http_fetch', lambda *args: lambda path: SimpleNamespace(status=200, body=json.dumps(dict(configured=True, runs=history(2)))))
@@ -1655,7 +1655,7 @@ def test_an_open_head_carries_the_status_card_and_a_closed_one_drops_it():
 def test_a_preview_shows_the_heads_card_and_asks_the_site_for_it(tmp_path, monkeypatch):
     import json
 
-    from dt_cloud import probe
+    from disky_cloud import probe
 
     asked = []
 
@@ -1703,7 +1703,7 @@ class Site:
     def __call__(self, month, prev_url, next_url):
         from datetime import date
 
-        from dt_cloud.digest import month_links
+        from disky_cloud.digest import month_links
 
         self.calls.append((month, prev_url, next_url))
         runs = [r for r in self.rows if N.month_of(r) == month]
@@ -2054,7 +2054,7 @@ def test_the_real_transport_names_a_gone_message_and_marks_a_takeover_its_own():
     the alert's metadata."""
     from thrds.slack import SlackApiError
 
-    from dt_cloud import slack_api
+    from disky_cloud import slack_api
 
     gone = SlackApiError('chat.update', 'message_not_found', shape='text 667 chars / 679 stored bytes, 0 blocks')
     assert (str(gone), slack_api.error_code(gone)) == (
@@ -2589,7 +2589,7 @@ def test_the_cutover_from_a_failure_thread_finishes_it_and_a_new_failure_opens_i
 def test_the_month_op_is_asked_of_the_site_as_the_job_and_its_card_taken_only_as_the_sites(monkeypatch):
     import json
 
-    from dt_cloud import site
+    from disky_cloud import site
 
     asked = []
     answers = iter([{'text': 'T', 'card_url': CARD1}, {'text': 'T', 'card_url': 'https://evil.test/og/deploy.png?v=1'},
@@ -2615,7 +2615,7 @@ def test_the_month_op_is_asked_of_the_site_as_the_job_and_its_card_taken_only_as
 def test_a_monthly_preview_shows_what_the_month_would_post_and_a_report_converges_and_links_it(tmp_path, monkeypatch):
     import json
 
-    from dt_cloud import probe, site
+    from disky_cloud import probe, site
 
     cfg = replace(MONTHLY, state=str(tmp_path / 'state'))
     monkeypatch.setattr(probe, 'http_fetch', lambda *args: lambda path: SimpleNamespace(status=200, body=json.dumps(dict(configured=True, runs=[F1, row(0)]))))
@@ -2843,7 +2843,7 @@ def test_a_monthly_preview_reads_the_ledgers_acceptances(tmp_path, monkeypatch):
     """`run` hands `/api/scan-runs`' acceptances to the report: the preview's week shows where the gap opens."""
     import json
 
-    from dt_cloud import probe, site
+    from disky_cloud import probe, site
 
     cfg = replace(MONTHLY, state=str(tmp_path / 'state'))
     doc = dict(configured=True, runs=[row(1, issues=[covered(BUCKET_CHECK)]), row(0)], accepted=[ACC])

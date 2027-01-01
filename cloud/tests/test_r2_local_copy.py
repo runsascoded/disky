@@ -3,9 +3,9 @@ import hashlib
 
 import pytest
 
-from dt_cloud import append_runner as ar
-from dt_cloud import publish as pub
-from dt_cloud import r2_copy_probe as probe
+from disky_cloud import append_runner as ar
+from disky_cloud import publish as pub
+from disky_cloud import r2_copy_probe as probe
 
 
 @pytest.mark.parametrize('mode', ['local', 'stream', 'absent', 'corrupt', 'wrong-size', 'missing-md5'])

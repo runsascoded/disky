@@ -1,4 +1,4 @@
-"""`dt_cloud.heartbeat`'s process liveness line (a Batch task's `[alive] …` every interval: stage, RSS, work disk, CPU)
+"""`disky_cloud.heartbeat`'s process liveness line (a Batch task's `[alive] …` every interval: stage, RSS, work disk, CPU)
 and `Progress` (a long loop's rate-limited progress lines), on fake clocks."""
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import re
 import pyarrow as pa
 import pytest
 
-from dt_cloud import heartbeat as H
-from dt_cloud.heartbeat import Liveness, Progress, Tail
+from disky_cloud import heartbeat as H
+from disky_cloud.heartbeat import Liveness, Progress, Tail
 
 GiB = 1 << 30
 

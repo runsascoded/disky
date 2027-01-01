@@ -41,7 +41,7 @@ Files:
 - gcs: `job/run.sh` (565 lines), `job/batch-submit.sh`, `job/static-daily.sh`, `job/scan-runs.json`.
 - cw: `job/cw-run.sh` (344), `job/cw-batch-submit.sh`, `job/cw-meta-run.sh` + `cw-meta-submit.sh`, `job/cw-overtime.sh` (+ `-submit`), `job/cw-reindex.sh` (+ `-submit`), `job/scan-runs.json`.
 
-Phase names come from `phase NAME [NOTE]` in each script, which writes a `PHASE …` marker and calls `dt-cloud scan-run record -P`. The profile's `overlapped` and `concurrent` lists (`cloud/src/dt_cloud/scan_runs.py:272-280`) say how phases draw on /scans.
+Phase names come from `phase NAME [NOTE]` in each script, which writes a `PHASE …` marker and calls `dt-cloud scan-run record -P`. The profile's `overlapped` and `concurrent` lists (`cloud/src/disky_cloud/scan_runs.py:272-280`) say how phases draw on /scans.
 
 ### 1.1 Stages side by side, in run order
 
@@ -301,7 +301,7 @@ Accidental:
 | `site/functions/_lib/sweepReflect.test.ts` | `deletion_runs (…, plan, …)` vs `cloud`'s `manifest` | **schema drift between lineages** | Part of lineage unification |
 | `site/package.json` | `devPort` 3253 vs 3263 | real (per-worktree dev port) | Keep |
 | `site/index.html`, `og.jpg` | identity | real | Keep (could be generated from the store module) |
-| `site/wrangler.r2.toml`, `site/migrations/cw/0004,0005,0009`, `site/src/{ChildrenTable,OwnerFactChip}.tsx`, `app.scss`, `site/functions/api/assignments.ts`, `site/e2e/guest-chip.spec.ts`, `cloud/src/dt_cloud/{access,viz}.py`, `src/disk_tree/access/__init__.py`, `specs/done/union-of-roots.md`, `specs/done/aggregation-extensions.md`, `infra/cf/cfn_dashboard.py` | comment-only: `gcs:specs/…` → `specs/…`, `specs/x.md` → `specs/done/x.md` (the referenced specs live on gcs). `union-of-roots.md`'s rewrite produced a broken `m/specs/cp-from-cw-s3-2026-09-16.md` | **comment drift** (spurious merge conflicts later) | Either revert on gcs, or carry the moved specs and corrected refs to `cloud` as one `[cloud]` commit (root session). Fix the `m/specs/` typo |
+| `site/wrangler.r2.toml`, `site/migrations/cw/0004,0005,0009`, `site/src/{ChildrenTable,OwnerFactChip}.tsx`, `app.scss`, `site/functions/api/assignments.ts`, `site/e2e/guest-chip.spec.ts`, `cloud/src/disky_cloud/{access,viz}.py`, `src/disky/access/__init__.py`, `specs/done/union-of-roots.md`, `specs/done/aggregation-extensions.md`, `infra/cf/cfn_dashboard.py` | comment-only: `gcs:specs/…` → `specs/…`, `specs/x.md` → `specs/done/x.md` (the referenced specs live on gcs). `union-of-roots.md`'s rewrite produced a broken `m/specs/cp-from-cw-s3-2026-09-16.md` | **comment drift** (spurious merge conflicts later) | Either revert on gcs, or carry the moved specs and corrected refs to `cloud` as one `[cloud]` commit (root session). Fix the `m/specs/` typo |
 | `AGENTS.md`, `README.md`, `infra/cf/README.md` | identity docs | real | Keep |
 
 Untagged gcs commits on shared code paths (non-merge, `cloud..gcs`): `8b2c97fc` (above), plus deployment-scoped test commits (`0ccd8d13`, `25dd2c38`, `d5ab2dd3`, `52688bbe`, `b44b0d53`, `6d91093d`: gcs-lineage tests, fine) and `46968900` (`metaTree` in gcs's store module, fine). No untagged *behavioral* change to shared runtime code beyond `restrictToPool`.

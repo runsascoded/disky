@@ -1,4 +1,4 @@
-"""Tests for multi-directory blob storage (`disk_tree.config` search path).
+"""Tests for multi-directory blob storage (`disky.config` search path).
 
 Blobs are referenced by basename, so they may live on any dir in the search
 path (`DISK_TREE_SCAN_DIRS`, else the root's `scans/`).
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from disk_tree import config
+from disky import config
 
 
 def test_explicit_scan_dirs_win(monkeypatch, tmp_path: Path):

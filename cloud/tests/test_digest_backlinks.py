@@ -2,7 +2,7 @@
 with one search a run, and the line each adds under the message it names."""
 import datetime as dt
 
-from dt_cloud import digest_backlinks as B
+from disky_cloud import digest_backlinks as B
 
 CH = "C0DIGEST1"
 ALERT, REPLY = "1788274800.000100", "1788341400.000200"  # 9/1 15:00Z, 9/2 09:30Z

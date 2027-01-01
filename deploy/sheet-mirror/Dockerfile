@@ -17,8 +17,8 @@ COPY pyproject.toml README.md uv.lock ./
 COPY src ./src
 COPY cloud/pyproject.toml ./cloud/
 COPY cloud/src ./cloud/src
-# `--no-editable`: the members are copied in, not linked. `--package dt-cloud
+# `--no-editable`: the members are copied in, not linked. `--package disky-cloud
 # --extra sheets`: the overlay + what it needs.
-RUN uv sync --no-dev --no-editable --package dt-cloud --extra sheets
+RUN uv sync --no-dev --no-editable --package disky-cloud --extra sheets
 COPY deploy/sheet-mirror/sync.sh ./sync.sh
 ENTRYPOINT ["bash", "sync.sh"]

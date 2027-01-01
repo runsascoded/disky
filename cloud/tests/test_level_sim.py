@@ -10,9 +10,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from click.testing import CliRunner
 
-from dt_cloud.interval_level import LEVEL_SCHEMA
-from dt_cloud.level_sim import ROW_BYTES, Config, FirstTouch, PageIx, SmallGroup, chunk_span, configs, fit, level_sim_cmd, merged, small_groups, wave, wave_ms
-from dt_cloud.parquet_pages import chunk_indexes, page_locations
+from disky_cloud.interval_level import LEVEL_SCHEMA
+from disky_cloud.level_sim import ROW_BYTES, Config, FirstTouch, PageIx, SmallGroup, chunk_span, configs, fit, level_sim_cmd, merged, small_groups, wave, wave_ms
+from disky_cloud.parquet_pages import chunk_indexes, page_locations
 
 
 def test_merged_is_plan_runs():

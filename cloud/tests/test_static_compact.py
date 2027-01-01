@@ -1,4 +1,4 @@
-"""`dt_cloud.static_compact` through the shared orchestrator (`append_runner.compact_store`): a generation's base and its
+"""`disky_cloud.static_compact` through the shared orchestrator (`append_runner.compact_store`): a generation's base and its
 runs folded into `<gen>.c<NNN>` is `static-names build` through the same scans over the base's key ranges (`build -r`),
 every file md5-equal (but `catalog/meta.json`'s seconds), for every fixture flavor: two level-0 runs (compacted by `add`
 when level 1 is due), one merged run (`static-names compact`), and again after a scan appended to the compacted
@@ -17,14 +17,14 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import append_runner as ar
-from dt_cloud import static_compact as sk
-from dt_cloud import static_compact_verify as scv
-from dt_cloud import static_drill as sd
-from dt_cloud import static_local as sl
-from dt_cloud import static_measure as sme
-from dt_cloud import static_names as sn
-from dt_cloud import static_roots as sr
+from disky_cloud import append_runner as ar
+from disky_cloud import static_compact as sk
+from disky_cloud import static_compact_verify as scv
+from disky_cloud import static_drill as sd
+from disky_cloud import static_local as sl
+from disky_cloud import static_measure as sme
+from disky_cloud import static_names as sn
+from disky_cloud import static_roots as sr
 
 from test_static_local import _build, _layout, _small_groups
 from test_static_names import fixture, scan_ids  # noqa: F401
@@ -464,8 +464,8 @@ def test_store_gc_keeps_the_pointer_and_forwarding_records(world, tmp_path):
     its `successor.json`, so `add -g` still follows it."""
     import shutil
 
-    from dt_cloud import store_gen_gc as gc
-    from dt_cloud.blobstore import Store
+    from disky_cloud import store_gen_gc as gc
+    from disky_cloud.blobstore import Store
 
     shutil.copytree(world["a_store"].parent, tmp_path / "a")
     store = Store(str(tmp_path / "a"))
@@ -479,8 +479,8 @@ def test_store_gc_keeps_the_pointer_and_forwarding_records(world, tmp_path):
 def test_independent_static_pointers_and_gc_follow_both_lineages(world, tmp_path):
     import shutil
 
-    from dt_cloud import store_gen_gc as gc
-    from dt_cloud.blobstore import Store
+    from disky_cloud import store_gen_gc as gc
+    from disky_cloud.blobstore import Store
 
     shutil.copytree(world["a_store"].parent, tmp_path / "a")
     store = Store(str(tmp_path / "a"))
@@ -561,7 +561,7 @@ def test_stage_shards_modes(world, tmp_path, monkeypatch):
     """`stage_shards`: `off` and a generation on the work disk read in place, as does `auto` without room for the
     shards × (1 + `SX_STAGE_HEADROOM`) and any file not staged (the merge reads whole dirs); staged, the merge's input
     dirs are the base's and the runs' `sx/` copied byte for byte, in the same layout."""
-    from dt_cloud import blobstore as bs
+    from disky_cloud import blobstore as bs
 
     gen_dir = world["c_store"] / "g"
     runs = [r["key"] for r in ar.newest_runs(gen_dir)[1]]
@@ -608,8 +608,8 @@ def test_compact_probe_folds_read_only_to_the_published_bytes(world, tmp_path, m
     the mount taken for another disk) not staged for lack of room. Staging is a cache: a file whose copy fails
     (`on-fail-one`: the base's long roots) is read in place, as is everything when the copy itself breaks
     (`on-fail-all`), and the bytes are the same."""
-    from dt_cloud import blobstore as bs
-    from dt_cloud import static_merge as sm
+    from disky_cloud import blobstore as bs
+    from disky_cloud import static_merge as sm
 
     mount = world["c_store"].parent
     gen_dir = mount / sn.PREFIX / "g"
@@ -756,7 +756,7 @@ def test_measure_probe_measures_a_saved_spill_read_only_at_any_pool_width(world,
     """C's fold stopped once its spills are saved; `static_merge measure-probe` over that checkpoint, in turn (2 threads,
     `MEASURE_THREADS` 4) and in 2 processes (`$DT_MEASURE_THREADS` 1): the same measured tables and sorted roots, md5 for
     md5, and the checkpoint untouched."""
-    from dt_cloud import static_merge as sm
+    from disky_cloud import static_merge as sm
 
     gen_dir = world["c_store"] / "g"
     _, runs = ar.newest_runs(gen_dir)
@@ -814,14 +814,14 @@ def test_measure_probe_measures_a_saved_spill_read_only_at_any_pool_width(world,
 
 
 def test_deal_balances_ranges_heaviest_first_to_the_least_loaded_task():
-    from dt_cloud.static_merge import deal
+    from disky_cloud.static_merge import deal
 
     assert deal({"a": 10, "b": 9, "c": 5, "d": 4, "e": 1}, 2) == [["a", "d", "e"], ["b", "c"]]
     assert deal({"a": 1}, 3) == [["a"], [], []]
 
 
 def test_heavy_rows_is_relative_to_the_median_shard():
-    from dt_cloud.static_anchors import ANCHOR_HEAVY_MIN_ROWS, heavy_rows
+    from disky_cloud.static_anchors import ANCHOR_HEAVY_MIN_ROWS, heavy_rows
 
     assert heavy_rows([49_000_000] * 10 + [108_000_000, 260_000_000]) == 196_000_000
     assert heavy_rows([1_000, 2_000, 3_000]) == ANCHOR_HEAVY_MIN_ROWS
@@ -829,7 +829,7 @@ def test_heavy_rows_is_relative_to_the_median_shard():
 
 
 def test_deal_keeps_away_keys_off_task_0_while_there_are_others():
-    from dt_cloud.static_merge import deal
+    from disky_cloud.static_merge import deal
 
     weights = {"a": 10, "b": 9, "c": 5, "d": 4, "e": 1}
     assert deal(weights, 3, {"a"}) == [["b", "e"], ["a"], ["c", "d"]]
@@ -841,8 +841,8 @@ def _fanned_fold(world, tmp_path, submit, retries: int = 2, root: str = "scratch
     """C's fold with its drill measurement over 3 tasks (`static_fanout.Fanout`, logging to `log`), `submit` running the
     helper jobs (`write_submit`: the drill write's, `WriteFanout`); its checkpoint under `tmp_path / root`, the generation
     at `tmp_path / out`."""
-    from dt_cloud.checkpoint import code_version
-    from dt_cloud.static_fanout import Fanout
+    from disky_cloud.checkpoint import code_version
+    from disky_cloud.static_fanout import Fanout
 
     gen_dir = world["c_store"] / "g"
     _, runs = ar.newest_runs(gen_dir)
@@ -858,7 +858,7 @@ def _fanned_fold(world, tmp_path, submit, retries: int = 2, root: str = "scratch
 
 def _writers(tmp_path, calls: list, skip=lambda attempt, i: False):
     """A fake drill-write helper job: each task's `write-shard` in turn, in-process (`skip(attempt, i)`: never runs)."""
-    from dt_cloud import static_merge as sm
+    from disky_cloud import static_merge as sm
 
     def submit(url: str, plan: str, n: int, code: str, scan: str) -> None:
         calls.append((plan, n))
@@ -873,7 +873,7 @@ def test_a_fanned_out_drill_write_writes_the_single_vm_drill(world, tmp_path, mo
     """With the measurement fanned out, the roots' files (cut small: several per kind) dealt over 3 tasks, 2 helper
     tasks writing theirs from the checkpoint's sorted ranges: the generation's files, md5 for md5, as the fold writing
     every file itself. `lost`: the first helper job's second task never runs; its files go to a second job."""
-    from dt_cloud import static_drill as sd
+    from disky_cloud import static_drill as sd
 
     monkeypatch.setattr(sd, "FILE_ROWS", 4)
     _fanned_fold(world, tmp_path, _helpers(tmp_path, []), root="ck-one", out="one")
@@ -890,7 +890,7 @@ def test_a_fanned_out_drill_write_writes_the_single_vm_drill(world, tmp_path, mo
 
 def _helpers(tmp_path, calls: list, skip=lambda attempt, i: False):
     """A fake helper job: each task's `measure-shard` in turn, in-process (`skip(attempt, i)`: a task that never runs)."""
-    from dt_cloud import static_merge as sm
+    from disky_cloud import static_merge as sm
 
     def submit(url: str, plan: str, n: int, code: str, scan: str) -> None:
         calls.append((plan, n))
@@ -950,8 +950,8 @@ def test_a_fanned_out_measurement_resumed_after_the_spills_fetches_only_its_shar
     `spilled/files/`, not in the marker's list); resumed with its measurement over 3 tasks: the `spilled` step's tables
     restored, not its files (`_restore` never called for it), this VM fetching only its share's spill files, the
     helpers theirs, the orphan read by none: the single-VM fold's bytes."""
-    from dt_cloud import static_merge as sm
-    from dt_cloud.checkpoint import Checkpoint
+    from disky_cloud import static_merge as sm
+    from disky_cloud.checkpoint import Checkpoint
 
     _, runs, root = _stopped_fold(world, tmp_path)
     prefix = sk.checkpoint_prefix("g", "g.c001", runs)
@@ -1007,8 +1007,8 @@ def _fold_fanned(world, tmp_path, submit, *, retries: int = 2, root: str = "scra
     logging to `log`), `submit` running the helper jobs (`measure`, `anchors`: those fan-outs' submitters too, 3 tasks
     each); its checkpoint under `tmp_path / root` (`on_save` its hook, `before(ck)` run on it first), the generation at
     `tmp_path / out`. Its summary."""
-    from dt_cloud.checkpoint import code_version
-    from dt_cloud.static_fanout import AnchorFanout, Fanout, FoldFanout
+    from disky_cloud.checkpoint import code_version
+    from disky_cloud.static_fanout import AnchorFanout, Fanout, FoldFanout
 
     gen_dir = gen_dir or world["c_store"] / "g"
     _, runs = ar.newest_runs(gen_dir)
@@ -1029,7 +1029,7 @@ def _fold_fanned(world, tmp_path, submit, *, retries: int = 2, root: str = "scra
 def _fold_helpers(tmp_path, calls: list, skip=lambda attempt, i: False, stale: list | None = None):
     """A fake fold helper job: each task's `fold-shard` in turn, in-process (`skip(attempt, i)`: a task that never runs).
     Each task's dir is seeded with a stale file first; `stale` collects those that survived the task."""
-    from dt_cloud import static_merge as sm
+    from disky_cloud import static_merge as sm
 
     def submit(url: str, plan: str, n: int, code: str, scan: str) -> None:
         calls.append((plan, n))
@@ -1069,7 +1069,7 @@ def _gen(world, tmp_path, classes: str) -> Path:
 
 def _plan_doc(world, tmp_path) -> dict:
     """The fanned-out fold's saved plan's doc (under `tmp_path / "scratch"`)."""
-    from dt_cloud.blobstore import Store
+    from disky_cloud.blobstore import Store
 
     _, runs = ar.newest_runs(world["c_store"] / "g")
     return Store(str(tmp_path / "scratch")).read_json(f"{sk.checkpoint_prefix('g', 'g.c001', runs)}/fold/fan/plan/done.json")["doc"]
@@ -1102,8 +1102,8 @@ def test_the_fold_plan_takes_its_chunks_rows_from_the_persisted_digests(world, t
     """With the tiers' persisted digests, the plan's chunks hold their tuples' exact combined-root counts (`tdig`'s `n`;
     the units' count checks found none off), and the deal's per-share rows are those plus the short ranges' estimates.
     Without, the roots indexes' estimates in every wave (the digest wave's `tdig` comes after the plan). Same bytes."""
-    from dt_cloud.blobstore import Store
-    from dt_cloud.static_fanout import DIGEST, LONG, SHORT, contiguous
+    from disky_cloud.blobstore import Store
+    from disky_cloud.static_fanout import DIGEST, LONG, SHORT, contiguous
 
     lines: list[str] = []
     doc = _fold_fanned(world, tmp_path, _fold_helpers(tmp_path, []), log=lines.append, gen_dir=_gen(world, tmp_path, classes))
@@ -1208,7 +1208,7 @@ def test_a_fold_stopped_after_its_classes_skips_the_digest_wave(world, tmp_path)
 def test_a_fold_stopped_mid_wave_two_deals_only_its_missing_units(world, tmp_path):
     """Without the tiers' digests, wave 2's helper job leaves its second task's units and the fold fails (no retries);
     the rerun deals exactly those units (every other one is done), to the same bytes."""
-    from dt_cloud.blobstore import Store
+    from disky_cloud.blobstore import Store
 
     _, runs = ar.newest_runs(world["c_store"] / "g")
     gen_dir = _gen(world, tmp_path, "roots")
@@ -1249,7 +1249,7 @@ def test_a_wrong_change_is_corrected_from_the_roots_over_the_fan_out(world, tmp_
 
 
 def test_contiguous_shares_keep_order_and_balance_around_a_heavy_unit():
-    from dt_cloud.static_fanout import contiguous
+    from disky_cloud.static_fanout import contiguous
 
     assert contiguous({0: 1, 1: 1, 2: 8, 3: 1, 4: 1}, 3) == [[0, 1], [2], [3, 4]]
     assert contiguous({("long", 0): 0, ("long", 1): 0, ("short", 0): 0}, 2) == [[("long", 0)], [("long", 1), ("short", 0)]]
@@ -1259,7 +1259,7 @@ def test_a_seed_through_the_fold_plan_carries_the_finished_fold_units_and_their_
     """`seed_checkpoint` through `fold/classes` (a fanned-out fold's plan copied, its spills not): the finished
     `fold/folded/` units with the spill files their `done.json` lists (not an unfinished unit's, an orphan, plans or
     task reports); through `catalog` (no plan to number the units by): none."""
-    from dt_cloud.blobstore import Store
+    from disky_cloud.blobstore import Store
 
     runs = [{"key": "runs/2026-10-23T0702"}]
     pre = sk.checkpoint_prefix("g", "g.c001", runs)
@@ -1286,8 +1286,8 @@ def test_a_seed_through_the_fold_plan_carries_the_finished_fold_units_and_their_
 def _anchors_fanned_fold(world, tmp_path, submit, retries: int = 2):
     """C's fold with its base anchors' rollups over 3 tasks (`static_fanout.AnchorFanout`), `submit` running the helper
     jobs."""
-    from dt_cloud.checkpoint import code_version
-    from dt_cloud.static_fanout import AnchorFanout
+    from disky_cloud.checkpoint import code_version
+    from disky_cloud.static_fanout import AnchorFanout
 
     gen_dir = world["c_store"] / "g"
     _, runs = ar.newest_runs(gen_dir)
@@ -1304,7 +1304,7 @@ def _anchors_fanned_fold(world, tmp_path, submit, retries: int = 2):
 def _anchor_helpers(tmp_path, calls: list, skip=lambda attempt, i: False):
     """A fake anchors helper job: each task's `anchor-shard` in turn, in-process (`skip(attempt, i)`: a task that never
     runs). `calls`: each job's plan, task count and the scan it's named by."""
-    from dt_cloud import static_merge as sm
+    from disky_cloud import static_merge as sm
 
     def submit(url: str, plan: str, n: int, code: str, scan: str) -> None:
         calls.append((plan, n, scan))
@@ -1327,8 +1327,8 @@ def test_fanned_out_anchors_write_the_single_vm_fold(world, tmp_path, monkeypatc
     job is named by the newest scan folded, never by the plan. `alone`: every shard over the heavy bar (`ANCHOR_HEAVY_X` 0, no floor), so each
     is built by itself on all the task's threads; `oom`: every pooled shard runs out of memory once, and is built again
     alone after the pool; the same bytes."""
-    from dt_cloud import static_anchors as an
-    from dt_cloud import static_merge as sm
+    from disky_cloud import static_anchors as an
+    from disky_cloud import static_merge as sm
 
     monkeypatch.setattr(an, "ANCHOR_HEAVY_X", 0 if mode == "alone" else 1e9)
     monkeypatch.setattr(an, "ANCHOR_HEAVY_MIN_ROWS", 0)
@@ -1353,9 +1353,9 @@ def test_fanned_out_anchors_write_the_single_vm_fold(world, tmp_path, monkeypatc
 def test_a_presubmitted_anchors_job_ends_on_an_abandoned_plan(tmp_path):
     """`presubmit` submits the helper job before its plan exists (a task per helper share, the stale plan deleted);
     `abandon` (the step failed before dealing) writes an empty plan, and every waiting task ends with nothing to do."""
-    from dt_cloud import static_merge as sm
-    from dt_cloud.checkpoint import Checkpoint, code_version
-    from dt_cloud.static_fanout import AnchorFanout
+    from disky_cloud import static_merge as sm
+    from disky_cloud.checkpoint import Checkpoint, code_version
+    from disky_cloud.static_fanout import AnchorFanout
 
     ck = Checkpoint(str(tmp_path / "scratch"), "p", work=tmp_path / "ck")
     (tmp_path / "scratch" / "p" / "anchored").mkdir(parents=True)
@@ -1418,7 +1418,7 @@ def test_a_race_resumes_another_codes_saved_steps_into_its_own_checkpoint(world,
     `compact-probe -R <its root> -t fold/spilled -K <race root>`: the steps through `fold/spilled` seeded into the race's
     root and claimed for this code (the intervals not folded again), the rest folded: `g.c001`'s files, md5 for md5; the
     source checkpoint untouched."""
-    from dt_cloud import static_merge as sm
+    from disky_cloud import static_merge as sm
 
     gen_dir, runs, root = _stopped_fold(world, tmp_path)
     prefix = sk.checkpoint_prefix("g", "g.c001", runs)
@@ -1432,7 +1432,7 @@ def test_a_race_resumes_another_codes_saved_steps_into_its_own_checkpoint(world,
     assert res.exit_code == 0, res.output
     assert {k: v for k, v in _md5s(tmp_path / "out").items() if not k.startswith(OWN)} == _md5s(world["c_store"] / "g.c001")
     assert _md5s(tmp_path / "scratch") == before
-    from dt_cloud.checkpoint import code_version
+    from disky_cloud.checkpoint import code_version
 
     assert json.loads((tmp_path / "race" / prefix / "code.json").read_text()) == {"code": code_version()}
 
@@ -1441,8 +1441,8 @@ def test_a_prebuilt_fold_is_published_as_the_compaction(world, tmp_path):
     """`compact-probe -U URL` of C's base and runs, then a compaction of a copy of C's store with its own successor
     removed, adopting it (`compactor(prebuilt=URL)`): `g.c001` published, md5 for md5 C's; a report for other runs is
     refused."""
-    from dt_cloud import static_merge as sm
-    from dt_cloud.blobstore import Store
+    from disky_cloud import static_merge as sm
+    from disky_cloud.blobstore import Store
 
     with _small_groups():
         res = CliRunner().invoke(sm.cli, ["compact-probe", "-m", str(world["c_store"].parent), "-g", "g", "-o", str(tmp_path / "out"), "-T", str(tmp_path / "w"),
@@ -1476,7 +1476,7 @@ def test_a_seed_through_the_spills_carries_the_finished_measured_ranges(tmp_path
     """`seed_checkpoint` through `fold/spilled` also copies `fold/measured/`'s finished ranges (a unit dir with a
     `done.json`), not unfinished ones, plans or task reports, so the race resumed there deals only the rest; through
     `drill`, the anchors' finished shard tasks and their uploaded inputs instead."""
-    from dt_cloud.blobstore import Store
+    from disky_cloud.blobstore import Store
 
     runs = [{"key": "runs/2026-10-23T0702"}]
     pre = sk.checkpoint_prefix("g", "g.c001", runs)
@@ -1505,7 +1505,7 @@ def test_a_compactions_record_phases_its_fold_drill_and_anchors(world, tmp_path,
     """A static compaction's run on /scans: the fold's record phases `fold` (intervals, shards, catalog), `drill` and
     `anchors` (the fold's `done` hook moves it on), each ended done (`fold`'s and `drill`'s notes naming their parts'
     seconds), then `verify` (its content check's one line), before `upload`."""
-    from dt_cloud.blobstore import Store
+    from disky_cloud.blobstore import Store
     from test_maint_runs import FakeRecorder
 
     monkeypatch.setattr(ar, "NOTE_S", 1e12)  # no throttled notes: a deterministic call list

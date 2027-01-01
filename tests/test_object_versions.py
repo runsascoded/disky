@@ -3,13 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from disk_tree.find.bulk import entries_to_frame
+from disky.find.bulk import entries_to_frame
 from test_bulk_s3 import _LM, _stubbed_lister
 
 
 def test_canonical_nullable_token_keeps_an_existing_native_generation() -> None:
     import duckdb
-    from disk_tree.object_version import version_sql
+    from disky.object_version import version_sql
 
     expression = version_sql({"version", "generation"})
     assert duckdb.connect().execute(f"SELECT {expression} FROM (SELECT NULL::VARCHAR AS version, 9007199254740993::BIGINT AS generation)").fetchall() == [("9007199254740993",)]
@@ -55,10 +55,10 @@ def test_import_engines_preserve_tokens_only_on_files(tmp_path: Path, engine: st
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-    from disk_tree.find.aggregate_stream import aggregate_stream
-    from disk_tree.find.import_listing import import_listing
-    from disk_tree.listing import prepare_listing
+    from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+    from disky.find.aggregate_stream import aggregate_stream
+    from disky.find.import_listing import import_listing
+    from disky.listing import prepare_listing
 
     raw, out = tmp_path / "raw.parquet", tmp_path / "l2.parquet"
     pq.write_table(pa.Table.from_pandas(entries_to_frame("b", [
@@ -93,7 +93,7 @@ def test_stream_version_attach_takes_the_import_memory_limit_and_spills(tmp_path
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    from disk_tree.find.aggregate_stream import aggregate_stream
+    from disky.find.aggregate_stream import aggregate_stream
 
     raw, out = tmp_path / "raw.parquet", tmp_path / "l2.parquet"
     pq.write_table(pa.Table.from_pandas(entries_to_frame("b", [
@@ -121,8 +121,8 @@ def test_version_attach_streams_rows_beside_the_ordered_identities(tmp_path: Pat
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    import disk_tree.storage.base as base
-    from disk_tree.object_version import attach_parquet
+    import disky.storage.base as base
+    from disky.object_version import attach_parquet
 
     monkeypatch.setattr(base, "BLOB_ROW_GROUP_SIZE", 3)
     l2, listing = tmp_path / "l2.parquet", tmp_path / "listing.parquet"

@@ -8,9 +8,9 @@ import pytest
 import requests
 from click.testing import CliRunner
 
-from dt_cloud import batch, cli
-from dt_cloud.batch import SubmitFailed, job_id_at, submit_job
-from dt_cloud.cli import main
+from disky_cloud import batch, cli
+from disky_cloud.batch import SubmitFailed, job_id_at, submit_job
+from disky_cloud.cli import main
 
 LABELS = {"app": "disky", "deployment": "test", "component": "scan"}
 SPEC = {"labels": LABELS, "allocationPolicy": {"labels": LABELS}, "taskGroups": [{"taskSpec": {}}]}

@@ -12,9 +12,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_append as sa
-from dt_cloud import static_catalog as sc
-from dt_cloud import static_names as sn
+from disky_cloud import static_append as sa
+from disky_cloud import static_catalog as sc
+from disky_cloud import static_names as sn
 
 from test_static_catalog import _gen
 from test_static_names import _read, fixture  # noqa: F401

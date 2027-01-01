@@ -8,7 +8,7 @@ and `/api/plans`, `sweep manifest --plan` (`plan_id` on `deletion_runs`),
 
 The build plan for the decided seams (`specs/done/gcs-toward-union.md` §5). Both
 branches build to this so they converge by construction; DT upstreams the result
-into `disk_tree` (its `specs/done/mgu-cp-2026-09-16.md` roadmap item 3) once it runs on
+into `disky` (its `specs/done/mgu-cp-2026-09-16.md` roadmap item 3) once it runs on
 both. Written 2026-09-17; revised the same day when seam 1 flipped from plan-first
 to **opt-in trash** — a faster `rm` with better situational awareness, scope cut
 everywhere it allows.
@@ -17,7 +17,7 @@ everywhere it allows.
 
 Deletion is always an explicit per-path act. There is no deadline and no
 "unmarked is swept" — nothing is deleted as a consequence of inaction. The user
-gesture is a **trash-can** (per table row, à la disk_tree local mode; shift-click
+gesture is a **trash-can** (per table row, à la disky local mode; shift-click
 a range; treemap meta-drag later), and it stages exactly what it names.
 
 Three nouns collapse to one user-facing one:
@@ -33,7 +33,7 @@ each run. None of that is a separate step the user assembles.
 ### Per-deploy policy (config, not forked code)
 
 - **Authority — `Store.approval`:**
-  - `'local-confirm'` (disk_tree local, single-user): trash → confirm dialog →
+  - `'local-confirm'` (disky local, single-user): trash → confirm dialog →
     delete. No chat, no staging page.
   - `'chat-approve'` (gcs, cw): trash *stages* the path and posts to the deploy's
     channel (`Store.chat: 'slack' | 'discord'`); an admin whitelists/approves;
@@ -98,7 +98,7 @@ assemble-a-plan page, the `sweep` keep-kind, the auto-seeded-default-plan design
   gcs's. gcs owns the executor rewire (3), the trash/authority UI (4), undo (5),
   and the demolition (6). Both land on the union with the checkpoint protocol.
 - **DT** upstreams nothing until checkpoints 3–4 run on both branches; then the
-  owner ledger + staged-set + executor + pluggable trash gate is the `disk_tree`
+  owner ledger + staged-set + executor + pluggable trash gate is the `disky`
   cloud engine (roadmap item 3), with local mode as the `'local-confirm'` case.
   Seam 4 (digest profiles) is DT's comms item 1 and is independent.
 - **D1 writes** (`migrations apply`) are gated to the user throughout.

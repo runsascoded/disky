@@ -27,7 +27,7 @@ gcs has this today as `generation` (listing → `path-index -G` → IS → `ifGe
 
 An ETag is an opaque content validator, not a unique rewrite identity: identical rewrites and metadata changes can retain it. CW also checks reviewed size and mtime at LIST; an identical rewrite between LIST and DELETE remains a limitation of the provider's ETag precondition.
 
-**Local implementation (2026-10-21):** canonical listings carry nullable string `version`, supplied by S3 LIST/boundary HEAD/shallow discovery ETags or exact decimal GCS generations. Legacy numeric `generation` remains readable. `disk_tree.object_version` provides the shared projection and file-row attachment used by imports; all three import engines and CW's index union retain it. The optional CRC32C tuple slot remains separate. Existing format-version metadata is unrelated.
+**Local implementation (2026-10-21):** canonical listings carry nullable string `version`, supplied by S3 LIST/boundary HEAD/shallow discovery ETags or exact decimal GCS generations. Legacy numeric `generation` remains readable. `disky.object_version` provides the shared projection and file-row attachment used by imports; all three import engines and CW's index union retain it. The optional CRC32C tuple slot remains separate. Existing format-version metadata is unrelated.
 
 The IS records the optional string field as `"object_version":{"name":"version","type":"string"}`. It is a change column: a different token opens a new interval even with unchanged size/mtime. Build, append, carries, base compaction, exports, identity lookups and parity checks preserve it. Old `"generation":true` stores retain their legacy schema/behavior. The GCS hold adapter converts canonical decimal strings back to native integer preconditions at its provider boundary.
 
@@ -64,8 +64,8 @@ Step 4 is not the retry §2 forbids. It re-checks every staged file. A commit re
 
 ### Prior path (audited 2026-10-20)
 
-- `src/disk_tree/find/bulk_s3.py`: both paginated listing paths and the boundary `head_object` path discard response ETags. `BlobRow`, `entries_to_frame`, the empty-shard schema, and adaptive/non-adaptive worker buffers in `bulk.py` / `bulk_adaptive.py` have no ETag field. Existing shards cannot backfill historical ETags.
-- CW imports listings into per-bucket layer-2 files, then runs `index-write`; it does not use GCS's direct listing → `path-index -G` path. Import/aggregation, `cloud/src/dt_cloud/index.py`'s union projection, and IS schemas must all preserve a nullable string `etag` on file rows. Numeric GCS `generation` support does not do this automatically.
+- `src/disky/find/bulk_s3.py`: both paginated listing paths and the boundary `head_object` path discard response ETags. `BlobRow`, `entries_to_frame`, the empty-shard schema, and adaptive/non-adaptive worker buffers in `bulk.py` / `bulk_adaptive.py` have no ETag field. Existing shards cannot backfill historical ETags.
+- CW imports listings into per-bucket layer-2 files, then runs `index-write`; it does not use GCS's direct listing → `path-index -G` path. Import/aggregation, `cloud/src/disky_cloud/index.py`'s union projection, and IS schemas must all preserve a nullable string `etag` on file rows. Numeric GCS `generation` support does not do this automatically.
 - `sweep.py` builds manifests from those layer-2 files using name, size and mtime. Execution re-lists, compares size/mtime, then issues unconditional key-only `DeleteObjects`; it has a check/delete race. Staging's older-scan check compares mtime only. ETags must reach both manifest construction and execution, not just the IS.
 - Bucket versioning is no longer required or queried by the executor. Recovery is not guaranteed. This is independent of the ETag migration and must not wait for it.
 

@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli as C
-from dt_cloud import index_footer as F
-from dt_cloud.cli import main
+from disky_cloud import cli as C
+from disky_cloud import index_footer as F
+from disky_cloud.cli import main
 
 
 KEY = "listing/2026-09-30/index/G1"
@@ -134,7 +134,7 @@ def test_path_index_no_user_sorts_flag(monkeypatch, tmp_path: Path):
     """`-U` turns the `-by-user` sorts off; without it they're on (click needs
     `flag_value=False` for a default-True flag — `-U` was silently a no-op)."""
     seen: list[bool] = []
-    import dt_cloud.viz as V
+    import disky_cloud.viz as V
     monkeypatch.setattr(V, "write_path_index", lambda *a, **kw: seen.append(kw["user_sorts"]) or {"total_bytes": 0, "total_objects": 0})
     for args in ([], ["-U"]):
         r = CliRunner().invoke(main, ["path-index", "-d", "2026-09-30", "-l", "x.parquet", "-o", str(tmp_path / "out"), *args])

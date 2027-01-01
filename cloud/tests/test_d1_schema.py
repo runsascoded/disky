@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.cli import main
-from dt_cloud.d1_schema import HEADER, dump, from_rows, load, pending, pre_image, problems, replay, schema_file, table_ddl
+from disky_cloud.cli import main
+from disky_cloud.d1_schema import HEADER, dump, from_rows, load, pending, pre_image, problems, replay, schema_file, table_ddl
 
 SCHEMA = """
 CREATE TABLE z_parent (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);
@@ -212,7 +212,7 @@ def test_pending_recipes_in_arrival_order(tmp_path):
 
 def test_schema_file_is_the_cwd_checkouts(tmp_path: Path, monkeypatch):
     """From a worktree, the worktree's `site/schema.sql`, not that of the checkout the (shared) venv installed
-    `dt_cloud` from (cw, 10-17: `d1-schema check -d` compared a live D1 against the root's)."""
+    `disky_cloud` from (cw, 10-17: `d1-schema check -d` compared a live D1 against the root's)."""
     site = tmp_path / "wt" / "site"
     (site / "functions").mkdir(parents=True)
     (site / "schema.sql").write_text("-- the worktree's\n")

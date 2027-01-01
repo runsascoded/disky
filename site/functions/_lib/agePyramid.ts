@@ -11,7 +11,7 @@
  */
 import { planQuery, type Pyramid, type QueryPlan, type StorageBackend, type Tier } from 'pyrmts'
 
-/** Finest → coarsest; must match `AGE_PYRAMID_BINS` in `cloud/src/dt_cloud/index.py`.
+/** Finest → coarsest; must match `AGE_PYRAMID_BINS` in `cloud/src/disky_cloud/index.py`.
  * A dense, all-fixed-width ladder (powers-of-2 in days, ~2× steps) so tier
  * selection lands close to any requested bin. `shards` are unused here (we store
  * a complete file per bin) but the type requires an ascending ladder ≥ `bin`. */

@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud import digest as E
-from dt_cloud import digest_quota as DC
+from disky_cloud import digest as E
+from disky_cloud import digest_quota as DC
 
 from digest_examples import CW_EXAMPLE, GCS_EXAMPLE, config_file
 from test_digest_golden import CW6_SCANS, cw_root, gcs_root
@@ -178,7 +178,7 @@ def test_preview_only_writes_the_bundle_and_nothing_else(tmp_path: Path, monkeyp
     from click.testing import CliRunner
     from thrds import slack
 
-    from dt_cloud.cli import main
+    from disky_cloud.cli import main
 
     monkeypatch.setattr(slack, "SlackClient", _no_slack)
     monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
@@ -218,7 +218,7 @@ def test_site_renderer_posts_the_rows_and_uses_the_answer(name: str, tmp_path: P
     """The OP text and plot request come from `POST /api/digest-op`, sent exactly the
     parity fixture's request under the config's params; the site's answer here is the fixture's own (what
     `digest-op.test.ts` asserts the site returns for it)."""
-    from dt_cloud import site
+    from disky_cloud import site
 
     cfg, root, month, plot_url, prev_url = _case(name, tmp_path)
     fx = json.loads((PARITY / f"{name}.json").read_text())

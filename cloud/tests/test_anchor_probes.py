@@ -4,7 +4,7 @@ import duckdb
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_anchors as an
+from disky_cloud import static_anchors as an
 
 
 @pytest.mark.parametrize("batch_keys, queries", [(1, 4), (256, 2)])

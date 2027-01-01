@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.eligibility_census import CONTRACT, Limits, Version, census, eligibility_census_cmd
+from disky_cloud.eligibility_census import CONTRACT, Limits, Version, census, eligibility_census_cmd
 
 
 def event(
@@ -193,7 +193,7 @@ def test_empty_complete_scope(tmp_path):
 def test_deadline_refusal(tmp_path, monkeypatch):
     paths = capsule(tmp_path, [event(0, "b/x", 1, 1)])
     ticks = iter([0, 2])
-    monkeypatch.setattr("dt_cloud.eligibility_census.monotonic", lambda: next(ticks))
+    monkeypatch.setattr("disky_cloud.eligibility_census.monotonic", lambda: next(ticks))
     with pytest.raises(ValueError) as exc:
         census(*paths, replace(Limits(), seconds=1))
     assert str(exc.value) == "deadline exceeded"

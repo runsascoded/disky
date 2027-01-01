@@ -1,4 +1,4 @@
-"""`dt_cloud.static_names`: intervals vs a sequential ingest oracle, append vs rebuild, suffix
+"""`disky_cloud.static_names`: intervals vs a sequential ingest oracle, append vs rebuild, suffix
 shards vs brute force, and the reader's per-bucket first-hit answers vs brute force over every date."""
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_names as sn
-from dt_cloud.static_profile_examples import GCS
+from disky_cloud import static_names as sn
+from disky_cloud.static_profile_examples import GCS
 
 DATES = ["2026-07-30", "2026-07-31", "2026-08-02", "2026-08-03", "2026-08-04"]
 V2_FROM = 3  # scans from here on are store generations (v2); earlier ones v1 indexes

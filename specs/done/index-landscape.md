@@ -59,7 +59,7 @@ Layout: `<l2root>/index/<gen>/`, one generation per run (`gcs:job/run.sh:76-82`)
 - r2: R2 `disk-tree-demo/listing/<date>`.
 - m3: R2 `disk-tree/listing/<store>/<date>`.
 
-Pointers and footers are in D1 (`index_schema`, `index_row_groups`). File names come from `indexKey` (`site/functions/_lib/index.ts:288-303`), which mirrors `INDEX_VARIANTS` (`cloud/src/dt_cloud/index_footer.py:533-560`).
+Pointers and footers are in D1 (`index_schema`, `index_row_groups`). File names come from `indexKey` (`site/functions/_lib/index.ts:288-303`), which mirrors `INDEX_VARIANTS` (`cloud/src/disky_cloud/index_footer.py:533-560`).
 
 | Tier | Answers | Builder / when | Size (spec) | Deployments | Readers | Status |
 |---|---|---|---|---|---|---|
@@ -382,7 +382,7 @@ Divergences that look accidental:
 - Different poll intervals.
 - Different prepare preconditions.
 
-**One runner (`dt_cloud/runs/`).**
+**One runner (`disky_cloud/runs/`).**
 
 Generic core:
 - `pending_scans`, `prepare` (with precondition and ts check);

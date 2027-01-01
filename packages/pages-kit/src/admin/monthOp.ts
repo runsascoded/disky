@@ -1,7 +1,7 @@
 /**
  * The monthly admin thread's opening post (specs/admin-monthly-thread.md): a deployment's scan runs over a UTC month as
  * the few lines its `#<deploy>-admin` thread opens with, under the status card. The site renders it
- * (`POST /api/scan-runs/month-op`) for the scan job (`dt_cloud.nominal`) to post; the fleet app can render each
+ * (`POST /api/scan-runs/month-op`) for the scan job (`disky_cloud.nominal`) to post; the fleet app can render each
  * deployment's reply with it too. Pure and DOM-free: its inputs are the store's runs (`/api/scan-runs`' summaries), the
  * meta store's sizes and the month.
  *

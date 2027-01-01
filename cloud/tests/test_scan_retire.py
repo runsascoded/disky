@@ -1,4 +1,4 @@
-"""`dt-cloud scan retire` (`dt_cloud.scan_retire`): which scans it retires (the keep window, both stores' manifests, a
+"""`dt-cloud scan retire` (`disky_cloud.scan_retire`): which scans it retires (the keep window, both stores' manifests, a
 parity marker or a verify run now), what it deletes and keeps per class, the D1 rows it removes (exactly those, against
 SQLite with the branch's D1 schema), the backup it takes first, and a dry run changing nothing."""
 from __future__ import annotations
@@ -12,10 +12,10 @@ import pytest
 from click.testing import CliRunner
 from test_interval_local import DATES, local, world  # noqa: F401 (fixtures)
 
-from dt_cloud import index_footer as F
-from dt_cloud import scan_retire as sr
-from dt_cloud.cli import main
-from dt_cloud.d1_schema import replay, schema_file
+from disky_cloud import index_footer as F
+from disky_cloud import scan_retire as sr
+from disky_cloud.cli import main
+from disky_cloud.d1_schema import replay, schema_file
 
 LAYOUT = "idx/{id}/index/{gen}/path-index.parquet"
 LAYER2 = "idx/{id}/*.parquet"
@@ -110,7 +110,7 @@ def _run(fx, *extra: str) -> dict:
 
 
 def test_review_refuses_changed_plan_before_backup_or_deletion(fx, tmp_path, monkeypatch):
-    from dt_cloud.blobstore import Store
+    from disky_cloud.blobstore import Store
 
     src = Store(str(fx['root']))
     before = src.listing('')
@@ -272,7 +272,7 @@ def test_a_corrupted_store_file_fails_the_append_check_and_blocks_deletion(world
     whose marker passed, retires."""
     from test_interval_local import _add
 
-    from dt_cloud import interval_store as ist
+    from disky_cloud import interval_store as ist
 
     bad = "2026-08-04T1236"
     real = ist.write_served
@@ -319,8 +319,8 @@ LAYER1 = "listing/{id}/*/shard-*.parquet"
 
 @pytest.mark.parametrize('record', ['backfill-churn.json', 'object-version-migration.json'])
 def test_history_conversion_preserves_its_predecessors_retirement_proofs(tmp_path, record):
-    from dt_cloud.blobstore import Store
-    from dt_cloud.interval_compact import COMPACTION
+    from disky_cloud.blobstore import Store
+    from disky_cloud.interval_compact import COMPACTION
 
     store = Store(str(tmp_path))
     store.write_text(f'interval-store/new/{record}', json.dumps({'from': 'prior'}))
@@ -346,7 +346,7 @@ def _shard(path: Path, generation: list[int | None]) -> int:
 def test_empty_listing_shards_do_not_claim_to_hold_object_identities(tmp_path):
     import pyarrow as pa
     import pyarrow.parquet as pq
-    from dt_cloud.blobstore import Store
+    from disky_cloud.blobstore import Store
 
     pq.write_table(pa.table({'generation': pa.array([], pa.int64()), 'version': pa.array([], pa.string())}), tmp_path / 'empty.parquet')
     pq.write_table(pa.table({'generation': pa.array([None], pa.int64()), 'version': pa.array([None], pa.string())}), tmp_path / 'null.parquet')
@@ -463,7 +463,7 @@ def test_cache_goes_with_its_scan(fx, d1):
 
 def test_backup_within_one_store_copies_server_side(monkeypatch, tmp_path):
     """Two buckets of one filesystem: the copy never comes through the host (`get`/`put` refused here), sizes checked."""
-    from dt_cloud.blobstore import Store
+    from disky_cloud.blobstore import Store
 
     src, dst = Store("memory://retire-src"), Store("memory://retire-bk")
     src.write_bytes("a/x.parquet", b"x" * 10)

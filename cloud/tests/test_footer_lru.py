@@ -8,11 +8,11 @@ import sqlite3
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli as C
-from dt_cloud import index_footer as F
-from dt_cloud.d1_schema import replay, schema_file
-from dt_cloud.cli import main
-from dt_cloud.index_footer import Entry, Eviction, adopt, evict, gc_d1, retire_d1
+from disky_cloud import cli as C
+from disky_cloud import index_footer as F
+from disky_cloud.d1_schema import replay, schema_file
+from disky_cloud.cli import main
+from disky_cloud.index_footer import Entry, Eviction, adopt, evict, gc_d1, retire_d1
 
 NOW = 1_790_000_000
 TODAY = NOW // 86400

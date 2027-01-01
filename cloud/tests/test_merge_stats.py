@@ -3,7 +3,7 @@
 import pyarrow as pa
 from pyrmts.runs import MergeStats, merge_sorted
 
-from dt_cloud.merge_stats import describe, total
+from disky_cloud.merge_stats import describe, total
 
 
 def _st(rows_in: int, rows_out: int, read_s: float, merge_s: float, out_s: float, buffered: int) -> MergeStats:

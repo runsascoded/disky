@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from dt_cloud.sweep_job import reviewed_job_spec, wait_drained
+from disky_cloud.sweep_job import reviewed_job_spec, wait_drained
 
 
 IMAGE = "registry/image@sha256:" + "a" * 64
@@ -125,8 +125,8 @@ def test_a_submitted_reviewed_job_alerts_through_its_templates_topic(template, t
     `batch_events.catch_all`); a template naming no topic submits it as built."""
     from click.testing import CliRunner
 
-    from dt_cloud import batch
-    from dt_cloud.cli import main
+    from disky_cloud import batch
+    from disky_cloud.cli import main
 
     topic = "projects/p/topics/gcs-scan-events"
     got: list[tuple[str, dict, bool]] = []

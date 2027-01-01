@@ -10,13 +10,13 @@ D1 (`.groups.json` is a full substitute — confirmed against `_lib/index.ts`).
 
 ## Already landed (CP'd 2026-09-07, `mgu-engine-audit-2026-09-07.md` §4)
 
-- `src/disk_tree/find/groups.py` — the `.groups.json` writer (schema + per-row-group
+- `src/disky/find/groups.py` — the `.groups.json` writer (schema + per-row-group
   stats/offsets + the stripped `rg_json` a hyparquet reader revives; ~250 B/group),
   byte-identical to mgu's `index_footer.py`.
-- `src/disk_tree/find/tiers.py` — coarse-tier emission (`write_tiers`: fine/dirs/objects
+- `src/disky/find/tiers.py` — coarse-tier emission (`write_tiers`: fine/dirs/objects
   + a `coarse` tier at floor `F = 2^(round(log2 total) − E)`, floor in parquet KV
   metadata), byte-identical to mgu's.
-- `src/disk_tree/cli/import_listing.py` — `import --to` already emits tiers + groups
+- `src/disky/cli/import_listing.py` — `import --to` already emits tiers + groups
   (`-i/--tiers`, `-E/--coarse-exp`, `-G/--groups`).
 
 The open item (audit §4 #7) is the **read side**: `ui/cfn/parquet.ts` consuming
@@ -52,7 +52,7 @@ the `reduce` manifest test cover it.
   miss. No manifest-schema change in this cut (a `groups:true` manifest flag to
   skip the probe is a later optimization).
 - Fixtures: `ui/cfn/tests/fixtures/gen.py` also emits `fixture.parquet`'s
-  `.groups.json` (call `disk_tree.find.groups.write_groups`), so tests exercise the
+  `.groups.json` (call `disky.find.groups.write_groups`), so tests exercise the
   groups-served path; keep one fixture **without** a sidecar to lock the fallback.
   New TS test: revived `FileMetaData` reads byte-identical rows to a real footer parse.
 

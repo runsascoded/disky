@@ -8,15 +8,15 @@ import json
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import scan_runs
-from dt_cloud.d1_schema import table_ddl
+from disky_cloud import scan_runs
+from disky_cloud.d1_schema import table_ddl
 
-from dt_cloud.scan_runs import (
+from disky_cloud.scan_runs import (
     ALL, Output, Phase, PrintSink, Record, Run, SqliteSink, cli, cost, env_run_id, fill, labelled_cost, load_profile, measure,
     measure_after,
     parse_profile, record, record_sql, recovery_record, write_all,
 )
-from dt_cloud.scan_runs_backfill import classify, failure_of, log_filter, owner_of_gen, phases_of, reconstruct, task_lines
+from disky_cloud.scan_runs_backfill import classify, failure_of, log_filter, owner_of_gen, phases_of, reconstruct, task_lines
 
 DDL = table_ddl(scan_runs.TABLES)  # the tables as `site/schema.sql` has them
 
@@ -837,7 +837,7 @@ def test_phase_sql_names_the_task_columns_only_when_known():
 def test_d1_sink_reads_the_database_id_when_made(monkeypatch):
     """`scan head` sets `$D1_DB_ID` from the profile after `index_footer` (whose `D1_DB_ID` is read at import) is loaded;
     the sink takes the env's value then, not the stale one (the generic head's first prod run recorded no start)."""
-    from dt_cloud import index_footer
+    from disky_cloud import index_footer
 
     monkeypatch.setattr(index_footer, "D1_DB_ID", "")
     monkeypatch.setattr(index_footer, "_creds", lambda: ("tok", "acct"))

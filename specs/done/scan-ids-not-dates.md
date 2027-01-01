@@ -51,7 +51,7 @@ The map's `?d=` already canonicalizes to the compact form (`261002`, `261002-120
   - the `?d=` codec: `encodeSel`/`decodeSel`, `selOf`, `canonicalSel`, `useScanSel`.
   - Slugs are dashless `YYMMDD[HH[MM]]`. Legacy `-HH`/`-HHMM`, `T` and ISO spellings still decode; the grammar is in `scanSlug.ts`.
   - A slug that matches nothing is a miss: the pages show "No scan matches X" with links to the nearest scans, and the APIs return 404 `{error}` (`functions/_lib/scanArg.ts`).
-  - Python: `dt_cloud/scan_id.py` (`SCAN_ID`, `slug_prefix`, `resolve_slug`, `scan_slug`, `latest_scan`). `healthcheck -d` fails when its slug matches nothing.
+  - Python: `disky_cloud/scan_id.py` (`SCAN_ID`, `slug_prefix`, `resolve_slug`, `scan_slug`, `latest_scan`). `healthcheck -d` fails when its slug matches nothing.
 - **Branch `scan-slug-3` (local, not merged):**
   - `85883570` / `fdfe3df2`: a date-only scan's exact slug is its **midnight**, `YYMMDD0000`.
     - Matching reads `YYYY-MM-DD` as `T0000` (`scanKey` / `scanUnder`; Python `scan_key`).
@@ -68,7 +68,7 @@ The map's `?d=` already canonicalizes to the compact form (`261002`, `261002-120
 ### Done on `scan-times` (2026-10-09)
 Items 1–3 below are implemented; 4 isn't reproduced; 5 is verified.
 - **A date-only scan's start (items 1 and 3).**
-  - `path-index` writes `meta.started`: the earliest `started` across the listing `_SUCCESS.json` markers beside its `-l` globs (`dt_cloud/scan_started.py` `listing_started`).
+  - `path-index` writes `meta.started`: the earliest `started` across the listing `_SUCCESS.json` markers beside its `-l` globs (`disky_cloud/scan_started.py` `listing_started`).
   - `dt-cloud stamp-started ROOT [SCANS…]` back-stamps the existing metas. By default it stamps date-only ids; `-a` adds timed ids, and `-n` is a dry run. It skips a meta that already has `started`, or whose markers carry none (before 2026-09-08).
   - The key (`scanKey(id, times)`) is the start minute when it's known (`ScanTimes`, from `startKey`), else midnight. Midnight stays an alias, so `…0000` links keep resolving.
   - The key drives every resolver, `exactSlug`, the ordering (`sortScans`/`scanCmp`), the nearest-scan links and the size chart's x. Only date-only scans that share their day need a start (`timesNeeded`), and a start on another UTC day is ignored.

@@ -1,4 +1,4 @@
-"""`dt_cloud.interval_compact`: `interval-store add` compacts the base and every run into a new generation once the
+"""`disky_cloud.interval_compact`: `interval-store add` compacts the base and every run into a new generation once the
 compaction level is due, and that generation is what a fresh `interval-store build` over the same scans writes — served
 sorts and `scans.json` byte for byte, every range file's versions row for row. The pointer (`CURRENT.json`) and the
 successor records follow it, so an unpinned `add` (and the site) find it with no config change; a compacted generation
@@ -19,13 +19,13 @@ from test_interval_append import _rows
 from test_interval_store import V2_FROM, _scan_rows, _universe, _write
 
 from conftest import tree_mem
-from dt_cloud import append_runner as ar
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_compact_job as icj
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
-from dt_cloud import static_local as sl
-from dt_cloud import static_names as sn
+from disky_cloud import append_runner as ar
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_compact_job as icj
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
+from disky_cloud import static_local as sl
+from disky_cloud import static_names as sn
 
 #: Two scans in the base, then eight appended one `add` at a time at compaction level 2: two runs reach level 1 every four
 #: scans, so the 4th and 8th appended scans compact (`g` → `g.c001` → `g.c002`).
@@ -141,7 +141,7 @@ def test_the_newest_generation_serves_every_scan_as_the_per_scan_reader(run):
     per-scan reference's."""
     from test_interval_append import _views_equal
 
-    from dt_cloud import interval_read as ir
+    from disky_cloud import interval_read as ir
 
     gen = run["store"] / ist.PREFIX / "g.c002"
     paths = ["", *sorted({p for p in run["world"]["paths"] if "." not in p.rsplit("/", 1)[-1]})]
@@ -203,8 +203,8 @@ def test_store_gc_deletes_superseded_generations_past_the_grace(run, tmp_path):
     within the grace nothing goes; static-names needs every live generation named."""
     import time
 
-    from dt_cloud import store_gen_gc as sg
-    from dt_cloud.blobstore import Store
+    from disky_cloud import store_gen_gc as sg
+    from disky_cloud.blobstore import Store
 
     store = tmp_path / "store"
     shutil.copytree(run["store"], store)
@@ -517,7 +517,7 @@ def job_env(tmp_path, monkeypatch):
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     jobs = FakeJobs()
-    from dt_cloud import job_backend
+    from disky_cloud import job_backend
 
     monkeypatch.setattr(job_backend, "resolve", lambda region=None, project=None: jobs)
     profile = tmp_path / "job.json"

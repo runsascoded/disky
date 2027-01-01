@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""A `reads` sort with no rows (a store without read logs) and its sidecar, written as `dt_cloud.interval_store` writes
+"""A `reads` sort with no rows (a store without read logs) and its sidecar, written as `disky_cloud.interval_store` writes
 them: what `intervalStore.test.ts` serves in place of `g1`'s `reads` files."""
 from os.path import dirname
 from pathlib import Path
 
-from dt_cloud import interval_store as ist
+from disky_cloud import interval_store as ist
 
 
 def main() -> None:

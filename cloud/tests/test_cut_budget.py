@@ -18,15 +18,15 @@ import pytest
 from click.testing import CliRunner
 from test_interval_local import BASE, DATES, LAYOUT, RG, _parquets, world  # noqa: F401 (the fixture)
 
-from dt_cloud import interval_append as ia
-from dt_cloud import interval_churn as ich
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_identity as iid
-from dt_cloud import interval_level as ilv
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
-from dt_cloud import static_names as sn
-from dt_cloud import tree_mem as tm
+from disky_cloud import interval_append as ia
+from disky_cloud import interval_churn as ich
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_identity as iid
+from disky_cloud import interval_level as ilv
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
+from disky_cloud import static_names as sn
+from disky_cloud import tree_mem as tm
 
 MIB = tm.MIB
 MEM = "1GB"

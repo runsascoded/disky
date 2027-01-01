@@ -3,8 +3,8 @@ from json import loads
 import duckdb
 import pytest
 
-from dt_cloud.anchor_profile import AnchorConnection, profile_summary
-from dt_cloud import static_anchors
+from disky_cloud.anchor_profile import AnchorConnection, profile_summary
+from disky_cloud import static_anchors
 
 
 def test_operator_summary_is_bounded_and_exact():

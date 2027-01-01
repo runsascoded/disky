@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from dt_cloud import append_runner as ar
-from dt_cloud.static_profile import Profile
+from disky_cloud import append_runner as ar
+from disky_cloud.static_profile import Profile
 
 from test_append_runner import Clock
 from test_compact_level import _static_runner

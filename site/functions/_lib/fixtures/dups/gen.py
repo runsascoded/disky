@@ -1,4 +1,4 @@
-"""`dups.parquet` + `dups.json` for `functions/api/dups.test.ts`, cut by `dt_cloud.dups.find_dups` over a small
+"""`dups.parquet` + `dups.json` for `functions/api/dups.test.ts`, cut by `disky_cloud.dups.find_dups` over a small
 synthetic path index (3-row row groups, so a read spans several and a group can straddle two):
 
 - `east|west|eu/ds/web` (4 GiB, 2 objects): a `tree` group of 3; `west`'s copy read last (the keep)
@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from dt_cloud.dups import Listing, find_dups
+from disky_cloud.dups import Listing, find_dups
 
 G = 1 << 30
 DAY = 86400

@@ -331,7 +331,7 @@ export const isPrimary = (env: Env): boolean => storeKey(env) === PRIMARY_STORE
 
 /** An index variant as D1 records it (`index_schema` / `index_row_groups`):
  * the primary's as-is, a secondary store's as `<store>:<variant>`
- * (`dt_cloud.index_footer.d1_variant`). The primary's queries are exactly
+ * (`disky_cloud.index_footer.d1_variant`). The primary's queries are exactly
  * what they were before stores existed (no `store` predicate, so they run on
  * an un-migrated D1), and always name a bare variant, so they never see a
  * secondary store's rows; a secondary store's queries also say `store = ?`,

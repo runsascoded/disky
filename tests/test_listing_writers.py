@@ -16,13 +16,13 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from disk_tree import listing_format as lf
-from disk_tree.blobfs import read_parquet
-from disk_tree.find.import_listing import import_listing
-from disk_tree.find.index import aggregate
-from disk_tree.storage.base import PathStats
-from disk_tree.storage.hybrid import HybridBackend
-from disk_tree.storage.parquet import ParquetBackend
+from disky import listing_format as lf
+from disky.blobfs import read_parquet
+from disky.find.import_listing import import_listing
+from disky.find.index import aggregate
+from disky.storage.base import PathStats
+from disky.storage.hybrid import HybridBackend
+from disky.storage.parquet import ParquetBackend
 
 from test_listing_format import BASE, _codecs, _kv, _listing, _stream, codec  # noqa: F401  (`codec` is a fixture)
 
@@ -35,7 +35,7 @@ def _v1_roundtrip(df: pd.DataFrame) -> pd.DataFrame:
 
 def _kv_fmt(path: str) -> dict[str, str]:
     """The listing-format keys of a file's key-value metadata."""
-    return {k: v for k, v in _kv(path).items() if k.startswith('disk_tree.')}
+    return {k: v for k, v in _kv(path).items() if k.startswith('disky.')}
 
 
 def _columns_kv(columns) -> str:
@@ -84,9 +84,9 @@ def test_scan_root_reproduces_uri_per_scheme(tmp_path: Path, codec, root, expect
     blob = str(tmp_path / b.save(df, root))
     assert pq.read_schema(blob).names == [c for c in AGG_COLUMNS if c != 'uri']
     assert _kv_fmt(blob) == {
-        'disk_tree.listing_format': '2',
-        'disk_tree.scan_root': root,
-        'disk_tree.columns': _columns_kv(AGG_COLUMNS),
+        'disky.listing_format': '2',
+        'disky.scan_root': root,
+        'disky.columns': _columns_kv(AGG_COLUMNS),
     }
     assert _codecs(blob) == {codec}
     pd.testing.assert_frame_equal(read_parquet(blob), _v1_roundtrip(df))
@@ -107,10 +107,10 @@ def test_import_pandas_saves_v2(tmp_path: Path, codec, classes, implied):
     assert list(df.columns) == [*BASE[:-1], *pivots, 'parent', 'uri', 'depth', 'mtime_mean']
     assert pq.read_schema(blob).names == [c for c in df.columns if c != 'uri' and c not in implied]
     assert _kv_fmt(blob) == {
-        'disk_tree.listing_format': '2',
-        'disk_tree.scan_root': 'gcs://b1',
-        **({'disk_tree.implied': json.dumps(implied, separators=(',', ':'))} if implied else {}),
-        'disk_tree.columns': _columns_kv(df.columns),
+        'disky.listing_format': '2',
+        'disky.scan_root': 'gcs://b1',
+        **({'disky.implied': json.dumps(implied, separators=(',', ':'))} if implied else {}),
+        'disky.columns': _columns_kv(df.columns),
     }
     assert _codecs(blob) == {codec}
     pd.testing.assert_frame_equal(read_parquet(blob), _v1_roundtrip(df))
@@ -144,12 +144,12 @@ def test_hybrid_chunks_and_delete_rewrites_are_v2(tmp_path: Path, codec):
     chunk_ref = root.loc[root['path'] == 'large', 'child_scan_id'].item()
     chunk_blob = str(tmp_path / chunk_ref)
     assert _kv_fmt(root_blob) == {
-        'disk_tree.listing_format': '2', 'disk_tree.scan_root': '/test',
-        'disk_tree.columns': _columns_kv([*df.columns, 'child_scan_id']),
+        'disky.listing_format': '2', 'disky.scan_root': '/test',
+        'disky.columns': _columns_kv([*df.columns, 'child_scan_id']),
     }
     assert _kv_fmt(chunk_blob) == {
-        'disk_tree.listing_format': '2', 'disk_tree.scan_root': '/test/large',
-        'disk_tree.columns': _columns_kv([*df.columns, 'child_scan_id']),
+        'disky.listing_format': '2', 'disky.scan_root': '/test/large',
+        'disky.columns': _columns_kv([*df.columns, 'child_scan_id']),
     }
     assert pq.read_schema(root_blob).names == pq.read_schema(chunk_blob).names == [c for c in df.columns if c != 'uri'] + ['child_scan_id']
     assert _codecs(root_blob) == _codecs(chunk_blob) == {codec}
@@ -232,7 +232,7 @@ def test_stream_resume_from_pre_v2_parts_finalizes_v2(tmp_path: Path, codec, cap
     column) still finalizes as v2: the scan root comes from the call, every
     pivot column the parts hold is written, none implied. Output is the fresh
     v2 run's, byte for byte."""
-    from disk_tree.find import aggregate_stream as mod
+    from disky.find import aggregate_stream as mod
     listing = _listing(tmp_path / 'l.parquet', [1, 2, 1, 2, 1])
     out = tmp_path / 'out.parquet'
     fresh = _stream(listing, tmp_path / 'fresh.parquet')
@@ -263,8 +263,8 @@ def test_stream_resume_from_pre_v2_parts_finalizes_v2(tmp_path: Path, codec, cap
     ]
     assert not Path(f'{out}.parts').exists()
     assert _kv_fmt(str(out)) == _kv_fmt(fresh) == {
-        'disk_tree.listing_format': '2', 'disk_tree.scan_root': 'gcs://b1',
-        'disk_tree.columns': _columns_kv([*BASE, 'sum_storage_class_id_1', 'sum_storage_class_id_2', 'mtime_mean', 'uri', 'depth']),
+        'disky.listing_format': '2', 'disky.scan_root': 'gcs://b1',
+        'disky.columns': _columns_kv([*BASE, 'sum_storage_class_id_1', 'sum_storage_class_id_2', 'mtime_mean', 'uri', 'depth']),
     }
     assert _codecs(str(out)) == {codec}
     assert out.read_bytes() == Path(fresh).read_bytes()

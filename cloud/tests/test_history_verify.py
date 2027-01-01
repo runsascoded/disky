@@ -10,10 +10,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import interval_store as ist
-from dt_cloud.history_verify import IGNORED, VerificationError, verify_ranges, verify_static
-from dt_cloud.scan_id import scan_epoch
-from dt_cloud.static_names import OPEN, q
+from disky_cloud import interval_store as ist
+from disky_cloud.history_verify import IGNORED, VerificationError, verify_ranges, verify_static
+from disky_cloud.scan_id import scan_epoch
+from disky_cloud.static_names import OPEN, q
 
 
 SCANS = ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"]

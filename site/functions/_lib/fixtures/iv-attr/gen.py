@@ -32,7 +32,7 @@ def main() -> None:
     spec = importlib.util.spec_from_file_location("tia", ROOT / "cloud/tests/test_interval_attribution.py")
     t = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(t)
-    from dt_cloud import interval_local as il
+    from disky_cloud import interval_local as il
 
     work = HERE / "work"
     shutil.rmtree(work, ignore_errors=True)

@@ -1,4 +1,4 @@
-"""Tests for `disk_tree.find.bulk` — the scheme-generic sharded-listing
+"""Tests for `disky.find.bulk` — the scheme-generic sharded-listing
 primitives (bin-packing, dedupe, hot-prefix range-splitting, entry framing).
 
 The GCS-specific pieces (`bulk_gcs`) aren't tested here — they need cloud
@@ -18,7 +18,7 @@ from typing import Iterable, Optional
 import pandas as pd
 import pytest
 
-from disk_tree.find import bulk
+from disky.find import bulk
 
 
 # ---------- pack_chunks ----------
@@ -397,7 +397,7 @@ def test_cli_bulk_list_rejects_local_path():
     import os, subprocess, sys
 
     r = subprocess.run(
-        [sys.executable, '-m', 'disk_tree.cli.main', 'bulk-list',
+        [sys.executable, '-m', 'disky.cli.main', 'bulk-list',
          '-o', '/tmp/should-not-be-used', '/local/path'],
         capture_output=True, text=True, check=False, env={**os.environ},
     )
@@ -410,7 +410,7 @@ def test_cli_bulk_list_r2_requires_endpoint():
     import os, subprocess, sys
 
     r = subprocess.run(
-        [sys.executable, '-m', 'disk_tree.cli.main', 'bulk-list',
+        [sys.executable, '-m', 'disky.cli.main', 'bulk-list',
          '-o', '/tmp/should-not-be-used', 'r2://some-bucket'],
         capture_output=True, text=True, check=False, env={**os.environ},
     )
@@ -423,7 +423,7 @@ def test_cli_bulk_list_crc32c_is_gcs_only():
     import os, subprocess, sys
 
     r = subprocess.run(
-        [sys.executable, '-m', 'disk_tree.cli.main', 'bulk-list', '-c',
+        [sys.executable, '-m', 'disky.cli.main', 'bulk-list', '-c',
          '-o', '/tmp/should-not-be-used', 's3://some-bucket'],
         capture_output=True, text=True, check=False, env={**os.environ},
     )
@@ -435,7 +435,7 @@ def test_s3_lister_boundary_inclusive_start(tmp_path: Path):
     inclusive start (as produced by split_hot_prefixes) yields it."""
     from unittest.mock import MagicMock
 
-    from disk_tree.find.bulk_s3 import S3BulkLister
+    from disky.find.bulk_s3 import S3BulkLister
 
     # Two objects at keys 'k1' and 'k2'; StartAfter='k1' would otherwise skip k1.
     fake_client = MagicMock()
@@ -471,7 +471,7 @@ def test_s3_lister_end_exclusive(tmp_path: Path):
     """`end` bounds the stream (exclusive) so range-shards don't overlap."""
     from unittest.mock import MagicMock
 
-    from disk_tree.find.bulk_s3 import S3BulkLister
+    from disky.find.bulk_s3 import S3BulkLister
 
     fake_client = MagicMock()
     fake_paginator = MagicMock()
@@ -495,7 +495,7 @@ def test_s3_lister_end_exclusive(tmp_path: Path):
 def test_entries_to_frame_mixed_timestamp_precision():
     """GCS emits whole-second and microsecond ISO timestamps in one listing;
     pandas >=2 must not lock onto the first row's format (ISO8601 mode)."""
-    from disk_tree.find.bulk import entries_to_frame
+    from disky.find.bulk import entries_to_frame
 
     rows = [
         ("a/x.bin", 4, "2026-02-23T19:41:35.383000Z", "STANDARD"),

@@ -14,7 +14,7 @@ from time import monotonic
 import click
 import duckdb
 
-from dt_cloud import interval_store as ist
+from disky_cloud import interval_store as ist
 
 err = partial(print, file=sys.stderr)
 

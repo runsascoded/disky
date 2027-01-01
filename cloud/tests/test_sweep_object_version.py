@@ -7,7 +7,7 @@ import pyarrow.parquet as pq
 import pytest
 from botocore.exceptions import ClientError
 
-from dt_cloud.sweep import Plan, SweepError, build_manifest, execute_plan
+from disky_cloud.sweep import Plan, SweepError, build_manifest, execute_plan
 
 
 def run_dir(tmp_path: Path, token: str | None = '"reviewed"') -> Path:

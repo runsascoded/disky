@@ -2,7 +2,7 @@
 
 Six synthetic scans (three v1 indexes, then three v2 store generations: owner slices, a duplicated v1
 row, paths that come and go, read days that move) from `cloud/tests/test_interval_store.py`'s
-generator, built into one generation by `dt_cloud.interval_store` (`build_range` over three key
+generator, built into one generation by `disky_cloud.interval_store` (`build_range` over three key
 ranges, `write_served` at 4 rows per group) under `interval-store/<GEN>/` here, plus `expected.json`:
 per `(date, path, w, h, depth)` the view computed from that scan's own rows by the per-scan reference
 (`interval_verify.Scan.view`), flattened (`interval_read.flatten`). The generator asserts the Python
@@ -36,7 +36,7 @@ SIZES = [(8, 6), (30, 30)]
 
 def _listings(work: Path) -> list[dict]:
     """The six scans' per-scan listings under `work` (`test_interval_store.py`'s generator, seed 11)."""
-    from dt_cloud import static_names as sn
+    from disky_cloud import static_names as sn
 
     spec = importlib.util.spec_from_file_location("tis", ROOT / "cloud/tests/test_interval_store.py")
     t = importlib.util.module_from_spec(spec)
@@ -57,8 +57,8 @@ def _listings(work: Path) -> list[dict]:
 def _expected(scans: list[dict], work: Path, store=None) -> list[dict]:
     """Every case's view from its scan's own rows (`interval_verify.Scan.view`), flattened; with `store`, asserting the
     interval reader draws the same tree."""
-    from dt_cloud import interval_read as ir
-    from dt_cloud.interval_verify import Scan, compare
+    from disky_cloud import interval_read as ir
+    from disky_cloud.interval_verify import Scan, compare
 
     expected = []
     for s in scans:
@@ -89,8 +89,8 @@ def expected_gen() -> None:
 
 
 def main() -> None:
-    from dt_cloud import interval_read as ir
-    from dt_cloud import interval_store as ist
+    from disky_cloud import interval_read as ir
+    from disky_cloud import interval_store as ist
 
     work = HERE / "work"
     scans = _listings(work)
@@ -127,10 +127,10 @@ TIERED = {"g3": "unmerged", "g4": "pairwise", "g6": "deferred"}
 
 def tiered_gens(mount: Path, work: Path, scans: list[dict], n_base: int, ranges: dict, *, rg_rows: int, gens: dict[str, str] = TIERED) -> None:
     """`gens` (name → `unmerged` | `pairwise` | `deferred`) built over the scans under `mount`, intermediates in `work`."""
-    from dt_cloud import append_runner as ar
-    from dt_cloud import interval_append as ia
-    from dt_cloud import interval_store as ist
-    from dt_cloud.static_append import push_run, run_key
+    from disky_cloud import append_runner as ar
+    from disky_cloud import interval_append as ia
+    from disky_cloud import interval_store as ist
+    from disky_cloud.static_append import push_run, run_key
 
     doc = {"bucket": "b", "scans": scans[:n_base]}
     base = work / "base-out"
@@ -220,8 +220,8 @@ G2_SCANS = [("2026-09-30T0007", "v2-slices"), ("2026-09-30T0008", "v2-lens"), ("
 
 
 def slices_gen() -> None:
-    from dt_cloud import interval_store as ist
-    from dt_cloud import static_names as sn
+    from disky_cloud import interval_store as ist
+    from disky_cloud import static_names as sn
 
     fx = HERE.parent
     work = HERE / "work2"
@@ -256,8 +256,8 @@ G7_SCANS = [("2026-09-30T0007", "v2"), ("2026-09-30T0008", "v2-search"), ("2026-
 
 
 def unowned_gen() -> None:
-    from dt_cloud import interval_local as il
-    from dt_cloud import static_names as sn
+    from disky_cloud import interval_local as il
+    from disky_cloud import static_names as sn
 
     fx = HERE.parent
     work = HERE / "work7"
@@ -278,7 +278,7 @@ def unowned_gen() -> None:
 
 def tiered() -> None:
     """`g3`, `g4` over `g1`'s six scans (the same generator, seed and ranges as `main`), and `g5` over `g2`'s three."""
-    from dt_cloud import static_names as sn
+    from disky_cloud import static_names as sn
 
     spec = importlib.util.spec_from_file_location("tis", ROOT / "cloud/tests/test_interval_store.py")
     t = importlib.util.module_from_spec(spec)
@@ -322,10 +322,10 @@ def _owned_pair(gen: str, dates: list[str], listings: list[list[tuple[str, int]]
 
     import pandas as pd
 
-    import dt_cloud.index as ix
-    from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-    from disk_tree.listing import prepare_listing
-    from dt_cloud import static_names as sn
+    import disky_cloud.index as ix
+    from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+    from disky.listing import prepare_listing
+    from disky_cloud import static_names as sn
 
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
@@ -471,8 +471,8 @@ def ages_gen() -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    from dt_cloud import interval_local as il
-    from dt_cloud import static_names as sn
+    from disky_cloud import interval_local as il
+    from disky_cloud import static_names as sn
 
     work = HERE / "work10"
     shutil.rmtree(work, ignore_errors=True)
@@ -587,8 +587,8 @@ def owned_classes_gen() -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    from dt_cloud import interval_local as il
-    from dt_cloud import static_names as sn
+    from disky_cloud import interval_local as il
+    from disky_cloud import static_names as sn
 
     work = HERE / "work11"
     shutil.rmtree(work, ignore_errors=True)

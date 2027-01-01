@@ -2,7 +2,7 @@
 sums at every expanded row, and the tier."""
 from __future__ import annotations
 
-from dt_cloud.diff_check import bad_sums, check, timing
+from disky_cloud.diff_check import bad_sums, check, timing
 
 
 def row(p, d, s, a, b, oa, ob, x=False, k="dir"):

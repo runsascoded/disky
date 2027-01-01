@@ -1,4 +1,4 @@
-"""`dt-cloud healthcheck` — the live-site serving invariant (`dt_cloud.healthcheck`).
+"""`dt-cloud healthcheck` — the live-site serving invariant (`disky_cloud.healthcheck`).
 
 Pins the pass/fail logic: scan freshness, the index-served subtree, the
 published meta. The HTTP layer is injected, so these run offline against
@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from dt_cloud.healthcheck import (
+from disky_cloud.healthcheck import (
     Check,
     check_freshness,
     check_status,
@@ -74,7 +74,7 @@ def test_run_checks_flags_a_failed_subtree_and_missing_data():
 def test_run_checks_retries_transport_blip_once(monkeypatch):
     # First subtree probe dies at the transport level (status 0), the retry
     # succeeds — the check passes and the probe was fetched exactly twice.
-    import dt_cloud.healthcheck as hc
+    import disky_cloud.healthcheck as hc
 
     monkeypatch.setattr(hc, "RETRY_SLEEP", 0)
     inner = _fake_site()
@@ -99,7 +99,7 @@ def test_run_checks_retries_transport_blip_once(monkeypatch):
 
 def test_run_checks_transport_failure_persists_after_retry():
     # Both attempts fail at the transport level → the check fails as HTTP 0.
-    import dt_cloud.healthcheck as hc
+    import disky_cloud.healthcheck as hc
 
     assert hc.RETRY_SLEEP == 5.0  # prod pause between attempts
 

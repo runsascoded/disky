@@ -10,7 +10,7 @@ from collections import Counter
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli, index_footer, sweep_exec
+from disky_cloud import cli, index_footer, sweep_exec
 from test_sweep_exec import _real_run_dir, _UndoClient, _UndoHandle
 
 RUN = "2026-09-01-p12/20260901T000000Z"

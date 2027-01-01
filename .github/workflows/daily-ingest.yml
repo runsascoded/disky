@@ -61,7 +61,7 @@ jobs:
       - name: Install uv
         run: pipx install uv && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: uv python install 3.12
-      - name: Install (disk-tree bulk lister + dt_cloud)
+      - name: Install (disk-tree bulk lister + disky_cloud)
         run: |
           uv sync --frozen --all-packages --all-extras
       - name: Stamp date + generation

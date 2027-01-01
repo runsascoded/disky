@@ -1386,7 +1386,7 @@ async function openBlob(env: Env, date: string, variant: string, gen: string, di
 
 // --- the cold footer tier: `<tier>.groups.parquet` (`pq` mode) ---------------
 
-/** The cold footer beside a tier (`disk_tree.find.groups.groups_parquet_path`). */
+/** The cold footer beside a tier (`disky.find.groups.groups_parquet_path`). */
 export const footerKey = (dir: string, variant: string): string => indexKey(dir, variant).replace(/\.parquet$/, '.groups.parquet')
 
 /** The columns a footer row decodes (the writer's `FOOTER_COLS`, minus `b_min`:

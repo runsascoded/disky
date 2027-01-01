@@ -1,5 +1,5 @@
-"""Specs for the `cost` digest template's content functions (`dt_cloud.digest_cost`)
-and the engine pieces it exercises (`dt_cloud.digest`: arrows, emoji, state
+"""Specs for the `cost` digest template's content functions (`disky_cloud.digest_cost`)
+and the engine pieces it exercises (`disky_cloud.digest`: arrows, emoji, state
 paths, the Discord converge).
 
 Exact-equality against a hand-built month (no Slack, no GCS): a lead-in scan
@@ -13,8 +13,8 @@ import pytest
 
 from thrds import DiscordClient, DiscordWebhookClient, Image
 
-from dt_cloud import digest as E
-from dt_cloud import digest_cost as D
+from disky_cloud import digest as E
+from disky_cloud import digest_cost as D
 
 from conftest import thrds_fake
 from digest_examples import GCS_EXAMPLE
@@ -182,7 +182,7 @@ def test_a_manual_scan_replies_for_its_day_once_a_later_scan_lands(sub_root):
 
 
 def test_render_plot_posts_to_site(monkeypatch, tmp_path):
-    from dt_cloud import site
+    from disky_cloud import site
 
     calls = []
     monkeypatch.setenv("SITE_TOKEN", "tok")

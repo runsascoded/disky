@@ -12,7 +12,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from dt_cloud.sweep_exec import execute_plan, execution_progress_message
+from disky_cloud.sweep_exec import execute_plan, execution_progress_message
 
 T0 = dt.datetime(2026, 9, 1, tzinfo=dt.timezone.utc)
 T1 = dt.datetime(2026, 9, 2, tzinfo=dt.timezone.utc)
@@ -237,7 +237,7 @@ def test_for_real_refuses_without_soft_delete(tmp_path):
 
 def test_delete_batch_settles_each_item_and_retries_transients(monkeypatch):
     from google.api_core.exceptions import ServiceUnavailable
-    import dt_cloud.sweep_exec as se
+    import disky_cloud.sweep_exec as se
     sleeps = []
     monkeypatch.setattr(se, "_sleep", sleeps.append)
     client = FakeClient(blobs={})
@@ -256,7 +256,7 @@ def test_delete_batch_owns_a_404_after_an_unanswered_attempt(monkeypatch):
     # Run 4 on east5 (2026-09-11): the request failed after the server had
     # applied two deletes; the retry saw 404 — ours, not "already gone".
     from google.api_core.exceptions import ServiceUnavailable
-    import dt_cloud.sweep_exec as se
+    import disky_cloud.sweep_exec as se
     monkeypatch.setattr(se, "_sleep", lambda _s: None)
     client = FakeClient(blobs={})
     blobs = [FakeBlob("a/1", 1, 11, T0), FakeBlob("a/2", 1, 22, T0)]
@@ -270,7 +270,7 @@ def test_delete_batch_owns_a_404_after_an_unanswered_attempt(monkeypatch):
 
 
 def test_delete_batch_gives_up_as_delete_failed(monkeypatch):
-    import dt_cloud.sweep_exec as se
+    import disky_cloud.sweep_exec as se
     sleeps = []
     monkeypatch.setattr(se, "_sleep", sleeps.append)
     client = FakeClient(blobs={})
@@ -282,7 +282,7 @@ def test_delete_batch_gives_up_as_delete_failed(monkeypatch):
 
 def test_delete_batch_raises_on_a_non_transient_item(monkeypatch):
     import pytest
-    import dt_cloud.sweep_exec as se
+    import disky_cloud.sweep_exec as se
     monkeypatch.setattr(se, "_sleep", lambda _s: None)
     client = FakeClient(blobs={})
     client.batch_script = [[403]]
@@ -292,7 +292,7 @@ def test_delete_batch_raises_on_a_non_transient_item(monkeypatch):
 
 
 def test_for_real_unanswered_deletes_are_reported_not_fatal(tmp_path, monkeypatch):
-    import dt_cloud.sweep_exec as se
+    import disky_cloud.sweep_exec as se
     monkeypatch.setattr(se, "_sleep", lambda _s: None)
     plan = _plan_dir(tmp_path)
     client = _client()
@@ -404,7 +404,7 @@ def test_oversized_root_splits_into_its_children(tmp_path):
 
 
 def test_roots_are_band_children_and_prefix_free():
-    from dt_cloud.sweep_exec import list_roots
+    from disky_cloud.sweep_exec import list_roots
 
     dirs = {"ckpt/r1/step-1", "ckpt/r1/step-2", "ckpt/r2", "scratch/k/a/b", "scratch/k", "raw/x/y"}
     # bands: ckpt/ (children r1, r2 become roots), scratch/k/ (eligible itself → one root), raw/x/y uncovered → its top segment
@@ -514,7 +514,7 @@ def test_undo_restores_logged_generations_and_classifies_outcomes(tmp_path):
     """Every `delete` row is restored by its logged generation with
     if_generation_match=0; a live name, an expired copy and an error each get
     their own decision; skipped rows are never touched."""
-    from dt_cloud.sweep_exec import undo_run
+    from disky_cloud.sweep_exec import undo_run
     d = _real_run_dir(tmp_path)
     h = _UndoHandle(live={"a/y"}, expired={"a/z"}, broken={"b/w"})
     s = undo_run(str(d), client=_UndoClient(h), workers=2, now=1_800_000_000)
@@ -536,7 +536,7 @@ def test_undo_restores_logged_generations_and_classifies_outcomes(tmp_path):
 def test_undo_reports_what_settled_every_so_many_restores(tmp_path, monkeypatch):
     """`progress` hears each `UNDO_PROGRESS_ROWS` restores by band, as they settle: what a record written along the way
     (`UndoRecord`) can say if the undo never returns."""
-    from dt_cloud import sweep_exec
+    from disky_cloud import sweep_exec
     monkeypatch.setattr(sweep_exec, "UNDO_PROGRESS_ROWS", 3)
     reports: list = []
     sweep_exec.undo_run(str(_real_run_dir(tmp_path)), client=_UndoClient(_UndoHandle(live={"a/y"})), workers=2, now=1_800_000_000, progress=reports.append)
@@ -546,7 +546,7 @@ def test_undo_reports_what_settled_every_so_many_restores(tmp_path, monkeypatch)
 def test_undo_prefix_filter_and_dry_run(tmp_path):
     """`prefixes` narrows to gs://bucket/dir/ (bare form accepted); a dry run
     logs `would_restore` and calls nothing."""
-    from dt_cloud.sweep_exec import undo_run
+    from disky_cloud.sweep_exec import undo_run
     d = _real_run_dir(tmp_path)
     h = _UndoHandle()
     reports: list = []
@@ -558,7 +558,7 @@ def test_undo_prefix_filter_and_dry_run(tmp_path):
 
 def test_undo_refuses_dry_runs_and_closed_windows(tmp_path):
     import pytest
-    from dt_cloud.sweep_exec import undo_run
+    from disky_cloud.sweep_exec import undo_run
     d = _real_run_dir(tmp_path, for_real=False)
     with pytest.raises(SystemExit, match="dry run"):
         undo_run(str(d), client=_UndoClient(_UndoHandle()), now=1_800_000_000)
@@ -578,7 +578,7 @@ def test_undo_refuses_a_bucket_whose_soft_delete_is_off_now(tmp_path):
     """GCS restores nothing from a bucket with no soft-delete policy, whatever it retained when the run deleted: the
     undo asks GCS and refuses up front, naming the buckets (and the run's others, for `-b`); nothing is restored."""
     import pytest
-    from dt_cloud.sweep_exec import undo_run
+    from disky_cloud.sweep_exec import undo_run
     d = _two_bucket_run_dir(tmp_path)
     h = _UndoHandle()
     reports: list = []
@@ -599,7 +599,7 @@ def test_undo_refuses_a_bucket_whose_soft_delete_is_off_now(tmp_path):
 def test_undo_restores_the_buckets_named_that_still_have_soft_delete(tmp_path):
     """`-b` cuts the run to buckets GCS still restores from; a bucket the caller can't read the policy of is restored
     without that check (GCS answers each object)."""
-    from dt_cloud.sweep_exec import undo_run
+    from disky_cloud.sweep_exec import undo_run
     d = _two_bucket_run_dir(tmp_path)
     h = _UndoHandle()
     s = undo_run(str(d), client=_UndoClient(h, off=("b1",)), only_buckets=("b2",), workers=1, now=1_800_000_000)
@@ -697,7 +697,7 @@ def test_undo_bulk_restores_clean_dirs_and_falls_back_on_unlogged(tmp_path, monk
     soft-deleted object in the window → per-object. After the op: a/x is
     live (bulk_restored), a/y was live before (already_live), a/z is still
     not live → per-object (unrestorable)."""
-    import dt_cloud.sweep_exec as se
+    import disky_cloud.sweep_exec as se
     monkeypatch.setattr(se, "_sleep", lambda _s: None)
     d = _real_run_dir(tmp_path)
     h, c = _bulk_fixture()
@@ -751,7 +751,7 @@ def test_undo_bulk_dry_run_prechecks_and_issues_nothing(tmp_path):
     """A bulk dry run lists (precheck) but issues no bulk op and no restore;
     rows say which path each object would take. The window comes from the
     log dir's final `progress/b1.json` when none is passed."""
-    from dt_cloud.sweep_exec import undo_run
+    from disky_cloud.sweep_exec import undo_run
     d = _real_run_dir(tmp_path)
     (d / "progress").mkdir()
     (d / "progress" / "b1.json").write_text(json.dumps({
@@ -786,7 +786,7 @@ def test_undo_bulk_refuses_without_a_past_window(tmp_path):
     under `BULK_CLOCK_MARGIN` before now → refused (the precheck's argument
     needs it entirely in the past)."""
     import pytest
-    from dt_cloud.sweep_exec import undo_run
+    from disky_cloud.sweep_exec import undo_run
     d = _real_run_dir(tmp_path)
     h, c = _bulk_fixture()
     with pytest.raises(SystemExit, match="^b1: bulk undo needs the run's deletion window"):
@@ -799,7 +799,7 @@ def test_undo_bulk_refuses_without_a_past_window(tmp_path):
 def test_cover_dirs_and_failed_bulk_op():
     """Nested logged dirs ride their outermost logged ancestor's glob; an op
     whose issue fails reports the error (its dirs then go per-object)."""
-    import dt_cloud.sweep_exec as se
+    import disky_cloud.sweep_exec as se
     assert se.cover_dirs({"a", "a/b", "a/b/c", "ab", "x/y", "x/y/z", ""}) == {
         "a": "a", "a/b": "a", "a/b/c": "a", "ab": "ab", "x/y": "x/y", "x/y/z": "x/y",
     }
@@ -830,8 +830,8 @@ def _killed_run_dir(tmp_path, plan_summary=None, log=True):
 
 
 def test_undo_of_a_killed_run_restores_what_its_log_names_and_says_the_log_may_be_partial(tmp_path, monkeypatch):
-    from dt_cloud import sweep_exec
-    from dt_cloud.sweep_exec import undo_run
+    from disky_cloud import sweep_exec
+    from disky_cloud.sweep_exec import undo_run
     d = _killed_run_dir(tmp_path)
     h = _UndoHandle()
     said = []
@@ -852,13 +852,13 @@ def test_undo_of_a_killed_run_restores_what_its_log_names_and_says_the_log_may_b
 
 
 def test_undo_of_a_finished_run_doesnt_call_its_log_partial(tmp_path):
-    from dt_cloud.sweep_exec import undo_run
+    from disky_cloud.sweep_exec import undo_run
     assert "log_partial" not in undo_run(str(_real_run_dir(tmp_path)), client=_UndoClient(_UndoHandle()), workers=1, now=1_800_000_000)
 
 
 def test_undo_with_no_summary_refuses_a_dry_run_and_a_run_that_logged_nothing(tmp_path):
     import pytest
-    from dt_cloud.sweep_exec import undo_run
+    from disky_cloud.sweep_exec import undo_run
     (tmp_path / "dry").mkdir()
     d = _killed_run_dir(tmp_path / "dry", {"approved": [], "buckets": {"b1": {}}, "diagnostic": True})
     with pytest.raises(SystemExit) as dry:
@@ -872,8 +872,8 @@ def test_undo_with_no_summary_refuses_a_dry_run_and_a_run_that_logged_nothing(tm
 
 
 def test_an_undo_record_never_calls_a_partial_log_fully_undone(monkeypatch):
-    import dt_cloud.index_footer as footer
-    from dt_cloud.sweep_exec import UndoRecord
+    import disky_cloud.index_footer as footer
+    from disky_cloud.sweep_exec import UndoRecord
     sent = []
     monkeypatch.setattr(footer, "_creds", lambda: ("tok", "acct"))
     monkeypatch.setattr(footer, "_d1_query", lambda sql, acct, tok: sent.append(sql))

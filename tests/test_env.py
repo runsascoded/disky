@@ -1,4 +1,4 @@
-from disk_tree.env import get, name
+from disky.env import get, name
 
 
 def test_new_name_wins_old_name_falls_back_then_default():

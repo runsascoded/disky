@@ -12,7 +12,7 @@ import types
 
 import pytest
 
-from dt_cloud import access as A
+from disky_cloud import access as A
 
 
 class PreconditionFailed(Exception):
@@ -205,7 +205,7 @@ def test_a_stall_is_new_once(gcs):
 def test_cli_reports_stalled_as_json_and_exit_3_under_x(gcs):
     from click.testing import CliRunner
 
-    from dt_cloud.cli import main
+    from disky_cloud.cli import main
 
     ingested(gcs, "b", "c")
     gcs["_logs"] = {f"usage/{WM}": dt.datetime.now(UTC) - dt.timedelta(hours=2)}

@@ -14,7 +14,7 @@
 // deployment's served copy is (sizes and per-scan cost may be). Under `?store=`, the requested store's own copy (`withStore`
 // rebinds the env): a store whose runs write no report shows none.
 //
-// `emoji=1` (the scan-health thread's read, `dt_cloud.nominal`): each manual run's starter's Slack emoji
+// `emoji=1` (the scan-health thread's read, `disky_cloud.nominal`): each manual run's starter's Slack emoji
 // (`trigger_emoji`), asked of OA's broker (`OA_LOGIN_*`, the deployment's own client) and never stored; nothing for a
 // public viewer, or without the broker's client. Off by default: the page never asks, and the broker rate-limits.
 //

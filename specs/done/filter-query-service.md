@@ -1,6 +1,6 @@
 # Serving box: a stateful query backend behind the Worker
 
-Status: **retired 2026-10-10** with the ClickHouse store ([`ch-store.md`](ch-store.md)): the serving box (`dt_cloud/box/`, `serve-query`, the Worker's `QUERY_BOX_URL` hand-off) left `cloud` at tag `ch-store-final`. The filter bench's ground truth and scoring (`dt_cloud/bench/{queryset,truth,score}.py`, `bench-truth`, `probe -Q`) stay.
+Status: **retired 2026-10-10** with the ClickHouse store ([`ch-store.md`](ch-store.md)): the serving box (`disky_cloud/box/`, `serve-query`, the Worker's `QUERY_BOX_URL` hand-off) left `cloud` at tag `ch-store-final`. The filter bench's ground truth and scoring (`disky_cloud/bench/{queryset,truth,score}.py`, `bench-truth`, `probe -Q`) stay.
 
 Status: proposed (2026-10-02); phases 1–3 done 2026-10-03 (§6.1–6.3). Supersedes this spec's earlier scale-to-zero Cloud Run design (after [phase 0]). Reviewed by the root session. Owner: the gcs session. Code lands on `cloud` (shared); a deployment opts in with its own VM.
 
@@ -96,7 +96,7 @@ The Worker's search sidecars become an optional fast path: selective queries sta
 
 ## 6. Phases
 
-1. **Ground truth and the bake-off harness.** Built 2026-10-02 (`dt_cloud.bench`; results in §6.1).
+1. **Ground truth and the bake-off harness.** Built 2026-10-02 (`disky_cloud.bench`; results in §6.1).
    - **Query set** (data, per deployment): gcs's is `job/bench-queries.yml`, 35 queries × 3 view roots (`""`, `marin-us-central2`, `marin-us-central2/grug`; `tomat` swaps the last for `marin-us-east5`). Phase 0's four; anchors as they work today (`/tomat`, `tomat/`, `checkpoints/step-`); selective, broad, digit-heavy and hex terms; NOT (including NOT-only), AND, OR; extensions; four `regex` queries. Each entry records why it's in the set; terms were sampled from the 2026-10-01 vocabulary.
    - **Ground truth:** `dt-cloud bench-truth <queries> <gen> -o <truth>` (Batch, n2-highmem-16). Names-first (phase 0's method, v1 `rgs`) wherever the index's lemma bounds the candidates; a one-pass `path` scan for the rest (a term ending in `/`, `regex`), keeping only rows where a half of the predicate becomes true (a regex: every row it holds on). `-c <id>` computes a query both ways and compares. Per query × view: the match roots (count, md5 of the sorted list, the list with each root's net totals when ≤ 50k), the outermost excluded paths, and net totals, with the Worker's semantics (root hit, NOT subtraction; specs/done/path-store-search.md §1). gcs 2026-10-01: `gs://oa-gcs-usage-dvx/scratch/bench/truth/2026-10-01/`.
    - **Scoring:** `dt-cloud probe -Q <queries> -T <truth> [-c] [-r N] [-x qe=…] [-u <base>]` sends every query × view to `/api/subtree?q=&qs=&full=1`, one at a time, and scores it: `exact` (root set and net totals match, unflagged), `exact*` (exact but flagged), `flagged` (inexact, flagged `partial` / `approximate`), **`FAIL` (inexact and unflagged: a correctness bug)**, `refused` (a 413), `error`. Wall and `server-timing` latency per request; a JSON record per run (`-o …/runs/`). The engine is pluggable (`bench.score.Engine`): the deployed Worker, a local `wrangler` stack with another index variant, the box, or a `qe=` override are all the same `SubtreeEngine` at another base URL or with another param.
@@ -166,7 +166,7 @@ Reading it:
 
 Both engines plan every query in the set from the vocabulary, and both score **105 of 105 `exact`** against the phase-1 truth. The custom in-memory index never touches a `path` string. DuckDB decodes the `path` row groups holding the matched names, and falls back to a full `path` scan past 30% of the file (`config.json` and `.npy` at the store root). The custom index is 4.5× faster at the median and 6–17× at the tail, but holds 41 GB per generation against DuckDB's 12 GB.
 
-**Code** (`dt_cloud.bench`, on `cloud`; gcs's Batch wrappers are `job/serving-box-{submit,bench}.sh`):
+**Code** (`disky_cloud.bench`, on `cloud`; gcs's Batch wrappers are `job/serving-box-{submit,bench}.sh`):
 
 - `dt-cloud bench-index GEN -o DIR [-u gs://…]` builds the in-memory index from a generation's `path` sort and v1 names file.
 - `dt-cloud bench-engine -e mem|duckdb -Q queries -T truth GEN` loads an engine and scores it in-process with `probe -Q`'s verdicts. It records load time, resident memory, and each answer's compute time separately from the time to list its root paths. Only the bench lists every root; a response draws the tree.
@@ -296,8 +296,8 @@ The index was slimmed first, since its size decides where the box can run. Then 
 
 **Code** (on `cloud`; gcs's Batch wrappers `job/serving-box-{submit,bench}.sh` gained `STEPS=…,mmap,serve`):
 
-- `dt_cloud.bench.mem`, index format 2 (`dt-cloud bench-index` writes it; format 1 no longer loads).
-- `dt_cloud.box.view` ports `view.ts`'s filter branch, `buildView` and `buildDiff`; `dt_cloud.box.server` serves it.
+- `disky_cloud.bench.mem`, index format 2 (`dt-cloud bench-index` writes it; format 1 no longer loads).
+- `disky_cloud.box.view` ports `view.ts`'s filter branch, `buildView` and `buildDiff`; `disky_cloud.box.server` serves it.
 - `dt-cloud serve-query`, and `deploy/serve-query/Dockerfile`.
 
 #### The index, format 2
@@ -379,7 +379,7 @@ Reading it:
 - **Auth:** reads need `Authorization: Bearer $QUERY_BOX_TOKEN`.
 - **Scans:** `ROOT/<date>/` index dirs, local or `gs://`. The latest loads by default; `-2` adds the one before, for diffs.
 
-Deliberate differences from the Worker (the `dt_cloud.box.view` docstring):
+Deliberate differences from the Worker (the `disky_cloud.box.view` docstring):
 
 - **Every match is found:** no `partial` / `approximate`, `truncated: false`.
 - **Past 50K roots** the ones under the forest threshold fold into their parent's `(other)` (`folded: n`). Below 50K every root is drawn, as the Worker does.

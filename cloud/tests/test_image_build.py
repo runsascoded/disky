@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 from click import ClickException
 
-from dt_cloud import image_build as ib
-from dt_cloud.image_build import BuildConfig, CloudBuild, Repoint
+from disky_cloud import image_build as ib
+from disky_cloud.image_build import BuildConfig, CloudBuild, Repoint
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 NOW = datetime(2026, 11, 12, 9, 8, 7, tzinfo=timezone.utc)

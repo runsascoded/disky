@@ -6,7 +6,7 @@ import pytest
 from click.testing import CliRunner
 from requests import HTTPError, Response
 
-from dt_cloud.scan_tasks import SHAPES, compatible, task_cmd, task_name, task_spec
+from disky_cloud.scan_tasks import SHAPES, compatible, task_cmd, task_name, task_spec
 
 IMAGE = "registry/scan@sha256:" + "a" * 64
 SCAN = "2026-10-13T1300"
@@ -112,7 +112,7 @@ def test_idempotent_name_and_immutable_config():
 
 @pytest.mark.parametrize("mode, state, expected_code", [("dry", "SUCCEEDED", 0), ("new", "SUCCEEDED", 0), ("resume", "SUCCEEDED", 0), ("resume", "FAILED", 1)])
 def test_cli_submit_resume_and_failure(monkeypatch, mode, state, expected_code):
-    from dt_cloud import batch, gcp
+    from disky_cloud import batch, gcp
 
     root = controller()
     # the controller's env is its spec's: its own `$DISKY_LABELS`, not the tests' deployment
@@ -124,7 +124,7 @@ def test_cli_submit_resume_and_failure(monkeypatch, mode, state, expected_code):
     name = task_name("root-uid", "compute", SCAN)
     calls = []
     logs = []
-    monkeypatch.setattr("dt_cloud.static_names.err", logs.append)
+    monkeypatch.setattr("disky_cloud.static_names.err", logs.append)
 
     def existing(*args, **kwargs):
         if mode == "new":
@@ -154,7 +154,7 @@ def test_cli_submit_resume_and_failure(monkeypatch, mode, state, expected_code):
 
 def test_cli_needs_the_controllers_region(monkeypatch):
     """The controller's job is found, and its workers submitted, in `$BATCH_REGION`: unset, nothing is looked up."""
-    from dt_cloud import gcp
+    from disky_cloud import gcp
 
     monkeypatch.setenv("BATCH_JOB_UID", "root-uid")
     monkeypatch.delenv("BATCH_REGION")

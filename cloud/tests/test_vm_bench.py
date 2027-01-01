@@ -2,7 +2,7 @@
 counts as drawn alike by both backends."""
 from __future__ import annotations
 
-from dt_cloud.vm_bench import Compare, compare, server_timing, tree_nodes
+from disky_cloud.vm_bench import Compare, compare, server_timing, tree_nodes
 
 
 def test_server_timing_reads_every_header():

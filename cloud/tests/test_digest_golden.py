@@ -28,8 +28,8 @@ from click.testing import CliRunner
 from thrds import DiscordClient, DiscordWebhookClient
 from thrds.slack import SlackClient
 
-from dt_cloud import cli
-from dt_cloud import digest as DG
+from disky_cloud import cli
+from disky_cloud import digest as DG
 
 from conftest import thrds_fake
 from digest_examples import CW_EXAMPLE, GCS_EXAMPLE, config_file
@@ -295,7 +295,7 @@ def _dry_run(monkeypatch, tmp_path: Path, args: list[str]) -> str:
 @pytest.fixture
 def site_image(monkeypatch) -> list:
     """Every OP image is the site's (`POST /api/digest-image`): a stub site records each request and answers a PNG."""
-    from dt_cloud import site
+    from disky_cloud import site
 
     calls: list = []
     monkeypatch.setenv("SITE_TOKEN", "tok")
@@ -458,7 +458,7 @@ DIFF = {"from": "2026-09-01T0800", "to": "2026-09-02T0800", "path": "", "title":
 def site_parts(monkeypatch) -> list:
     """A site that draws the plot's parts (`/api/digest-image` ``part``, named back in ``X-Digest-Part``): records each
     request's ``part`` (None for the whole plot) and answers a PNG naming it."""
-    from dt_cloud import site
+    from disky_cloud import site
 
     parts: list = []
     monkeypatch.setenv("SITE_TOKEN", "tok")
@@ -513,7 +513,7 @@ def test_cw_split_reply(slack, monkeypatch, tmp_path: Path, site_parts: list):
 def test_cw_split_reply_skipped(slack, monkeypatch, tmp_path: Path, site_parts: list, case: str):
     # no split reply when the plot has no map, when the site predates `part` (answers without naming one), or when
     # `split_reply: false`; the OP's own plot is drawn either way
-    from dt_cloud import site
+    from disky_cloud import site
 
     cw = _split_tpl(monkeypatch, diff=None if case == "no-map" else DIFF, split_reply=case != "off")
     if case == "old-site":

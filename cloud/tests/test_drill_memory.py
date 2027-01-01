@@ -5,8 +5,8 @@ import duckdb
 import pyarrow as pa
 import pytest
 
-from dt_cloud import static_drill as sd
-from dt_cloud import static_roots as sr
+from disky_cloud import static_drill as sd
+from disky_cloud import static_roots as sr
 
 
 def roots(rows):
@@ -43,7 +43,7 @@ def test_bulk_ranges_do_not_populate_python_string_key_cache(bounds, expected):
 
 @pytest.mark.parametrize("vcpus,budget", [(8, "30GB"), (16, "60GB"), (32, "120GB")])
 def test_drill_reserves_memory_outside_duckdb(vcpus, budget):
-    from dt_cloud.static_runner import drill_duckdb_args
+    from disky_cloud.static_runner import drill_duckdb_args
 
     assert drill_duckdb_args(f"n2-highmem-{vcpus}") == ["-M", budget, "-p", str(vcpus)]
 
@@ -177,7 +177,7 @@ def test_chunk_tops():
 
 
 def test_newly_heavy_combine_survives_budget_that_rejects_global_group(tmp_path):
-    from dt_cloud.static_names import connect
+    from disky_cloud.static_names import connect
 
     con = connect(2, "64MB", tmp_path / "spill")
     # Nested directories amplify the global join; each bounded combine sees the same 4,000 roots only once.
@@ -213,7 +213,7 @@ def test_newly_heavy_combine_survives_budget_that_rejects_global_group(tmp_path)
 
 
 def test_memory_snapshot_reads_cgroup_events_and_process_rss(tmp_path):
-    from dt_cloud.resource_monitor import memory_snapshot
+    from disky_cloud.resource_monitor import memory_snapshot
 
     proc = tmp_path / "proc"
     proc.write_text("Name:\tpython\nVmRSS:\t123 kB\nVmHWM:\t456 kB\n")
@@ -232,13 +232,13 @@ def test_memory_snapshot_reads_cgroup_events_and_process_rss(tmp_path):
 
 
 def test_memory_snapshot_without_linux_files(tmp_path):
-    from dt_cloud.resource_monitor import memory_snapshot
+    from disky_cloud.resource_monitor import memory_snapshot
 
     assert memory_snapshot(tmp_path / "proc", tmp_path / "cg") == {}
 
 
 def test_killed_child_leaves_shell_exit_evidence():
-    from dt_cloud.append_runner import drill_exit_diagnostics
+    from disky_cloud.append_runner import drill_exit_diagnostics
 
     result = run(["bash", "-c", drill_exit_diagnostics() + "exit 137"], capture_output=True, text=True)
     # Linux additionally reports the real cgroup files; this assertion is on the invariant exit marker.
@@ -246,7 +246,7 @@ def test_killed_child_leaves_shell_exit_evidence():
 
 
 def test_memory_snapshot_cgroup_v1(tmp_path):
-    from dt_cloud.resource_monitor import memory_snapshot
+    from disky_cloud.resource_monitor import memory_snapshot
 
     memory = tmp_path / "memory"
     memory.mkdir()
@@ -302,7 +302,7 @@ def test_memory_breakdown_subtracts_duckdb_only_outside_glibc(monkeypatch, jemal
 
 
 def test_outside_bytes_needs_rss_and_glibc():
-    from dt_cloud.resource_monitor import outside_bytes
+    from disky_cloud.resource_monitor import outside_bytes
 
     assert [outside_bytes(100, HEAP), outside_bytes(100, HEAP, 20), outside_bytes(None, HEAP), outside_bytes(100, {"arrow_bytes": 5, "py_blocks": 7})] == [
         55, 35, None, None]
@@ -313,7 +313,7 @@ def test_a_stages_memory_is_on_its_own_line_only(monkeypatch):
     and its progress, with fresh RSS and heap, not the stage's DuckDB bytes as if current."""
     from json import loads
 
-    from dt_cloud import resource_monitor as rm
+    from disky_cloud import resource_monitor as rm
 
     rss = iter([100, 120])
     monkeypatch.setattr(rm, "memory_snapshot", lambda: {"rss_anon_bytes": next(rss)})

@@ -8,7 +8,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud.sweep_reviewed import execute_reviewed, prepare_reviewed
+from disky_cloud.sweep_reviewed import execute_reviewed, prepare_reviewed
 from test_sweep_exec import FakeClient, _decisions
 
 
@@ -165,8 +165,8 @@ def test_a_null_generation_in_a_reviewed_log_still_refuses(source, tmp_path):
 @pytest.mark.parametrize('from_manifest', [False, True])
 @pytest.mark.parametrize(('for_real', 'stopped'), [(True, False), (False, False), (True, True)])
 def test_completed_empty_review_records_scope_without_deleting_newer_versions(tmp_path, monkeypatch, from_manifest, for_real, stopped):
-    from dt_cloud import index_footer
-    from dt_cloud.sweep_exec import record_bands
+    from disky_cloud import index_footer
+    from disky_cloud.sweep_exec import record_bands
 
     directory = tmp_path / 'empty-review'
     directory.mkdir()

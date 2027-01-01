@@ -59,7 +59,7 @@ def _gcs_row(
 
 def test_gcs_parse_shape(tmp_path: Path):
     """A handful of representative rows parse to the canonical shape."""
-    from disk_tree.access.parsers.gcs import parse
+    from disky.access.parsers.gcs import parse
 
     csv_path = tmp_path / 'usage.csv'
     _write_gcs_csv(csv_path, [
@@ -101,7 +101,7 @@ def test_gcs_parse_types_columns_empty_on_every_row(tmp_path: Path):
     """An hour whose `cs_bytes` / `sc_bytes` / `sc_status` are empty on every row (only lifecycle operations: no body,
     no HTTP status) still parses, as 0 bytes and a NULL status: CSV sniffing alone types such columns VARCHAR, and
     `COALESCE(<VARCHAR>, 0)` failed every hourly ingest from 2026-11-01."""
-    from disk_tree.access.parsers.gcs import parse
+    from disky.access.parsers.gcs import parse
 
     csv_path = tmp_path / 'usage.csv'
     rows = [
@@ -119,7 +119,7 @@ def test_gcs_parse_types_columns_empty_on_every_row(tmp_path: Path):
 
 def test_gcs_parse_deduplicates_identical_lines(tmp_path: Path):
     """Google documents rare duplicate log lines — byte-identical lines collapse."""
-    from disk_tree.access.parsers.gcs import parse
+    from disky.access.parsers.gcs import parse
 
     csv_path = tmp_path / 'dup.csv'
     _write_gcs_csv(csv_path, [
@@ -136,7 +136,7 @@ def test_gcs_parse_deduplicates_identical_lines(tmp_path: Path):
 def test_dropped_fraction_reports_rows_in_and_loss(tmp_path: Path):
     """The invariant whose absence let the batch-dedupe bug ship: 1a must come
     out only marginally smaller than its source CSV."""
-    from disk_tree.access.parsers.gcs import dropped_fraction, parse
+    from disky.access.parsers.gcs import dropped_fraction, parse
 
     csv_path = tmp_path / 'mixed.csv'
     _write_gcs_csv(csv_path, [
@@ -151,7 +151,7 @@ def test_dropped_fraction_reports_rows_in_and_loss(tmp_path: Path):
 
 
 def test_dropped_fraction_is_zero_when_nothing_is_deduped(tmp_path: Path):
-    from disk_tree.access.parsers.gcs import dropped_fraction, parse
+    from disky.access.parsers.gcs import dropped_fraction, parse
 
     csv_path = tmp_path / 'clean.csv'
     _write_gcs_csv(csv_path, [
@@ -167,7 +167,7 @@ def test_batch_request_stays_under_the_dedupe_warning_threshold(tmp_path: Path):
     """The regression check with teeth: parse a batch-heavy CSV and assert the
     loss rate is inside the alerting threshold. Under the old `request_id`-only
     key this CSV lost 75% of its rows and would trip the warning."""
-    from disk_tree.access.parsers.gcs import DEDUPE_WARN_FRACTION, dropped_fraction, parse
+    from disky.access.parsers.gcs import DEDUPE_WARN_FRACTION, dropped_fraction, parse
 
     csv_path = tmp_path / 'batchy.csv'
     _write_gcs_csv(csv_path, [
@@ -178,7 +178,7 @@ def test_batch_request_stays_under_the_dedupe_warning_threshold(tmp_path: Path):
             for i in range(50)
         ],
     ])
-    from disk_tree.access.parsers.gcs import RAW_VIEW
+    from disky.access.parsers.gcs import RAW_VIEW
 
     con = duckdb.connect()
     n_out = parse(str(csv_path), con=con).aggregate('COUNT(*)').fetchone()[0]
@@ -210,7 +210,7 @@ def test_batch_records_and_duplicate_records_are_told_apart(tmp_path: Path):
     name. The leading no-operation record is included because such rows do
     occur in real logs, not because every batch carries one.
     """
-    from disk_tree.access.parsers.gcs import parse
+    from disky.access.parsers.gcs import parse
 
     csv_path = tmp_path / 'both.csv'
     _write_gcs_csv(csv_path, [
@@ -240,7 +240,7 @@ def test_gcs_parse_keeps_every_object_of_a_batch_request(tmp_path: Path):
     but one — measured at 2,408 lost PUTs in a 7h window on marin-us-east1,
     the fleet's *smallest* bucket.
     """
-    from disk_tree.access.parsers.gcs import parse
+    from disky.access.parsers.gcs import parse
 
     csv_path = tmp_path / 'batch.csv'
     _write_gcs_csv(csv_path, [
@@ -288,8 +288,8 @@ def _write_multiday_fixture(csv_path: Path) -> None:
 def test_agg_produces_layer2a_tree(tmp_path: Path):
     """Aggregation output is a proper tree — every leaf path has all its
     ancestors synthesized, with correct bytes_out / n_ops rollup."""
-    from disk_tree.access.aggregate import aggregate_access
-    from disk_tree.access.parsers.gcs import parse
+    from disky.access.aggregate import aggregate_access
+    from disky.access.parsers.gcs import parse
 
     csv_path = tmp_path / 'usage.csv'
     _write_multiday_fixture(csv_path)
@@ -344,8 +344,8 @@ def test_agg_produces_layer2a_tree(tmp_path: Path):
 
 def test_agg_hour_grain_splits_a_day(tmp_path: Path):
     """Requests an hour apart land in separate rows; `last_ts` stays exact."""
-    from disk_tree.access.aggregate import aggregate_access
-    from disk_tree.access.parsers.gcs import parse
+    from disky.access.aggregate import aggregate_access
+    from disky.access.parsers.gcs import parse
 
     t0 = 1755302400_000_000  # 2025-08-16T00:00:00Z
     h = 3_600_000_000
@@ -381,8 +381,8 @@ def test_agg_hour_grain_splits_a_day(tmp_path: Path):
 def test_agg_as_of_cuts_at_the_instant(tmp_path: Path):
     """`as_of` drops requests at/after the instant — exact on the raw rows, so a
     mid-hour cut keeps only the earlier part of that hour (spec D.2)."""
-    from disk_tree.access.aggregate import aggregate_access
-    from disk_tree.access.parsers.gcs import parse
+    from disky.access.aggregate import aggregate_access
+    from disky.access.parsers.gcs import parse
 
     t0 = 1755302400_000_000  # 2025-08-16T00:00:00Z
     m = 60_000_000
@@ -423,8 +423,8 @@ def test_agg_as_of_cuts_at_the_instant(tmp_path: Path):
 
 def test_top_hot_prefixes(tmp_path: Path):
     """`dt access top` surfaces hottest prefix at the requested depth."""
-    from disk_tree.access.aggregate import aggregate_access
-    from disk_tree.access.parsers.gcs import parse
+    from disky.access.aggregate import aggregate_access
+    from disky.access.parsers.gcs import parse
 
     csv_path = tmp_path / 'usage.csv'
     _write_multiday_fixture(csv_path)
@@ -453,8 +453,8 @@ def test_top_hot_prefixes(tmp_path: Path):
 def test_agg_keeps_buckets_separate(tmp_path: Path):
     """Identically-named prefixes in different buckets must NOT merge — the
     layer-2a key is (bucket, path), and each bucket gets its own `.` root."""
-    from disk_tree.access.aggregate import aggregate_access
-    from disk_tree.access.parsers.gcs import parse
+    from disky.access.aggregate import aggregate_access
+    from disky.access.parsers.gcs import parse
 
     csv_path = tmp_path / 'usage.csv'
     _write_gcs_csv(csv_path, [
@@ -481,7 +481,7 @@ def test_agg_keeps_buckets_separate(tmp_path: Path):
 # ---------- Unknown stores surface a clear error ----------
 
 def test_parser_for_unknown_store_raises():
-    from disk_tree.access.parsers import parser_for
+    from disky.access.parsers import parser_for
     with pytest.raises(ValueError, match="no access-log parser"):
         parser_for('azure')
 
@@ -538,7 +538,7 @@ _R2_LEAF = [
 def test_r2_parse_leaf_rows(tmp_path: Path):
     """Pre-aggregated leaf rows: key-less actions on the root, no requester identity or bytes, `sampled` from the
     hour's capture; an empty (inconsistent) hour contributes no rows."""
-    from disk_tree.access.parsers.r2 import parse
+    from disky.access.parsers.r2 import parse
 
     assert _leaf_rows(parse(_r2_fixture(tmp_path), con=duckdb.connect())) == _R2_LEAF
 
@@ -551,13 +551,13 @@ def test_r2_parse_leaf_rows(tmp_path: Path):
     ('2026-10-12T11:21:00Z', _R2_LEAF[:1] + _R2_LEAF[2:3]),
 ])
 def test_r2_parse_as_of_keeps_rows_whose_last_minute_ends_by_the_cut(tmp_path: Path, as_of: str, kept: list[tuple]):
-    from disk_tree.access.parsers.r2 import parse
+    from disky.access.parsers.r2 import parse
 
     assert _leaf_rows(parse(_r2_fixture(tmp_path), con=duckdb.connect(), as_of=as_of)) == kept
 
 
 def test_r2_parse_collapses_a_duplicate_file_and_refuses_two_versions_of_an_hour(tmp_path: Path):
-    from disk_tree.access.parsers.r2 import parse
+    from disky.access.parsers.r2 import parse
 
     glob = _r2_fixture(tmp_path / 'a')
     copy = _r2_hour(tmp_path / 'b', '2026-10-12T11', 'unsampled', _R2_HOUR_11)
@@ -587,7 +587,7 @@ _R2_HOUR_12 = [('data/2023.pqt', 'GetObject', 1, '12:10'), ('data/2023.pqt', 'He
 
 def test_r2_parse_private_aggregates_as_the_public_files(tmp_path: Path):
     """The private aggregate's array rows and `sampling.capture` parse to the same leaf rows as the public files."""
-    from disk_tree.access.parsers.r2 import parse
+    from disky.access.parsers.r2 import parse
 
     _r2_agg(tmp_path, '2026-10-12T11', 'unsampled', _R2_HOUR_11, version=3)
     _r2_agg(tmp_path, '2026-10-12T12', 'sampled', _R2_HOUR_12)
@@ -596,7 +596,7 @@ def test_r2_parse_private_aggregates_as_the_public_files(tmp_path: Path):
 
 
 def test_r2_parse_mixes_forms_and_refuses_two_versions_of_an_hour(tmp_path: Path):
-    from disk_tree.access.parsers.r2 import parse
+    from disky.access.parsers.r2 import parse
 
     public = _r2_hour(tmp_path / 'pub', '2026-10-12T11', 'unsampled', _R2_HOUR_11)
     private = _r2_agg(tmp_path, '2026-10-12T12', 'sampled', _R2_HOUR_12)
@@ -609,7 +609,7 @@ def test_r2_parse_mixes_forms_and_refuses_two_versions_of_an_hour(tmp_path: Path
 
 
 def test_r2_parse_refuses_an_unknown_version(tmp_path: Path):
-    from disk_tree.access.parsers.r2 import parse
+    from disky.access.parsers.r2 import parse
 
     path = _r2_agg(tmp_path, '2026-10-12T11', 'unsampled', _R2_HOUR_11, version=5)
     with pytest.raises(ValueError) as error:
@@ -628,7 +628,7 @@ def test_r2_state_aggs_names_each_hours_current_aggregate():
     or after it (a scan never reads them)."""
     from datetime import datetime, timezone
 
-    from disk_tree.access.parsers.r2 import state_aggs
+    from disky.access.parsers.r2 import state_aggs
 
     state = _r2_state(
         **{'marin-na': {'frozen': {'2026-10-10T23': 'agg/marin-na/2026-10-10/23/r0.json'}, 'hours': {
@@ -649,7 +649,7 @@ def test_r2_state_aggs_names_each_hours_current_aggregate():
 def test_r2_state_aggs_reads_mixed_hourly_and_minute_windows_with_as_of_cut():
     from datetime import datetime, timezone
 
-    from disk_tree.access.parsers.r2 import state_aggs
+    from disky.access.parsers.r2 import state_aggs
 
     state = _r2_state(b={'frozen': {'2026-10-10T23:55': 'old-window'}, 'hours': {
         '2026-10-11T00': {'agg': 'hour'},
@@ -664,7 +664,7 @@ def test_r2_state_aggs_reads_mixed_hourly_and_minute_windows_with_as_of_cut():
 def test_r2_parse_sums_disjoint_hourly_and_adaptive_windows_once(tmp_path: Path):
     from json import dumps
 
-    from disk_tree.access.parsers.r2 import parse
+    from disky.access.parsers.r2 import parse
 
     files = []
     for i, (start, end, count, last) in enumerate([
@@ -696,7 +696,7 @@ def test_r2_parse_sums_disjoint_hourly_and_adaptive_windows_once(tmp_path: Path)
      "r2 state: b has version-1 per-day aggregates (legacy_days), which this parser doesn't read"),
 ])
 def test_r2_state_aggs_refuses(state: dict, message: str):
-    from disk_tree.access.parsers.r2 import state_aggs
+    from disky.access.parsers.r2 import state_aggs
 
     with pytest.raises(ValueError) as error:
         state_aggs(state)
@@ -706,8 +706,8 @@ def test_r2_state_aggs_refuses(state: dict, message: str):
 def test_r2_leaf_aggregate_layer2a(tmp_path: Path):
     """`aggregate_access_leaf`: the same tree as request logs, ops summed across actions, `last_ts` MAX and
     `sampled` OR'd up the parents; `rows_in` counts requests."""
-    from disk_tree.access.aggregate import aggregate_access_leaf
-    from disk_tree.access.parsers.r2 import parse
+    from disky.access.aggregate import aggregate_access_leaf
+    from disky.access.parsers.r2 import parse
 
     con = duckdb.connect()
     con.register('r2_leaf', parse(_r2_fixture(tmp_path), con=con))

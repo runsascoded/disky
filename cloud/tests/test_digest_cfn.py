@@ -7,9 +7,9 @@ from dataclasses import replace
 
 from click.testing import CliRunner
 
-from dt_cloud import cli
-from dt_cloud import digest as E
-from dt_cloud import site
+from disky_cloud import cli
+from disky_cloud import digest as E
+from disky_cloud import site
 
 from digest_examples import CW_EXAMPLE, GCS_EXAMPLE
 

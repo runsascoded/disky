@@ -1,4 +1,4 @@
-# CP manifest: marin's fork-side `src/disk_tree` → upstream
+# CP manifest: marin's fork-side `src/disky` → upstream
 
 > **Landed upstream** `5be454c` (2026-09-04). `tree_build.py` (new) +
 > `access/read_sizes.py` (new) + `dt access sizes` + the `aggregate`/
@@ -22,7 +22,7 @@ imports exactly:
 gcs.DEDUPE_WARN_FRACTION, gcs.dropped_fraction}`, plus the `disk-tree bulk-list`
 CLI.
 
-Fork commits to bring across (oldest first; `git log gcs ^dt/main -- src/disk_tree`):
+Fork commits to bring across (oldest first; `git log gcs ^dt/main -- src/disky`):
 
 - `3553a81` shared arbitrary-depth tree builder (`build_tree`) → `tree_build.py`
 - `d2748e8` tree_build: additive-field model, `(other)` = parent − kept

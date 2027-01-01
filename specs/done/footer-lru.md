@@ -41,7 +41,7 @@ A footer with more than 200K rows is never filled. That cap keeps a fill inside 
 
 ## Eviction
 
-The same pass runs in two places: `evictFooters` (TS) and `dt_cloud.index_footer.evict` (Python).
+The same pass runs in two places: `evictFooters` (TS) and `disky_cloud.index_footer.evict` (Python).
 
 1. Read the `hot` entries ordered by `(last_access_day, date, variant, gen)`, oldest first. Demote entries to `evicting` until the remaining ones fit the budget. Readers go cold at once.
 2. For each entry that was demoted at least `EVICT_GRACE_S` (120 s) ago, delete its rows, then its entry. The grace must be longer than a reader handle's 60 s lifetime.
@@ -54,7 +54,7 @@ The pass is exposed in three ways:
 - `dt-cloud footer-evict [-B rows] [-y bytes] [-g grace] [-n] [-W]`: the scan job's call. By default it runs a pass, waits out the grace, and runs a second pass that deletes this pass's victims. `-W` runs one pass only. `-A` first *adopts* pre-LRU store sorts: each pointed sort with rows in D1, no entry, and a cold footer on disk becomes `hot` with today as its read day, so the first evictions order them by scan, oldest first. Run `-A` once after the migration.
 - `index-gc -r N` keeps its meaning. It is now LRU-coherent: a retired sort's entries go to `evicting` before its rows are deleted, then the entries are deleted. A scan it retires is refilled on its next read, and retired again by the next run. To switch a deployment from `-r N` to the budget, run `footer-evict -A` once, then `footer-evict` in place of `-r`.
 
-## Writer coherence (`dt_cloud.index_footer`)
+## Writer coherence (`disky_cloud.index_footer`)
 
 All of the following apply only where the table exists. The writer checks once per call with `sqlite_master`.
 

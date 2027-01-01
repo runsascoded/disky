@@ -4,7 +4,7 @@ Today disk-tree has four storage backends (`parquet`, `sqlite`, `duckdb`, `hybri
 
 ## Status quo
 
-`src/disk_tree/storage/`:
+`src/disky/storage/`:
 
 - **`parquet`** — one parquet per scan. Immutable. `supports_updates = False`.
 - **`sqlite`** — rows in a local SQLite DB. Mutable. Row-oriented (space-wasteful for our mostly-numeric columns).
@@ -30,7 +30,7 @@ Our `hybrid` is *closest to* MoR-with-chunked-base, but without deletion vectors
 
 ## Robustness concerns with the current `hybrid`
 
-Reading `src/disk_tree/storage/hybrid.py`:
+Reading `src/disky/storage/hybrid.py`:
 
 1. **No atomic rewrite.** `df.to_parquet(blob_ref, index=False)` overwrites in place. If the process dies mid-write, the chunk is corrupt. Fix: write to `<path>.tmp`, `fsync`, `os.replace`.
 2. **In-process cache not invalidated across processes.** `self._cache` holds DataFrames keyed by `(blob_ref, min_depth, max_depth, follow_refs)`. Another process deleting a chunk would leave this stale. Acceptable for single-process CLI+server, but documentable limitation.

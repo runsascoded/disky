@@ -1,4 +1,4 @@
-"""`dt_cloud.scan_id`: scan ids (not dates) as the scan key, and the CLI's
+"""`disky_cloud.scan_id`: scan ids (not dates) as the scan key, and the CLI's
 acceptance of sub-daily ids (specs/done/scan-ids-not-dates.md)."""
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.cli import main
+from disky_cloud.cli import main
 import datetime as dt
 
-from dt_cloud.scan_id import META_PATH, check_order, check_scan_id, is_scan_id, latest_scan, min_slug, names_for_good, resolve_slug, scan_epoch, scan_key, scan_label, scan_slug, scan_time, slug_prefix, snapshot_scans, start_key, times_needed
+from disky_cloud.scan_id import META_PATH, check_order, check_scan_id, is_scan_id, latest_scan, min_slug, names_for_good, resolve_slug, scan_epoch, scan_key, scan_label, scan_slug, scan_time, slug_prefix, snapshot_scans, start_key, times_needed
 
 SCANS = ["2026-10-08", "2026-10-09T0601", "2026-10-09T1802", "2026-10-09T1215"]
 
@@ -91,16 +91,16 @@ def test_index_dir_accepts_a_sub_daily_id(monkeypatch):
         seen.append((date, variant, store))
         return f"listing/{date}/index/g1"
 
-    monkeypatch.setattr("dt_cloud.index_footer.index_dir", index_dir)
+    monkeypatch.setattr("disky_cloud.index_footer.index_dir", index_dir)
     r = CliRunner().invoke(main, ["index-dir", "2026-10-09T0601"])
     assert (r.exit_code, r.output, seen) == (0, "listing/2026-10-09T0601/index/g1\n", [("2026-10-09T0601", "path", "primary")])
 
 
 def test_submit_listing_keys_by_scan_id(monkeypatch):
     calls = []
-    monkeypatch.setattr("dt_cloud.batch.listing_regions", lambda: {})
-    monkeypatch.setattr("dt_cloud.batch.listing_job_spec", lambda date, buckets, **kw: {"date": date, "buckets": buckets})
-    monkeypatch.setattr("dt_cloud.batch.submit_job", lambda spec, region, waited, cross_region: calls.append((spec, region, waited, cross_region)) or "job-1")
+    monkeypatch.setattr("disky_cloud.batch.listing_regions", lambda: {})
+    monkeypatch.setattr("disky_cloud.batch.listing_job_spec", lambda date, buckets, **kw: {"date": date, "buckets": buckets})
+    monkeypatch.setattr("disky_cloud.batch.submit_job", lambda spec, region, waited, cross_region: calls.append((spec, region, waited, cross_region)) or "job-1")
     r = CliRunner().invoke(main, ["job", "submit-listing", "-d", "2026-10-09T0601", "-b", "b1"])
     assert (r.exit_code, r.stdout) == (0, "job-1\n")
     assert calls == [({"date": "2026-10-09T0601", "buckets": ["b1"]}, "my-region", False, None)]

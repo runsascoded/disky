@@ -8,8 +8,8 @@ import sqlite3
 
 import pytest
 
-from dt_cloud import index_footer
-from dt_cloud.index_footer import gc_d1, index_dir, retire_d1, sync_d1, synced_variants
+from disky_cloud import index_footer
+from disky_cloud.index_footer import gc_d1, index_dir, retire_d1, sync_d1, synced_variants
 
 ROWS = [
     {"rg": i, "d_min": 1, "d_max": 2, "p_min": "a", "p_max": "b", "b_max": 10, "u_min": None, "u_max": None, "row_start": 0, "row_end": 1, "rg_json": "[1]"}

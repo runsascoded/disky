@@ -6,7 +6,7 @@ Status: §1, §3 and §4 implemented (2026-11-22); §2 and §5 open.
 
 ## 1. Semantic keys
 
-One registry, `cloud/src/dt_cloud/emoji_vocab.py` (`KEYS`), of keys with a meaning, a stock emoji (as characters, `stock`, and as Slack codes, `code`) and, for the `disky` pack, the custom image's Slack name (`custom`) and Discord application-emoji name (`discord`: `[A-Za-z0-9_]` only, so `arrow_deg-30` → `arrow_degm30`, `runway-star-3` → `runway_star_3`, `pool-chip-8--50` → `pool_chip_8_m50`). The TS side (fleet, site) reads the same table as `packages/pages-kit/src/emoji/vocab.json` (`dt-cloud emoji vocab > …`; `test_emoji_vocab.py` keeps them byte-equal) through `@disk-tree/pages-kit/emoji` (`code`, `stock`, `fallback`, `renders`, `workspaceCustom`).
+One registry, `cloud/src/disky_cloud/emoji_vocab.py` (`KEYS`), of keys with a meaning, a stock emoji (as characters, `stock`, and as Slack codes, `code`) and, for the `disky` pack, the custom image's Slack name (`custom`) and Discord application-emoji name (`discord`: `[A-Za-z0-9_]` only, so `arrow_deg-30` → `arrow_degm30`, `runway-star-3` → `runway_star_3`, `pool-chip-8--50` → `pool_chip_8_m50`). The TS side (fleet, site) reads the same table as `packages/pages-kit/src/emoji/vocab.json` (`dt-cloud emoji vocab > …`; `test_emoji_vocab.py` keeps them byte-equal) through `@disk-tree/pages-kit/emoji` (`code`, `stock`, `fallback`, `renders`, `workspaceCustom`).
 
 - `trend.<deg>` (−80…80 by 10): the trend arrow at that slope; custom `arrow_deg<deg>`; stock ➡️ at 0, ↗️ / ↘️ up to ±60, ⬆️ / ⬇️ at ±70 and ±80.
 - `runway.<1..8>`: a pool's runway colour, red → green; custom `runway-<n>`; stock 🔴🔴🟠🟠🟡🟡🟢🟢 (the `runway` marks' four bands: under 3 days, under ~10, under ~a month, else).
@@ -17,7 +17,7 @@ One registry, `cloud/src/dt_cloud/emoji_vocab.py` (`KEYS`), of keys with a meani
 - `run.<outcome>.<schedule|manual>` (composites, #84): stock the two keys side by side; no custom image yet (Order 5).
 - `deploy.<env>.<success|failure|cancelled>`: 🚀 / 🧪 / 💥 / ⏹️.
 
-The writers ask the vocabulary for a key: the digest (`digest_quota`: trend arrows, `runway-hue` and `arrow-chip` marks, the `circles` / `runway` marks' four stock circles), the site's digest renderers (`site/src/digest/{cost,quota,quotaReply,pools}.ts`, whose OP text the job posts), nominal (`EMOJI`, `ICON`'s outcomes, `TRIGGER_EMOJI`), fleet (`DEFAULT_EMOJI`, `TRIGGER`). `site/deploy-notify` is a standalone `uv` script that can't import `dt_cloud`; its `DEFAULT_EMOJI` stays a literal, and a test holds it equal to the `deploy.*` keys. The existing overrides (`nominal.emoji`, `FLEET_EMOJI`, `deploy_emoji`) work as before, over the vocabulary's stock.
+The writers ask the vocabulary for a key: the digest (`digest_quota`: trend arrows, `runway-hue` and `arrow-chip` marks, the `circles` / `runway` marks' four stock circles), the site's digest renderers (`site/src/digest/{cost,quota,quotaReply,pools}.ts`, whose OP text the job posts), nominal (`EMOJI`, `ICON`'s outcomes, `TRIGGER_EMOJI`), fleet (`DEFAULT_EMOJI`, `TRIGGER`). `site/deploy-notify` is a standalone `uv` script that can't import `disky_cloud`; its `DEFAULT_EMOJI` stays a literal, and a test holds it equal to the `deploy.*` keys. The existing overrides (`nominal.emoji`, `FLEET_EMOJI`, `deploy_emoji`) work as before, over the vocabulary's stock.
 
 ## 2. Packs and per-deployment mapping
 

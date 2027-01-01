@@ -1,6 +1,6 @@
 # Change metrics: added, deleted and modified objects beside bytes and objects
 
-**Status:** draft v1, 2026-11-26; Ryan's go 2026-11-27 on phases 0 and 1 with the adjustments in §10. Written for the root `disky` session, from Ryan's ask below and the root session's analysis (§9 lists where the code corrected it). **Phase 1 was built, then reverted the same day (Ryan, 2026-11-27, §11).** What stays: phase 0 (the object count in the digest plot, §10.1), hf's content ids (§10.5) and the classifier (`dt_cloud/change_rules.py`, §1.1–1.2). Added / deleted / modified over any slice moves to VM mode ([vm-pilot.md][vmp]), answered at query time from the interval store's version rows. §3, §4 and §6's phases 1–3 describe the design as it was proposed, kept for the record.
+**Status:** draft v1, 2026-11-26; Ryan's go 2026-11-27 on phases 0 and 1 with the adjustments in §10. Written for the root `disky` session, from Ryan's ask below and the root session's analysis (§9 lists where the code corrected it). **Phase 1 was built, then reverted the same day (Ryan, 2026-11-27, §11).** What stays: phase 0 (the object count in the digest plot, §10.1), hf's content ids (§10.5) and the classifier (`disky_cloud/change_rules.py`, §1.1–1.2). Added / deleted / modified over any slice moves to VM mode ([vm-pilot.md][vmp]), answered at query time from the interval store's version rows. §3, §4 and §6's phases 1–3 describe the design as it was proposed, kept for the record.
 
 **The ask (Ryan, 2026-11-26):** "#rows as a metric analogous to #bytes and #objects that should be tracked / viz'd about fleets. Adds/Dels/Mods would be broken out, ideally… it generalizes from 2 to 5 such metrics, makes the required abstraction / monoid handling clearer?"
 
@@ -355,7 +355,7 @@ Phase 1 was built on `cloud` (45215445e, 36afb3cf3, 0e82cf80d, d88330640, 3d80b9
 **Kept:**
 - **Phase 0** (§10.1): the object count in the quota digest's plot, from existing scan data.
 - **hf's content ids** (§10.5): `bulk_hf`'s `version`, useful on its own and to VM mode.
-- **The classifier** (§1.1–1.2): `cloud/src/dt_cloud/change_rules.py` (`events_sql`, `token_sql`, `comparable`), pure SQL over path versions with no storage or wiring, and its tests (`cloud/tests/test_change_rules.py`): the token decides where both sides have one, NULL → token is a touch, the `write` / `coarse` mtime rule, a file → dir flip is a delete, a run's deltas opened by `op`. VM mode reuses the rules.
+- **The classifier** (§1.1–1.2): `cloud/src/disky_cloud/change_rules.py` (`events_sql`, `token_sql`, `comparable`), pure SQL over path versions with no storage or wiring, and its tests (`cloud/tests/test_change_rules.py`): the token decides where both sides have one, NULL → token is a touch, the `write` / `coarse` mtime rule, a file → dir flip is a delete, a run's deltas opened by `op`. VM mode reuses the rules.
 
 **Not planned:** per-path cumulative columns (phase 3, §3.3) unless VM mode falls short. The `/scans` store-versions number (§10 item 3) wasn't built and isn't part of this spec's remaining work.
 

@@ -8,9 +8,9 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud.sweep_exec import execute_plan
-from dt_cloud.sweep_manifest_benchmark import benchmark_manifest_io
-from dt_cloud.sweep_profile import RangeClient, profile_executor
+from disky_cloud.sweep_exec import execute_plan
+from disky_cloud.sweep_manifest_benchmark import benchmark_manifest_io
+from disky_cloud.sweep_profile import RangeClient, profile_executor
 from test_sweep_exec import FakeClient, _client, _decisions, _plan_dir
 from test_sweep_manifest import B2, DATE, PLAN, _write
 

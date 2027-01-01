@@ -13,8 +13,8 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_append as sa
-from dt_cloud import static_names as sn
+from disky_cloud import static_append as sa
+from disky_cloud import static_names as sn
 
 PREFIXES = ["a", "ab", "abc", "abd", "b", "ba", "bab", "bac", "c", "é€x", "é€y", "zz", "zzz"]
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()

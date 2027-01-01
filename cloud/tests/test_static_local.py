@@ -1,4 +1,4 @@
-"""`dt_cloud.static_local`: the single-machine `static-names build` writes the generation the staged path's stages write
+"""`disky_cloud.static_local`: the single-machine `static-names build` writes the generation the staged path's stages write
 (byte for byte: coalesced versions, suffix shards, sidecar, catalog; the drill as `static_drill.build_drill` over the
 staged roots; the name index and anchors as `static_anchors`' base builders over the staged versions and shards), and
 `static-names add` appends scans as runs that read, under the combine rule, as the generation rebuilt over every scan
@@ -16,10 +16,10 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import static_anchors as an
-from dt_cloud import static_append as sa
-from dt_cloud import static_local as sl
-from dt_cloud import static_names as sn
+from disky_cloud import static_anchors as an
+from disky_cloud import static_append as sa
+from disky_cloud import static_local as sl
+from disky_cloud import static_names as sn
 
 from test_static_anchors import _prefixes, _start_rows, _views
 from test_static_append import TERMS, _catalog, _combine, _reader, _sx
@@ -221,7 +221,7 @@ def test_parallel_tail_is_the_serial_one(built, tmp_path, monkeypatch, heavy_row
     starts-with catalog shard by shard (`ANCHOR_THREADS` 1; `write_kind`'s file pool:
     `test_writing_sorted_chunks_writes_the_same_bytes`) — writes `drill/`, `roots-measure/`, `names/` and `anchors/`
     byte for byte as the build at `-p 2` (one range, file and kind at a time on one database)."""
-    from dt_cloud import static_drill as sd
+    from disky_cloud import static_drill as sd
 
     if heavy_rows:
         monkeypatch.setenv(sl.HEAVY_ROWS_ENV, heavy_rows)
@@ -604,7 +604,7 @@ def test_add_prunes_the_folded_runs_after_the_grace(appended, tmp_path):
     assert [(outs[s]["state"]["kept"], outs[s]["state"]["deleted"]) for s in (a, b, c, d)] == [(a, 0), (b, 4), (c, 4), (d, 4)]
     assert sorted(k for k in after if k.startswith(f"{sl.STATE}/")) == [f"state/{d}/catalog/{f}" for f in STATE_FILES]
     # every reader file of the newest and the grace manifests' runs is there
-    from dt_cloud.static_merge import missing
+    from disky_cloud.static_merge import missing
     assert missing(sl.LocalRunStore(gen, tmp_path / "lease"), [*newest, *grace]) == []
     full = appended["full"]
     oracle = _oracle(appended["merged"])
@@ -625,7 +625,7 @@ def test_add_an_unchanged_scan(fixture, tmp_path):  # noqa: F811
     base ⊕ that run reads as the generation rebuilt over every scan."""
     import shutil
 
-    from dt_cloud.scan_id import scan_label
+    from disky_cloud.scan_id import scan_label
 
     root, scans, _ = fixture
     last = scans["scans"][-1]
@@ -682,7 +682,7 @@ def test_publish_order():
 def test_publish_steps():
     """`upload_new`'s steps over `publish_order`: the data files (and only they) together; each marker, `scans.json` and
     each manifest a step of its own, in order."""
-    from dt_cloud.blobstore import publish_steps
+    from disky_cloud.blobstore import publish_steps
 
     keys = ["drill/long/roots/r0000.parquet", "drill/long/roots/r0001.parquet", "scans.json", "sx/s0000.parquet", "catalog/meta.json",
             "deltas/a/meta.json", "drill/meta.json", "manifests/a.json", "manifests/b.json"]
@@ -698,7 +698,7 @@ def test_upload_new_puts_each_step_after_the_last(tmp_path):
     import threading
     import time
 
-    from dt_cloud import blobstore as bs
+    from disky_cloud import blobstore as bs
 
     local = tmp_path / "gen"
     data = [f"drill/long/roots/r{i:04d}.parquet" for i in range(12)]

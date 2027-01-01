@@ -5,9 +5,9 @@ from urllib.parse import parse_qs
 import pytest
 from click.testing import CliRunner
 
-from disk_tree.cli.base import cli
-from disk_tree.notify import push
-from disk_tree.notify.push import Notice, configured, send
+from disky.cli.base import cli
+from disky.notify import push
+from disky.notify.push import Notice, configured, send
 
 ENV = {'PUSHOVER_TOKEN': 'tok', 'PUSHOVER_USER': 'usr', 'DISCORD_NOTIFY_WEBHOOK': 'https://discord.test/hook'}
 # As a job's injected secrets often arrive: with a trailing newline.

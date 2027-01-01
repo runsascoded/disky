@@ -4,7 +4,7 @@ search sidecars and against brute force.
 
 - `<date>/`: a version-2 store generation per scan (`path` + `bysize` sorts, 2048-row groups, the
   search sidecars at `../gen.py`'s settings, `d1.json`, `.groups.json`), cut by
-  `dt_cloud.index.write_index` from per-owner layer-2s: each bucket's objects are aggregated once per
+  `disky_cloud.index.write_index` from per-owner layer-2s: each bucket's objects are aggregated once per
   owner and the results unioned with a `usr` column, so a directory holding two people's objects has
   two owner slices, as the real scans do.
 - `sx/s0000.parquet`, `sx/s0001.parquet`, `shards.json`, `scans.json`: the static name index over
@@ -17,7 +17,7 @@ search sidecars and against brute force.
   root itself matches) with their bytes and objects, sorted by path; and per term and root the
   series (Σ roots per scan).
 
-Regenerate from the repo root (the engine and `dt_cloud` from this checkout):
+Regenerate from the repo root (the engine and `disky_cloud` from this checkout):
 `PYTHONPATH=cloud/src:src .venv/bin/python site/functions/_lib/fixtures/static-filter/gen.py`
 """
 import json
@@ -36,10 +36,10 @@ import pyarrow.parquet as pq
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from gen import SEARCH_DIR_ROWS, SEARCH_ROWS_RG, SORTS, d1_json, write_text  # noqa: E402
 
-import dt_cloud.index as ix  # noqa: E402
-from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet  # noqa: E402
-from disk_tree.listing import prepare_listing  # noqa: E402
-from dt_cloud.index_footer import groups_blob  # noqa: E402
+import disky_cloud.index as ix  # noqa: E402
+from disky.find.aggregate_duckdb import aggregate_listing_to_parquet  # noqa: E402
+from disky.listing import prepare_listing  # noqa: E402
+from disky_cloud.index_footer import groups_blob  # noqa: E402
 
 HERE = Path(__file__).parent
 TS = datetime(2026, 9, 1, tzinfo=timezone.utc)

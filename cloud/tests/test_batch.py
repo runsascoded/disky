@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud.batch import fleet_buckets, listing_dir, listing_job_spec, listing_regions
+from disky_cloud.batch import fleet_buckets, listing_dir, listing_job_spec, listing_regions
 
 
 @pytest.fixture(autouse=True)
@@ -102,7 +102,7 @@ def test_unset_job_config_is_an_error_naming_it(monkeypatch):
 
 
 def test_live_labelled():
-    from dt_cloud.batch import live_labelled
+    from disky_cloud.batch import live_labelled
 
     def job(name: str, state: str, **labels: str) -> dict:
         return {"name": f"projects/p/locations/r/jobs/{name}", "status": {"state": state}, "labels": labels}
@@ -141,7 +141,7 @@ UNALERTED_CASES = json.loads((Path(__file__).resolve().parents[2] / "infra" / "t
 def test_unalerted_names_what_a_detached_jobs_failure_lacks(case):
     """A scan head needs only the notifications (`batch_events.scan_ended` records its end); any other job also an
     `events` label `batch_events` alerts on."""
-    from dt_cloud.batch import unalerted
+    from disky_cloud.batch import unalerted
 
     assert unalerted(case["spec"]) == case["why"]
 
@@ -174,7 +174,7 @@ REFUSAL = ("Batch job {}: detached, and its failure would alert no one: it lacks
 def test_a_detached_job_that_alerts_no_one_is_refused_before_the_network(monkeypatch):
     """The guard: a job nothing waits on goes out only if its failure reaches someone (cw's search coordinator failed seven
     times unseen, 2026-12-05); one a caller waits on, one that alerts, and a scan head with its notifications go out."""
-    from dt_cloud import batch
+    from disky_cloud import batch
 
     net = Posted()
     monkeypatch.setattr(batch, "session", net)
@@ -203,8 +203,8 @@ def test_the_shells_submit_refuses_a_silent_detached_job_unless_w(monkeypatch, t
 
     from click.testing import CliRunner
 
-    from dt_cloud import batch
-    from dt_cloud.cli import main
+    from disky_cloud import batch
+    from disky_cloud.cli import main
 
     net = Posted()
     monkeypatch.setattr(batch, "session", net)
@@ -221,7 +221,7 @@ def test_the_shells_submit_refuses_a_silent_detached_job_unless_w(monkeypatch, t
 
 def test_every_submit_states_whether_it_is_waited_on():
     """No default: a caller that doesn't say is a `TypeError` (and mypy's error) before anything is checked or posted."""
-    from dt_cloud import batch
+    from disky_cloud import batch
 
     with pytest.raises(TypeError) as e:
         batch.submit_job(detached(), "j", "us-east1", "p")  # type: ignore[call-arg]

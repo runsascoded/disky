@@ -147,7 +147,7 @@ enum Src {
 
 /// The objects the directories of level `p` hold at their own paths that the store keeps only in their rows
 /// (specs/vm-mode.md §6.1, "Objects in a directory's row"): a folder placeholder (a `…/` key, which the listing's
-/// aggregation makes its directory's own row, counted in its `n_files`: `disk_tree.find.aggregate_duckdb`), or an object
+/// aggregation makes its directory's own row, counted in its `n_files`: `disky.find.aggregate_duckdb`), or an object
 /// whose key is also a folder's prefix (`a/b` beside `a/b/c`: the interval store keys a scan's rows by `(depth, path)`,
 /// and folds the object's into the directory's). Per directory version, over each span of scans in which its children's
 /// versions (level `k`'s; none for the deepest level) don't change: its row's bytes less its children's, `B`, and its

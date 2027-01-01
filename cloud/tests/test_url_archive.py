@@ -1,4 +1,4 @@
-"""An archive on R2 (or any URL `disk_tree.blobfs` resolves), no GCS: the
+"""An archive on R2 (or any URL `disky.blobfs` resolves), no GCS: the
 archive-reading `dt-cloud` commands take a URL root wherever they took a
 `/gcs/…` mount or a `gs://` bucket. Each runs twice, over a local dir and over
 `r2://` (the `fake_r2` fixture: blobfs's real `r2://` resolution, its s3fs
@@ -11,10 +11,10 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli as C
-from dt_cloud import index_footer as F
-from dt_cloud import overtime as OT
-from dt_cloud.cli import main
+from disky_cloud import cli as C
+from disky_cloud import index_footer as F
+from disky_cloud import overtime as OT
+from disky_cloud.cli import main
 
 KINDS = ["dir", "r2"]
 
@@ -130,7 +130,7 @@ def test_over_time_groups_reads_and_publishes_under_the_root(monkeypatch, archiv
     """`over-time-groups -p <root>`: each scan's `path` sort is read from the
     archive (a URL through `blobfs`, no DuckDB secret), and each sealed group is
     published under its last scan's layer 2 there and synced from that path."""
-    from dt_cloud import index_footer as IF
+    from disky_cloud import index_footer as IF
 
     root, local = archive
     for d, rows in OT_SCANS.items():
@@ -168,7 +168,7 @@ def test_over_time_groups_reads_and_publishes_under_the_root(monkeypatch, archiv
 def test_over_time_groups_check_rebuilds_a_sealed_group_and_compares(monkeypatch, archive, tmp_path):
     """`over-time-groups -c GID`: the sealed group is rebuilt under -o and compared with the published one, row for row
     and its scan list; nothing is published or synced, and a difference exits 1."""
-    from dt_cloud import index_footer as IF
+    from disky_cloud import index_footer as IF
 
     root, local = archive
     for d, rows in OT_SCANS.items():
@@ -254,8 +254,8 @@ def test_digest_reads_scans_and_keeps_state_under_the_root(archive):
     converge state beside `snapshots/` — over the archive root."""
     from datetime import date
 
-    from dt_cloud import digest as E
-    from dt_cloud import digest_quota as D
+    from disky_cloud import digest as E
+    from disky_cloud import digest_quota as D
 
     from test_digest_quota import LEAD, P, SEPT, _meta
 

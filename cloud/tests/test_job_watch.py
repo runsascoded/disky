@@ -3,8 +3,8 @@ from re import sub
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli
-from dt_cloud.gcp import task_log_filter
+from disky_cloud import cli
+from disky_cloud.gcp import task_log_filter
 
 
 @pytest.mark.parametrize("state, exit_code", [("SUCCEEDED", 0), ("FAILED", 1), ("CANCELLED", 1)])

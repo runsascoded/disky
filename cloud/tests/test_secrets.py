@@ -1,7 +1,7 @@
-"""`dt_cloud.secrets`: env + explicit secret values arrive whitespace-stripped."""
+"""`disky_cloud.secrets`: env + explicit secret values arrive whitespace-stripped."""
 import pytest
 
-from dt_cloud.secrets import env_secret, secret
+from disky_cloud.secrets import env_secret, secret
 
 
 def test_env_secret_strips(monkeypatch: pytest.MonkeyPatch):
@@ -48,7 +48,7 @@ class FakeSession:
 
 
 def test_parse_binding():
-    from dt_cloud.secrets import parse_binding
+    from disky_cloud.secrets import parse_binding
 
     assert parse_binding("A=tok", "p") == ("A", "projects/p/secrets/tok/versions/latest")
     assert parse_binding("A=tok@3", "p") == ("A", "projects/p/secrets/tok/versions/3")
@@ -60,7 +60,7 @@ def test_parse_binding():
 
 
 def test_resolve_fetches_unset_and_keeps_set():
-    from dt_cloud.secrets import resolve
+    from disky_cloud.secrets import resolve
 
     s = FakeSession({"projects/p/secrets/a/versions/latest": "va\n", "projects/p/secrets/c/versions/latest": " vc "})
     env = {"B": "injected", "C": ""}

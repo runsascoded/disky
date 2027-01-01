@@ -1,6 +1,6 @@
 """The heavy-term drilldown fixture (`staticDrill.test.ts`): the static name index's `drill/` files (and the
 base catalog the fleet root reads) over the two scans of `../static-filter/` (`2026-10-04`, `2026-10-05`),
-built by `dt_cloud.static_roots` itself, so the Worker's reader is checked against the Python builder's
+built by `disky_cloud.static_roots` itself, so the Worker's reader is checked against the Python builder's
 layout and against brute force from the objects.
 
 - Versions of `(depth, path, usr)` from the two store generations' `path` sorts (`../static-filter/<date>/`),
@@ -32,8 +32,8 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from dt_cloud import static_names as sn
-from dt_cloud import static_roots as sr
+from disky_cloud import static_names as sn
+from disky_cloud import static_roots as sr
 
 HERE = Path(__file__).parent
 SF = HERE.parent / 'static-filter'

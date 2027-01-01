@@ -109,7 +109,7 @@ below the current webdata depth cap").
 ## Status
 
 - [x] **Extract CW's parent→child builder into a shared, floor-parameterized fn**
-      — `src/disk_tree/tree_build.py` (`build_tree(rows, total_bytes, min_frac)`
+      — `src/disky/tree_build.py` (`build_tree(rows, total_bytes, min_frac)`
       over `DirRow`s), 7 tests. Arbitrary depth, relative floor, `(other)` fold
       carries an `f: <count>` marker + re-combined class/date/attribution.
 - [x] **Marking reaches any depth already** — independent of the tree, via

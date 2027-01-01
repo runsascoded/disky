@@ -1,5 +1,5 @@
 """Nothing waits on a cron's Batch job, so its failure is heard only through its own Batch events: `BatchCron` and
-`BatchSubmitCron` refuse a job that would alert no one (`alerting_spec`, the twin of `dt_cloud.batch.unalerted`) unless
+`BatchSubmitCron` refuse a job that would alert no one (`alerting_spec`, the twin of `disky_cloud.batch.unalerted`) unless
 `silent_because` says why it may fail unheard."""
 import base64
 import json
@@ -18,7 +18,7 @@ EVENTS = "an `events` label (`alert` or `catch-up`)"
 INGEST = {**FULL, "component": "access-ingest"}
 
 
-#: The cases `dt_cloud.batch.unalerted` asserts too (`cloud/tests/test_batch.py`): a change to either twin fails one of
+#: The cases `disky_cloud.batch.unalerted` asserts too (`cloud/tests/test_batch.py`): a change to either twin fails one of
 #: the suites.
 UNALERTED_CASES = json.loads((Path(__file__).parent / "unalerted_cases.json").read_text())
 

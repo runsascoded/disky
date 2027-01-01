@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from dt_cloud.sweep_benchmark import _representative_roots, benchmark_listings
+from disky_cloud.sweep_benchmark import _representative_roots, benchmark_listings
 
 
 @dataclass
@@ -35,7 +35,7 @@ def test_representative_roots_keeps_largest_and_spreads_the_rest():
 
 
 def test_benchmark_replays_one_root_cohort_at_each_concurrency(monkeypatch):
-    import dt_cloud.sweep_benchmark as benchmark
+    import disky_cloud.sweep_benchmark as benchmark
 
     monkeypatch.setattr(
         benchmark,

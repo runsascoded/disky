@@ -6,8 +6,8 @@ import pytest
 from requests import Response
 from requests.exceptions import ConnectionError, HTTPError
 
-from dt_cloud.sweep_xml import XmlDeleter, delete_payload, delete_results
-from dt_cloud.sweep_xml import retry_after_seconds
+from disky_cloud.sweep_xml import XmlDeleter, delete_payload, delete_results
+from disky_cloud.sweep_xml import retry_after_seconds
 from test_sweep_exec import FakeBlob, T0
 
 
@@ -64,7 +64,7 @@ def test_invalid_request_refused_before_http(items, message):
 
 
 def test_partial_transient_retries_only_unsettled_identity(monkeypatch):
-    import dt_cloud.sweep_xml as module
+    import disky_cloud.sweep_xml as module
     monkeypatch.setattr(module, "_sleep", lambda _: None)
     http = Http([
         reply(200, '<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Deleted><Key>a/é &amp;%.txt</Key><VersionId>11</VersionId></Deleted><Error><Key>b/x</Key><VersionId>22</VersionId><Code>SlowDown</Code></Error></DeleteResult>'),
@@ -82,7 +82,7 @@ def test_partial_transient_retries_only_unsettled_identity(monkeypatch):
 
 
 def test_lost_or_incomplete_reply_retries_exact_versions(monkeypatch):
-    import dt_cloud.sweep_xml as module
+    import disky_cloud.sweep_xml as module
     monkeypatch.setattr(module, "_sleep", lambda _: None)
     complete = '<DeleteResult><Deleted><Key>a/é &amp;%.txt</Key><VersionId>11</VersionId></Deleted><Deleted><Key>b/x</Key><VersionId>22</VersionId></Deleted></DeleteResult>'
     http = Http([ConnectionError("lost"), reply(503, "unavailable"), reply(200, "<DeleteResult/>"), reply(200, complete)])
@@ -91,7 +91,7 @@ def test_lost_or_incomplete_reply_retries_exact_versions(monkeypatch):
 
 
 def test_exhausted_retries_are_failed_and_http_denial_is_fatal(monkeypatch):
-    import dt_cloud.sweep_xml as module
+    import disky_cloud.sweep_xml as module
     monkeypatch.setattr(module, "_sleep", lambda _: None)
     http = Http([reply(503, "unavailable") for _ in range(module.DELETE_ATTEMPTS)])
     assert [(blob.name, decision) for blob, decision in XmlDeleter(http=http)(None, "bucket", blobs())] == [("a/é &%.txt", "delete_failed"), ("b/x", "delete_failed")]
@@ -107,7 +107,7 @@ def test_unknown_identity_and_permanent_item_error_are_not_success():
 
 
 def test_each_http_attempt_is_paced_and_reports_partial_retry_backpressure(monkeypatch):
-    monkeypatch.setattr("dt_cloud.sweep_xml._sleep", lambda _: None)
+    monkeypatch.setattr("disky_cloud.sweep_xml._sleep", lambda _: None)
     attempts = []
     admitted = []
     http = Http([
@@ -123,7 +123,7 @@ def test_each_http_attempt_is_paced_and_reports_partial_retry_backpressure(monke
 def test_http_retry_after_is_observed_and_honored(monkeypatch):
     sleeps = []
     attempts = []
-    monkeypatch.setattr("dt_cloud.sweep_xml._sleep", sleeps.append)
+    monkeypatch.setattr("disky_cloud.sweep_xml._sleep", sleeps.append)
     limited = reply(429, "limited")
     limited.headers["Retry-After"] = "120"
     http = Http([limited, reply(200, '<DeleteResult><Deleted><Key>a/é &amp;%.txt</Key><VersionId>11</VersionId></Deleted><Deleted><Key>b/x</Key><VersionId>22</VersionId></Deleted></DeleteResult>')])
@@ -134,7 +134,7 @@ def test_http_retry_after_is_observed_and_honored(monkeypatch):
 
 
 def test_fatal_retry_preserves_already_acknowledged_generations(monkeypatch):
-    monkeypatch.setattr("dt_cloud.sweep_xml._sleep", lambda _: None)
+    monkeypatch.setattr("disky_cloud.sweep_xml._sleep", lambda _: None)
     attempts = []
     http = Http([
         reply(200, '<DeleteResult><Deleted><Key>a/é &amp;%.txt</Key><VersionId>11</VersionId></Deleted><Error><Key>b/x</Key><VersionId>22</VersionId><Code>SlowDown</Code></Error></DeleteResult>'),
@@ -147,5 +147,5 @@ def test_fatal_retry_preserves_already_acknowledged_generations(monkeypatch):
 
 
 def test_retry_after_date_and_invalid_values(monkeypatch):
-    monkeypatch.setattr("dt_cloud.sweep_xml.time.time", lambda: 60)
+    monkeypatch.setattr("disky_cloud.sweep_xml.time.time", lambda: 60)
     assert [retry_after_seconds(v) for v in (None, "nonsense", "nan", "-1", "2.5", "Thu, 01 Jan 1970 00:02:00 GMT")] == [0, 0, 0, 0, 2.5, 60]

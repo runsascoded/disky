@@ -15,13 +15,13 @@ from pathlib import Path
 
 import duckdb
 import pandas as pd
-from disk_tree.blobfs import read_parquet as read_listing
+from disky.blobfs import read_parquet as read_listing
 import pytest
 
-from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-from disk_tree.find.aggregate_stream import aggregate_stream
-from disk_tree.find.import_listing import import_listing
-from disk_tree.listing import prepare_listing
+from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+from disky.find.aggregate_stream import aggregate_stream
+from disky.find.import_listing import import_listing
+from disky.listing import prepare_listing
 
 from test_aggregate_duckdb import _IDENTITY_LISTING, _normalize, TS
 
@@ -273,7 +273,7 @@ def test_finalize_failure_preserves_parts_and_resumes(tmp_path: Path, capsys, mo
     """A finalize-only failure keeps the streamed parts dir (a 63-minute
     stream pass must not re-run), and a rerun with the same output path
     resumes at the merge — skipping the stream pass entirely."""
-    from disk_tree.find import aggregate_stream as mod
+    from disky.find import aggregate_stream as mod
     listing = _write_listing(tmp_path / 'l.parquet', [('a/x', 1), ('b/y', 2)])
     out = tmp_path / 'out.parquet'
 
@@ -330,7 +330,7 @@ def test_boundary_rows_split_across_worker_ranges(tmp_path: Path):
     attributable to one range, which is what lets the finalize fan out by
     (depth, worker) instead of by depth alone — the difference between
     eu-west4's finalize being bound by its 92.2M-row depth 9 or not."""
-    from disk_tree.find.aggregate_stream import _write_boundary_parts
+    from disky.find.aggregate_stream import _write_boundary_parts
     # segs: spanning dirs keyed by path, each [size, mtime, n_desc, n_files,
     # n_children, pivots, mt_wsum]; '' is the root.
     segs = {
@@ -365,7 +365,7 @@ def test_depth_stream_coalesces_alternation_slices(tmp_path: Path):
     not per-alternation slivers."""
     import pyarrow as pa
     import pyarrow.parquet as pq_
-    from disk_tree.find.aggregate_stream import _depth_stream, _merge_batches, _part_batches
+    from disky.find.aggregate_stream import _depth_stream, _merge_batches, _part_batches
     n = 300
     dirs = [f'd{i:04d}' for i in range(n)]
     files = [f'd{i:04d}!' for i in range(n)]  # '!' < '/': alternates every row
@@ -396,7 +396,7 @@ def test_part_flush_size_does_not_reach_output(tmp_path: Path, monkeypatch):
     open (depth, kind) writer, so it multiplies by ~44 on a deep tree. It must
     not reach the published file — the finalize re-batches at `_FLUSH_ROWS`,
     which is what keeps output bytes a function of row content alone."""
-    from disk_tree.find import aggregate_stream as ags
+    from disky.find import aggregate_stream as ags
     rows = [(f'sub{i % 5}/deep/f{i:04d}.bin', i) for i in range(400)]
     listing = _write_listing(tmp_path / 'l.parquet', rows)
     outs = []
@@ -415,7 +415,7 @@ def test_shard_read_is_batch_size_independent(tmp_path: Path, monkeypatch, batch
     cost 13.6GB and an OOM kill). Run-sortedness checks, dirty-key filtering
     and `[lo, hi)` clipping all run per batch, so output must not depend on
     where batch edges land."""
-    from disk_tree.find import aggregate_stream as ags
+    from disky.find import aggregate_stream as ags
     rows = [
         ('a//b/c.txt', 1),   # dirty key (canonical a/b/c.txt)
         ('a/aa.txt', 2),
@@ -440,7 +440,7 @@ def test_merge_batches_converts_keys_once_per_batch():
     (millions of times per depth on a real bucket) — it held the finalize at
     ~37K rows/s vs the stream pass's ~830K."""
     import pyarrow as pa
-    from disk_tree.find.aggregate_stream import _merge_batches
+    from disky.find.aggregate_stream import _merge_batches
 
     class CountingBatch:
         """Proxy counting key-column accesses (one `to_numpy` each)."""
@@ -485,7 +485,7 @@ def test_finalize_worker_coalesces_row_groups(tmp_path: Path, monkeypatch):
     61GB node. Row groups must track rows, not slices."""
     import pyarrow as pa
     import pyarrow.parquet as pq_
-    from disk_tree.find import aggregate_stream as ags
+    from disky.find import aggregate_stream as ags
     # Dir and file parts whose paths fully interleave → the dir↔file merge
     # emits ~1 slice per row.
     dirs = [f'd{i:03d}' for i in range(30)]
@@ -517,7 +517,7 @@ def test_unsorted_part_multi_slice_sort(tmp_path: Path):
     globally sorted across slice boundaries."""
     import pyarrow as pa
     import pyarrow.parquet as pq_
-    from disk_tree.find.aggregate_stream import _part_batches
+    from disky.find.aggregate_stream import _part_batches
     paths = ['m', 'z', 'a', 'q', 'b', 'x', 'c']
     part = str(tmp_path / 'part.parquet')
     pq_.write_table(pa.table({'path': paths, 'size': list(range(len(paths)))}), part)
@@ -533,7 +533,7 @@ def test_unsorted_part_many_runs_rechunks(tmp_path: Path):
     `.rechunk` temp must be cleaned up."""
     import pyarrow as pa
     import pyarrow.parquet as pq_
-    from disk_tree.find.aggregate_stream import _RECHUNK_RUNS, _detect_runs, _part_batches
+    from disky.find.aggregate_stream import _RECHUNK_RUNS, _detect_runs, _part_batches
     # 40 ascending blocks emitted in descending block order → 40 runs of 3.
     paths = [f'r{i:02d}-{j}' for i in reversed(range(40)) for j in range(3)]
     sizes = list(range(len(paths)))
@@ -582,7 +582,7 @@ def test_same_path_file_and_dir_tiny_batches(tmp_path: Path, monkeypatch):
     """A key that is both a file and a dir name at the same depth is the merge
     tiebreak (dir row first); tiny flush/batch sizes force the boundary-split
     paths in `_merge_two_sorted` instead of whole-batch passthrough."""
-    from disk_tree.find import aggregate_stream as mod
+    from disky.find import aggregate_stream as mod
     monkeypatch.setattr(mod, '_FLUSH_ROWS', 2)
     rows = [
         ('a/x', 1), ('a/x/1.bin', 2), ('a/x/2.bin', 3),
@@ -603,7 +603,7 @@ def test_same_path_file_and_dir_tiny_batches(tmp_path: Path, monkeypatch):
 def test_essentially_unsorted_raises(tmp_path: Path, monkeypatch):
     """The run-count guard: input whose runs explode (≈ every row its own run)
     gets the clear duckdb hint instead of a degenerate 1-row-per-source merge."""
-    import disk_tree.find.aggregate_stream as mod
+    import disky.find.aggregate_stream as mod
     monkeypatch.setattr(mod, '_MAX_RUNS', 2)
     listing = _write_listing(
         tmp_path / 'l.parquet',
@@ -713,7 +713,7 @@ def _assert_jobs_identical(tmp_path: Path, listing: str, jobs: int, monkeypatch=
     assert byte-identical outputs, identical root stats, and frame-identity
     vs the pandas engine."""
     if boundaries is not None:
-        from disk_tree.find import aggregate_stream as mod
+        from disky.find import aggregate_stream as mod
         monkeypatch.setattr(mod, '_choose_boundaries', lambda *a, **k: boundaries)
     out1 = str(tmp_path / 'j1.parquet')
     outn = str(tmp_path / 'jn.parquet')
@@ -748,7 +748,7 @@ def test_partitioned_organic_boundaries(tmp_path: Path, capsys, monkeypatch):
     pass-1 batches → one checkpoint per 2 rows), spawned workers, monoid
     reduce. The env var reaches spawned pass-1 workers; the attr patch covers
     the already-imported parent module."""
-    from disk_tree.find import aggregate_stream as mod
+    from disky.find import aggregate_stream as mod
     monkeypatch.setenv('DISK_TREE_SCAN_BATCH_ROWS', '2')
     monkeypatch.setattr(mod, '_SCAN_BATCH_ROWS', 2)
     listing = _write_listing(tmp_path / 'l.parquet', _PARTITION_ROWS, row_group_size=2)
@@ -841,7 +841,7 @@ def test_cli_engine_stream_creates_scan(tmp_path: Path):
     root = tmp_path / 'dt-root'
     env = {**os.environ, 'DISKY_ROOT': str(root)}
     r = subprocess.run(
-        [sys.executable, '-m', 'disk_tree.cli.main', 'import',
+        [sys.executable, '-m', 'disky.cli.main', 'import',
          '-e', 'stream', '-l', listing, '-b', 'b1', '-t', TS.isoformat()],
         env=env, capture_output=True, text=True, check=False,
     )
@@ -857,10 +857,10 @@ def test_cli_out_dir_makes_resume_reachable(tmp_path: Path, monkeypatch):
     (mgu burn-in: an expensive stream pass re-ran even though its parts had
     survived). `--out-dir` gives the output a deterministic per-bucket name, so
     an interrupted finalize resumes at the merge — with identical output."""
-    from disk_tree.cli.import_listing import import_bucket
-    from disk_tree.find import aggregate_stream as mod
-    from disk_tree.sqla.db import init
-    from disk_tree.storage import get_backend, reset_backend
+    from disky.cli.import_listing import import_bucket
+    from disky.find import aggregate_stream as mod
+    from disky.sqla.db import init
+    from disky.storage import get_backend, reset_backend
 
     listing = _write_listing(tmp_path / 'l.parquet', [('a/x', 1), ('b/y', 2)])
     out_dir = tmp_path / 'agg'
@@ -903,7 +903,7 @@ def test_jobs_gt_1_from_unimportable_main_explains_itself(tmp_path: Path, monkey
     BrokenProcessPool naming neither cause nor cure (mgu lost a resume to it).
     We translate it into an actionable message."""
     from concurrent.futures.process import BrokenProcessPool
-    from disk_tree.find import aggregate_stream as mod
+    from disky.find import aggregate_stream as mod
 
     listing = _write_listing(tmp_path / 'l.parquet', [('a/x', 1), ('b/y', 2)])
 
@@ -920,7 +920,7 @@ def test_jobs_gt_1_from_unimportable_main_explains_itself(tmp_path: Path, monkey
         def shutdown(self, *a, **kw):
             pass
 
-    monkeypatch.setattr('disk_tree.spawned.spawn_pool', DeadPool)
+    monkeypatch.setattr('disky.spawned.spawn_pool', DeadPool)
     with pytest.raises(RuntimeError) as exc:
         mod.aggregate_stream(
             (listing,), bucket='b1', scheme='gcs',
@@ -953,7 +953,7 @@ def test_small_finalize_stays_serial_despite_jobs(tmp_path: Path, capsys):
 def test_parallel_finalize_engages_above_threshold_with_identical_bytes(tmp_path: Path, capsys, monkeypatch):
     """Above the threshold the depth workers run — and the bytes are the same
     as the serial path's, which is what makes the switch safe to make on size."""
-    from disk_tree.find import aggregate_stream as mod
+    from disky.find import aggregate_stream as mod
 
     listing = _write_listing(tmp_path / 'l.parquet', _PARTITION_ROWS, row_group_size=2)
     serial_out = str(tmp_path / 'serial.parquet')
@@ -974,7 +974,7 @@ def test_within_depth_units_are_byte_identical(tmp_path: Path, monkeypatch, caps
     workers without moving a byte. Boundary rows are the delicate part — they
     are the only rows not already range-scoped, so a mis-assignment duplicates
     or drops them, and the manifest row count would not notice either."""
-    from disk_tree.find import aggregate_stream as mod
+    from disky.find import aggregate_stream as mod
 
     listing = _write_listing(tmp_path / 'l.parquet', _PARTITION_ROWS, row_group_size=2)
     out1 = str(tmp_path / 'j1.parquet')

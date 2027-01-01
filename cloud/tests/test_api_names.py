@@ -1,4 +1,4 @@
-from dt_cloud import api_names
+from disky_cloud import api_names
 
 
 def test_node_keeps_a_descriptive_node():

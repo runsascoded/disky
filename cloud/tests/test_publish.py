@@ -1,10 +1,10 @@
-"""Specs for the R2 publish step (`dt_cloud.publish`): exact served-subset
+"""Specs for the R2 publish step (`disky_cloud.publish`): exact served-subset
 prefixes and the idempotency decision — the pure core the CLI drives."""
 import hashlib
 import json
 from pathlib import Path
 
-from dt_cloud import publish as P
+from disky_cloud import publish as P
 import pytest
 
 MD5_B64 = "1B2M2Y8AsgTpgAmY7PhCfg=="  # md5("") as GCS reports it
@@ -218,7 +218,7 @@ def test_publish_logs_what_it_sent_to_r2(monkeypatch):
 def test_log_egress_is_one_json_line_the_cost_report_reads(capsys):
     """The event a copy to R2 ends with: one JSON line on stderr (Batch's task log keeps it as `jsonPayload`, or as text),
     which the run-cost report's query matches either way and sums per job (`scan_cost.egress_of`); none for nothing sent."""
-    from dt_cloud.scan_cost import EGRESS_TEXT, egress_of
+    from disky_cloud.scan_cost import EGRESS_TEXT, egress_of
 
     P.log_egress(8_053_063_680, 3)
     P.log_egress(0, 0)

@@ -1,4 +1,4 @@
-"""`dt_cloud.static_runner`: the per-scan append chain's order (strictly by scan id, catching up on request), its stage
+"""`disky_cloud.static_runner`: the per-scan append chain's order (strictly by scan id, catching up on request), its stage
 skipping (a rerun resumes at the first missing output), and the Batch jobs it submits."""
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ from threading import Barrier, Lock
 
 import pytest
 
-from dt_cloud import static_runner as sd
-from dt_cloud.static_merge import manifest_keys, manifest_name, parse_manifest, plan_carries, rebase
-from dt_cloud.static_profile import Profile, load_profile, parse_compact_level
-from dt_cloud.static_profile_examples import CW
+from disky_cloud import static_runner as sd
+from disky_cloud.static_merge import manifest_keys, manifest_name, parse_manifest, plan_carries, rebase
+from disky_cloud.static_profile import Profile, load_profile, parse_compact_level
+from disky_cloud.static_profile_examples import CW
 
 GEN = "2026-10-09cw"
 ROOT = f"static-names/{GEN}"
@@ -394,11 +394,14 @@ def test_r2_job_spec():
     }
 
 
-def test_task_command_from_mounted_source():
-    cfg = Profile(**{**CFG.__dict__, "src": ("/gcs/data/static-names/src/t/dt_cloud", "/gcs/data/static-names/src/pyrmts-r/pyrmts")})
+@pytest.mark.parametrize("pkg", ["disky_cloud", "dt_cloud"])
+def test_task_command_from_mounted_source(pkg: str):
+    """A staged tree runs under its own dir's name, which precedes the image's code on the path: a tree staged before
+    the rename is `dt_cloud`."""
+    cfg = Profile(**{**CFG.__dict__, "src": (f"/gcs/data/static-names/src/t/{pkg}", "/gcs/data/static-names/src/pyrmts-r/pyrmts")})
     assert sd.task_command(cfg, "static_append", ["shards", "-d", "2026-10-09T0001"]) == (
-        "set -euo pipefail; mkdir -p /stage/tmp /stage/out /stage/src && cp -r /gcs/data/static-names/src/t/dt_cloud "
-        "/gcs/data/static-names/src/pyrmts-r/pyrmts /stage/src/ && cd /stage && PYTHONPATH=/stage/src python3 -u -m dt_cloud.static_append "
+        f"set -euo pipefail; mkdir -p /stage/tmp /stage/out /stage/src && cp -r /gcs/data/static-names/src/t/{pkg} "
+        f"/gcs/data/static-names/src/pyrmts-r/pyrmts /stage/src/ && cd /stage && PYTHONPATH=/stage/src python3 -u -m {pkg}.static_append "
         "shards -d 2026-10-09T0001 -m /gcs/data")
 
 
@@ -738,7 +741,7 @@ def test_the_merge_cli_exits_1_on_a_failure_and_runs_add_skips_the_stage_with_M(
 
 def test_batch_runner_stops_watching_after_its_wait(monkeypatch):
     """`wait`: the job keeps running (nothing is cancelled); the runner stops polling once the wait is up."""
-    from dt_cloud import batch, gcp
+    from disky_cloud import batch, gcp
 
     submitted, polls = [], []
     monkeypatch.setattr(batch, "submit_job", lambda spec, name, region, project, **kw: submitted.append(name))
@@ -1052,7 +1055,7 @@ def test_a_failed_step_stops_its_scan_and_the_later_ones_not_the_earlier():
 def test_the_runs_before_a_scan_count_pending_listings_newer_than_its_manifest():
     """`prior_key`: the newest manifest before the scan, unless a pending listing (`prepare`'s) of a later scan before it
     exists; a pending listing at or before that manifest's scan is superseded by it (its publish removes it anyway)."""
-    from dt_cloud.append_runner import prior_key
+    from disky_cloud.append_runner import prior_key
 
     keys = ["manifests/2026-10-09T0001.json", "manifests/2026-10-09T0001.m001.json", "pending/2026-10-09T0001.json",
             "pending/2026-10-09T0601.json", "pending/2026-10-09T1201.json", "deltas/2026-10-09T0601/scans.json"]

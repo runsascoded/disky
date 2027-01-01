@@ -1,10 +1,10 @@
-"""`dt_cloud.bench.query`: the Python port of the site's query syntax,
+"""`disky_cloud.bench.query`: the Python port of the site's query syntax,
 predicate and index plan. The case tables mirror
 `site/functions/_lib/querySyntax.test.ts` and `searchQuery.test.ts`."""
 
 import pytest
 
-from dt_cloud.bench.query import (
+from disky_cloud.bench.query import (
     Ast,
     Branch,
     QueryError,

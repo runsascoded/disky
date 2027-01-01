@@ -9,11 +9,11 @@ from unittest.mock import patch
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import append_runner as ar
-from dt_cloud import static_compact as sk
-from dt_cloud import static_local as sl
-from dt_cloud import static_names as sn
-from dt_cloud.static_thinning import fold_thinned
+from disky_cloud import append_runner as ar
+from disky_cloud import static_compact as sk
+from disky_cloud import static_local as sl
+from disky_cloud import static_names as sn
+from disky_cloud.static_thinning import fold_thinned
 
 from test_static_local import FLOOR, KEEP, R, V, _add, _build, _small_groups
 from test_static_names import fixture, scan_ids  # noqa: F401

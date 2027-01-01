@@ -1,6 +1,6 @@
 import json
 
-from dt_cloud.session_latency import Row, Sample, render, route_of, samples, table
+from disky_cloud.session_latency import Row, Sample, render, route_of, samples, table
 
 DAY1 = 1794441600000  # 2026-11-12T00:00:00Z
 DAY2 = DAY1 + 86_400_000

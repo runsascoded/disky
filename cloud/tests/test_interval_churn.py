@@ -1,4 +1,4 @@
-"""`dt_cloud.interval_churn`: every folded path version's `churn_cum` is its path's cumulative churn (an oracle over the
+"""`disky_cloud.interval_churn`: every folded path version's `churn_cum` is its path's cumulative churn (an oracle over the
 scans' files), so a range's churn is additive up the tree (a directory's is its children's sum) and bounds its net change;
 the switch scan (where objects are first listed) counts none; a same-size swap under a directory splits its piece."""
 from __future__ import annotations
@@ -13,10 +13,10 @@ import pytest
 from test_interval_store import _write
 
 from conftest import tree_mem
-from dt_cloud import interval_churn as ich
-from dt_cloud import interval_store as ist
-from dt_cloud import static_names as sn
-from dt_cloud.static_names import OPEN
+from disky_cloud import interval_churn as ich
+from disky_cloud import interval_store as ist
+from disky_cloud import static_names as sn
+from disky_cloud.static_names import OPEN
 
 DATES = ["2026-07-30", "2026-07-31", "2026-08-02", "2026-08-03", "2026-08-04", "2026-08-05", "2026-08-06"]
 V2_FROM = 2
@@ -199,7 +199,7 @@ def churnless(tmp_path_factory):
     from test_interval_local import DATES, LAYOUT, _add, _build
     from test_interval_store import V2_FROM as V2, _scan_rows, _universe
 
-    from dt_cloud import interval_local as il
+    from disky_cloud import interval_local as il
 
     tmp = tmp_path_factory.mktemp("churn-backfill")
     root = tmp / "scans"

@@ -1,4 +1,4 @@
-// A run store's manifests (`dt_cloud.append_runner`): the static name index's runs (`staticRuns.ts`) and the interval
+// A run store's manifests (`disky_cloud.append_runner`): the static name index's runs (`staticRuns.ts`) and the interval
 // store's (`index.ts`) are each listed by immutable manifests under `<store>/<gen>/manifests/`: a scan's publish writes
 // `<scan id>.json`, a merge's revision of it `<scan id>.m<NNN>.json`. Both readers take the newest the same way.
 

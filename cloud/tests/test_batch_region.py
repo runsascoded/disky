@@ -6,11 +6,11 @@ import json
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import batch, gcp
-from dt_cloud.batch import CrossRegion, check_region, job_regions, mounted_buckets, submit_job
-from dt_cloud.cli import main
-from dt_cloud.deploy import batch_region
-from dt_cloud.scan_runs import Profile, lookup_job
+from disky_cloud import batch, gcp
+from disky_cloud.batch import CrossRegion, check_region, job_regions, mounted_buckets, submit_job
+from disky_cloud.cli import main
+from disky_cloud.deploy import batch_region
+from disky_cloud.scan_runs import Profile, lookup_job
 
 LABELS = {"app": "disky", "deployment": "test", "component": "race"}
 NO_REGION = "export BATCH_REGION (the region the deployment's Batch jobs run in, beside its buckets)"

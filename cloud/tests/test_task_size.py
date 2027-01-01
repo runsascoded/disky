@@ -1,6 +1,6 @@
 import pytest
 
-from dt_cloud import static_merge, task_size as T
+from disky_cloud import static_merge, task_size as T
 
 
 @pytest.fixture

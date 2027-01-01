@@ -4,7 +4,7 @@ from pathlib import Path
 import duckdb
 import pyarrow.parquet as pq
 
-from dt_cloud.sweep_source import review_source
+from disky_cloud.sweep_source import review_source
 from test_interval_generation import B, OFF, SCANS, _add, _build, world  # noqa: F401
 
 
@@ -28,8 +28,8 @@ def test_retired_review_sources_match_original_objects_across_closed_runs(world,
 def test_manifest_cli_uses_explicit_review_store_and_only_that_cutoff(monkeypatch, tmp_path: Path) -> None:
     import json
     from click.testing import CliRunner
-    from dt_cloud.cli import plan_sweep_manifest
-    from dt_cloud import sweep, sweep_source
+    from disky_cloud.cli import plan_sweep_manifest
+    from disky_cloud import sweep, sweep_source
 
     plan = tmp_path / 'plan.json'
     plan.write_text(json.dumps({'name': 'review', 'bucket': 'b', 'sweep': ['old/', 'current/'],

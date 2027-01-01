@@ -13,13 +13,13 @@ import pytest
 from click.testing import CliRunner
 
 from conftest import tree_mem
-from dt_cloud import append_runner as ar
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_compact_verify as icv
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
-from dt_cloud.blobstore import Store
-from dt_cloud.static_profile import from_mapping, load_profile
+from disky_cloud import append_runner as ar
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_compact_verify as icv
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
+from disky_cloud.blobstore import Store
+from disky_cloud.static_profile import from_mapping, load_profile
 
 from test_compact_level import _static_runner
 from test_interval_append import COMMON, G1, Fake as IvFake

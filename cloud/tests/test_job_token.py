@@ -5,7 +5,7 @@ from urllib.error import HTTPError
 
 import pytest
 
-from dt_cloud import job_token as J
+from disky_cloud import job_token as J
 
 
 @pytest.mark.parametrize("existing", [False, True])

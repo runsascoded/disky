@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud.identity import load_identities, user_dir_lead
-from dt_cloud.signals import AttributionRow, user_dir_rows
-from dt_cloud.usernames import sanitize_username
+from disky_cloud.identity import load_identities, user_dir_lead
+from disky_cloud.signals import AttributionRow, user_dir_rows
+from disky_cloud.usernames import sanitize_username
 
 ASOF = dt.date(2026, 7, 16)
 

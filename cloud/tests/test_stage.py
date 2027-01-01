@@ -1,6 +1,6 @@
 import pytest
 
-from dt_cloud.stage import split_glob
+from disky_cloud.stage import split_glob
 
 
 def test_split_glob_sii_pattern():

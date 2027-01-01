@@ -1,14 +1,14 @@
-"""`dt_cloud.job_watch`: a waited-on child job's state line (state and time in it, tasks done, its latest log line, read
+"""`disky_cloud.job_watch`: a waited-on child job's state line (state and time in it, tasks done, its latest log line, read
 at most every `log_every` s and never failing the wait), and `BatchRunner` / `batch.wait_jobs` making it the waiting
 stage's liveness detail, on fake clocks and fake backends."""
 from __future__ import annotations
 
 import pytest
 
-from dt_cloud import append_runner as ar
-from dt_cloud import heartbeat as H
-from dt_cloud.job_backend import JobStatus
-from dt_cloud.job_watch import JobWatch, last_line, task_counts, tasks_text
+from disky_cloud import append_runner as ar
+from disky_cloud import heartbeat as H
+from disky_cloud.job_backend import JobStatus
+from disky_cloud.job_watch import JobWatch, last_line, task_counts, tasks_text
 
 
 class Clock:
@@ -194,7 +194,7 @@ def test_set_wait_joins_the_jobs_a_stage_waits_on_at_once():
 
 
 def test_wait_jobs_logs_each_poll_and_clears_the_detail(monkeypatch):
-    from dt_cloud import batch
+    from disky_cloud import batch
 
     jobs = iter([{"status": {"state": "RUNNING", "taskGroups": {"g": {"counts": {"RUNNING": "1"}}}}},
                  {"status": {"state": "SUCCEEDED", "taskGroups": {"g": {"counts": {"SUCCEEDED": "1"}}}}}])

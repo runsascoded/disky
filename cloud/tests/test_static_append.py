@@ -1,4 +1,4 @@
-"""`dt_cloud.static_append`: a base generation plus per-scan runs, read through the reader's merge (smallest
+"""`disky_cloud.static_append`: a base generation plus per-scan runs, read through the reader's merge (smallest
 `vt` per row), equals the generation rebuilt over every scan — the open versions and deltas, the suffix rows,
 every literal's first hits (so every drill path) and answers on every date, and the catalog byte for byte;
 merged runs (the binary counter) likewise."""
@@ -10,9 +10,9 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_append as sa
-from dt_cloud import static_catalog as sc
-from dt_cloud import static_names as sn
+from disky_cloud import static_append as sa
+from disky_cloud import static_catalog as sc
+from disky_cloud import static_names as sn
 
 from test_static_catalog import _gen
 from test_static_names import _brute_answer, _oracle, _read, fixture, scan_ids  # noqa: F401
@@ -296,7 +296,7 @@ def test_compaction_equals_full_build(runs, tmp_path):
     full = runs["full"]["out"]
     plan = json.loads((full / "shards.json").read_text()) if (full / "shards.json").exists() else None
     if plan is None:
-        from dt_cloud import static_names as sn_
+        from disky_cloud import static_names as sn_
 
         plan = sn_.plan_shards(sorted((runs["full"]["build"] / "chist").glob("*.parquet")), target_rows=60, tasks=2)
     rg, sa.SX_RG = sa.SX_RG, 5  # the fixture's build row groups

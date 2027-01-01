@@ -8,8 +8,8 @@ import pytest
 
 from thrds.slack import SlackClient
 
-from dt_cloud import digest as E
-from dt_cloud import digest_switch as S
+from disky_cloud import digest as E
+from disky_cloud import digest_switch as S
 
 from conftest import thrds_fake
 from digest_examples import config_file
@@ -341,7 +341,7 @@ def test_a_switch_that_would_move_peoples_replies_is_held(tmp_path: Path):
 def test_cli_dry_run_writes_the_switch_plan(tmp_path: Path, monkeypatch):
     from click.testing import CliRunner
 
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     root, _ = _sender_thread(tmp_path)
     for v in ("SLACK_BOT_TOKEN", "SLACK_SEARCH_TOKEN"):

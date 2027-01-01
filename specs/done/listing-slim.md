@@ -32,7 +32,7 @@ Rewrite experiment (2 row groups, 524k rows, pyarrow):
 
 The plain rewrite is itself smaller than the original (≈ 24 vs ≈ 37 MiB for those two row groups), so against today's files the slim zstd variant is ≈ 15 %. Estimate: cw's ≈ 250 GiB of listings → ≈ 40–55 GiB, **lossless**.
 
-## Phase 1: writer (base engine, `src/disk_tree/find/aggregate_duckdb.py`)
+## Phase 1: writer (base engine, `src/disky/find/aggregate_duckdb.py`)
 
 - Stop writing `uri` (lines ~188, 357–378). Readers that need it compute `scan_root || '/' || path`. First **audit every reader** of `uri`, `parent` and the `sum_storage_class_id_*` columns: engine (`server.py`, `blobfs.py`, `sqla/model.py`, `cli/{snapshots,index,capture,import_listing}.py`, `find/{index,agg_ext}.py`), the `cloud/` overlay (`cascade_a2a.py` uses the class columns), the site's `/files` parquet viewer, and the plan-sweep / sweep manifest builders. Where a reader needs `uri`, derive it at read time. Keep a schema version in the parquet KV metadata so readers can tell old from new.
 - Keep `parent` for now: it is cheap after zstd, and many engine paths group on it. Revisit after measuring zstd-with vs zstd-without.
@@ -42,18 +42,18 @@ The plain rewrite is itself smaller than the original (≈ 24 vs ≈ 37 MiB for 
 
 ### Phase 1: as implemented
 
-**Format.** `src/disk_tree/listing_format.py`. A v2 listing carries parquet key-value metadata; a v1 listing has none of these keys (that absence *is* the v1 marker):
+**Format.** `src/disky/listing_format.py`. A v2 listing carries parquet key-value metadata; a v1 listing has none of these keys (that absence *is* the v1 marker):
 
 | key | value |
 |---|---|
-| `disk_tree.listing_format` | `2` |
-| `disk_tree.scan_root` | the scan root (`s3://bucket`, `gcs://b`, a bare local path); `uri` = root at `.`, else `root/path` |
-| `disk_tree.implied` | JSON `{column: source}` for columns left out because they equal `source` on every row, e.g. `{"sum_storage_class_id_1":"size"}` (omitted when empty) |
-| `disk_tree.columns` | JSON list: the v1 column order, so a restored frame matches a v1 writer's column for column |
+| `disky.listing_format` | `2` |
+| `disky.scan_root` | the scan root (`s3://bucket`, `gcs://b`, a bare local path); `uri` = root at `.`, else `root/path` |
+| `disky.implied` | JSON `{column: source}` for columns left out because they equal `source` on every row, e.g. `{"sum_storage_class_id_1":"size"}` (omitted when empty) |
+| `disky.columns` | JSON list: the v1 column order, so a restored frame matches a v1 writer's column for column |
 
 Columns: v1 minus `uri` minus the implied pivots.
 
-**Codec switch: zstd by default since 2026-09-30** (opt-in until `@rdub/file-tree` decoded it). One switch, `$DISK_TREE_PARQUET_CODEC` (`zstd` by default at level 3, `ZSTD_LEVEL`; `snappy` opts out), is read in one place (`listing_format.codec()` / `duckdb_codec()` / `pyarrow_codec()`). It governs every writer phase 1 touched: the layer-2 listing (both engines), the engine tiers, and the overlay's served indexes (`dt_cloud.index.duckdb_codec`, a lazy wrapper so the CLI still imports without the engine). The column/metadata changes above do not depend on it. The default flipped once `@rdub/file-tree` decoded zstd (its spec `zstd-parquet.md`, done 2026-09-30: `defaultCompressors` via `fzstd`; `site/` pins `dist.cef98b1`). **Deploy order per deployment: the site (the pin) before the job image that writes zstd**, or `/files` shows a decode error on every new file until it does. `migrate-row-groups` keeps each file's own codec; `recompress` re-encodes a v2 file under another codec (same columns and keys), so the flip reaches the already-slim files by re-running it. Levels 6/9 are not measured yet.
+**Codec switch: zstd by default since 2026-09-30** (opt-in until `@rdub/file-tree` decoded it). One switch, `$DISK_TREE_PARQUET_CODEC` (`zstd` by default at level 3, `ZSTD_LEVEL`; `snappy` opts out), is read in one place (`listing_format.codec()` / `duckdb_codec()` / `pyarrow_codec()`). It governs every writer phase 1 touched: the layer-2 listing (both engines), the engine tiers, and the overlay's served indexes (`disky_cloud.index.duckdb_codec`, a lazy wrapper so the CLI still imports without the engine). The column/metadata changes above do not depend on it. The default flipped once `@rdub/file-tree` decoded zstd (its spec `zstd-parquet.md`, done 2026-09-30: `defaultCompressors` via `fzstd`; `site/` pins `dist.cef98b1`). **Deploy order per deployment: the site (the pin) before the job image that writes zstd**, or `/files` shows a decode error on every new file until it does. `migrate-row-groups` keeps each file's own codec; `recompress` re-encodes a v2 file under another codec (same columns and keys), so the flip reaches the already-slim files by re-running it. Levels 6/9 are not measured yet.
 
 **"Present and non-trivial" pivots.** A `--pivot-sum` column is implied when the pivoted column holds exactly one value **and no NULLs** for the bucket: then every file row's pivot is its own size, folder placeholders likewise, synthesized dirs 0 = 0, and the cascade sums both alike, so `sum_<col>_<v> == size` on every row by construction (not checked after the fact). Such a pivot is not computed at all. With ≥ 2 values, or one value plus NULLs, every pivot column is written as before. "Absent" in a reader means "equals `size`" only when `implied` says so. A pivot missing without that entry keeps its old meaning (no bytes in that class, or no `-p`). Dropping the majority class of a multi-class bucket (derivable as `size − Σothers`) was not done.
 
@@ -82,7 +82,7 @@ Columns: v1 minus `uri` minus the implied pivots.
 | `shallow.py`, `cli/scans.py` | whole blob / depth-1 | `blobfs.read_parquet` → restored |
 | `cli/migrate.py` (`migrate`, `migrate-hybrid`, `migrate-blobs`) | whole blob, rewritten | was `pd.read_parquet`, now `blobfs.read_parquet`, so a rewrite keeps the scan root; rewrites go out through `write_listing` (v2, 64K-row groups) |
 | `blobfs.rewrite_row_groups` (`migrate-row-groups`) | batches, schema metadata | metadata and the file's own codec are kept |
-| `access/state.live_bucket` | root row's `uri` | v2: `disk_tree.scan_root` |
+| `access/state.live_bucket` | root row's `uri` | v2: `disky.scan_root` |
 | `find/tiers.write_tiers` | `SELECT *` | tiers inherit the v2 columns + format keys; switch codec |
 | `find/groups.write_groups` | footer | records the codec (`ZSTD`) |
 | `storage/sqlite.py`, `storage/duckdb.py` | `uri` column in their tables | fed in-memory v1 frames by the pandas engines, not layer-2 files: n/a |
@@ -130,7 +130,7 @@ Also update the R2 mirror, or stop mirroring raw listings to R2 if nothing serve
 
 ### Phase 2: the base half, as implemented (2026-09-29)
 
-The rewrite is a base CLI, `disk-tree recompress PATH…` (`src/disk_tree/recompress.py`, CLI `cli/recompress.py`), so each deployment's job is a thin invocation. PATHS are files, dirs (recursive `*.parquet`; sidecars and kept `.v1.parquet` files skipped) or fsspec URLs (`gs://…`, `r2://…`, `s3://…`) through `blobfs`. Per file, streaming by row group — memory is one decoded *source* row group (pyarrow's `iter_batches` reads a group at a time: ≈ 262K rows on the cw files above, up to 1M on the oldest blobs — a few hundred MB, never the file) plus one ≤64K-row output batch:
+The rewrite is a base CLI, `disk-tree recompress PATH…` (`src/disky/recompress.py`, CLI `cli/recompress.py`), so each deployment's job is a thin invocation. PATHS are files, dirs (recursive `*.parquet`; sidecars and kept `.v1.parquet` files skipped) or fsspec URLs (`gs://…`, `r2://…`, `s3://…`) through `blobfs`. Per file, streaming by row group — memory is one decoded *source* row group (pyarrow's `iter_batches` reads a group at a time: ≈ 262K rows on the cw files above, up to 1M on the oldest blobs — a few hundred MB, never the file) plus one ≤64K-row output batch:
 
 1. **Analyze**, one projected pass over `path, uri, size, sum_*, mtime, kind`: the scan root is derived from the first row (`uri` at `.`, else `uri` minus `/path`) and **checked on every row** — a `uri` that is not `<root>/<path>` (or a file without `uri`/`path`) makes the file not a listing this tool understands, and it is refused untouched (exit 1, reported). A `sum_*` column of `size`'s type that equals `size` on every row (no NULLs) becomes `implied`; the rest are copied. The digest (below) is folded in the same pass.
 2. **Write** the kept columns (v1 order minus `uri` and the implied) to `<file>.v2.tmp` beside the original, `pq.ParquetWriter` under `$DISK_TREE_PARQUET_CODEC` (Snappy unless opted in — the same flip rule as phase 1), `row_group_size=65536`, the phase-1 keys (`listing_format=2`, `scan_root`, `implied`, `columns` = the v1 column list). Existing keys stay; a pandas key (the local-scan writers) forgets the dropped columns; `ARROW:schema` is regenerated.

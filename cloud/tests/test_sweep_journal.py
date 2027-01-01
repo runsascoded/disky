@@ -8,7 +8,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud.sweep_journal import DecisionJournal
+from disky_cloud.sweep_journal import DecisionJournal
 
 
 def test_blocked_uploader_bounds_spooled_parts(tmp_path, monkeypatch):

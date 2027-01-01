@@ -1,4 +1,4 @@
-"""`dt_cloud.tree_mem`: a compaction's `-M` is its whole process tree's budget — DuckDB's limit is what this process, the
+"""`disky_cloud.tree_mem`: a compaction's `-M` is its whole process tree's budget — DuckDB's limit is what this process, the
 cut's spawned workers and the Arrow side's buffers (each a stated number of row groups / batches × bytes a row) leave —
 and a compaction under a small one stays within it, measured over the tree."""
 from __future__ import annotations
@@ -20,13 +20,13 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import append_runner as ar
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
-from dt_cloud import parquet_pages as pp
-from dt_cloud import static_names as sn
-from dt_cloud import tree_mem as tm
+from disky_cloud import append_runner as ar
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
+from disky_cloud import parquet_pages as pp
+from disky_cloud import static_names as sn
+from disky_cloud import tree_mem as tm
 
 MIB = tm.MIB
 
@@ -343,7 +343,7 @@ def generation(tmp_path_factory):
 FOLD = """
 import json, sys
 from pathlib import Path
-from dt_cloud import interval_compact as ic
+from disky_cloud import interval_compact as ic
 gen_dir, out, work, runs, mem = sys.argv[1:]
 doc, rows, sorts, stats = ic.fold_gen(Path(gen_dir), Path(out), Path(work), gen="g", runs=json.loads(runs), threads=2, mem=mem, jobs=2)
 print(json.dumps({"rows": rows, "sorts": {s: v["rows"] for s, v in sorts.items()}}))

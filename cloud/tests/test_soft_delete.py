@@ -4,9 +4,9 @@ import json
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import deploy_cost as dc
-from dt_cloud import soft_delete as sd
-from dt_cloud.cli import main
+from disky_cloud import deploy_cost as dc
+from disky_cloud import soft_delete as sd
+from disky_cloud.cli import main
 
 NOW = 1_793_862_723.0  # 2026-11-05T07:12:03Z
 METAS = {
@@ -93,7 +93,7 @@ def test_s3_buckets_read_through_the_endpoint_beside_gcs_ones(fake_gcs, monkeypa
             raise ClientError({"Error": {"Code": "NoSuchLifecycleConfiguration", "Message": "none"}}, "GetBucketLifecycleConfiguration")
 
     endpoints: list[str] = []
-    monkeypatch.setattr("dt_cloud.sweep.s3_client", lambda e: endpoints.append(e) or Store())
+    monkeypatch.setattr("disky_cloud.sweep.s3_client", lambda e: endpoints.append(e) or Store())
     r = CliRunner().invoke(main, ["soft-delete", "-E", "https://s3.example.org", "-b", "s3://kept", "-b", "s3://paused", "-b", "bkt-b"])
     assert (r.exit_code, r.output.split("\n"), fake_gcs, endpoints) == (
         0,

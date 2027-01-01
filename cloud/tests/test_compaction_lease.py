@@ -10,10 +10,10 @@ from datetime import timedelta
 import pytest
 
 from conftest import tree_mem
-from dt_cloud import append_runner as ar
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_store as ist
-from dt_cloud.blobstore import Store
+from disky_cloud import append_runner as ar
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_store as ist
+from disky_cloud.blobstore import Store
 
 from test_append_runner import Clock
 from test_interval_append import G1, NOW, Fake as IvFake
@@ -211,7 +211,7 @@ class HTTPError(OSError):
 
 
 def _poll(monkeypatch, outcomes: list) -> tuple[list, list]:
-    from dt_cloud import batch, gcp
+    from disky_cloud import batch, gcp
 
     sleeps, logs, it = [], [], iter(outcomes)
 

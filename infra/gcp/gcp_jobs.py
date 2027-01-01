@@ -49,7 +49,7 @@ _VALUE_RE = re.compile(r"[a-z0-9_-]{0,63}")
 def parse_labels(text: str) -> dict[str, str]:
     """`"k=v,k2=v2"` → `{"k": "v", "k2": "v2"}`; raises on anything GCP would refuse.
 
-    The twin of `dt_cloud.cost_labels.parse_labels` (infra is its own uv project)."""
+    The twin of `disky_cloud.cost_labels.parse_labels` (infra is its own uv project)."""
     out: dict[str, str] = {}
     for item in (i.strip() for i in text.split(",")):
         if not item:
@@ -816,7 +816,7 @@ def with_notifications(spec: dict, topics: Sequence[str]) -> dict:
     return {**spec, "notifications": [{"pubsubTopic": t, "message": {"type": "JOB_STATE_CHANGED"}} for t in topics]}
 
 
-#: The twins of `dt_cloud.batch.SCAN_COMPONENT` and `dt_cloud.append_runner.EVENTS_LABEL` / `ALERT` / `CATCH_UP` (infra is
+#: The twins of `disky_cloud.batch.SCAN_COMPONENT` and `disky_cloud.append_runner.EVENTS_LABEL` / `ALERT` / `CATCH_UP` (infra is
 #: its own uv project).
 SCAN_COMPONENT = "scan"
 EVENTS_LABEL = "events"
@@ -825,7 +825,7 @@ EVENTS_ALERTING = ("alert", "catch-up")
 
 def unalerted(spec: dict) -> str | None:
     """What keeps a Batch job's failure from alerting anyone when nothing waits on its end, else None: the twin of
-    `dt_cloud.batch.unalerted`. Alerting takes notifications publishing its `JOB_STATE_CHANGED` to a topic (the stack's
+    `disky_cloud.batch.unalerted`. Alerting takes notifications publishing its `JOB_STATE_CHANGED` to a topic (the stack's
     `BatchEvents`, whose `batch-events serve` records a scan head's end), and, for any job but a scan head (component
     `scan`), an `events` label of `alert` or `catch-up`, on whose failure that service alerts."""
     labels = spec.get("labels") or {}

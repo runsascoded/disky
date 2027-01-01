@@ -4,10 +4,10 @@ import json
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import gcp
-from dt_cloud.cli import main
-from dt_cloud.scan_cost import GiB, egress_filter, egress_of, job_egress, job_estimate, render_report, report, select_jobs, task_usage, timestamp
-from dt_cloud.scan_runs import Profile
+from disky_cloud import gcp
+from disky_cloud.cli import main
+from disky_cloud.scan_cost import GiB, egress_filter, egress_of, job_egress, job_estimate, render_report, report, select_jobs, task_usage, timestamp
+from disky_cloud.scan_runs import Profile
 
 NOW = timestamp("2026-10-13T15:00:00Z")
 PRICES = Profile(prices={"n2-highmem-16": 1.0}, spot_factor=0.3)
@@ -340,7 +340,7 @@ def test_egress_filter_names_each_job_and_refuses_anything_else():
 def test_job_egress_reads_task_logs_only_when_priced_in_bounded_queries(monkeypatch):
     """No `egress_prices`: no task-log read at all. With them: one query per `EGRESS_QUERY_JOBS` jobs, from the root's
     creation, through the deployment's task-log view; a query at `EGRESS_LIMIT` events is an error, not a partial count."""
-    from dt_cloud import scan_cost
+    from disky_cloud import scan_cost
 
     def no_read(*a, **kw):
         raise AssertionError("read task logs")
@@ -369,7 +369,7 @@ def test_job_egress_reads_task_logs_only_when_priced_in_bounded_queries(monkeypa
 
 def test_cli_prices_the_runs_egress_from_its_task_logs(tmp_path, monkeypatch):
     """A profile's `egress_prices` (JSON): the saved report prices each job's egress events, read from its task logs."""
-    from dt_cloud import scan_cost
+    from disky_cloud import scan_cost
 
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps({"project": "p", "regions": ["us-east1"], "prices": {"n2-highmem-16": 1}, "spot_factor": .3,
@@ -416,7 +416,7 @@ def test_cli_saves_the_run_and_rereads_unsettled_reports(tmp_path, monkeypatch):
     """`-O ROOT`: the run's report as `<ROOT>/<scan>/<root uid>.json` in every root, and an earlier scan's saved report
     that still listed a job running (its head, a detached fold) reread from the same listing, now settled, into every
     root; a settled report, or one older than `-r` days, is left as saved."""
-    from dt_cloud import scan_cost
+    from disky_cloud import scan_cost
 
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps({"project": "p", "regions": ["us-east1"], "prices": {"n2-highmem-16": 1}, "spot_factor": .3}))
@@ -447,7 +447,7 @@ def test_cli_saves_the_run_and_rereads_unsettled_reports(tmp_path, monkeypatch):
 def test_cli_saves_the_runs_own_report_before_rereading_earlier_ones(tmp_path, monkeypatch):
     """A reread that fails fails the command, but the run's own report is already saved: only saved reports are ever
     reread, so one lost to another run's would never come back (hf's 2026-12-10T0804)."""
-    from dt_cloud import scan_cost
+    from disky_cloud import scan_cost
 
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps({"project": "p", "regions": ["us-east1"], "prices": {"n2-highmem-16": 1}, "spot_factor": .3}))
@@ -470,7 +470,7 @@ def test_cli_saves_the_runs_own_report_before_rereading_earlier_ones(tmp_path, m
 
 
 def test_billed_sql_names_the_deployments_labelled_jobs():
-    from dt_cloud.scan_cost import billed_sql
+    from disky_cloud.scan_cost import billed_sql
 
     # the export's `batch-job-id` is a job's name, `batch-job-uid` its uid; a run's head carries no `scan_run`: by its uid
     sql = billed_sql("p.billing_export.t", 9, "cw", ["root-b", "root-a"])
@@ -491,7 +491,7 @@ def test_billed_sql_names_the_deployments_labelled_jobs():
 
 
 def test_with_billed_puts_each_jobs_line_beside_its_estimate_and_upkeep_apart():
-    from dt_cloud.scan_cost import with_billed
+    from disky_cloud.scan_cost import with_billed
 
     doc = {"jobs": [{"uid": "root", "upkeep": None}, {"uid": "drill", "upkeep": None}, {"uid": "fold", "upkeep": "fold"},
                     {"uid": "late", "upkeep": None}], "estimated_compute_usd": 1.0}
@@ -504,7 +504,7 @@ def test_with_billed_puts_each_jobs_line_beside_its_estimate_and_upkeep_apart():
 def test_cli_saves_billed_lines_into_every_saved_report_of_the_window(tmp_path, monkeypatch):
     """`-B`: one billing-export query, and each saved report of the last `-r` days (settled ones too: the export lags a
     day) rewritten with what its jobs billed."""
-    from dt_cloud import cost_labels, scan_cost
+    from disky_cloud import cost_labels, scan_cost
 
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps({"project": "p", "regions": ["us-east1"], "prices": {"n2-highmem-16": 1}, "spot_factor": .3}))

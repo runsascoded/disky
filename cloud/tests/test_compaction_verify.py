@@ -1,4 +1,4 @@
-"""`dt_cloud.interval_compact_verify`: a compacted interval-store generation checked against its predecessor before it is
+"""`disky_cloud.interval_compact_verify`: a compacted interval-store generation checked against its predecessor before it is
 published (specs/compaction-verify.md, phase 1). A clean compaction passes with every range's rows and digests equal on
 both sides; each corruption of the new generation (a row dropped, a `vt` or a change column changed, a version
 duplicated, a run left out of the fold, a scan left out of `scans.json`) fails with its reason, and nothing of it is
@@ -22,16 +22,16 @@ import pytest
 from click.testing import CliRunner
 
 from conftest import tree_mem
-from dt_cloud import append_runner as ar
-from dt_cloud import generation_gc as ggc
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_compact_verify as icv
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
-from dt_cloud import static_local as sl
-from dt_cloud import store_gen_gc as sg
-from dt_cloud.blobstore import Store
-from dt_cloud.static_names import OPEN
+from disky_cloud import append_runner as ar
+from disky_cloud import generation_gc as ggc
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_compact_verify as icv
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
+from disky_cloud import static_local as sl
+from disky_cloud import store_gen_gc as sg
+from disky_cloud.blobstore import Store
+from disky_cloud.static_names import OPEN
 
 from test_interval_compact import DATES, RG, add, build, files, make_world
 
@@ -78,7 +78,7 @@ def _manifest(store: Path) -> str:
 
 
 def _stamps() -> list[int]:
-    from dt_cloud import static_names as sn
+    from disky_cloud import static_names as sn
 
     return [sn.scan_epoch(d) for d in SCANS]
 

@@ -10,7 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud.sweep import (
+from disky_cloud.sweep import (
     Plan,
     SweepError,
     build_manifest,
@@ -325,7 +325,7 @@ def test_execute_records_delete_failure(tmp_path: Path) -> None:
 
 def test_execute_deletes_in_batches_with_each_reviewed_etag(tmp_path: Path, monkeypatch) -> None:
     """`DELETE_BATCH` keys a call; a key rewritten after the listing is refused on its ETag and left, as overwritten."""
-    monkeypatch.setattr("dt_cloud.sweep.DELETE_BATCH", 2)
+    monkeypatch.setattr("disky_cloud.sweep.DELETE_BATCH", 2)
     l2 = tmp_path / "l2.parquet"
     _write_l2(l2, [(f"marin/ckpt/k{i}", 10, 111, "file") for i in range(5)])
     run = tmp_path / "run"
@@ -343,7 +343,7 @@ def test_execute_deletes_in_batches_with_each_reviewed_etag(tmp_path: Path, monk
 def test_a_throttled_item_is_sent_again_alone_until_taken_or_out_of_tries(tmp_path: Path, monkeypatch) -> None:
     """An item a `DeleteObjects` reply refuses with `SlowDown` (in a 200 reply, no exception) is sent again with only
     the other refused ones, its ETag still on it, up to `ITEM_RETRIES` more times; past that it is `delete_failed`."""
-    monkeypatch.setattr("dt_cloud.sweep.ITEM_BACKOFF_S", 0)
+    monkeypatch.setattr("disky_cloud.sweep.ITEM_BACKOFF_S", 0)
     l2 = tmp_path / "l2.parquet"
     _write_l2(l2, [(f"marin/ckpt/k{i}", 10, 111, "file") for i in range(3)])
     run = tmp_path / "run"
@@ -532,7 +532,7 @@ def test_undo_says_what_the_bucket_did_not_keep(tmp_path: Path) -> None:
 
 def test_undo_summary_says_what_a_dying_job_restored(tmp_path: Path, monkeypatch) -> None:
     run, store = _delete_a(tmp_path)
-    monkeypatch.setattr("dt_cloud.sweep.DELETE_BATCH", 1)
+    monkeypatch.setattr("disky_cloud.sweep.DELETE_BATCH", 1)
     real, calls = store.delete_objects, []
 
     def dies_on_the_second_batch(**kw: object) -> dict:
@@ -542,8 +542,8 @@ def test_undo_summary_says_what_a_dying_job_restored(tmp_path: Path, monkeypatch
         return real(**kw)
 
     store.versions["marin/ckpt/b"] = list(store.versions["marin/ckpt/a"])
-    monkeypatch.setattr("dt_cloud.sweep._deleted_keys", lambda *_: ["marin/ckpt/a", "marin/ckpt/b"])
-    monkeypatch.setattr("dt_cloud.sweep.listing_roots", lambda *_: ["marin/ckpt/"])
+    monkeypatch.setattr("disky_cloud.sweep._deleted_keys", lambda *_: ["marin/ckpt/a", "marin/ckpt/b"])
+    monkeypatch.setattr("disky_cloud.sweep.listing_roots", lambda *_: ["marin/ckpt/"])
     monkeypatch.setattr(store, "delete_objects", dies_on_the_second_batch)
 
     with pytest.raises(RuntimeError):
@@ -563,9 +563,9 @@ def test_undo_summary_says_what_a_dying_job_restored(tmp_path: Path, monkeypatch
 def test_plan_sweep_undo_and_purge_exit_nonzero_short_of_done(command: str, summary: dict, code: int, monkeypatch) -> None:
     from click.testing import CliRunner
 
-    from dt_cloud.cli import main
+    from disky_cloud.cli import main
 
-    monkeypatch.setattr(f"dt_cloud.sweep.{command}_run", lambda *a, **k: summary)
+    monkeypatch.setattr(f"disky_cloud.sweep.{command}_run", lambda *a, **k: summary)
     assert CliRunner().invoke(main, ["plan-sweep", command, "run"]).exit_code == code
 
 
@@ -627,11 +627,11 @@ def test_real_run_records_the_minimum_and_what_the_bucket_retains(tmp_path: Path
 def test_execute_cli_needs_no_versioning_permission(tmp_path: Path, monkeypatch) -> None:
     from click.testing import CliRunner
 
-    from dt_cloud.cli import main
+    from disky_cloud.cli import main
 
     run = _run_with_manifest(tmp_path)
     store = _NoVersioningPermission(_LIVE)
-    monkeypatch.setattr("dt_cloud.sweep.s3_client", lambda **_: store)
+    monkeypatch.setattr("disky_cloud.sweep.s3_client", lambda **_: store)
     result = CliRunner().invoke(main, ["plan-sweep", "execute", "--for-real", str(run)])
     assert result.exit_code == 0, result.output
     summary = json.loads(result.stdout)
@@ -644,11 +644,11 @@ def test_execute_cli_needs_no_versioning_permission(tmp_path: Path, monkeypatch)
 def test_execute_cli_fails_on_per_object_delete_errors(tmp_path: Path, monkeypatch) -> None:
     from click.testing import CliRunner
 
-    from dt_cloud.cli import main
+    from disky_cloud.cli import main
 
     run = _run_with_manifest(tmp_path)
     store = _FakeStore(_LIVE, fail_keys={"marin/ckpt/a"})
-    monkeypatch.setattr("dt_cloud.sweep.s3_client", lambda **_: store)
+    monkeypatch.setattr("disky_cloud.sweep.s3_client", lambda **_: store)
     result = CliRunner().invoke(main, ["plan-sweep", "execute", "--for-real", str(run)])
     assert result.exit_code == 1, result.output
     summary = json.loads(result.stdout)
@@ -665,7 +665,7 @@ def test_deletes_run_many_small_calls_at_once() -> None:
     each (botocore's default 10 would queue the rest) with a read timeout a slow call stays under."""
     import inspect
 
-    from dt_cloud import sweep
+    from disky_cloud import sweep
 
     cfg = sweep.s3_client("https://example.invalid", pool=sweep.DELETE_WORKERS + 4).meta.config
     assert (sweep.DELETE_BATCH, sweep.DELETE_WORKERS, inspect.signature(sweep.execute_plan).parameters["delete_workers"].default,

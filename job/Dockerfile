@@ -70,8 +70,8 @@ RUN apt-get update -qq \
     && chmod +x /usr/local/bin/nextflow && nextflow -version \
     && nextflow plugin install nf-google@1.29.1,nf-cloudcache@0.6.2
 # Python deps from the workspace lockfile (`uv.lock` covers the engine and `cloud/`), `--frozen`, into the image's own
-# interpreter (`UV_PROJECT_ENVIRONMENT=/usr/local`): the image runs exactly the pins the tests ran. `--package dt-cloud`
-# pulls the engine (`disk-tree[gcs,s3]`) as its dependency; `--no-editable`: the members are copied in, not linked.
+# interpreter (`UV_PROJECT_ENVIRONMENT=/usr/local`): the image runs exactly the pins the tests ran. `--package disky-cloud`
+# pulls the engine (`disky[gcs,s3]`) as its dependency; `--no-editable`: the members are copied in, not linked.
 COPY --from=ghcr.io/astral-sh/uv:0.12 /uv /bin/uv
 WORKDIR /app
 ENV UV_PROJECT_ENVIRONMENT=/usr/local UV_NO_CACHE=1 UV_FROZEN=1
@@ -80,7 +80,7 @@ COPY src ./src
 COPY cloud/pyproject.toml ./cloud/
 COPY cloud/src ./cloud/src
 ARG UV_SYNC_ARGS=""
-RUN uv sync --frozen --no-dev --no-editable --package dt-cloud $UV_SYNC_ARGS
+RUN uv sync --frozen --no-dev --no-editable --package disky-cloud $UV_SYNC_ARGS
 COPY --from=site /repo/site/dist ./dist
 # `FSB=build`: `/usr/local/bin/fsb`; `none`: nothing (an empty dir's contents)
 COPY --from=fsb /out/ /usr/local/bin/

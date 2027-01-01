@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud.scan_profile import Disk, Machine, ProfileError, Source, load, parse
+from disky_cloud.scan_profile import Disk, Machine, ProfileError, Source, load, parse
 
 FIXTURE = Path(__file__).parent / "fixtures" / "scan_profiles" / "cw-s3.yml"
 

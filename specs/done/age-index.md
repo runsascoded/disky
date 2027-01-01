@@ -34,7 +34,7 @@ findings made (1) far cheaper than feared:
   everything else (`openIndex`, `selectSpans`, `fetchGroupJson`, the group cache)
   is reused as-is.
 
-**Producer — `cloud/src/dt_cloud/index.py` `write_age_index`** (called by
+**Producer — `cloud/src/disky_cloud/index.py` `write_age_index`** (called by
 `write_index`, so `index-write` emits it in the same pass; the CW job's
 `cw-run.sh` copies `*.parquet` and `index-sync` syncs all variants, so no job
 change beyond the copy-glob fix). It reads the **file** rows (`kind='file'`,

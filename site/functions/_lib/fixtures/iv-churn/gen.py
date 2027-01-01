@@ -73,9 +73,9 @@ def _load(name: str):
 
 
 def main(pages: int | None = None, root: str | None = None, with_level: bool = False, slash: bool = False, placeholder: bool = False) -> None:
-    from dt_cloud import interval_local as il
-    from dt_cloud import interval_store as ist
-    from dt_cloud import static_names as sn
+    from disky_cloud import interval_local as il
+    from disky_cloud import interval_store as ist
+    from disky_cloud import static_names as sn
 
     if pages:
         ist.SERVED_PAGE_ROWS = pages

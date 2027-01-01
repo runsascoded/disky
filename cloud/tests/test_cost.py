@@ -4,9 +4,9 @@ import pytest
 from click import UsageError
 from click.testing import CliRunner
 
-from dt_cloud import deploy_cost as dc
-from dt_cloud.cli import main
-from dt_cloud.scan_cost import timestamp
+from disky_cloud import deploy_cost as dc
+from disky_cloud.cli import main
+from disky_cloud.scan_cost import timestamp
 
 G = 2**30
 NOW = timestamp("2026-10-23T12:00:00Z")

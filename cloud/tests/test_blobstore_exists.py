@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from dt_cloud.blobstore import Store
+from disky_cloud.blobstore import Store
 
 
 class InfoFs:

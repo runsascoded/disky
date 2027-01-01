@@ -44,7 +44,7 @@ rules:
     reason: "template drift: cloud's documented example edited on a deployment (gcs 040b32571 merge leftover; cw 50ce9fcec history vars + overlay notes) -> cw's lines ride the history pick; gcs drops its 2 lines"
 
   # ---- accidental: gcs ----
-  - paths: [cloud/src/dt_cloud/session_monitor.py, cloud/tests/test_session_monitor.py, site/functions/_lib/sessionMonitor.ts, site/functions/_lib/sessionMonitor.test.ts, site/functions/api/session-monitor.ts, job/session-monitor.json]
+  - paths: [cloud/src/disky_cloud/session_monitor.py, cloud/tests/test_session_monitor.py, site/functions/_lib/sessionMonitor.ts, site/functions/_lib/sessionMonitor.test.ts, site/functions/api/session-monitor.ts, job/session-monitor.json]
     lanes: [gcs]
     class: accidental
     reason: "expired: ae64382ba's temporary session-log monitor, ended 2026-10-20/21 -> gcs drops it (and its lines in cli.py, job_token.py, auth.ts, wrangler.toml, gatesDeployment.ts)"
@@ -68,7 +68,7 @@ rules:
     lanes: [gcs]
     class: accidental
     reason: "a6e393415/2331cd82c test cases -> as those"
-  - paths: [cloud/src/dt_cloud/cf_usage.py, cloud/tests/test_cf_usage.py, site/functions/_lib/usage.ts, site/functions/_lib/usage.test.ts, site/functions/_lib/staticGen.test.ts, site/functions/_middleware.ts]
+  - paths: [cloud/src/disky_cloud/cf_usage.py, cloud/tests/test_cf_usage.py, site/functions/_lib/usage.ts, site/functions/_lib/usage.test.ts, site/functions/_lib/staticGen.test.ts, site/functions/_middleware.ts]
     lanes: [gcs]
     class: accidental
     reason: "shared feature on gcs only: 552411a40 'Record selected and read static generations in request diagnostics' (untagged, 11-10) -> pick to cloud"
@@ -76,11 +76,11 @@ rules:
     lanes: [gcs]
     class: accidental
     reason: "shared UI on gcs only: 74bfa26d5 'Compact /scans rows and expose job-type filters and output sizes', b2abddfa7 (untagged, 11-10), + f809c64ed's access-ingest rows -> pick to cloud"
-  - paths: [cloud/src/dt_cloud/scan_runs.py, cloud/src/dt_cloud/scan_runs_backfill.py, cloud/tests/test_scan_runs.py, site/functions/_lib/health.ts, site/functions/_lib/health.test.ts, site/functions/_lib/scanRuns.ts, site/src/scanRunsModel.ts, site/functions/_lib/accessIngestRuns.test.ts]
+  - paths: [cloud/src/disky_cloud/scan_runs.py, cloud/src/disky_cloud/scan_runs_backfill.py, cloud/tests/test_scan_runs.py, site/functions/_lib/health.ts, site/functions/_lib/health.test.ts, site/functions/_lib/scanRuns.ts, site/src/scanRunsModel.ts, site/functions/_lib/accessIngestRuns.test.ts]
     lanes: [gcs]
     class: accidental
     reason: "generic seam in a gcs feature: f809c64ed's `JobKind.single_phase`/`nop_marker` and standalone-run rows are profile-driven -> pick the mechanism to cloud, gcs keeps only `job/scan-runs.json`'s access-ingest entry"
-  - paths: [cloud/src/dt_cloud/owner_carry.py, cloud/tests/test_owner_carry.py, cloud/src/dt_cloud/append_runner.py, cloud/src/dt_cloud/interval_append.py, cloud/src/dt_cloud/static_profile.py, site/functions/_lib/intervalSlices.test.ts]
+  - paths: [cloud/src/disky_cloud/owner_carry.py, cloud/tests/test_owner_carry.py, cloud/src/disky_cloud/append_runner.py, cloud/src/disky_cloud/interval_append.py, cloud/src/disky_cloud/static_profile.py, site/functions/_lib/intervalSlices.test.ts]
     lanes: [gcs]
     class: accidental
     reason: "cloud feature's fix on gcs only: 4c49983d2 carries cloud's `owner_prefix_aggs` across a compaction (opt-in `owner_carry`) -> pick to cloud (opt-in stays per profile)"
@@ -96,11 +96,11 @@ rules:
     lanes: [gcs]
     class: accidental
     reason: "generic repo tool on gcs only -> pick to cloud `scripts/`"
-  - paths: [cloud/src/dt_cloud/interval_store.py]
+  - paths: [cloud/src/disky_cloud/interval_store.py]
     lanes: [gcs]
     class: intrinsic
     reason: "`CLASS_COLS` named for GCS classes (standalone); the `_cut` hunk was a dead merge leftover (each sort's `plan_cut` overwrote it), dropped in gcs 840d27234"
-  - paths: [cloud/src/dt_cloud/cli.py]
+  - paths: [cloud/src/disky_cloud/cli.py]
     lanes: [gcs]
     class: accidental
     reason: "registrations for the expired session monitor (drop) and 552411a40's `cf-generations` (pick)"
@@ -135,11 +135,11 @@ rules:
     lanes: [r2]
     class: accidental
     reason: "picked to cloud (r2's 0a30c225a sign-in wall + 738a5c6e4 cookie-name tests) -> clears on r2's next cloud merge"
-  - paths: [cloud/src/dt_cloud/r2_checkpoint.py, cloud/tests/test_r2_checkpoint.py, cloud/src/dt_cloud/scan_steps.py, cloud/tests/test_scan_steps.py, site/src/scanSteps.json, src/disk_tree/access/parsers/r2.py, tests/test_access.py, cloud/src/dt_cloud/cli.py, infra/cf/r2-access/src/*, infra/cf/r2-access/__main__.py, infra/cf/r2-access/vitest.config.js, infra/tests/test_r2_access_stack.py]
+  - paths: [cloud/src/disky_cloud/r2_checkpoint.py, cloud/tests/test_r2_checkpoint.py, cloud/src/disky_cloud/scan_steps.py, cloud/tests/test_scan_steps.py, site/src/scanSteps.json, src/disky/access/parsers/r2.py, tests/test_access.py, cloud/src/disky_cloud/cli.py, infra/cf/r2-access/src/*, infra/cf/r2-access/__main__.py, infra/cf/r2-access/vitest.config.js, infra/tests/test_r2_access_stack.py]
     lanes: [r2]
     class: accidental
     reason: "cloud component developed on r2 only: R2 access-lens checkpoint receipts (58a965038, 165de5db8, ae50fe500; untagged, 11-07) on cloud's `r2_checkpoint` / r2-access worker -> pick to cloud"
-  - paths: [site/src/nameModel.ts, site/functions/_lib/staticCatalog.test.ts, cloud/src/dt_cloud/diff_bench.py, cloud/tests/test_diff_bench.py, cloud/src/dt_cloud/interval_identity.py, cloud/tests/test_interval_object_version.py, cloud/src/dt_cloud/scan_runs_backfill.py, cloud/tests/test_scan_runs.py, site/functions/_lib/build.ts, infra/pyproject.toml]
+  - paths: [site/src/nameModel.ts, site/functions/_lib/staticCatalog.test.ts, cloud/src/disky_cloud/diff_bench.py, cloud/tests/test_diff_bench.py, cloud/src/disky_cloud/interval_identity.py, cloud/tests/test_interval_object_version.py, cloud/src/disky_cloud/scan_runs_backfill.py, cloud/tests/test_scan_runs.py, site/functions/_lib/build.ts, infra/pyproject.toml]
     lanes: [r2]
     class: accidental
     reason: "shared fixes on r2 only (untagged): name-summary ids (a3a6cb118, 4bb7b119d), diff-bench (27c5c8752, d288b8c4b), version migration (7eced62e3, 4aca2324f), microsecond stamps (7018a840d, 10-13), build.ts doc, infra test group -> pick to cloud"
@@ -177,7 +177,7 @@ rules:
   - paths: [site/src/stores/*, site/src/consoleLink.test.ts, site/src/hubLink.test.ts, site/src/classStrip.test.ts]
     class: intrinsic
     reason: "the store's own entry (labels, links, peers, About), as `stores/<name>.tsx`"
-  - paths: [cloud/tests/golden/generation-off.json, cloud/tests/test_interval_store.py, cloud/tests/test_static_names.py, cloud/tests/test_interval_append.py, site/functions/_lib/prefixes.ts, site/functions/_lib/prefixes.test.ts, site/functions/_lib/scope.ts, site/functions/_lib/ownerBands.ts, site/functions/_lib/ownerHist.ts, site/functions/_lib/ownerTotals.ts, site/functions/api/unionSubtree.test.ts, site/functions/api/indexedOnly.test.ts, site/functions/_lib/intervalSlices.test.ts, site/functions/_lib/pathStore.test.ts, site/functions/_lib/view.ts, site/functions/_lib/index.ts, site/src/App.tsx, site/src/types.ts, cloud/src/dt_cloud/interval_store.py, cloud/src/dt_cloud/interval_export.py, cloud/src/dt_cloud/interval_verify.py, cloud/src/dt_cloud/static_names.py]
+  - paths: [cloud/tests/golden/generation-off.json, cloud/tests/test_interval_store.py, cloud/tests/test_static_names.py, cloud/tests/test_interval_append.py, site/functions/_lib/prefixes.ts, site/functions/_lib/prefixes.test.ts, site/functions/_lib/scope.ts, site/functions/_lib/ownerBands.ts, site/functions/_lib/ownerHist.ts, site/functions/_lib/ownerTotals.ts, site/functions/api/unionSubtree.test.ts, site/functions/api/indexedOnly.test.ts, site/functions/_lib/intervalSlices.test.ts, site/functions/_lib/pathStore.test.ts, site/functions/_lib/view.ts, site/functions/_lib/index.ts, site/src/App.tsx, site/src/types.ts, cloud/src/disky_cloud/interval_store.py, cloud/src/disky_cloud/interval_export.py, cloud/src/disky_cloud/interval_verify.py, cloud/src/disky_cloud/static_names.py]
     lanes: [hf]
     class: intrinsic
     reason: "store-intrinsic: hf's classes in its own terms (`private_bytes` / `git_bytes`, b8281f611) and their goldens"

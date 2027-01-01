@@ -1,4 +1,4 @@
-"""`disk_tree.blobfs` — the local-vs-URL seam (spec `remote-scan-targets.md`).
+"""`disky.blobfs` — the local-vs-URL seam (spec `remote-scan-targets.md`).
 
 `memory://` exercises every URL branch with no network and no extra drivers.
 """
@@ -11,7 +11,7 @@ from uuid import uuid4
 import pandas as pd
 import pytest
 
-from disk_tree import blobfs, config
+from disky import blobfs, config
 
 pytest.importorskip('fsspec')
 
@@ -174,7 +174,7 @@ def test_r2_is_an_fsspec_protocol_with_per_bucket_endpoint_and_profile(monkeypat
     endpoint and profile, `defaults` for the rest."""
     pytest.importorskip('s3fs')
     import fsspec
-    from disk_tree.r2fs import R2FileSystem
+    from disky.r2fs import R2FileSystem
 
     monkeypatch.delenv(blobfs.R2_ENDPOINT_VAR, raising=False)
     monkeypatch.setattr(config, 'ROOT_DIR', str(tmp_path))

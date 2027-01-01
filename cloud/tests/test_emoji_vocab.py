@@ -7,9 +7,9 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import emoji_vocab as V
-from dt_cloud import nominal as N
-from dt_cloud.cli import main
+from disky_cloud import emoji_vocab as V
+from disky_cloud import nominal as N
+from disky_cloud.cli import main
 
 ROOT = Path(__file__).resolve().parents[2]
 

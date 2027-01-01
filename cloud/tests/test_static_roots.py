@@ -1,4 +1,4 @@
-"""`dt_cloud.static_roots`: every member's roots (from the suffix shards, fed in chunks) and every short
+"""`disky_cloud.static_roots`: every member's roots (from the suffix shards, fed in chunks) and every short
 literal's (from the coalesced versions) are exactly its first-hit versions, and the per-directory counts
 equal brute force."""
 from __future__ import annotations
@@ -8,9 +8,9 @@ import re
 import duckdb
 import pytest
 
-from dt_cloud import static_catalog as sc
-from dt_cloud import static_names as sn
-from dt_cloud import static_roots as sr
+from disky_cloud import static_catalog as sc
+from disky_cloud import static_names as sn
+from disky_cloud import static_roots as sr
 
 from test_static_catalog import built  # noqa: F401
 from test_static_names import _coalesced_oracle, _oracle, fixture, scan_ids  # noqa: F401

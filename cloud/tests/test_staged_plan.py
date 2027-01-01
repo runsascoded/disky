@@ -13,8 +13,8 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.staged_plan import PlanError, StagedPlan, parse_plan, split_prefix
-from dt_cloud.sweep_exec import record_run_start, run_id_for
+from disky_cloud.staged_plan import PlanError, StagedPlan, parse_plan, split_prefix
+from disky_cloud.sweep_exec import record_run_start, run_id_for
 
 E1 = "marin-us-east1"
 W4 = "marin-eu-west4"
@@ -112,7 +112,7 @@ def test_run_id_names_the_plan() -> None:
 
 
 def test_record_run_start_links_the_plan(monkeypatch: pytest.MonkeyPatch) -> None:
-    from dt_cloud import index_footer
+    from disky_cloud import index_footer
 
     sent: list[tuple[str, str, str]] = []
     monkeypatch.setattr(index_footer, "_creds", lambda: ("tok", "acct"))
@@ -153,7 +153,7 @@ def listing(tmp_path: Path) -> Path:
 
 
 def _manifest(runner_args: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     monkeypatch.setattr(cli, "_hard_exit", lambda: None)
     plan_path = tmp_path / "plan.json"
@@ -212,7 +212,7 @@ def test_bucket_flags_disjoint_from_the_plan_refuse(listing: Path, tmp_path: Pat
 
 
 def test_execute_takes_a_staged_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dt_cloud import cli, sweep_exec
+    from disky_cloud import cli, sweep_exec
 
     monkeypatch.setattr(cli, "_hard_exit", lambda: None)
     plan_dir = tmp_path / "run"
@@ -234,7 +234,7 @@ def test_execute_takes_a_staged_plan(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_record_bands_chunks_statements(monkeypatch: pytest.MonkeyPatch) -> None:
     """A run's bands go to D1 in bounded statements (one statement of 6,627
     rows hit SQLITE_TOOBIG on 2026-10-09 and recorded none), idempotently."""
-    from dt_cloud import index_footer, sweep_exec
+    from disky_cloud import index_footer, sweep_exec
 
     sent: list[str] = []
     monkeypatch.setattr(index_footer, "_creds", lambda: ("tok", "acct"))

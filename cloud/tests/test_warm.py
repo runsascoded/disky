@@ -1,11 +1,11 @@
-"""Specs for the cache warm-up plan (`dt_cloud.warm`): exact request lists."""
+"""Specs for the cache warm-up plan (`disky_cloud.warm`): exact request lists."""
 import re
 from http.client import IncompleteRead, RemoteDisconnected
 from pathlib import Path
 
 import pytest
 
-from dt_cloud import warm as W
+from disky_cloud import warm as W
 
 DATES = [f"2026-08-{d:02d}" for d in range(10, 32)] + [f"2026-09-{d:02d}" for d in range(1, 16)]
 
@@ -172,7 +172,7 @@ def test_summary_counts_refusals_apart_from_failures():
 ])
 def test_warm_cli_exits_nonzero_for_failed_requests(monkeypatch, statuses, code, summary):
     from click.testing import CliRunner
-    from dt_cloud import cli
+    from disky_cloud import cli
 
     monkeypatch.setenv("SITE_TOKEN", "test")
     monkeypatch.setattr(W, "scan_dates", lambda _: ["2026-10-20"])

@@ -12,9 +12,9 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli as C
-from dt_cloud import index_footer as F
-from dt_cloud.cli import main
+from disky_cloud import cli as C
+from disky_cloud import index_footer as F
+from disky_cloud.cli import main
 
 DATE = "2026-10-10T2022"
 OLD, NEW = "G1", "G2"

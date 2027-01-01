@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 from google.api_core.exceptions import BadRequest
 
-from dt_cloud.sweep_recovery import recovery_sample
+from disky_cloud.sweep_recovery import recovery_sample
 
 
 def test_bounded_read_only_soft_deleted_sample():

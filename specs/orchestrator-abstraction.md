@@ -12,7 +12,7 @@ Background: `specs/done/workflow-engine.md` (10-16) compared Marin's executor (o
 
 ## 1. The DAG as data
 
-Move the DAG out of `scan.nf` into Python data in `cloud/src/dt_cloud/` (e.g. `scan_dag.py`):
+Move the DAG out of `scan.nf` into Python data in `cloud/src/disky_cloud/` (e.g. `scan_dag.py`):
 - each step: name, `needs`, resources (cpu, memory, disk, machine type / spot), image, which profile options enable it, and its fan-out (`index_part` over `options.index.parts`, `list_source` over sources);
 - built from the scan profile (`scan_profile.py`), so a deployment's options decide which steps exist;
 - shaped like Marin's `StepSpec` where that costs nothing, so a later adapter is thin.

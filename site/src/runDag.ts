@@ -3,7 +3,7 @@
 // the phases its tasks recorded (`scan_run_phases.task` = `<id> (<tag>)`; Nextflow: `$NF_PROCESS` / `$NF_TAG`).
 import { phaseEnd, phaseStatus, type PhaseState, type ScanRun, type ScanRunPhase } from './scanRunsModel'
 
-/** The engine-neutral graph the run's writer stored (`dt_cloud.run_dag`): the steps, and the edges between them. A
+/** The engine-neutral graph the run's writer stored (`disky_cloud.run_dag`): the steps, and the edges between them. A
  * node's `id` is what the run's phases name as their `task`'s process. */
 export interface Dag { nodes: { id: string; label: string }[]; edges: [string, string][]; cached_tasks?: string[] }
 

@@ -105,9 +105,9 @@ export function scanTime(id: string): number | null {
 /** A Slack emoji as `/api/scan-runs?emoji=1` answers it; nothing else is passed on into the post. */
 const SLACK_EMOJI = /^:[a-z0-9_+'-]{1,100}:$/
 
-/** What Slack would read as markup in an error, made inert (`dt_cloud.nominal`'s `_MARKUP`). */
+/** What Slack would read as markup in an error, made inert (`disky_cloud.nominal`'s `_MARKUP`). */
 const MARKUP: Record<string, string> = { '<': '‹', '>': '›', '`': "'" }
-/** Longest error kept (`dt_cloud.nominal` `detail`'s). */
+/** Longest error kept (`disky_cloud.nominal` `detail`'s). */
 export const ERROR_MAX = 160
 
 /** Text as one line: whitespace collapsed, markup made inert, clipped to `ERROR_MAX` (…). */

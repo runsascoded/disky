@@ -11,7 +11,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from dt_cloud.hex_runs import (
+from disky_cloud.hex_runs import (
     HexRule, drop_len_runs_sql, dropped, dropped_runs_sql, first_occurrence, first_runs_sql, first_sql, grams_runs_sql, grams_sql,
     hex_affected, kept_positions, kept_runs_sql, kept_sql, occurs, occurs_runs_sql, occurs_sql, parse_rule, rule_from_json, runs_sql,
 )

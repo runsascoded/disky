@@ -22,9 +22,9 @@ import pandas as pd
 import pytest
 from click.testing import CliRunner
 
-from disk_tree.find import bulk, bulk_hf
-from disk_tree.find.bulk_hf import HfClient, HfError, HfTarget, LostAccess, Response, UnitTotals, parse_hf_uri
-from disk_tree.listing import HF_CLASS_IDS
+from disky.find import bulk, bulk_hf
+from disky.find.bulk_hf import HfClient, HfError, HfTarget, LostAccess, Response, UnitTotals, parse_hf_uri
+from disky.listing import HF_CLASS_IDS
 
 FIXTURE = Path(__file__).parent / "fixtures" / "hf" / "open-athena.json"
 E = bulk_hf.DEFAULT_ENDPOINT
@@ -491,7 +491,7 @@ def test_list_hf_to_parquet(tmp_path: Path):
 
 @pytest.mark.parametrize("args", [["-a"], ["-P", "2"], ["-p", "models/"]])
 def test_cli_hf_rejects_bucket_options(args, tmp_path: Path):
-    from disk_tree.cli.base import cli
+    from disky.cli.base import cli
 
     r = CliRunner().invoke(cli, ["bulk-list", *args, "-o", str(tmp_path), "hf://open-athena"])
     assert (r.exit_code, str(r.exception)) == (1, "hf:// takes only -w, -x, -l, -L and -D (narrow with the URI: hf://<ns>/<kind>/<name>)")
@@ -499,7 +499,7 @@ def test_cli_hf_rejects_bucket_options(args, tmp_path: Path):
 
 @pytest.mark.parametrize("flag", [["-L"], ["-D"], ["-l", "last"]])
 def test_cli_hf_flags_rejected_for_buckets(flag, tmp_path: Path):
-    from disk_tree.cli.base import cli
+    from disky.cli.base import cli
 
     r = CliRunner().invoke(cli, ["bulk-list", *flag, "-o", str(tmp_path), "gcs://b"])
     assert (r.exit_code, str(r.exception)) == (1, "-l/--last, -L/--lfs-files and -D/--no-commit-dates apply to hf:// only")

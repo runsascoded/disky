@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud.rules import check_rules, export_rules, parse_notes
+from disky_cloud.rules import check_rules, export_rules, parse_notes
 
 YAML = """\
 users:

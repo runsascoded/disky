@@ -5,7 +5,7 @@ import hashlib
 import pytest
 from botocore.exceptions import ClientError
 
-from dt_cloud.sweep_canary import cleanup, conditional_delete_canary
+from disky_cloud.sweep_canary import cleanup, conditional_delete_canary
 
 BUCKET = "b"
 

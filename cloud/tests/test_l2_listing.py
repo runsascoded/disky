@@ -1,4 +1,4 @@
-"""`dt-cloud l2-listing` (`dt_cloud.l2_listing`): a layer-2's file rows back to a listing that `disk-tree import`
+"""`dt-cloud l2-listing` (`disky_cloud.l2_listing`): a layer-2's file rows back to a listing that `disk-tree import`
 re-aggregates to the same layer-2 (the path for re-cutting a scan whose raw listing is gone)."""
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from click.testing import CliRunner
 
-from disk_tree.cli.main import cli as disk_tree
-from dt_cloud.l2_listing import l2_listing
+from disky.cli.main import cli as engine_cli
+from disky_cloud.l2_listing import l2_listing
 
 
 def T(day: int, sec: int = 0) -> datetime:
@@ -17,7 +17,7 @@ def T(day: int, sec: int = 0) -> datetime:
 
 
 def _import(listing, root, monkeypatch) -> pa.Table:
-    res = CliRunner().invoke(disk_tree, ["import", "-e", "stream", "-m", "-p", "storage_class_id", "-s", "gcs", "--to", str(root),
+    res = CliRunner().invoke(engine_cli, ["import", "-e", "stream", "-m", "-p", "storage_class_id", "-s", "gcs", "--to", str(root),
                                          "-t", "2026-10-12T00:00:00+00:00", "-l", str(listing), "-b", "bk"], catch_exceptions=False)
     assert res.exit_code == 0, res.output
     (blob,) = sorted(root.rglob("*.parquet"))

@@ -11,10 +11,10 @@ import pandas as pd
 import pytest
 from click.testing import CliRunner
 
-from disk_tree.find import groups as G
-from dt_cloud.bysize_check import check_views
-from dt_cloud.cli import main
-from dt_cloud.index import recut_sorts
+from disky.find import groups as G
+from disky_cloud.bysize_check import check_views
+from disky_cloud.cli import main
+from disky_cloud.index import recut_sorts
 
 FIXTURE = Path(__file__).resolve().parents[2] / "site/functions/_lib/fixtures/v2-slices"
 VIEWS = ["", "bk/m", "bk/w"]

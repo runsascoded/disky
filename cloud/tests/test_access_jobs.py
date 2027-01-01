@@ -2,7 +2,7 @@
 
 import datetime as dt
 
-from dt_cloud.access_jobs import batch_problems, job_id, job_spec, plan, submit, submit_args
+from disky_cloud.access_jobs import batch_problems, job_id, job_spec, plan, submit, submit_args
 
 ENV = {"DISKY_LABELS": "app=disky,deployment=d"}
 

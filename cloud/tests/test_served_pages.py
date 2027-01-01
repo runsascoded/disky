@@ -22,11 +22,11 @@ from test_interval_level import _add, _build, _cli, _newest_runs
 from test_interval_local import BASE, DATES, RG, world  # noqa: F401 — the shared scans
 
 from conftest import tree_mem
-from dt_cloud import interval_level as ilv
-from dt_cloud import interval_store as ist
-from dt_cloud import static_names as sn
-from dt_cloud import tree_mem as tm
-from dt_cloud.parquet_pages import chunk_indexes, page_locations
+from disky_cloud import interval_level as ilv
+from disky_cloud import interval_store as ist
+from disky_cloud import static_names as sn
+from disky_cloud import tree_mem as tm
+from disky_cloud.parquet_pages import chunk_indexes, page_locations
 
 #: An unpaged sort's statistics; a paged one's add `path` (its pages' bounds).
 UNPAGED_STATS = {"depth", "vf", "vt"}
@@ -167,7 +167,7 @@ def test_cut_s_writes_a_sort_by_the_rule(plain, tmp_path):
 def test_a_store_holds_files_of_both_kinds_and_reads_as_its_scans(world, mixed):  # noqa: F811
     """Base and two runs with a page index, a run without, no carry yet: what the newest manifest lists. The Python reader
     (`interval-store verify`'s) answers every view at every scan as the per-scan reference does."""
-    from dt_cloud import interval_read as ir
+    from disky_cloud import interval_read as ir
 
     gen = mixed["three"]
     runs = [r.name for r in _newest_runs(gen)]
@@ -244,7 +244,7 @@ def test_the_plan_charges_each_sorts_pages(leveled, monkeypatch, tmp_path):
     ist.cut_gen(con, gen, scans, rg_rows=RG, jobs=2, tree=tree, served=tmp_path / "served")
     has_gen, churn = ist.has_generation(scans), ist.has_churn(scans)
     todo = ist.served_sorts(scans["slices"], ist.attributed(scans), True)
-    from dt_cloud.interval_compact import input_rows
+    from disky_cloud.interval_compact import input_rows
 
     def files(s: str) -> list[str]:
         return [str(p) for p in (gen / ist.SORTS[s][0]).glob("r*.parquet")]

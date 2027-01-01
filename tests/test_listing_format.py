@@ -10,13 +10,13 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
-from disk_tree import listing_format as lf
-from disk_tree.blobfs import read_parquet
-from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-from disk_tree.find.aggregate_stream import aggregate_stream
-from disk_tree.find.import_listing import import_listing
-from disk_tree.find.tiers import write_tiers
-from disk_tree.listing import prepare_listing
+from disky import listing_format as lf
+from disky.blobfs import read_parquet
+from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+from disky.find.aggregate_stream import aggregate_stream
+from disky.find.import_listing import import_listing
+from disky.find.tiers import write_tiers
+from disky.listing import prepare_listing
 
 TS = dt.datetime(2026, 7, 28, tzinfo=dt.timezone.utc)
 NAMES = ['a.txt', 'sub/b.txt', 'sub/c.txt', 'sub/deep/d.txt', 'other/e.txt']
@@ -80,10 +80,10 @@ def test_v2_shape(tmp_path: Path, codec, engine, classes, written, implied):
     v1_pivots = sorted({*written, *implied})
     assert pq.read_schema(out).names == [*BASE, *written, 'mtime_mean', 'depth']
     assert _kv(out) == {
-        'disk_tree.listing_format': '2',
-        'disk_tree.scan_root': 'gcs://b1',
-        **({'disk_tree.implied': json.dumps(implied, separators=(',', ':'))} if implied else {}),
-        'disk_tree.columns': json.dumps([*BASE, *v1_pivots, 'mtime_mean', 'uri', 'depth'], separators=(',', ':')),
+        'disky.listing_format': '2',
+        'disky.scan_root': 'gcs://b1',
+        **({'disky.implied': json.dumps(implied, separators=(',', ':'))} if implied else {}),
+        'disky.columns': json.dumps([*BASE, *v1_pivots, 'mtime_mean', 'uri', 'depth'], separators=(',', ':')),
     }
     assert _codecs(out) == {codec}
 
@@ -96,7 +96,7 @@ def test_restored_v2_is_the_v1_frame(tmp_path: Path, codec, classes):
     ref = import_listing((listing,), bucket='b1', scheme='gcs', pivot_sums=('storage_class_id',), mean_mtime=True).df
     for engine in (_duckdb, _stream):
         got = read_parquet(engine(listing, tmp_path / f'{engine.__name__}.parquet'))
-        assert list(got.columns) == json.loads(_kv(str(tmp_path / f'{engine.__name__}.parquet'))['disk_tree.columns'])
+        assert list(got.columns) == json.loads(_kv(str(tmp_path / f'{engine.__name__}.parquet'))['disky.columns'])
         want = ref[list(got.columns)].sort_values(['depth', 'path']).reset_index(drop=True)
         pd.testing.assert_frame_equal(got.reset_index(drop=True), want, check_dtype=False)
     uris = read_parquet(str(tmp_path / '_duckdb.parquet'), columns=['path', 'uri'])

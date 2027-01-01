@@ -3,8 +3,8 @@ schedules the job (cw's drill on an n2-highmem-32 with 2 SSDs, 2026-11-26), so a
 pair when it loads."""
 import pytest
 
-from dt_cloud.scan_profile import local_ssd_counts, local_ssd_problem
-from dt_cloud.static_profile import from_mapping
+from disky_cloud.scan_profile import local_ssd_counts, local_ssd_problem
+from disky_cloud.static_profile import from_mapping
 
 
 def test_n2_counts_by_vcpus():
@@ -45,7 +45,7 @@ def _spec(machine: str, *sizes: int) -> dict:
 def test_every_batch_submit_checks_its_local_ssd_against_its_machine(monkeypatch):
     """`batch.check_local_ssd` in `submit_job`: `vm-pack`'s n2-highmem-16 with 1 SSD (2026-11-26) is refused before the POST,
     as any submitter's; a pair GCE takes, a family not tabled, and a spec without local SSD pass."""
-    from dt_cloud import batch
+    from disky_cloud import batch
 
     assert [batch.check_local_ssd(s) for s in (
         _spec("n2-highmem-16", 750), _spec("n2-highmem-32", 750, 750), _spec("e2-standard-4", 375), _spec("n2-highmem-16"), {},
@@ -64,7 +64,7 @@ def test_boot_image_pins_each_policy_that_names_none():
     """`$BATCH_BOOT_IMAGE` (`batch.with_boot_image`): Batch's COS build 18867.757.30 (2026-12-18) has no `/sbin/mdadm`,
     so a job with more than one local SSD gets no array and its `/tmp` stays a RAM tmpfs. The pin goes on each instance
     policy without an image of its own (one that names one keeps it; an instance template is left alone), on a copy."""
-    from dt_cloud.batch import with_boot_image
+    from disky_cloud.batch import with_boot_image
 
     spec = _spec("n2-highmem-32", 1500)
     spec["allocationPolicy"]["instances"] += [
@@ -85,7 +85,7 @@ def test_boot_image_pins_each_policy_that_names_none():
 def test_boot_image_reaches_the_jobs_a_job_submits():
     """The pin also goes into each task group's env, so a job's own submits (a static-names compaction's fan-out
     helpers, built from its profile with an env of their own) are pinned as it is; a group that sets one keeps it."""
-    from dt_cloud.batch import with_boot_image
+    from disky_cloud.batch import with_boot_image
 
     spec = {**_spec("n2-highmem-32", 1500), "taskGroups": [
         {"taskSpec": {"environment": {"variables": {"STATIC_NAMES_BUCKET": "b"}}}},
@@ -101,7 +101,7 @@ def test_boot_image_reaches_the_jobs_a_job_submits():
 
 
 def test_submit_posts_the_pinned_boot_image(monkeypatch):
-    from dt_cloud import batch
+    from disky_cloud import batch
 
     posted = []
 
@@ -134,7 +134,7 @@ def test_more_than_one_local_ssd_gets_debian_with_no_pin(monkeypatch, capsys):
     boots `batch-debian` when `$BATCH_BOOT_IMAGE` is unset too, since COS has no mdadm to make the array. cw's
     static-names catch-up coordinator (a Cloud Scheduler body without the pin, 2026-12-30) booted COS, and its stages ran
     out of space on `/stage`. A policy with one SSD, or one naming its own image, is left as it is."""
-    from dt_cloud import batch
+    from disky_cloud import batch
 
     posted = []
 

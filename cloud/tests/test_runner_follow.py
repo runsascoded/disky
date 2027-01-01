@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import pytest
 
-from dt_cloud import append_runner as ar
-from dt_cloud import interval_append as ia
-from dt_cloud import static_append as sa
-from dt_cloud import static_runner as sd
+from disky_cloud import append_runner as ar
+from disky_cloud import interval_append as ia
+from disky_cloud import static_append as sa
+from disky_cloud import static_runner as sd
 
 from test_interval_append import _cfg
 from test_static_runner import CFG, GEN
@@ -62,7 +62,7 @@ def test_static_stages_use_the_followed_generation(monkeypatch, calls):
     monkeypatch.setattr(sa.prepare_cmd, "callback", lambda bucket, date, gen: calls.append(("prepare", gen, date)))
     monkeypatch.setattr(sa.publish_cmd, "callback", lambda bucket, date, gen, dry_run: calls.append(("publish", gen, date)))
     monkeypatch.setattr(sa, "prune_state", lambda client, gen, d, k, **kw: calls.append(("prune", gen, d)) or {})
-    monkeypatch.setattr("dt_cloud.static_names.read_json", lambda url: {"k": 4})
+    monkeypatch.setattr("disky_cloud.static_names.read_json", lambda url: {"k": 4})
     r = sd.gcs_runner(CFG)
     nxt = f"{GEN}.c001"
     r.cfg = r.with_gen(nxt)

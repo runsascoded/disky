@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-import dt_cloud
-import disk_tree
+import disky_cloud
+import disky
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -44,11 +44,11 @@ def head(tmp_path: Path, marks: Path, *args: str, extra: str = "", sources: str 
                     f"sources: {sources}\n"
                     "machines: {list: {type: m2, disk: 100}, big: {cpus: 1}}\n"
                     f"options: {options}\n" + extra)
-    pypath = os.pathsep.join(str(Path(m.__file__).parents[1]) for m in (dt_cloud, disk_tree))
+    pypath = os.pathsep.join(str(Path(m.__file__).parents[1]) for m in (disky_cloud, disky))
     e = {k: v for k, v in os.environ.items() if k not in ("SCAN_RUNS_PROFILE", "DT_SCAN_STEP_FAIL")}
     e.update(PATH=os.pathsep.join([*map(str, path), str(Path(sys.executable).parent), e["PATH"]]), PYTHONPATH=pypath, NXF_OFFLINE="true",
              DT_SCAN_STEP_FAKE=str(marks), SNAP_ID="2026-10-16T1200", GEN="G1", DT_JOB_START="1", **env)
-    return subprocess.run([sys.executable, "-m", "dt_cloud.cli", "scan", "head", *args, "-N", str(REPO / "job/nf"), str(prof)],
+    return subprocess.run([sys.executable, "-m", "disky_cloud.cli", "scan", "head", *args, "-N", str(REPO / "job/nf"), str(prof)],
                           capture_output=True, text=True, env=e, timeout=600)
 
 
@@ -98,8 +98,8 @@ def test_dag_order_and_resume(tmp_path):
 
 def test_preview_dag_is_the_runs(tmp_path):
     """The head's up-front DAG (`-preview`: no task runs) reduces to exactly the graph the real run's `-with-dag` does."""
-    from dt_cloud import run_dag
-    from dt_cloud.scan_head import preview_argv
+    from disky_cloud import run_dag
+    from disky_cloud.scan_head import preview_argv
 
     marks = tmp_path / "marks"
     r = head(tmp_path, marks)
@@ -126,8 +126,8 @@ def test_preview_dag_is_the_runs(tmp_path):
 def test_rendered_scan_nf_is_the_dag(tmp_path, args: tuple[str, ...], extra: str, options: str):
     """specs/orchestrator-abstraction.md §2: the head's rendered `scan.nf`, as Nextflow builds it (`-preview`, nothing
     run), reduces to exactly the DAG it was rendered from (`scan_dag.build(...).graph()`)."""
-    from dt_cloud import run_dag, scan_dag, scan_profile
-    from dt_cloud.scan_head import preview_argv
+    from disky_cloud import run_dag, scan_dag, scan_profile
+    from disky_cloud.scan_head import preview_argv
 
     marks = tmp_path / "marks"
     r = head(tmp_path, marks, "-n", *args, extra=extra, options=options,
@@ -192,7 +192,7 @@ def test_per_call_secrets(tmp_path):
         f'  echo "$4 $5|$b" >> {log}\n'
         '  exec "$@"\n'
         "fi\n"
-        f'exec {sys.executable} -m dt_cloud.cli "$@"\n')
+        f'exec {sys.executable} -m disky_cloud.cli "$@"\n')
     (shim / "dt-cloud").chmod(0o755)
     r = head(tmp_path, tmp_path / "marks", path=(shim,),
              sources="[{uri: s3://a, secrets: {AWS_ACCESS_KEY_ID: a-key}}, s3://b]",

@@ -9,7 +9,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud.sweep_reuse import reuse_manifest
+from disky_cloud.sweep_reuse import reuse_manifest
 
 
 @pytest.fixture

@@ -3,12 +3,12 @@
 import base64
 import json
 
-from dt_cloud import scan_runs
+from disky_cloud import scan_runs
 import pytest
 
-from dt_cloud.batch import unalerted
-from dt_cloud.batch_events import catch_all, catch_up_id, catch_up_spec, compaction, handle, job_ref, post, scan_ended, site_origins, site_refresh
-from dt_cloud.d1_schema import table_ddl
+from disky_cloud.batch import unalerted
+from disky_cloud.batch_events import catch_all, catch_up_id, catch_up_spec, compaction, handle, job_ref, post, scan_ended, site_origins, site_refresh
+from disky_cloud.d1_schema import table_ddl
 
 
 def push(attrs: dict | None, data: bytes = b"", mid: str = "m1") -> bytes:
@@ -58,7 +58,7 @@ def test_a_body_that_isnt_a_push_is_refused():
 
 def test_each_delivery_logs_what_its_action_did(monkeypatch):
     """The action's own line: a job another handler answered (`catch_all`'s "nothing to do") isn't logged as reconciled."""
-    from dt_cloud import batch_events
+    from disky_cloud import batch_events
 
     logged = []
     monkeypatch.setattr(batch_events, "err", logged.append)  # bound to the import's stderr: neither capsys nor capfd sees it
@@ -73,7 +73,7 @@ def test_each_delivery_logs_what_its_action_did(monkeypatch):
 def test_converge_says_which_handler_answered(monkeypatch):
     """An `events` job's end is `catch_all`'s line (nothing reconciled); a scan head's is the profile's reconcile, and a
     thread converge only when the profile names one."""
-    from dt_cloud import batch_events
+    from disky_cloud import batch_events
 
     head = "cw-usage-snapshot-20261207-06"
     jobs = {JOB: events_job("static-names", stage="merge", gen="g-c005"), head: {"labels": {"app": "disky", "component": "scan"}}}
@@ -270,9 +270,9 @@ def test_the_catch_all_leaves_unlabelled_jobs_and_scan_heads_alone():
 
 def test_an_alert_is_titled_by_its_jobs_component_and_stage(monkeypatch):
     """Not "compaction" for every alert: a coordinator's, a catch-up's or any other job's names it."""
-    from disk_tree.notify import push
+    from disky.notify import push
 
-    from dt_cloud import batch_events
+    from disky_cloud import batch_events
 
     sent, logged = [], []
     monkeypatch.setattr(push, "send", lambda notice, chans, env, post: sent.append((notice, chans)) or [(c, None) for c in chans])

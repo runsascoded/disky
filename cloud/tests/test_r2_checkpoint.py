@@ -8,8 +8,8 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.cli import main
-from dt_cloud.r2_checkpoint import META, parity, publish_receipt, receipt, sync
+from disky_cloud.cli import main
+from disky_cloud.r2_checkpoint import META, parity, publish_receipt, receipt, sync
 
 UTC = timezone.utc
 CUT = datetime(2026, 11, 8, tzinfo=UTC)
@@ -165,7 +165,7 @@ def test_cli_and_minute_cut(tmp_path: Path) -> None:
 
 
 def test_failed_comparison_preserves_published_files(tmp_path: Path, monkeypatch) -> None:
-    from dt_cloud import r2_checkpoint
+    from disky_cloud import r2_checkpoint
 
     root = tmp_path / 'archive'
     old = hour(root, 'b1', CUT - timedelta(days=10), [('hot', 'GetObject', 3)])
@@ -187,7 +187,7 @@ def test_failed_comparison_preserves_published_files(tmp_path: Path, monkeypatch
 
 def test_gcs_checkpoint_publication_is_conditional(tmp_path: Path, monkeypatch) -> None:
     from google.cloud import storage
-    from dt_cloud.r2_checkpoint import checkpoint_file
+    from disky_cloud.r2_checkpoint import checkpoint_file
 
     calls = []
 
@@ -229,7 +229,7 @@ def test_gcs_checkpoint_publication_is_conditional(tmp_path: Path, monkeypatch) 
 
 
 def test_compacted_history_uses_checkpoint_and_keeps_new_windows_exact(tmp_path: Path) -> None:
-    from disk_tree.access.parsers.r2 import state_aggs
+    from disky.access.parsers.r2 import state_aggs
 
     root = tmp_path / 'archive'
     old = hour(root, 'b1', CUT - timedelta(days=10), [('hot', 'GetObject', 3)])
@@ -306,7 +306,7 @@ def test_receipt_publication_is_monotonic_conditional_and_read_back(monkeypatch,
     from botocore.exceptions import ClientError
     from botocore.response import StreamingBody
     from botocore.stub import Stubber
-    from disk_tree import blobfs
+    from disky import blobfs
 
     client = boto3.client('s3', endpoint_url='https://receipt.example.org', region_name='auto',
                           aws_access_key_id='fixture', aws_secret_access_key='fixture')
@@ -351,7 +351,7 @@ def test_receipt_publication_is_monotonic_conditional_and_read_back(monkeypatch,
 
 
 def test_receipt_publication_never_falls_back_to_an_ambient_writer(monkeypatch) -> None:
-    from disk_tree import blobfs
+    from disky import blobfs
 
     monkeypatch.setattr(blobfs, 'r2_endpoint', lambda _: 'https://receipt.example.org')
     monkeypatch.delenv('RECEIPT_ACCESS_KEY_ID', raising=False)

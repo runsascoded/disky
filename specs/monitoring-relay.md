@@ -4,7 +4,7 @@ Cloud Monitoring alert policies (`CronAlerts`, and any later ones) reach a deplo
 
 ## Why
 
-Monitoring's Slack notification channel needs an OAuth grant made in the console, so Pulumi can't create it: each deployment's alerts would hang on a hand-made resource, posted by a different app than its other alerts. Every job already posts with the deployment's bot (`SLACK_BOT_TOKEN` + `SLACK_ALERT_CHANNEL`, `disk_tree.notify.push`); the relay puts Monitoring on the same path.
+Monitoring's Slack notification channel needs an OAuth grant made in the console, so Pulumi can't create it: each deployment's alerts would hang on a hand-made resource, posted by a different app than its other alerts. Every job already posts with the deployment's bot (`SLACK_BOT_TOKEN` + `SLACK_ALERT_CHANNEL`, `disky.notify.push`); the relay puts Monitoring on the same path.
 
 ## Design (GCP: `MonitoringRelay`, `infra/gcp/gcp_jobs.py`)
 
@@ -18,7 +18,7 @@ alert policy ──▶ notification channel (type pubsub) ──▶ topic ──
 - **Push subscription** to the service's URL with an OIDC token minted as that same account: `run.invoker` on the service, which Cloud Run checks, so the service admits no one else. The Pub/Sub service agent holds `serviceAccountTokenCreator` on the account to mint the token. The component also enables `pubsub.googleapis.com`, abandoned on destroy.
 - **Delivery**: the service answers 204 once a channel took the notice and 500 when none did. Pub/Sub then redelivers, backing off from 10 s to 10 min, for up to a day (`message_retention_duration`). A body that isn't a Monitoring notification is posted raw, never dropped, so a schema change shows up in Slack.
 
-Cloud Run pins the digest `:latest` pointed to when the revision was made. A rebuilt image reaches the relay through a new revision (`gcloud run deploy <name> --image <image>`); `pulumi up` alone doesn't redeploy it, since the image string hasn't changed. The relay's code (`dt_cloud/monitoring_relay.py`, `disk_tree/notify/push.py`) changes rarely.
+Cloud Run pins the digest `:latest` pointed to when the revision was made. A rebuilt image reaches the relay through a new revision (`gcloud run deploy <name> --image <image>`); `pulumi up` alone doesn't redeploy it, since the image string hasn't changed. The relay's code (`disky_cloud/monitoring_relay.py`, `disky/notify/push.py`) changes rarely.
 
 ### Message
 
@@ -59,6 +59,6 @@ A deployment opts in with one stack config value. On gcs, `alertRelay: true` cre
 
 ## Other clouds
 
-**AWS** (cw, m3): CloudWatch alarm → SNS topic → Lambda → notify. The alarm's `AlarmActions` / `OKActions` name the topic, and the Lambda subscribes to it. The SNS message carries the alarm JSON (`AlarmName`, `NewStateValue` `ALARM` | `OK`, `NewStateReason`, `AlarmDescription`, `StateChangeTime`), which maps onto `render`'s fields: `ALARM` is open, `OK` is resolved, and the description is the documentation. The Lambda image or zip needs only the stdlib `disk_tree.notify.push` plus a renderer for the alarm shape. The bot token comes from Secrets Manager or SSM, read by the function's role. It is the same shape as the GCP relay: a topic the alerting service publishes to, a subscriber holding only the bot token, all in the stack. SNS retries Lambda deliveries itself, with an optional DLQ. Not built yet; a `render_cloudwatch` beside `render` would share `notice_for`'s fallback.
+**AWS** (cw, m3): CloudWatch alarm → SNS topic → Lambda → notify. The alarm's `AlarmActions` / `OKActions` name the topic, and the Lambda subscribes to it. The SNS message carries the alarm JSON (`AlarmName`, `NewStateValue` `ALARM` | `OK`, `NewStateReason`, `AlarmDescription`, `StateChangeTime`), which maps onto `render`'s fields: `ALARM` is open, `OK` is resolved, and the description is the documentation. The Lambda image or zip needs only the stdlib `disky.notify.push` plus a renderer for the alarm shape. The bot token comes from Secrets Manager or SSM, read by the function's role. It is the same shape as the GCP relay: a topic the alerting service publishes to, a subscriber holding only the bot token, all in the stack. SNS retries Lambda deliveries itself, with an optional DLQ. Not built yet; a `render_cloudwatch` beside `render` would share `notice_for`'s fallback.
 
 **Cloudflare** (the r2 demo) has no alerting service to relay. A Cloudflare deployment's jobs have to report their own failures (`disk-tree notify` from the job, as gcs's submitter and steps do), and nothing reports a job that never ran. The r2 demo's daily ingest is a GitHub Actions cron, and today its only failure signal is GitHub's own failed-run email.

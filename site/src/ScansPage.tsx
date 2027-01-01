@@ -1,7 +1,7 @@
 // /scans and /scans/<run id> (specs/done/scan-runs-ui.md): what each scan job did —
 // when it ran, its phases, what it wrote and how that compares to the
 // previous scan — from the D1 rows `dt-cloud scan-run record | backfill`
-// writes, and the stores' maintenance jobs (compactions, merges: `dt_cloud.maint_runs`)
+// writes, and the stores' maintenance jobs (compactions, merges: `disky_cloud.maint_runs`)
 // in the same table. DIY SVG: a duration strip over all runs, a phase bar per row,
 // and a phase timeline per run.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
@@ -91,7 +91,7 @@ export function ScansRoute({ run }: { run?: boolean }) {
   return run ? <ScanRunPage /> : <ScansPage />
 }
 
-/** `/scans?job=<name>[&region=<region>]` (`dt_cloud.scan_runs.job_scans_url`: a Slack alert's link to the job holding a
+/** `/scans?job=<name>[&region=<region>]` (`disky_cloud.scan_runs.job_scans_url`: a Slack alert's link to the job holding a
  *  store's lease): once the list loads, the run that job recorded (`jobTarget`), else its Batch console page. */
 function JobRun({ job, region }: { job: string; region: string | null }) {
   const { store, scanHref } = useScansStore()

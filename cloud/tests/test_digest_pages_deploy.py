@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud import digest as dg
+from disky_cloud import digest as dg
 
 CMD = ["/bin/wrangler", "pages", "deploy", "icons", "--project-name", "demo-icons", "--branch", "plot", "--commit-dirty=true"]
 OK = subprocess.CompletedProcess(CMD, 0, "Deployed to https://ab12cd34.demo-icons.pages.dev\n", "")

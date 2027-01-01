@@ -5,9 +5,9 @@ import tempfile
 import pandas as pd
 import pytest
 
-from disk_tree.storage.base import PathStats
-from disk_tree.storage.parquet import ParquetBackend
-from disk_tree.storage.hybrid import HybridBackend
+from disky.storage.base import PathStats
+from disky.storage.parquet import ParquetBackend
+from disky.storage.hybrid import HybridBackend
 
 
 @pytest.fixture

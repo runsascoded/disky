@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import cli, site
+from disky_cloud import cli, site
 
 SITE = "https://site.test"
 ENDPOINT = f"{SITE}/api/plans/staged/card"

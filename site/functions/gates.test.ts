@@ -273,12 +273,12 @@ const SHARED_ROUTES: Record<string, Case[]> = {
   'api/scan-runs/[[path]].ts': [get('/api/scan-runs', 'viewer')],
   // Accepted issues (specs/accepted-issues.md): an admin accepts a phase's issues as a known gap, or ends an acceptance.
   'api/scan-runs/accepted/[[id]].ts': [post('/api/scan-runs/accepted', 'admin'), del('/api/scan-runs/accepted/1', 'admin')],
-  // The status card's signed URL, for the run thread head (`dt_cloud.nominal`): the runs and sizes `/api/scan-runs` and
+  // The status card's signed URL, for the run thread head (`disky_cloud.nominal`): the runs and sizes `/api/scan-runs` and
   // `/api/series` serve, as an image.
   'api/scan-runs/card-url.ts': [get('/api/scan-runs/card-url', 'viewer')],
   // "Run a scan": an admin starts the deployment's scan submitter (`_lib/scanDispatch.ts`).
   'api/scan-runs/dispatch.ts': [post('/api/scan-runs/dispatch', 'admin')],
-  // The monthly admin thread's opening post (specs/admin-monthly-thread.md), for the scan job (`dt_cloud.nominal`): the
+  // The monthly admin thread's opening post (specs/admin-monthly-thread.md), for the scan job (`disky_cloud.nominal`): the
   // runs `/api/scan-runs` serves, the meta store's series under the caller's own credential, and the card's signed URL.
   'api/scan-runs/month-op.ts': [post('/api/scan-runs/month-op', 'viewer')],
   'api/series.ts': [get('/api/series', 'viewer'), get('/api/series?g=clear', 'viewer', GROUPS)],

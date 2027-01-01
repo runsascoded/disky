@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from dt_cloud.blobstore import Store
-from dt_cloud import store_gen_gc as G
+from disky_cloud.blobstore import Store
+from disky_cloud import store_gen_gc as G
 
 
 @pytest.mark.parametrize('kind', ['static-names', 'interval-store'])

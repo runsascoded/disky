@@ -234,6 +234,6 @@ Each phase ships on `cloud` and merges into every deployment; tests run in CI (n
 7. **Peak memory:** parsed from the run's phase notes (the `fold` note's `RSS peak N GiB`) for now; the `run-mem-peak.sql` columns (Phase 5) wait until a scan head also wants them.
 
 [health-spec]: done/health-page.md
-[maint_runs]: ../cloud/src/dt_cloud/maint_runs.py
+[maint_runs]: ../cloud/src/disky_cloud/maint_runs.py
 [cost-spec]: scan-cost-by-stage.md
 [catch-up]: static-catch-up.md

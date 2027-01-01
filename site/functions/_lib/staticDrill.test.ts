@@ -20,7 +20,7 @@ vi.setConfig({ testTimeout: 120_000 })
 vi.mock('@rdub/file-tree/stores/s3', async () => ({ S3Store: (await import('./testStore')).S3Store }))
 
 // The heavy terms' drilldown (`staticDrill.ts`) over `fixtures/static-drill/` (`gen.py`): the `drill/` files
-// and base catalog `dt_cloud.static_roots` builds from the two scans of `fixtures/static-filter/` (R = 6 root
+// and base catalog `disky_cloud.static_roots` builds from the two scans of `fixtures/static-filter/` (R = 6 root
 // rows, K = 3 kept children, 4-row data groups, 3-entry index row groups; long members over two shard
 // files, aliases; short members), checked against brute force from the objects (`expected.json`) — the
 // reader alone, then the map's views served from it (the static-filter fixture's store generations).

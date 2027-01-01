@@ -2,7 +2,7 @@
 
 import pytest
 
-from dt_cloud.sweep_delete_benchmark import benchmark_deletes, scratch_target
+from disky_cloud.sweep_delete_benchmark import benchmark_deletes, scratch_target
 
 
 @pytest.fixture(autouse=True)

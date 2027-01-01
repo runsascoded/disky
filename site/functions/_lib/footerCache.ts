@@ -182,7 +182,7 @@ const int = (v: number | bigint): string => {
   if (!Number.isSafeInteger(v)) throw new Error(`not an integer: ${v}`)
   return String(v)
 }
-/** A row's `bytes` (as `dt_cloud.index_footer.row_bytes` counts it). */
+/** A row's `bytes` (as `disky_cloud.index_footer.row_bytes` counts it). */
 export const rowBytes = (r: FooterRow): number =>
   r.p_min.length + r.p_max.length + (r.u_min?.length ?? 0) + (r.u_max?.length ?? 0) + r.rg_json.length + ROW_FIXED_BYTES
 

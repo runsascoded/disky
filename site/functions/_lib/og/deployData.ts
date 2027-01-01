@@ -1,5 +1,5 @@
 /** A deployment's status card (`@disk-tree/pages-kit/og/deployCard`, open question #87) as its own site draws it: the
- * head of the run thread in `#<deploy>-admin` carries it (`dt_cloud.nominal`), the fleet's post its twin. Its input is
+ * head of the run thread in `#<deploy>-admin` carries it (`disky_cloud.nominal`), the fleet's post its twin. Its input is
  * what the fleet reads of this site, read here in-process: the store's scan runs (`/api/scan-runs`' `loadScanRuns` +
  * `scanRunsList`) and its root series (`/api/series`' `seriesRead`, ungated as the size-over-time card reads it), each
  * reduced as the fleet document keeps it (`cardRuns`, `dailyPoints`).

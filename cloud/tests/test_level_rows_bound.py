@@ -11,11 +11,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import interval_append as ia
-from dt_cloud import interval_level as ilv
-from dt_cloud import interval_store as ist
-from dt_cloud import tree_mem as tm
-from dt_cloud.static_names import OPEN
+from disky_cloud import interval_append as ia
+from disky_cloud import interval_level as ilv
+from disky_cloud import interval_store as ist
+from disky_cloud import tree_mem as tm
+from disky_cloud.static_names import OPEN
 
 SCHEMA = pa.schema([
     ("depth", pa.uint8()), ("path", pa.string()), ("vf", pa.int64()), ("vt", pa.int64()), ("kind", pa.string()),

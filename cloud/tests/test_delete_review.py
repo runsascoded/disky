@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from dt_cloud.blobstore import Store
-from dt_cloud.delete_review import validate
-from dt_cloud import store_gen_gc as gc
+from disky_cloud.blobstore import Store
+from disky_cloud.delete_review import validate
+from disky_cloud import store_gen_gc as gc
 
 
 def manifest(tmp_path, root, files, *, d1=False):

@@ -22,11 +22,11 @@ import pandas as pd
 import pytest
 from click.testing import CliRunner
 
-from disk_tree.cli.base import cli
-from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-from disk_tree.find.tier_plan import Group, Query, count_matched, load_groups, parquet_of, plan, tier_of
-from disk_tree.find.tiers import write_tiers
-from disk_tree.listing import prepare_listing
+from disky.cli.base import cli
+from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+from disky.find.tier_plan import Group, Query, count_matched, load_groups, parquet_of, plan, tier_of
+from disky.find.tiers import write_tiers
+from disky.listing import prepare_listing
 
 TS = dt.datetime(2026, 7, 28, tzinfo=dt.timezone.utc)
 N_FLAT = 20000
@@ -277,5 +277,5 @@ def test_cli_cut_over_a_url_and_a_url_stem(tiers: Path, tmp_path: Path):
 
 
 def _hr(n: int) -> str:
-    from disk_tree.cli.tiers import _hr
+    from disky.cli.tiers import _hr
     return _hr(n)

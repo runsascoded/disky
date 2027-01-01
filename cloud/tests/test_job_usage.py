@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud import job_usage as U
+from disky_cloud import job_usage as U
 
 GIB = 1 << 30
 

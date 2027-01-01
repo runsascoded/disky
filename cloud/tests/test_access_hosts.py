@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pyarrow.parquet as pq
 
-from dt_cloud.access_hosts import SCHEMA, gce_rows, tpu_rows, write
+from disky_cloud.access_hosts import SCHEMA, gce_rows, tpu_rows, write
 
 TS = datetime(2026, 11, 19, 1, 28, 59, tzinfo=timezone.utc)
 

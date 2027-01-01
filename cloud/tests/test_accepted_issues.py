@@ -5,9 +5,9 @@ from datetime import datetime, timezone
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import accepted_issues as AI
-from dt_cloud.d1_schema import table_ddl
-from dt_cloud.scan_runs import SqliteSink
+from disky_cloud import accepted_issues as AI
+from disky_cloud.d1_schema import table_ddl
+from disky_cloud.scan_runs import SqliteSink
 
 
 def ts(iso: str) -> int:

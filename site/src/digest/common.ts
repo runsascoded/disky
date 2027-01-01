@@ -1,5 +1,5 @@
 /** The digest renderer's shared pieces: config and params, arrow degrees, the `?d=` link tokens and the OP window
- * (`cloud/src/dt_cloud/digest.py`'s, ported byte for byte: `./parity.test.ts`). Pure; DOM-free. */
+ * (`cloud/src/disky_cloud/digest.py`'s, ported byte for byte: `./parity.test.ts`). Pure; DOM-free. */
 import type { ReplyMarks } from './quotaReply'
 import { scanTime } from '../scanSlug'
 import type { ArrowMark } from './pools'

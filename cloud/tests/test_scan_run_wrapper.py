@@ -15,10 +15,10 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from disk_tree.notify import push
-from dt_cloud import scan_runs
-from dt_cloud.d1_schema import table_ddl
-from dt_cloud.scan_runs import SqliteSink, cli, duration, parse_profile, phase_line, redact
+from disky.notify import push
+from disky_cloud import scan_runs
+from disky_cloud.d1_schema import table_ddl
+from disky_cloud.scan_runs import SqliteSink, cli, duration, parse_profile, phase_line, redact
 
 DDL = table_ddl(scan_runs.TABLES)  # the tables as `site/schema.sql` has them
 T0 = 1_760_000_000
@@ -652,7 +652,7 @@ def test_a_nextflow_task_records_its_own_job_and_alerts_with_its_logs(job, monke
         return {"name": f"projects/{project}/locations/{region}/jobs/nf-1a2b", "uid": uid,
                 "allocationPolicy": {"instances": [{"policy": {"machineType": "n2-standard-16"}}]}}
 
-    monkeypatch.setattr("dt_cloud.gcp.batch_job_by_uid", by_uid)
+    monkeypatch.setattr("disky_cloud.gcp.batch_job_by_uid", by_uid)
     assert job("start", "-j", "head-job", "-R", "us-central1", SCAN, at=T0) == 0
     job.mp.setenv("BATCH_JOB_UID", "task-uid-1")
     job.mp.setenv("NF_PROCESS", "list_source")
@@ -672,7 +672,7 @@ def test_a_nextflow_task_records_its_own_job_and_alerts_with_its_logs(job, monke
 
 
 def test_the_runs_own_job_looks_nothing_up(job, monkeypatch):
-    monkeypatch.setattr("dt_cloud.gcp.batch_job_by_uid", lambda *a, **k: pytest.fail("looked up the run's own job"))
+    monkeypatch.setattr("disky_cloud.gcp.batch_job_by_uid", lambda *a, **k: pytest.fail("looked up the run's own job"))
     job.mp.setenv("BATCH_JOB_UID", "u1")
     assert job("start", SCAN, at=T0) == 0
     assert job("phase-begin", "listing", at=T0 + 10) == 0
@@ -789,7 +789,7 @@ def test_phase_heartbeat_notes_the_commands_latest_line_and_ends_with_the_phase(
 def test_a_failing_heartbeat_never_fails_the_phase(job, monkeypatch):
     """Every beat's write fails: CMD's phase still runs to its end and records done; one warning per ten failures
     (a 0.3 s command at 0.05 s beats fails at most six)."""
-    from dt_cloud import heartbeat
+    from disky_cloud import heartbeat
 
     job.mp.setenv("DT_HEARTBEAT_S", "0.05")
     assert job("start", SCAN, at=T0) == 0

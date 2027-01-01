@@ -7,10 +7,10 @@ import datetime as dt
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import scan_rerun as R
-from dt_cloud import scan_runs
-from dt_cloud.d1_schema import table_ddl
-from dt_cloud.scan_runs import SqliteSink
+from disky_cloud import scan_rerun as R
+from disky_cloud import scan_runs
+from disky_cloud.d1_schema import table_ddl
+from disky_cloud.scan_runs import SqliteSink
 
 DDL = table_ddl(scan_runs.TABLES)
 SCAN = "2026-11-28T0603"

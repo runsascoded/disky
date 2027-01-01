@@ -8,7 +8,7 @@ import pyarrow as pa
 import pytest
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
-from dt_cloud.static_roots import Queue, QueueTimeout, canonical_shards, check_index_inputs, index_gaps
+from disky_cloud.static_roots import Queue, QueueTimeout, canonical_shards, check_index_inputs, index_gaps
 
 
 class Clock:

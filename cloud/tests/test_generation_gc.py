@@ -4,8 +4,8 @@ import os
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import generation_gc as gc
-from dt_cloud.blobstore import Store
+from disky_cloud import generation_gc as gc
+from disky_cloud.blobstore import Store
 
 P = 'static-names'
 NOW = 1_000_000

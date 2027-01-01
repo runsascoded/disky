@@ -12,9 +12,9 @@ from urllib.request import Request, urlopen
 
 from click.testing import CliRunner
 
-from disk_tree.notify import push
-from dt_cloud.cli import main
-from dt_cloud.monitoring_relay import duration, handle, notice_for, render, server
+from disky.notify import push
+from disky_cloud.cli import main
+from disky_cloud.monitoring_relay import duration, handle, notice_for, render, server
 
 URL = "https://console.cloud.google.com/monitoring/alerting/incidents/0.nabc123?project=proj"
 DOC = ("A run of the Cloud Run job `daily-submit` failed, so this period's Batch job may not exist. Its logs say why; "

@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.batch import listing_job_spec
-from dt_cloud.cli import main
-from dt_cloud.cost_labels import MissingCostLabels, audit_lines, audit_rows, audit_sql, check_spec, cost_labels, label_batch_spec, parse_labels
-from dt_cloud.static_profile import Profile
-from dt_cloud.static_runner import job_spec
-from dt_cloud.sweep_job import reviewed_job_spec
+from disky_cloud.batch import listing_job_spec
+from disky_cloud.cli import main
+from disky_cloud.cost_labels import MissingCostLabels, audit_lines, audit_rows, audit_sql, check_spec, cost_labels, label_batch_spec, parse_labels
+from disky_cloud.static_profile import Profile
+from disky_cloud.static_runner import job_spec
+from disky_cloud.sweep_job import reviewed_job_spec
 
 DEPLOY = {"app": "disky", "deployment": "gcs"}
 
@@ -96,7 +96,7 @@ def test_check_spec_passes_a_labelled_spec():
 
 def test_submit_job_refuses_before_the_network(monkeypatch):
     """The choke point: `submit_job` checks the final spec; an unlabelled one never reaches a session."""
-    from dt_cloud import batch, gcp
+    from disky_cloud import batch, gcp
 
     def no_network():
         raise AssertionError("submit_job reached the network")
@@ -109,7 +109,7 @@ def test_submit_job_refuses_before_the_network(monkeypatch):
 
 
 def test_submit_job_posts_a_labelled_spec(monkeypatch):
-    from dt_cloud import batch
+    from disky_cloud import batch
 
     posted = []
 
@@ -131,7 +131,7 @@ def test_submit_job_posts_a_labelled_spec(monkeypatch):
     assert posted == [("https://batch.googleapis.com/v1/projects/p/locations/us-east1/jobs", spec, {"job_id": "race-1"})]
 
 
-SRC = Path(__file__).parents[1] / "src" / "dt_cloud"
+SRC = Path(__file__).parents[1] / "src" / "disky_cloud"
 #: What creating a Batch job looks like, other than `batch.submit_job`'s POST: the client library, or `gcloud`.
 OTHER_CREATE = re.compile(r"batch_v1|google\.cloud\.batch|gcloud\W+(?:\w+\W+)?batch\W+jobs\W+submit|[\"']batch[\"'],\s*[\"']jobs[\"'],\s*[\"']submit")
 POST = re.compile(r"\.post\(|\b_post\(")
@@ -181,7 +181,7 @@ def test_grandchildren_inherit_the_task_log_view():
 
 
 def test_task_logs_are_read_through_the_view_when_set(monkeypatch):
-    from dt_cloud import gcp
+    from disky_cloud import gcp
 
     posted = []
     monkeypatch.setattr(gcp, "_post", lambda url, body: posted.append(body["resourceNames"]) or {"entries": []})
@@ -250,7 +250,7 @@ def test_cli_refuses(monkeypatch, args, labels, missing):
 
 
 def _submit_cli(monkeypatch, tmp_path, *args):
-    from dt_cloud import batch
+    from disky_cloud import batch
 
     posted = []
     monkeypatch.setattr(batch, "submit_job", lambda spec, job_id, region, project, waited, buckets, cross_region, exists_ok, retry_for: posted.append((spec, job_id, region, project, waited)) or job_id)
@@ -342,7 +342,7 @@ def test_audit_rows_and_lines():
     ([], 0, ""),
 ])
 def test_audit_cli(monkeypatch, rows, code, output):
-    from dt_cloud import cost_labels
+    from disky_cloud import cost_labels
 
     queries = []
     monkeypatch.setattr(cost_labels, "query_rows", lambda sql, project: queries.append((sql, project)) or rows)
@@ -372,7 +372,7 @@ def test_bad_context_refuses():
 
 
 def test_append_job_uses_actual_catch_up_scan_not_parent_scan(labeled, monkeypatch):
-    from dt_cloud.static_runner import Runner
+    from disky_cloud.static_runner import Runner
 
     monkeypatch.setenv("SCAN_RUN_ID", "root-uid")
     monkeypatch.setenv("SCAN_ID", "2026-10-13T1300")

@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud import append_runner as ar
-from dt_cloud import job_backend as jb
-from dt_cloud.job_backend import CANCELLED, FAILED, QUEUED, RUNNING, SUCCEEDED, JobStatus, Plan, Run
+from disky_cloud import append_runner as ar
+from disky_cloud import job_backend as jb
+from disky_cloud.job_backend import CANCELLED, FAILED, QUEUED, RUNNING, SUCCEEDED, JobStatus, Plan, Run
 
 LABELS = {"app": "disky", "deployment": "t1", "component": "c"}
 SA = "job@p.iam.gserviceaccount.com"
@@ -261,11 +261,11 @@ def test_submit_queues_and_spawns_its_supervisor(tmp_path):
     jobs = local(tmp_path, host)
     assert jobs.submit(spec(), "j1") == "j1"
     root = str(tmp_path / "jobs")
-    assert (jobs.status("j1"), host.spawned) == (JobStatus(QUEUED), [[sys.executable, "-m", "dt_cloud.job_backend", "supervise", root, "j1"]])
+    assert (jobs.status("j1"), host.spawned) == (JobStatus(QUEUED), [[sys.executable, "-m", "disky_cloud.job_backend", "supervise", root, "j1"]])
     assert sorted(p.name for p in (tmp_path / "jobs" / "j1").iterdir()) == ["job.json", "spec.json", "status.json", "supervisor.json"]
     assert jb.Local(root, spawn="systemd-run").supervisor_argv("j1") == [
         "systemd-run", "--quiet", "--collect", "--unit=disky-job-j1", "--slice=scan.slice", "--property=KillMode=mixed",
-        "--property=TimeoutStopSec=180", "--", sys.executable, "-m", "dt_cloud.job_backend", "supervise", root, "j1"]
+        "--property=TimeoutStopSec=180", "--", sys.executable, "-m", "disky_cloud.job_backend", "supervise", root, "j1"]
 
 
 @pytest.mark.parametrize("rcs, final", [
@@ -572,7 +572,7 @@ def test_the_local_job_cli_reads_and_cancels(tmp_path, monkeypatch):
 
 
 def test_gcp_batch_wraps_the_existing_seams(monkeypatch):
-    from dt_cloud import batch, gcp
+    from disky_cloud import batch, gcp
 
     calls = []
     monkeypatch.setattr(batch, "submit_job", lambda *a, **kw: calls.append(("submit", a, kw)) or a[1])
@@ -598,7 +598,7 @@ def test_gcp_batch_wraps_the_existing_seams(monkeypatch):
 
 
 def test_batch_cancel_job_deletes(monkeypatch):
-    from dt_cloud import batch
+    from disky_cloud import batch
 
     deleted = []
 

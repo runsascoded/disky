@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # The static name-search build (specs/architecture/static-name-search.md, "Pipeline") on GCP Batch, beside the data
-# bucket. Every stage is `dt-cloud static-names …` from this checkout's committed `cloud/src/dt_cloud` (staged
+# bucket. Every stage is `dt-cloud static-names …` from this checkout's committed `cloud/src/disky_cloud` (staged
 # content-addressed by its git tree), in the deployment's job image, with the data bucket mounted at /gcs/$B, the
 # scratch bucket at /gcs/$S, and a local SSD at /stage.
 #
-#   job/static-names.sh stage-src                 # upload HEAD's dt_cloud tree → gs://$B/static-names/src/<tree>/ (prints <tree>)
-#   job/static-names.sh run KIND TASKS ARGS…      # one Batch job of TASKS tasks, each `python -m dt_cloud.$MODULE KIND -m /gcs/$B ARGS…`
+#   job/static-names.sh stage-src                 # upload HEAD's disky_cloud tree → gs://$B/static-names/src/<tree>/ (prints <tree>)
+#   job/static-names.sh run KIND TASKS ARGS…      # one Batch job of TASKS tasks, each `python -m disky_cloud.$MODULE KIND -m /gcs/$B ARGS…`
 #                                                 # (MODULE: static_names, static_catalog, static_roots, static_append, …);
 #                                                 # waits for it and exits nonzero unless every task succeeded
 #   job/static-names.sh wait JOB                  # wait for a submitted job
@@ -15,7 +15,7 @@
 #                                                 # as a 1-task Batch job as the profile's `r2_sa` (else `sa`), its R2 key
 #                                                 # from the Secret Manager secrets the profile's `r2_secrets` names
 #
-# Config: the deployment's static-names profile (`dt_cloud.static_profile`): `$STATIC_NAMES_PROFILE`, default
+# Config: the deployment's static-names profile (`disky_cloud.static_profile`): `$STATIC_NAMES_PROFILE`, default
 # `job/static-names.json` beside this script, each field's env var on top. The launcher reads its `project`, `region`,
 # `bucket` ($B), `scratch` ($S: the suffix shuffle and other intermediates; unset: no scratch mount), `image`, `sa`,
 # `r2_sa`, `r2_bucket` and `r2_secrets`, and hands the resolved profile to every task (`STATIC_NAMES_PROFILE`, inline).
@@ -24,7 +24,7 @@
 #
 # Env: MODULE (static_names), MACHINE (n2-highmem-16), SSD (750; n2 16-vCPU needs ≥2 local SSDs of 375), PARALLELISM (TASKS),
 # SPOT (1: spot VMs, 3 retries), MAX_RUN_SECONDS (14400), IMAGE (default the profile's `image`), SRC (a staged tree;
-# default HEAD's; `image`: the image's own installed dt_cloud + pyrmts), NO_MOUNT=1 (no `-m`), NO_SCRATCH=1 (no scratch
+# default HEAD's; `image`: the image's own installed disky_cloud + pyrmts), NO_MOUNT=1 (no `-m`), NO_SCRATCH=1 (no scratch
 # mount), ENV_JSON (the tasks' Batch `environment`; the profile is added to its variables), SA (default the profile's
 # `sa`), R2_ENDPOINT or CLOUDFLARE_ACCOUNT_ID (r2-batch, when the profile names no endpoint secret), JOB_ID, DRY=1.
 set -euo pipefail
@@ -79,26 +79,26 @@ PY
 }
 
 tree() {
-  if ! git diff --quiet HEAD -- cloud/src/dt_cloud; then
-    echo "cloud/src/dt_cloud has uncommitted changes: commit them (the staged source is HEAD's tree)" >&2
+  if ! git diff --quiet HEAD -- cloud/src/disky_cloud; then
+    echo "cloud/src/disky_cloud has uncommitted changes: commit them (the staged source is HEAD's tree)" >&2
     exit 1
   fi
-  git rev-parse HEAD:cloud/src/dt_cloud
+  git rev-parse HEAD:cloud/src/disky_cloud
 }
 
 stage_src() {
   local t d
   t=$(tree)
-  if gcloud storage ls "gs://$B/static-names/src/$t/dt_cloud/__init__.py" > /dev/null 2>&1; then echo "$t"; return; fi
+  if gcloud storage ls "gs://$B/static-names/src/$t/disky_cloud/__init__.py" > /dev/null 2>&1; then echo "$t"; return; fi
   d=tmp/static-names-src/$t
-  rm -rf "$d" && mkdir -p "$d/dt_cloud"
-  git archive HEAD:cloud/src/dt_cloud | tar -x -C "$d/dt_cloud"
-  gcloud storage rsync -r --verbosity=error "$d/dt_cloud" "gs://$B/static-names/src/$t/dt_cloud" > /dev/null
+  rm -rf "$d" && mkdir -p "$d/disky_cloud"
+  git archive HEAD:cloud/src/disky_cloud | tar -x -C "$d/disky_cloud"
+  gcloud storage rsync -r --verbosity=error "$d/disky_cloud" "gs://$B/static-names/src/$t/disky_cloud" > /dev/null
   echo "$t"
 }
 
 # `pyrmts` (pure Python; `pyrmts.intervals`) may not be in the job image: stage the locked venv's copy, content-addressed
-# by the archive commit `cloud/pyproject.toml` pins, and put it on the tasks' PYTHONPATH beside `dt_cloud`.
+# by the archive commit `cloud/pyproject.toml` pins, and put it on the tasks' PYTHONPATH beside `disky_cloud`.
 pyrmts_rev() { grep -o 'pyrmts/archive/[0-9a-f]*' cloud/pyproject.toml | head -1 | cut -d/ -f3; }
 stage_pyrmts() {
   local r d src
@@ -197,19 +197,20 @@ run)
   if [ -n "${COMMAND:-}" ]; then
     cmd=$COMMAND
   elif [ "${SRC:-}" = image ]; then
+    # `dt_cloud`: the package's name every image answers to, built before the rename or after (`disky.renamed`)
     cmd="set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && \
 python3 -u -m dt_cloud.${MODULE:-static_names} $KIND $MOUNT_ARG $(printf '%q ' "$@")"
   else
     SRC=${SRC:-$(stage_src)}
     PYRMTS=$(stage_pyrmts)
-    cmd="set -euo pipefail; mkdir -p /stage/src /stage/tmp /stage/out && cp -r /gcs/$B/static-names/src/$SRC/dt_cloud /gcs/$B/static-names/src/pyrmts-$PYRMTS/pyrmts /stage/src/ && cd /stage && \
-PYTHONPATH=/stage/src python3 -u -m dt_cloud.${MODULE:-static_names} $KIND $MOUNT_ARG $(printf '%q ' "$@")"
+    cmd="set -euo pipefail; mkdir -p /stage/src /stage/tmp /stage/out && cp -r /gcs/$B/static-names/src/$SRC/disky_cloud /gcs/$B/static-names/src/pyrmts-$PYRMTS/pyrmts /stage/src/ && cd /stage && \
+PYTHONPATH=/stage/src python3 -u -m disky_cloud.${MODULE:-static_names} $KIND $MOUNT_ARG $(printf '%q ' "$@")"
   fi
   if [ "${MODULE:-static_names}" = static_drill ] && [ "$KIND" = build ]; then
-    diagnostics=$(python3 -c 'from dt_cloud.append_runner import drill_exit_diagnostics; print(drill_exit_diagnostics(), end="")')
+    diagnostics=$(python3 -c 'from disky_cloud.append_runner import drill_exit_diagnostics; print(drill_exit_diagnostics(), end="")')
     cmd="$diagnostics$cmd"
   elif [ "${MODULE:-static_names}" = static_anchors ] && [ "$KIND" = run ]; then
-    diagnostics=$(python3 -c 'from dt_cloud.append_runner import drill_exit_diagnostics; print(drill_exit_diagnostics("ANCHOR"), end="")')
+    diagnostics=$(python3 -c 'from disky_cloud.append_runner import drill_exit_diagnostics; print(drill_exit_diagnostics("ANCHOR"), end="")')
     cmd="$diagnostics$cmd"
   fi
   ENVJ=$(task_env "${ENV_JSON:-}")

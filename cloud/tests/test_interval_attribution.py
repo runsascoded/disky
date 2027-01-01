@@ -24,14 +24,14 @@ from test_interval_append import _rows, combine
 from test_interval_store import V2_FROM, _scan_rows, _universe, _write
 
 from conftest import tree_mem
-from dt_cloud import extras as ex
-from dt_cloud import interval_append as ia
-from dt_cloud import interval_attribution as iat
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
-from dt_cloud import scan_retire as sr
-from dt_cloud import static_names as sn
-from dt_cloud.blobstore import Store
+from disky_cloud import extras as ex
+from disky_cloud import interval_append as ia
+from disky_cloud import interval_attribution as iat
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
+from disky_cloud import scan_retire as sr
+from disky_cloud import static_names as sn
+from disky_cloud.blobstore import Store
 
 DATES = ["2026-07-30", "2026-07-31", "2026-08-02", "2026-08-03", "2026-08-04", "2026-08-04T1236", "2026-08-05", "2026-08-07"]
 BASE = 4

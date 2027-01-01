@@ -64,7 +64,7 @@ EXCLUDE = [
     'package-lock.json', '*/package-lock.json',
 ]
 # `one-clone-layout.md`: own-delta files here are leaks (base-bound work, or a merge regression)
-PARITY = ['packages/*/src/*', 'src/disk_tree/*', 'cloud/src/*', 'site/src/*', 'site/functions/*']
+PARITY = ['packages/*/src/*', 'src/disky/*', 'cloud/src/*', 'site/src/*', 'site/functions/*']
 SURFACES = [
     ('site/functions', 'site/functions/*'),
     ('site/src', 'site/src/*'),
@@ -72,7 +72,7 @@ SURFACES = [
     ('site/other', 'site/*'),
     ('cloud/src', 'cloud/src/*'),
     ('cloud/tests', 'cloud/tests/*'),
-    ('src/disk_tree', 'src/disk_tree/*'),
+    ('src/disky', 'src/disky/*'),
     ('tests', 'tests/*'),
     ('packages', 'packages/*'),
     ('job', 'job/*'),

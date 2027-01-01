@@ -1,4 +1,4 @@
-"""Layer-2b read-size rollup (`disk_tree.access.read_sizes`).
+"""Layer-2b read-size rollup (`disky.access.read_sizes`).
 
 The resolution choice (1/50 octave) is load-bearing, not cosmetic — coarser
 buckets provably merge distinct modes seen in real data. `test_resolution_*`
@@ -12,7 +12,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from disk_tree.access.read_sizes import (
+from disky.access.read_sizes import (
     LG2_SCALE,
     ZERO_BYTES_BUCKET,
     aggregate_read_sizes,

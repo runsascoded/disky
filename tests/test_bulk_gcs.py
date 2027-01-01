@@ -4,8 +4,8 @@ import datetime as dt
 import threading
 from dataclasses import dataclass
 
-from disk_tree.find.bulk import BlobRow
-from disk_tree.find.bulk_gcs import BLOB_FIELDS, BLOB_FIELDS_CRC, GcsBulkLister
+from disky.find.bulk import BlobRow
+from disky.find.bulk_gcs import BLOB_FIELDS, BLOB_FIELDS_CRC, GcsBulkLister
 
 
 @dataclass

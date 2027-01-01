@@ -1,6 +1,6 @@
 """A drill (`staticDrill.test.ts`) whose root paths are not ASCII: what `Drill.rootsFloor` reads of a path chunk must
 bound `hitsBytes`' string lengths (UTF-16 code units), not stand for them with UTF-8 bytes. `drill/` as
-`../static-drill/gen.py` builds it (`dt_cloud.static_roots`, 4-row groups), over one scan: `bk/d/` holds `N` match
+`../static-drill/gen.py` builds it (`disky_cloud.static_roots`, 4-row groups), over one scan: `bk/d/` holds `N` match
 roots of `ckpt` (long) and `本` (short), named in CJK (3 UTF-8 bytes, one unit) with an emoji (4 bytes, two units).
 
 Regenerate from the repo root:
@@ -15,8 +15,8 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from dt_cloud import static_names as sn
-from dt_cloud import static_roots as sr
+from disky_cloud import static_names as sn
+from disky_cloud import static_roots as sr
 
 HERE = Path(__file__).parent
 spec = importlib.util.spec_from_file_location('static_drill_gen', HERE.parent / 'static-drill' / 'gen.py')

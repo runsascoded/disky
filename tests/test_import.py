@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from disk_tree.find.import_listing import import_listing, list_buckets
+from disky.find.import_listing import import_listing, list_buckets
 
 TS_A = dt.datetime(2026, 7, 1, tzinfo=dt.timezone.utc)
 
@@ -144,7 +144,7 @@ def test_import_cli_creates_scan(tmp_path: Path):
     root = tmp_path / 'dt-root'
     env = {**os.environ, 'DISKY_ROOT': str(root)}
     r = subprocess.run(
-        [sys.executable, '-m', 'disk_tree.cli.main', 'import',
+        [sys.executable, '-m', 'disky.cli.main', 'import',
          '-l', listing, '-b', 'b1', '-t', TS_A.isoformat()],
         env=env, capture_output=True, text=True, check=False,
     )
@@ -166,7 +166,7 @@ def test_import_cli_empty_bucket(tmp_path: Path, engine: str):
     root = tmp_path / 'dt-root'
     env = {**os.environ, 'DISKY_ROOT': str(root)}
     r = subprocess.run(
-        [sys.executable, '-m', 'disk_tree.cli.main', 'import', '-e', engine, '-m', '-p', 'storage_class_id',
+        [sys.executable, '-m', 'disky.cli.main', 'import', '-e', engine, '-m', '-p', 'storage_class_id',
          '-l', listing, '-b', 'b1', '-t', TS_A.isoformat()],
         env=env, capture_output=True, text=True, check=False,
     )

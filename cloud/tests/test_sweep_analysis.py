@@ -5,7 +5,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud.sweep_analysis import analyze_preserved, classify_review
+from disky_cloud.sweep_analysis import analyze_preserved, classify_review
 
 
 def snapshots(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -34,7 +34,7 @@ def test_mismatched_manifest_refuses_backfill(tmp_path: Path) -> None:
 
 
 def test_backfill_is_supplemental_and_keeps_execution_unknown(monkeypatch, tmp_path: Path) -> None:
-    from dt_cloud import sweep_analysis as module
+    from disky_cloud import sweep_analysis as module
 
     current, reviewed, manifest = snapshots(tmp_path)
     run, out = tmp_path / 'run', tmp_path / 'analysis'

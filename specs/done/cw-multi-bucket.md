@@ -6,7 +6,7 @@
 
 ## 1. Config: `CW_BUCKETS`, first = primary
 
-- `CW_BUCKETS` (space-separated, ordered) is the deployment's bucket list; **the first is the primary**: the quota bucket, the sweep default, the intended-lifecycle bucket. Default `marin-us-east-02a hero-checkpoints` in `job/cw-run.sh` and `job/cw-batch-submit.sh`, so the scheduler body (which sets only `CW_BUCKET`) needs no edit; `CW_BUCKET` stays the primary (`${CW_BUCKETS%% *}` when unset) for `dt_cloud.sweep` / `lifecycle` / `expire-manifest` defaults.
+- `CW_BUCKETS` (space-separated, ordered) is the deployment's bucket list; **the first is the primary**: the quota bucket, the sweep default, the intended-lifecycle bucket. Default `marin-us-east-02a hero-checkpoints` in `job/cw-run.sh` and `job/cw-batch-submit.sh`, so the scheduler body (which sets only `CW_BUCKET`) needs no edit; `CW_BUCKET` stays the primary (`${CW_BUCKETS%% *}` when unset) for `disky_cloud.sweep` / `lifecycle` / `expire-manifest` defaults.
 - Site: `functions/_lib/cwBatch.ts` `CW_BUCKETS = ["marin-us-east-02a", "hero-checkpoints"]`, `CW_BUCKET = CW_BUCKETS[0]`.
 - `stores.ts`: desc "the Marin CoreWeave buckets", `rootLabel: 'all buckets'`.
 
@@ -22,7 +22,7 @@ Per bucket `b` in `CW_BUCKETS`: `bulk-list s3://$b` → `$WORK/listing/$b/`; `im
 
 Cost: hero-checkpoints is 402K objects — seconds of listing next to the primary's 30M; no sizing change.
 
-## 3. Digest (`dt_cloud.cw_digest`): the quota line is the primary's
+## 3. Digest (`disky_cloud.cw_digest`): the quota line is the primary's
 
 `rows_from_meta` reads the primary's `total_bytes`/`total_objects` from `meta.buckets[<primary>]` when present (older scans: the flat totals, which were the primary's), so month-to-date, weekly and daily deltas and `% of 1 PB` stay a2a across the switch. Each `Scan` also carries `extra: {bucket: TiB}` for the other buckets; the daily reply's tail and the OP headline append ` · <bucket> <TiB> TiB (Δ)` per extra bucket (Δ against the prior reply scan; omitted when the prior scan lacks the bucket). `load_tree` picks the bucket node by name (`c[] where n == primary`, else `c[0]`), so the diff treemap stays the primary's. The primary is `CW_BUCKET` (env, default `marin-us-east-02a`).
 

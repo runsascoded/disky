@@ -8,10 +8,10 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import interval_compact as ic
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
-from dt_cloud import static_names as sn
+from disky_cloud import interval_compact as ic
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
+from disky_cloud import static_names as sn
 from test_interval_generation import _newest_runs, _oracle_identities
 
 
@@ -48,7 +48,7 @@ def test_etag_only_changes_survive_build_append_merge_and_compaction(tmp_path: P
     ts = [sn.scan_epoch(d) for d in dates]
     assert rows == [(ts[0], ts[1], '"a"'), (ts[1], ts[3], '"b"'), (ts[3], sn.OPEN, '"c"')]
     assert pq.read_schema(compacted / "served/path.parquet").field("version") == ist.OBJECT_VERSION_FIELD
-    from dt_cloud.interval_verify import generation_parity
+    from disky_cloud.interval_verify import generation_parity
 
     with duckdb.connect() as con:
         assert generation_parity(con, str(source / f'index/{dates[0]}/path-index.parquet'), str(compacted / 'served'), [], ts[0]) == {
@@ -59,10 +59,10 @@ def test_etag_only_changes_survive_build_append_merge_and_compaction(tmp_path: P
 @pytest.mark.parametrize("legacy", [None, 9007199254740993])
 @pytest.mark.parametrize('with_level', [False, True], ids=['without-level', 'backfilled-level'])
 def test_adopting_shared_versions_preserves_unknowns_and_opens_at_first_observation(tmp_path: Path, legacy, with_level) -> None:
-    from dt_cloud import interval_export as ie
-    from dt_cloud.interval_identity import migrate
-    from dt_cloud.blobstore import Store
-    from dt_cloud import interval_level as lv
+    from disky_cloud import interval_export as ie
+    from disky_cloud.interval_identity import migrate
+    from disky_cloud.blobstore import Store
+    from disky_cloud import interval_level as lv
 
     source, store = tmp_path / "source", tmp_path / "store"
     dates = ["2026-10-01", "2026-10-02"]
@@ -111,10 +111,10 @@ def test_adopting_shared_versions_preserves_unknowns_and_opens_at_first_observat
 
 
 def test_migration_preserves_level_support_present_only_on_newer_runs(tmp_path: Path) -> None:
-    from dt_cloud.blobstore import Store
-    from dt_cloud.interval_identity import migrate
-    from dt_cloud import interval_level as lv
-    from dt_cloud import interval_export as ie
+    from disky_cloud.blobstore import Store
+    from disky_cloud.interval_identity import migrate
+    from disky_cloud import interval_level as lv
+    from disky_cloud import interval_export as ie
 
     source, root = tmp_path / 'source', tmp_path / 'store'
     dates = ['2026-10-01', '2026-10-02']

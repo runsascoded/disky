@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud.append_runner import Busy, CoordinatorLease, LocalLeaseFile, S3LeaseFile, lease_file
+from disky_cloud.append_runner import Busy, CoordinatorLease, LocalLeaseFile, S3LeaseFile, lease_file
 
 
 class ClientError(Exception):

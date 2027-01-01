@@ -1,6 +1,6 @@
 /**
  * disky's emoji vocabulary on the TS side (specs/emoji-vocabulary.md §1, §3): `emoji/vocab.json` is `dt-cloud emoji
- * vocab`'s output (`cloud/src/dt_cloud/emoji_vocab.py`, the source of truth; a test keeps them equal). A writer asks
+ * vocab`'s output (`cloud/src/disky_cloud/emoji_vocab.py`, the source of truth; a test keeps them equal). A writer asks
  * for a key (`code`), never a literal; a custom emoji the posting workspace lacks is written as its key's stock one
  * (`fallback`), the workspace's custom names read once per run (`workspaceCustom`).
  */

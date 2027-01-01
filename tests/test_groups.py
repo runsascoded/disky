@@ -14,13 +14,13 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-from disk_tree.find.groups import (
+from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+from disky.find.groups import (
     FOOTER_COLS, GROUP_FIELDS, GROUPS_VERSION, extract, group_rows, groups_from_json, groups_json, groups_parquet_bytes,
     groups_parquet_path, groups_path, read_groups_parquet, schema_json, write_groups, write_groups_parquet,
 )
-from disk_tree.find.tiers import write_tiers
-from disk_tree.listing import prepare_listing
+from disky.find.tiers import write_tiers
+from disky.listing import prepare_listing
 from test_tiers import _layer2
 
 TS = dt.datetime(2026, 7, 28, tzinfo=dt.timezone.utc)

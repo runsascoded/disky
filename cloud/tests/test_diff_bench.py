@@ -7,8 +7,8 @@ from math import isnan
 
 from click.testing import CliRunner
 
-from dt_cloud import diff_bench
-from dt_cloud.diff_bench import CV, Req, Sample, answer_digest, browser_url, random_buckets, requests_for, sign_test, st_total, summarize
+from disky_cloud import diff_bench
+from disky_cloud.diff_bench import CV, Req, Sample, answer_digest, browser_url, random_buckets, requests_for, sign_test, st_total, summarize
 
 
 def test_requests_are_the_browsers_mix():

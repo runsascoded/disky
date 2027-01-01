@@ -1,10 +1,10 @@
 """Example digest configs the digest tests run on: one per template, with
 neutral hosts and buckets. A deployment's real values live in its own
-`job/digest.yml` (passed with `-C`); the presets in `dt_cloud.digest` carry
+`job/digest.yml` (passed with `-C`); the presets in `disky_cloud.digest` carry
 template shape only."""
 from pathlib import Path
 
-from dt_cloud import digest as E
+from disky_cloud import digest as E
 
 TIB = 1024**4
 

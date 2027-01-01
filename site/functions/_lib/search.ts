@@ -30,7 +30,7 @@ import { Memo, reqOf } from './shared.js'
 import { storeKey } from './stores.js'
 import { compressors } from './zstd.js'
 
-/** The sidecars' names beside the `path` sort (`disk_tree.find.search`):
+/** The sidecars' names beside the `path` sort (`disky.find.search`):
  * v2's own directory first, else v1's. */
 export const SEARCH_FILES = {
   rows: 'path-index.rows.parquet',

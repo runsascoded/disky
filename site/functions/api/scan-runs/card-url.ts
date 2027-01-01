@@ -1,5 +1,5 @@
 // GET /api/scan-runs/card-url[?store=<key>][&theme=light][&color=<rrggbb>] — a freshly signed URL for the deployment's
-// status card (`_lib/og/deployData.ts`, open question #87), for the scan job's run thread head (`dt_cloud.nominal`):
+// status card (`_lib/og/deployData.ts`, open question #87), for the scan job's run thread head (`disky_cloud.nominal`):
 //
 //   → { url, v, expires }      viewer (the job's grant), as `/api/scan-runs`
 //     503: no `SESSION_SECRET` (nothing to sign with) or no D1

@@ -102,7 +102,7 @@ archival compaction). Refinements:
    durable SCD-2 interval substrate (Phase 2 reuses it), since the churn is so
    low (measured 1.0016 intervals/path over 15 real scans) that intervals cost
    ≈ one tier for the whole history. Shipped shape:
-   - **Producer** `dt_cloud.overtime.write_over_time_index`: the SCD-2 interval
+   - **Producer** `disky_cloud.overtime.write_over_time_index`: the SCD-2 interval
      consolidation is **pyrmts' generic kernel** (`pyrmts_engine.multiscan_duckdb
      .consolidate_parquet_duckdb` — vectorized gaps-and-islands over
      `read_parquet`, out-of-core; the primitives live in pyrmts, not cw). cw

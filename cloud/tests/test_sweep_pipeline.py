@@ -9,8 +9,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud.sweep_journal import DecisionJournal
-from dt_cloud.sweep_reviewed import execute_reviewed
+from disky_cloud.sweep_journal import DecisionJournal
+from disky_cloud.sweep_reviewed import execute_reviewed
 from test_sweep_exec import FakeClient, _decisions
 
 
@@ -101,7 +101,7 @@ def test_default_starts_all_six_buckets_with_bounded_shared_workers(tmp_path, mo
     seen = []
     active = peak = 0
     lock = threading.Lock()
-    monkeypatch.setattr("dt_cloud.sweep_pacing.BucketPacer.wait", lambda *args, **kwargs: True)
+    monkeypatch.setattr("disky_cloud.sweep_pacing.BucketPacer.wait", lambda *args, **kwargs: True)
 
     def delete(client, bucket, batch):
         nonlocal active, peak
@@ -129,9 +129,9 @@ def test_real_xml_path_wires_retry_feedback_and_commits_exact_undo_rows(tmp_path
     xml = '<DeleteResult>' + ''.join(f'<Deleted><Key>{row["name"]}</Key><VersionId>{row["generation"]}</VersionId></Deleted>' for row in rows) + '</DeleteResult>'
     http = Http([reply(429, "limited"), reply(200, xml)])
     admitted = []
-    monkeypatch.setattr("dt_cloud.sweep_xml.XmlDeleter.session", lambda self: http)
-    monkeypatch.setattr("dt_cloud.sweep_xml._sleep", lambda _: None)
-    monkeypatch.setattr("dt_cloud.sweep_pacing.BucketPacer.wait", lambda self, count, lane="http", *args: admitted.append((lane, count)) or True)
+    monkeypatch.setattr("disky_cloud.sweep_xml.XmlDeleter.session", lambda self: http)
+    monkeypatch.setattr("disky_cloud.sweep_xml._sleep", lambda _: None)
+    monkeypatch.setattr("disky_cloud.sweep_pacing.BucketPacer.wait", lambda self, count, lane="http", *args: admitted.append((lane, count)) or True)
     client = FakeClient(blobs={})
     client._credentials = None
     client.bucket = lambda name: SimpleNamespace(name=name, test_iam_permissions=client.handle.test_iam_permissions)
@@ -164,8 +164,8 @@ def test_blocked_upload_does_not_stop_feeding_deletes(tmp_path, monkeypatch):
         return [(blob, "delete") for blob in batch]
 
     monkeypatch.setattr(DecisionJournal, "_upload", blocked_upload)
-    monkeypatch.setattr("dt_cloud.sweep_reviewed.LOG_ROWS", 1000, raising=False)
-    monkeypatch.setattr("dt_cloud.sweep_pacing.BucketPacer.wait", lambda *args, **kwargs: True)
+    monkeypatch.setattr("disky_cloud.sweep_reviewed.LOG_ROWS", 1000, raising=False)
+    monkeypatch.setattr("disky_cloud.sweep_pacing.BucketPacer.wait", lambda *args, **kwargs: True)
     out = tmp_path / "run"
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(execute_reviewed, str(source), str(plan), str(out), str(tmp_path / "work"), for_real=True, client=FakeClient(blobs={}), deleter=delete, workers=2)

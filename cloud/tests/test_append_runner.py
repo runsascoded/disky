@@ -1,4 +1,4 @@
-"""`dt_cloud.append_runner`, the machinery both run stores share, where the stores' own tests don't reach: the R2 copy of
+"""`disky_cloud.append_runner`, the machinery both run stores share, where the stores' own tests don't reach: the R2 copy of
 one manifest (its runs, each run's liveness markers after the rest of it, a check, the manifest last; nothing of the
 manifest when the check fails), the Batch poll's cap, `exit_on`'s exit codes, the merge status record's R2 sink, and the
 coordinator lease."""
@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from dt_cloud import append_runner as ar
-from dt_cloud import publish as pub
-from dt_cloud import static_names as sn
+from disky_cloud import append_runner as ar
+from disky_cloud import publish as pub
+from disky_cloud import static_names as sn
 
 ROOT = "interval-store/g1"
 
@@ -142,7 +142,7 @@ def test_r2_copy_logs_what_reached_r2_even_when_a_copy_fails(monkeypatch):
 
 
 def test_batch_runner_polls_at_most_every_30s(monkeypatch):
-    from dt_cloud import batch, gcp
+    from disky_cloud import batch, gcp
 
     sleeps = []
     states = iter(["QUEUED", "RUNNING", "RUNNING", "RUNNING", "RUNNING", "SUCCEEDED"])
@@ -622,7 +622,7 @@ class _HTTPError(Exception):
 
 def _backend(states: dict[str, str], code: int = 404):
     """A job backend per region: `states[region]` the job's state there; any other region raises HTTP `code`."""
-    from dt_cloud import job_backend as jb
+    from disky_cloud import job_backend as jb
 
     class Backend:
         def __init__(self, region):
@@ -638,14 +638,14 @@ def _backend(states: dict[str, str], code: int = 404):
 @pytest.mark.parametrize("state, want", [("CANCELLED", "j CANCELLED"), ("SUCCEEDED", "j SUCCEEDED"), ("FAILED", "j FAILED"),
                                          ("RUNNING", None), ("QUEUED", None)])
 def test_job_ended_names_a_terminal_state(monkeypatch, state, want):
-    from dt_cloud import job_backend as jb
+    from disky_cloud import job_backend as jb
 
     monkeypatch.setattr(jb, "resolve", _backend({"r1": state}))
     assert ar.job_ended("p")("j", "r1") == want
 
 
 def test_job_ended_reads_a_missing_job_as_gone_and_raises_other_errors(monkeypatch):
-    from dt_cloud import job_backend as jb
+    from disky_cloud import job_backend as jb
 
     monkeypatch.setattr(jb, "resolve", _backend({}))
     assert ar.job_ended("p")("j", "r1") == "j gone"
@@ -658,7 +658,7 @@ def test_job_ended_reads_a_missing_job_as_gone_and_raises_other_errors(monkeypat
 def test_a_404_takes_the_lease_only_in_the_records_own_region(tmp_path, monkeypatch, record_region, taken):
     """The holder runs in r1, and r2's backend has no such job (404). A record naming r1 is asked in r1 (running: held);
     only a record naming r2, where the job is gone, is taken. The taker's own region never stands in for the record's."""
-    from dt_cloud import job_backend as jb
+    from disky_cloud import job_backend as jb
 
     monkeypatch.setattr(jb, "resolve", _backend({"r1": "RUNNING"}))
     monkeypatch.setenv(ar.JOB_REGION_VAR, "r2")

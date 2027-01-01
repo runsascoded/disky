@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from dt_cloud.sweep_pacing import BucketPacer, DeleteAttempt
+from disky_cloud.sweep_pacing import BucketPacer, DeleteAttempt
 
 
 class Clock:

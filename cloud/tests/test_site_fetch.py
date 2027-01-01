@@ -3,7 +3,7 @@ from http.client import IncompleteRead
 
 import pytest
 
-from dt_cloud import site
+from disky_cloud import site
 
 
 class Truncated(io.BytesIO):

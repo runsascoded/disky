@@ -6,8 +6,8 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from dt_cloud.access_attribute import attribute_day
-from dt_cloud.access_hosts import SCHEMA
+from disky_cloud.access_attribute import attribute_day
+from disky_cloud.access_hosts import SCHEMA
 
 DAY = dt.date(2026, 11, 19)
 UTC = dt.timezone.utc

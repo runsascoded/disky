@@ -1,4 +1,4 @@
-"""`dt_cloud.static_drill`: a base drill plus per-scan runs (each separately, and merged as the binary counter merges them),
+"""`disky_cloud.static_drill`: a base drill plus per-scan runs (each separately, and merged as the binary counter merges them),
 read as the Worker reads them, equals the drill rebuilt over every scan through D — every member's roots, every heavy
 directory's rollup — and every filtered view at every directory and date equals brute force. The scans are designed so the
 runs hit each hard case: classes splitting, a child entering the kept set (an existing one and a new one), a directory
@@ -16,11 +16,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from dt_cloud import static_append as sa
-from dt_cloud import static_catalog as sc
-from dt_cloud import static_drill as sd
-from dt_cloud import static_names as sn
-from dt_cloud import static_roots as sr
+from disky_cloud import static_append as sa
+from disky_cloud import static_catalog as sc
+from disky_cloud import static_drill as sd
+from disky_cloud import static_names as sn
+from disky_cloud import static_roots as sr
 
 from test_static_catalog import _gen
 from test_static_names import _coalesced_oracle, _merged, _oracle, _write
@@ -615,7 +615,7 @@ def test_history_table_bounded_open_files(tmp_path):
 import resource
 import duckdb
 import pyarrow.parquet as pq
-from dt_cloud import static_drill as sd
+from disky_cloud import static_drill as sd
 resource.setrlimit(resource.RLIMIT_NOFILE, (128, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
 sd.HISTORY_SCANS = 3
 con = duckdb.connect(config={{"threads": 4}})
@@ -1140,8 +1140,8 @@ def test_every_file_a_run_drill_writes_is_served_to_r2_but_its_dcounts():
     """`tier_files` (what a run's `drill/` holds, `fresh` and `digests` marked) against `static_names.R2_SERVED` (what
     `r2-copy` sends and `r2-verify` checks): only the newly-heavy sums' state stays GCS-only. gcs 2026-10-25: a new
     `<kind>-fresh.parquet` missing from R2 cut every later run off the Worker's drilldown, and the check passed."""
-    from dt_cloud.static_drill import DIGESTS_DELTA, FRESH_ROWS, tier_files
-    from dt_cloud.static_names import R2_SERVED
+    from disky_cloud.static_drill import DIGESTS_DELTA, FRESH_ROWS, tier_files
+    from disky_cloud.static_names import R2_SERVED
 
     meta = {"fresh": FRESH_ROWS, "digests": DIGESTS_DELTA,
             **{f"{k}_{s}": {"files": 1} for k in ("long", "short") for s in ("roots", "rollups")}}

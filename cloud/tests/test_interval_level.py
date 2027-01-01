@@ -1,4 +1,4 @@
-"""`dt_cloud.interval_level`: the level sort (`/api/diff/level`'s index) is opt-in (`build -l`, `backfill-level`); its base +
+"""`disky_cloud.interval_level`: the level sort (`/api/diff/level`'s index) is opt-in (`build -l`, `backfill-level`); its base +
 runs (merged or not) hold a fresh build's transitions exactly once; appends and compactions carry it; `backfill-level` adds
 exactly the sort a `-l` build cuts, writes nothing else, and later appends carry it."""
 from __future__ import annotations
@@ -13,9 +13,9 @@ from click.testing import CliRunner
 from test_interval_local import BASE, DATES, LAYOUT, RG, world  # noqa: F401 — the shared scans
 
 from conftest import tree_mem
-from dt_cloud import interval_level as ilv
-from dt_cloud import interval_local as il
-from dt_cloud import interval_store as ist
+from disky_cloud import interval_level as ilv
+from disky_cloud import interval_local as il
+from disky_cloud import interval_store as ist
 
 
 def _cli(cmd, args: list[str]) -> dict:
@@ -48,7 +48,7 @@ def _level(d: Path) -> Path:
 
 def _newest_runs(gen: Path) -> list[Path]:
     names = sorted(p.name for p in (gen / "manifests").iterdir())
-    from dt_cloud.append_runner import latest_key
+    from disky_cloud.append_runner import latest_key
 
     return [gen / r["key"] for r in json.loads((gen / latest_key([f"manifests/{n}" for n in names])).read_text())["runs"]]
 

@@ -2,7 +2,7 @@
 import fsspec
 import pytest
 
-from dt_cloud.listing_fetch import fetch_listing
+from disky_cloud.listing_fetch import fetch_listing
 
 
 def test_copies_shards_then_the_marker_from_a_url(tmp_path):

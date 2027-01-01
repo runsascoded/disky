@@ -16,11 +16,11 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
-from disk_tree.blobfs import read_parquet
-from disk_tree.find.aggregate_duckdb import aggregate_listing_to_parquet
-from disk_tree.listing import prepare_listing
-from dt_cloud import cascade_a2a, index as X
-from dt_cloud.sweep import Plan, build_manifest
+from disky.blobfs import read_parquet
+from disky.find.aggregate_duckdb import aggregate_listing_to_parquet
+from disky.listing import prepare_listing
+from disky_cloud import cascade_a2a, index as X
+from disky_cloud.sweep import Plan, build_manifest
 
 BUCKET = "bk"
 T0 = datetime(2026, 9, 1, tzinfo=timezone.utc)
@@ -83,10 +83,10 @@ def test_the_two_formats(layer2, codec):
     assert pq.read_schema(v2).names == [*base, "mtime_mean", "depth"]
     md = pq.read_metadata(v2)
     assert {k.decode(): v.decode() for k, v in md.metadata.items() if k != b"ARROW:schema"} == {
-        "disk_tree.listing_format": "2",
-        "disk_tree.scan_root": "s3://bk",
-        "disk_tree.implied": '{"sum_storage_class_id_2":"size"}',
-        "disk_tree.columns": json.dumps([*base, "sum_storage_class_id_2", "mtime_mean", "uri", "depth"], separators=(",", ":")),
+        "disky.listing_format": "2",
+        "disky.scan_root": "s3://bk",
+        "disky.implied": '{"sum_storage_class_id_2":"size"}',
+        "disky.columns": json.dumps([*base, "sum_storage_class_id_2", "mtime_mean", "uri", "depth"], separators=(",", ":")),
     }
     codecs = {md.row_group(g).column(c).compression for g in range(md.num_row_groups) for c in range(md.num_columns)}
     assert codecs == {codec}

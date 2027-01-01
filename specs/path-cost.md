@@ -29,7 +29,7 @@ Operation pricing per request (GCS list prices, per 1,000): regional / Autoclass
 
 ## 3. What already exists
 
-- **Request rollups** (`dt-cloud access ingest`, `disk_tree.access.aggregate`): per bucket, per path (every ancestor dir and every object), per UTC hour, per op (`GET|PUT|LIST|HEAD|DELETE|OTHER`): `n_ops`, `bytes_out`, `bytes_in`, `n_requesters`, `last_ts`, under `access/agg/<bucket>/`. Since 2026-08-13 on the marin buckets. The lossless per-request rows (`op_raw`, `user_agent`, `ts` to the microsecond) are under `access/raw/<bucket>/`.
+- **Request rollups** (`dt-cloud access ingest`, `disky.access.aggregate`): per bucket, per path (every ancestor dir and every object), per UTC hour, per op (`GET|PUT|LIST|HEAD|DELETE|OTHER`): `n_ops`, `bytes_out`, `bytes_in`, `n_requesters`, `last_ts`, under `access/agg/<bucket>/`. Since 2026-08-13 on the marin buckets. The lossless per-request rows (`op_raw`, `user_agent`, `ts` to the microsecond) are under `access/raw/<bucket>/`.
 - **Op classification**: `access_requesters.OP_CLASS_SQL` (lifecycle and deletes free; lists and writes A; reads and metadata B), already used by `access readers`.
 - **Who sent a request**: hourly VM snapshots (`access hosts`) map a requester IP to the TPU/VM holding it; `access attribute` maps that to jobs and owners (specs/access-job-attribution.md).
 - **Per-path bytes by class over time**: the interval store (the Map's path store) and the over-time index (`overtime.py`, pyrmts' interval kernel).

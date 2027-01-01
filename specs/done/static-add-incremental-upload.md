@@ -1,6 +1,6 @@
 # `static-names add`: upload after each scan, not once at the end
 
-From disky-m3, 2026-11-11. `[cloud]` (`cloud/src/dt_cloud/static_local.py`, `add_cmd`). Done 2026-11-12 (as built below).
+From disky-m3, 2026-11-11. `[cloud]` (`cloud/src/disky_cloud/static_local.py`, `add_cmd`). Done 2026-11-12 (as built below).
 
 ## Problem
 

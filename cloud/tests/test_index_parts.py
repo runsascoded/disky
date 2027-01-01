@@ -20,10 +20,10 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from disk_tree.find.bulk import SUCCESS_MARKER, write_empty_shard
-from dt_cloud.cli import main
-from dt_cloud.index_parts import SPOOL_GROUPS_ENV, Part, check_tiling, merge_path_index, split_parts
-from dt_cloud.viz import write_path_index
+from disky.find.bulk import SUCCESS_MARKER, write_empty_shard
+from disky_cloud.cli import main
+from disky_cloud.index_parts import SPOOL_GROUPS_ENV, Part, check_tiling, merge_path_index, split_parts
+from disky_cloud.viz import write_path_index
 
 UTC = dt.timezone.utc
 T0 = dt.datetime(2026, 9, 1, tzinfo=UTC)

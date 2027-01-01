@@ -1,9 +1,9 @@
-"""`dt_cloud.lifecycle`: pull / diff / push against fake S3 and GCS clients."""
+"""`disky_cloud.lifecycle`: pull / diff / push against fake S3 and GCS clients."""
 import json
 
 import pytest
 
-from dt_cloud import lifecycle as L
+from disky_cloud import lifecycle as L
 
 TTL = {"ID": "marin-ttl-1d", "Filter": {"Prefix": "tmp/ttl=1d/"}, "Status": "Enabled", "Expiration": {"Days": 1}}
 MPU = {"ID": "marin-abort-incomplete-mpu", "Filter": {"Prefix": ""}, "Status": "Enabled",

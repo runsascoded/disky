@@ -95,7 +95,7 @@ LSM-style, no server:
 
 ## Pipeline: rebuilt from primary sources on GCP Batch
 
-`dt-cloud static-names` (`cloud/src/dt_cloud/static_names.py`), driven by `job/static-names.sh` (us-east1, beside the data; the gcs job image pinned by digest; this checkout's committed `dt_cloud` tree staged content-addressed under `gs://oa-gcs-usage-dvx/static-names/src/<tree>/`), tracked by DVX stages in `static-names/<gen>/`. Nothing reads ClickHouse except the verification stages.
+`dt-cloud static-names` (`cloud/src/disky_cloud/static_names.py`), driven by `job/static-names.sh` (us-east1, beside the data; the gcs job image pinned by digest; this checkout's committed `disky_cloud` tree staged content-addressed under `gs://oa-gcs-usage-dvx/static-names/src/<tree>/`), tracked by DVX stages in `static-names/<gen>/`. Nothing reads ClickHouse except the verification stages.
 
 | Stage (DVX out) | What | Where it runs |
 |---|---|---|
@@ -112,7 +112,7 @@ Outputs: `gs://oa-gcs-usage-dvx/static-names/<gen>/{scans,ranges,shards}.json, i
 
 Run: `cd static-names/<gen> && PATH=$REPO/.venv/bin:$PATH dvx run verify-answers.json.dvc` (then `r2.dvc`).
 
-**One machine** (small deployments: the r2 demo, a laptop scan): `dt-cloud static-names build` / `add` (`cloud/src/dt_cloud/static_local.py`) chain the same stage functions in-process over a work dir and copy the result to a store dir or URL (`r2://…`): `build` = scans → ranges → coalesced versions → map/shards/sidecar → census/members/cells/short/assemble → drill (`static_drill.build_drill` over every member's roots, aliased by root-set digest) + `roots-measure/`; `add` = each pending scan as a run (`rebuild_open` from the base's `cintervals` and the runs' `cdelta`, so no state is kept between invocations), its drill run, `publish_run`, then `merge_pending`. No anchors. `cloud/tests/test_static_local.py`: the build's `cintervals/`, `chist/`, `sx/`, `sidecar/`, `sidecar.parquet` and `catalog/{cells,index}.parquet` are byte-identical to the staged stages' (`_gen`), its `drill/` to `build_drill` over the staged roots; base ⊕ the added runs (level-0 and the merged carry) has the rebuild's suffix rows, catalog bytes, first hits and brute-force answers. Measured on the r2 demo's 40 scans through 2026-10-12 (1.48M versions, 19.8M suffix rows, 54 long members holding 19.7M range rows, 26.8M short roots; laptop, 8 threads, 8 GB DuckDB limit): intervals 12 s, shards 28 s, catalog 28 s, max RSS 2.9 GB; the drill's rollups then spilled past the laptop's free disk, so the drill and `add` are measured on the ingest runner.
+**One machine** (small deployments: the r2 demo, a laptop scan): `dt-cloud static-names build` / `add` (`cloud/src/disky_cloud/static_local.py`) chain the same stage functions in-process over a work dir and copy the result to a store dir or URL (`r2://…`): `build` = scans → ranges → coalesced versions → map/shards/sidecar → census/members/cells/short/assemble → drill (`static_drill.build_drill` over every member's roots, aliased by root-set digest) + `roots-measure/`; `add` = each pending scan as a run (`rebuild_open` from the base's `cintervals` and the runs' `cdelta`, so no state is kept between invocations), its drill run, `publish_run`, then `merge_pending`. No anchors. `cloud/tests/test_static_local.py`: the build's `cintervals/`, `chist/`, `sx/`, `sidecar/`, `sidecar.parquet` and `catalog/{cells,index}.parquet` are byte-identical to the staged stages' (`_gen`), its `drill/` to `build_drill` over the staged roots; base ⊕ the added runs (level-0 and the merged carry) has the rebuild's suffix rows, catalog bytes, first hits and brute-force answers. Measured on the r2 demo's 40 scans through 2026-10-12 (1.48M versions, 19.8M suffix rows, 54 long members holding 19.7M range rows, 26.8M short roots; laptop, 8 threads, 8 GB DuckDB limit): intervals 12 s, shards 28 s, catalog 28 s, max RSS 2.9 GB; the drill's rollups then spilled past the laptop's free disk, so the drill and `add` are measured on the ingest runner.
 
 ### One machine: the drill's cost (2026-10-14)
 
@@ -330,7 +330,7 @@ Per named term (range rows): `s__marin-us-centr` 228,729 → 95,788; `1443` 182,
 
 ## Static catalog: every query without the box (gen `2026-10-08c`)
 
-`dt-cloud static-names catalog …` (`cloud/src/dt_cloud/static_catalog.py`, run on Batch as `MODULE=static_catalog job/static-names.sh run …`).
+`dt-cloud static-names catalog …` (`cloud/src/disky_cloud/static_catalog.py`, run on Batch as `MODULE=static_catalog job/static-names.sh run …`).
 
 ### Membership
 
@@ -425,7 +425,7 @@ Lookup cost from the laptop (Python, GCS, cold process): a catalog answer 0.10 s
 
 ## Drilldown for heavy terms (gen `2026-10-08c`)
 
-The catalog answers a member per bucket. The map filter needs it at **any** path P and date D (or D1 → D2): the term's match roots under P, summed by child of P. A **match root** is a first-hit row (a version of one owner slice of a path, depth ≥ 1, its lowercase name contains `q`, its lowercase parent path does not, live on D). If P's own lowercase path contains `q`, a root at or above P covers the whole subtree and the filtered view is the plain one. Light terms (≤ V range rows) are read from the suffix range directly; this section is the members: the 82,616 long ones and the 16,897 one- and two-character literals. Code: `cloud/src/dt_cloud/static_roots.py` (`dt-cloud static-names roots …`), tests `cloud/tests/test_static_roots.py`.
+The catalog answers a member per bucket. The map filter needs it at **any** path P and date D (or D1 → D2): the term's match roots under P, summed by child of P. A **match root** is a first-hit row (a version of one owner slice of a path, depth ≥ 1, its lowercase name contains `q`, its lowercase parent path does not, live on D). If P's own lowercase path contains `q`, a root at or above P covers the whole subtree and the filtered view is the plain one. Light terms (≤ V range rows) are read from the suffix range directly; this section is the members: the 82,616 long ones and the 16,897 one- and two-character literals. Code: `cloud/src/disky_cloud/static_roots.py` (`dt-cloud static-names roots …`), tests `cloud/tests/test_static_roots.py`.
 
 ### Measured: how many roots
 
@@ -570,8 +570,8 @@ Nothing on the query path: catalog lookups are static (`mega-index.md`), rare te
 - `job/ch-store/static-name-proto.sql`: the prototype build (prefixes `541`, `nk0`, `48.`, `gof`).
 - `job/ch-store/static-name-query.py`: the one-range reader and per-date answers.
 - `job/ch-store/static-name-term-stats.sh`, `static-name-terms.txt`: the per-term table.
-- `cloud/src/dt_cloud/static_names.py` (`dt-cloud static-names …`), `cloud/tests/test_static_names.py`, `job/static-names.sh`, `job/static-names/{ch-answers.py,terms.txt}`, `static-names/<gen>/*.dvc` (the DVX stages).
-- `cloud/src/dt_cloud/static_catalog.py` (`dt-cloud static-names catalog …`), `cloud/tests/test_static_catalog.py`, `job/static-names/{catalog-terms.py,catalog-terms.txt,catalog-ch-terms.txt}`.
-- `cloud/src/dt_cloud/static_roots.py` (`dt-cloud static-names roots …`; Batch `MODULE=static_roots`), `cloud/tests/test_static_roots.py`, `job/static-names/{drill-terms.txt,drill-cases.jsonl}`; stages `static-names/2026-10-08c/{roots-measure,drill-aliases,drill-long,drill-short,drill}.json`, `drill-{answers,brute}.jsonl`, `verify-drill.json`.
+- `cloud/src/disky_cloud/static_names.py` (`dt-cloud static-names …`), `cloud/tests/test_static_names.py`, `job/static-names.sh`, `job/static-names/{ch-answers.py,terms.txt}`, `static-names/<gen>/*.dvc` (the DVX stages).
+- `cloud/src/disky_cloud/static_catalog.py` (`dt-cloud static-names catalog …`), `cloud/tests/test_static_catalog.py`, `job/static-names/{catalog-terms.py,catalog-terms.txt,catalog-ch-terms.txt}`.
+- `cloud/src/disky_cloud/static_roots.py` (`dt-cloud static-names roots …`; Batch `MODULE=static_roots`), `cloud/tests/test_static_roots.py`, `job/static-names/{drill-terms.txt,drill-cases.jsonl}`; stages `static-names/2026-10-08c/{roots-measure,drill-aliases,drill-long,drill-short,drill}.json`, `drill-{answers,brute}.jsonl`, `verify-drill.json`.
 - Built data: `gs://oa-gcs-usage-dvx/static-names/{2026-10-08,2026-10-08c}/` and R2 `oa-gcs-usage-index` `static-names/{2026-10-08,2026-10-08c}/`; intermediates in `gs://oa-gcs-usage-scratch/static-names/` (7-day expiry).
 - Prototype data: `default.sx_names`, `default.sx_rows`, `default.sx_proto` on the VM; `gs://oa-gcs-usage-dvx/scratch/bench/ch-store/static/sx-{4096,16384}.parquet` (1.5 GiB).

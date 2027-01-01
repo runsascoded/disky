@@ -1,4 +1,4 @@
-"""`dt-cloud non-live` (`dt_cloud.non_live`, specs/non-live-bytes.md phase 1): per bucket and class, the bytes the
+"""`dt-cloud non-live` (`disky_cloud.non_live`, specs/non-live-bytes.md phase 1): per bucket and class, the bytes the
 listing of current objects misses, from fake provider clients (the calls each class makes, paged as the APIs page)."""
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud import non_live as nl
+from disky_cloud import non_live as nl
 
 
 def T(day: int, hour: int = 0) -> datetime:

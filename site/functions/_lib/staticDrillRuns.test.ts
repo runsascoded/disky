@@ -13,7 +13,7 @@ vi.setConfig({ testTimeout: 300_000 })
 
 // The drilldown's runs (`staticDrill.ts` over base ⊕ runs) on `fixtures/static-drill-runs/` (`gen.py`): a base
 // generation's `drill/` over three scans and two runs' `deltas/<scan>/drill/` on one day (`2026-08-04T0600`,
-// `2026-08-04T1800`), built by `dt_cloud.static_drill` (R = 3, K = 2; 4-row base and 2-row run groups), the runs
+// `2026-08-04T1800`), built by `disky_cloud.static_drill` (R = 3, K = 2; 4-row base and 2-row run groups), the runs
 // covering a class split, kept-set entries and a leaver (full headers), newly heavy directories, new members,
 // closes and resurrection. Every view at every directory on every scan is checked against brute force from the
 // versions, and the dispatch and rollup headers against the Python reader (`TieredDrill`).

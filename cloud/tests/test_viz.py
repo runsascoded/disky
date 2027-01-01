@@ -16,8 +16,8 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from dt_cloud.viz import write_path_index
-from dt_cloud.cli import main
+from disky_cloud.viz import write_path_index
+from disky_cloud.cli import main
 
 STORE_COLS = [
     "path", "usr", "size", "depth", "kind", "n_files", "n_children", "n_desc", "mtime", "mtime_mean", "created", "last_read",
@@ -337,7 +337,7 @@ def _state(*keys: str) -> bytes:
 def test_r2_state_inputs_follows_an_aggregate_superseded_under_the_read(tmp_path: Path):
     """The collector publishes a state, then deletes what it superseded: a reader of the old state finds a key gone,
     re-reads, and fetches only the replacement. The result is the newer state's aggregates, nothing of the old one's."""
-    from dt_cloud.cli import r2_state_inputs
+    from disky_cloud.cli import r2_state_inputs
 
     archive = {"agg/h00-r1.json": b"h00", "agg/h01-r2.json": b"h01 new"}
     states = [_state("agg/h00-r1.json", "agg/h01-r1.json"), _state("agg/h00-r1.json", "agg/h01-r2.json")]
@@ -361,7 +361,7 @@ def test_r2_state_inputs_follows_an_aggregate_superseded_under_the_read(tmp_path
 
 def test_r2_state_inputs_refuses_an_aggregate_that_stays_missing(tmp_path: Path):
     """A key every state keeps naming is a broken archive, not a race: bounded re-reads, then the error."""
-    from dt_cloud.cli import R2_STATE_READS, r2_state_inputs
+    from disky_cloud.cli import R2_STATE_READS, r2_state_inputs
 
     reads = []
 
@@ -675,7 +675,7 @@ def test_dir_cache_from_before_the_store_is_rebuilt(tmp_path: Path, listing: str
     """A `dir-stats.parquet` written by the dir-only writer (no `mtime_max` /
     `created_max`) is a miss: the rollup is recomputed from the listing and
     the cache rewritten with the store's columns."""
-    from dt_cloud.viz import DIR_STATS_COLS
+    from disky_cloud.viz import DIR_STATS_COLS
 
     cache = tmp_path / "dir-cache"
     write_path_index((listing,), tmp_path / "cold", "2026-07-20", dir_cache=cache)
@@ -854,7 +854,7 @@ def test_object_versions_reach_both_path_index_sorts(tmp_path: Path, listing: st
 
 def test_r2_read_checkpoint_preserves_index_and_observation_window(tmp_path: Path, listing: str, attribution: str) -> None:
     """A hot key's old read cannot disappear from the observed window when its closed rows coalesce."""
-    from dt_cloud.r2_checkpoint import sync
+    from disky_cloud.r2_checkpoint import sync
 
     archive = tmp_path / 'archive'
     old = _r2_agg_file(archive, TS['d0702'], 'unsampled', [('users/rw/ckpt/x', 'GetObject', 2)])

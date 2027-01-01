@@ -1,4 +1,4 @@
-"""`dt_cloud.scan_dag`: a scan's DAG built from its profile (specs/orchestrator-abstraction.md §1), and
+"""`disky_cloud.scan_dag`: a scan's DAG built from its profile (specs/orchestrator-abstraction.md §1), and
 `scan_dag_nf`'s rendering of it as `scan.nf` (§2; a golden file). That Nextflow runs the rendered file as this graph is
 `test_scan_nf.py`'s (`-preview` reduced by `run_dag`)."""
 from __future__ import annotations
@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from dt_cloud.scan_dag import Call, Node, ScanDag, Task, build, only, resources
-from dt_cloud.scan_dag_nf import body, render
-from dt_cloud.scan_profile import Disk, Machine, load, parse
+from disky_cloud.scan_dag import Call, Node, ScanDag, Task, build, only, resources
+from disky_cloud.scan_dag_nf import body, render
+from disky_cloud.scan_profile import Disk, Machine, load, parse
 
 FIX = Path(__file__).parent / "fixtures" / "scan_profiles"
 REPO = Path(__file__).resolve().parents[2]

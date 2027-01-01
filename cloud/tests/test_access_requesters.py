@@ -4,7 +4,7 @@ import datetime as dt
 
 import duckdb
 
-from dt_cloud.access_requesters import day_parts, part_window, rollup_day
+from disky_cloud.access_requesters import day_parts, part_window, rollup_day
 
 UTC = dt.timezone.utc
 
@@ -63,8 +63,8 @@ def test_cli_writes_each_day_and_skip_existing_rolls_again_once_the_ingest_adds_
     (gcs 2026-11-17: the next morning's rollup ran before the day's last ten hours were ingested, and `-s` kept it)."""
     from click.testing import CliRunner
 
-    from dt_cloud.access_requesters import written_parts
-    from dt_cloud.cli import main
+    from disky_cloud.access_requesters import written_parts
+    from disky_cloud.cli import main
 
     root = tmp_path / "access"
     ua = "python-gcsfs/2026.1.0"
@@ -113,7 +113,7 @@ def test_rollup_day_hourly_groups_each_utc_hour(tmp_path):
 
 def test_written_parts_of_a_rollup_without_them_is_none(tmp_path):
     """A rollup written before rollups recorded their parts (or none at all) reads as None, so `-s` rolls it again."""
-    from dt_cloud.access_requesters import written_parts
+    from disky_cloud.access_requesters import written_parts
 
     old = tmp_path / "old.parquet"
     duckdb.sql(f"COPY (SELECT 1 AS n) TO '{old}' (FORMAT parquet)")
@@ -124,7 +124,7 @@ def test_readers_prices_each_group_by_operation_class(tmp_path):
     """`readers`: per group, Class A (listings: a bucket-root GET; writes) and Class B (object reads) requests per day,
     priced at list prices; deletes and the bucket's lifecycle engine (Autoclass moves) free; groups past `top` folded
     into one row."""
-    from dt_cloud.access_requesters import readers
+    from disky_cloud.access_requesters import readers
 
     def day(name, rows):
         con = duckdb.connect()
