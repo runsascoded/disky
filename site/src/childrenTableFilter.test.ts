@@ -6,7 +6,7 @@ import { type CoverItem, type RowMatches, rowMatchesOf } from './filterCover'
 
 // The table's own logic under a filter, with its surroundings stubbed: the selection is preset (`selected`),
 // and the assign / trash controls render what they would send.
-const { selected, staged, acts, planItems, planStats } = vi.hoisted(() => ({ selected: new Set<string>(), staged: [] as string[][], acts: [] as { resolve: () => Promise<unknown> }[], planItems: [] as { prefix: string; kind?: 'prefix' | 'object' }[], planStats: { current: undefined as Record<string, { bytes: number; objects: number }> | undefined } }))
+const { selected, staged, acts, planItems, planStats, rowClass } = vi.hoisted(() => ({ selected: new Set<string>(), staged: [] as string[][], acts: [] as { resolve: () => Promise<unknown> }[], planItems: [] as { prefix: string; kind?: 'prefix' | 'object' }[], planStats: { current: undefined as Record<string, { bytes: number; objects: number }> | undefined }, rowClass: { of: undefined as ((i: number) => string) | undefined } }))
 vi.mock('./auth', () => ({ useCanAssign: () => true, useCanStage: () => true }))
 vi.mock('./store', () => ({ useStore: () => ({ staging: true, owners: true }) }))
 vi.mock('./plans', () => ({
@@ -41,7 +41,9 @@ vi.mock('./AssignSelect', () => ({ AssignSelect: ({ items, label }: { items: unk
 vi.mock('./rowSelection', () => ({
   useRowSelectionKeys: () => ({}),
   useRowSelection: <T,>(rows: readonly T[], key: (r: T) => string) => ({
-    selected, isSelected: (r: T) => selected.has(key(r)), toggle: () => {}, rowRef: () => () => {}, rowProps: () => ({}),
+    selected, isSelected: (r: T) => selected.has(key(r)), toggle: () => {}, rowRef: () => () => {},
+    // The selection's own row classes (use-kbd's `cur` / `sel`), preset per test (`rowClass`).
+    rowProps: (i: number) => (rowClass.of ? { className: rowClass.of(i) } : {}),
     pageAll: false, togglePage: () => {}, clear: () => {}, cursor: 0, cursorRow: rows[0],
   }),
 }))
@@ -79,7 +81,7 @@ const assigns = (html: string) => [...html.matchAll(/data-assign="([^"]*)" data-
 const checkboxes = (html: string) => rows(html).map(r => /<td class="col-sel">(.*?)<\/td>/.exec(r)?.[1] === '' ? 'no box' : 'box')
 const actionsCell = (row: string) => /<td class="actions">(.*)<\/td>$/.exec(row)?.[1] ?? ''
 
-beforeEach(() => { selected.clear(); staged.length = 0; acts.length = 0; asked.length = 0; planItems.length = 0; planStats.current = undefined })
+beforeEach(() => { selected.clear(); staged.length = 0; acts.length = 0; asked.length = 0; planItems.length = 0; planStats.current = undefined; rowClass.of = undefined })
 
 describe('the children table under a filter', () => {
   it('a row holding exactly one match shows the path to it (as its tile); several: its name and how many; none: its name', () => {
@@ -177,6 +179,18 @@ describe('the children table under a filter', () => {
       ['x1.mp3', 'staged'], ['x2.mp3', 'trash'], ['x3.mp3', 'trash'], ['sub', 'staged'], ['keep · 1 staged', 'trash'],
     ])
     expect([...html.matchAll(/<tr([^>]*)>/g)].map(([, a]) => /class="([^"]*)"/.exec(a)?.[1] ?? '')).toEqual(['', 'staged', '', '', 'staged', '', 'total-row'])
+  })
+
+  it('a row keeps the selection\'s classes beside its own: the cursor and selected rows are drawn so, staged or not', () => {
+    const show = (node.children![1].children![0])
+    planItems.push({ prefix: 'gs://marin-us-central1/show/x1.mp3', kind: 'object' }, { prefix: 'gs://marin-us-central1/show/sub/' })
+    rowClass.of = i => ['cur sel', 'sel', '', ''][i]
+    const html = renderToStaticMarkup(createElement(ChildrenTable, {
+      node: { ...show, children: [...show.children!, { name: 'sub', kind: 'dir', bytes: 1, objects: 1 }] }, segs: ['marin-us-central1', 'show'], scheme: 'gs://',
+      ownerIdx: { assignmentOf: () => null } as never, onOpen: () => {}, onOpenObject: () => {},
+    }))
+    expect(rows(html).map(name)).toEqual(['x1.mp3', 'x2.mp3', 'x3.mp3', 'sub'])
+    expect([...html.matchAll(/<tr([^>]*)>/g)].map(([, a]) => /class="([^"]*)"/.exec(a)?.[1] ?? '')).toEqual(['', 'cur sel staged', 'sel', '', 'staged', 'total-row'])
   })
 
   it('an item the newest scan holds nothing under (deleted, as `/staged` settles it) is not marked or counted', () => {

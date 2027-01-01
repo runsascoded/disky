@@ -366,13 +366,17 @@ export function ChildrenTable({ node, segs, scheme, bucketSchemes, scan, flatOk 
             // A row's hover is intent to act on it (under a filter: its matches are fetched after a short dwell).
             // A flat row brushes the node's child it sits in.
             const child = flat ? k.name.split('/')[0] : k.name
-            const enter = () => { onBrush?.(child); if (filter) setHovered(k.name) }
-            const leave = () => { onBrush?.(null); if (filter) setHovered(h => (h === k.name ? null : h)) }
+            // The selection's row props (its `cur` / `sel` classes, click, hover) composed with the row's own: a row's
+            // class and hover add to the selection's, never replace them.
+            const rp = si >= 0 && showSel ? sel.rowProps(si) : undefined
+            const enter = () => { rp?.onMouseEnter?.(); onBrush?.(child); if (filter) setHovered(k.name) }
+            const leave = () => { rp?.onMouseLeave?.(); onBrush?.(null); if (filter) setHovered(h => (h === k.name ? null : h)) }
+            const cls = [rp?.className, mark && mark.as !== 'inside' ? 'staged' : ''].filter(Boolean).join(' ')
             return (
-              <tr key={k.name} ref={si >= 0 ? sel.rowRef(si) : undefined} {...(si >= 0 && showSel ? sel.rowProps(si) : {})}
+              <tr key={k.name} ref={si >= 0 ? sel.rowRef(si) : undefined} {...rp}
                 {...((onBrush || filter) && !synthetic ? { onMouseEnter: enter, onMouseLeave: leave } : {})}
                 data-brushed={(!flat && brush === k.name) || undefined}
-                className={mark && mark.as !== 'inside' ? 'staged' : undefined}>
+                className={cls || undefined}>
                 {showSel && <td className="col-sel" onClick={e => { e.stopPropagation(); if (si >= 0 && !(e.target as HTMLElement).closest('input')) sel.toggle(si) }}>{si >= 0 && <input type="checkbox" aria-label={`select ${label}`} checked={sel.isSelected(k)} onChange={() => sel.toggle(si)} />}</td>}
                 <td className="prefix">
                   {(() => {
