@@ -225,18 +225,18 @@ function leaves(n: DiffNode, out: DiffNode[] = []): DiffNode[] {
 const COUNT_H = 110
 const COUNT = '#e3b341'
 
-/** A count in a few characters: whole below 10,000 (`9,120`), else three significant figures and a suffix (`812K`,
+/** A count in a few characters: whole below 10,000 (`9,120`), else `sf` significant figures (three) and a suffix (`812K`,
  *  `1.24M`, `3.1B`). */
-export function fmtCount(n: number): string {
+export function fmtCount(n: number, sf = 3): string {
   const a = Math.abs(n)
   if (a < 10_000) return Math.round(n).toLocaleString('en-US')
   const units = [[1e3, 'K'], [1e6, 'M'], [1e9, 'B'], [1e12, 'T']] as const
   for (let i = units.length - 1; i >= 0; i--) {
     const [div, s] = units[i]
     if (a < div) continue
-    const v = Number((n / div).toPrecision(3))
+    const v = Number((n / div).toPrecision(sf))
     // 999,999 rounds to 1,000K: the next unit up says it
-    return Math.abs(v) >= 1000 && i + 1 < units.length ? `${Number((n / units[i + 1][0]).toPrecision(3))}${units[i + 1][1]}` : `${v}${s}`
+    return Math.abs(v) >= 1000 && i + 1 < units.length ? `${Number((n / units[i + 1][0]).toPrecision(sf))}${units[i + 1][1]}` : `${v}${s}`
   }
   return String(n)
 }
@@ -255,10 +255,12 @@ function countSvg(d: DigestCardInput, x0: number, y0: number, w: number, h: numb
   const Y = (v: number) => y0 + h - ((v - lo) / (hi - lo)) * h
   out.push(`<rect x="${r1(left)}" y="${r1(y0)}" width="${r1(pw)}" height="${r1(h)}" fill="${PANEL}"/>`)
   out.push(...monthShade(d, f, y0, h, false))
-  for (const v of ticks) {
-    if (v < lo || v > hi) continue
+  const shown = ticks.filter(v => v >= lo && v <= hi)
+  // the fewest digits (from three) that tell the ticks apart: 1.36M, 1.365M, 1.37M
+  const sf = [3, 4, 5, 6].find(n => new Set(shown.map(v => fmtCount(v, n))).size === shown.length)
+  for (const v of shown) {
     out.push(`<line x1="${r1(left)}" x2="${r1(left + pw)}" y1="${r1(Y(v))}" y2="${r1(Y(v))}" stroke="${LINE}" stroke-width="1"/>`)
-    out.push(text(left - 6, Y(v) + 4, fmtCount(v), 11, { fill: INK3, anchor: 'end' }))
+    out.push(text(left - 6, Y(v) + 4, fmtCount(v, sf), 11, { fill: INK3, anchor: 'end' }))
   }
   out.push(...mondays(d, X, y0 + h))
   out.push(text(left + 6, y0 + 14, 'objects', 11, { fill: INK3 }))
