@@ -74,7 +74,7 @@ describe('sweepScript — the Batch container\'s bash', () => {
   })
   it('real without a dry run, explicit adaptive pacing, an R2 hold store: only the manifest reads through `r2_profile`', () => {
     const run = `gs://my-data/sweep/runs/${jobId}`
-    const R2_MAIN = `python -c 'from os import environ; from dt_cloud.scan_steps import r2_profile; env = dict(environ); r2_profile(env); environ.update(env); from dt_cloud.cli import main; main()'`
+    const R2_MAIN = `python -c 'from os import environ; from disky_cloud.scan_steps import r2_profile; env = dict(environ); r2_profile(env); environ.update(env); from disky_cloud.cli import main; main()'`
     expect(sweepScript({ cfg: CFG, mode: 'real', jobId, buckets: [E1], plan: planJsonPath(CFG, jobId), store: 'r2://my-index', pacing: 'adaptive', minSoftDeleteDays: 7 }).split('\n')).toEqual([
       'set -euo pipefail',
       trap,
@@ -144,7 +144,7 @@ describe('sweepJobSpec — the Batch spec every gcs executor job shares (a run, 
 
 describe('a dispatched run\'s hold store (`sweep manifest -i`)', () => {
   const B1 = 'my-bucket'
-  const R2_MAIN = `python -c 'from os import environ; from dt_cloud.scan_steps import r2_profile; env = dict(environ); r2_profile(env); environ.update(env); from dt_cloud.cli import main; main()'`
+  const R2_MAIN = `python -c 'from os import environ; from disky_cloud.scan_steps import r2_profile; env = dict(environ); r2_profile(env); environ.update(env); from disky_cloud.cli import main; main()'`
   const SHARED_VARS = {
     USER: 'ann', CLOUDFLARE_ACCOUNT_ID: 'acct', DATA_BUCKET: 'my-data', D1_DB_ID: 'd1-id', D1_DB_NAME: 'my-db', SITE_URL: 'https://site.test',
   }

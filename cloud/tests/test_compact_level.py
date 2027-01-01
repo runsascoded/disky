@@ -172,7 +172,7 @@ def test_merge_jobs_pass_the_level(level, arg):
     assert spec["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["commands"][1] == _py("static_merge", "carry", "-g", GEN, "-L", arg)
     _, spec = IvFake(["2026-08-03"], compact_level=level).runner().merge_job("2026-08-04")
     assert spec["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["commands"][1] == (
-        f"set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m dt_cloud.interval_append carry -L {arg} -M 90GB -p 16 "
+        f"set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m disky_cloud.interval_append carry -L {arg} -M 90GB -p 16 "
         "-b data -g g1 -R g0 -S scr -m /gcs/data")
 
 

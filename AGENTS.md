@@ -446,11 +446,10 @@ cd site && pnpm dev
 
 **The old import names** (`specs/disky-rename.md` step 4): `disk_tree` and `dt_cloud` are stub packages (`src/disk_tree/`,
 `cloud/src/dt_cloud/`) that alias the new ones (`disky.renamed`): every `dt_cloud.X` is the module `disky_cloud.X` itself,
-and `python -m dt_cloud.X` runs it. A command an image runs still says `dt_cloud`, since every image answers to that name,
-built before the rename or after, and a site or coordinator can be newer than the image it sends to:
-`append_runner.IMAGE_PKG` (stage tasks; a staged tree runs under its own dir's name), `job/static-names.sh SRC=image`, the
-site's sweep dispatchers (`R2_DT_CLOUD`, `planSweepScript`). They switch to `disky_cloud`, and the stubs go, once every
-deployment's live image has the rename.
+and `python -m dt_cloud.X` runs it. Every deployment's live image has the rename, so commands an image runs say
+`disky_cloud` (`append_runner.IMAGE_PKG`, `job/static-names.sh SRC=image`, the site's sweep dispatchers `R2_DT_CLOUD_CLI`
+and `planSweepScript`). The stubs go once nothing still sends `dt_cloud`: each deployment's released site and its
+scheduled job bodies (cron, `BatchCron`).
 
 ## Data Flow
 

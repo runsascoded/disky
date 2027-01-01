@@ -207,9 +207,9 @@ run)
   if [ -n "${COMMAND:-}" ]; then
     cmd=$COMMAND
   elif [ "${SRC:-}" = image ]; then
-    # `dt_cloud`: the package's name every image answers to, built before the rename or after (`disky.renamed`)
+    # the image's own `disky_cloud` (every deployment's live image has the rename)
     cmd="set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && \
-python3 -u -m dt_cloud.${MODULE:-static_names} $KIND $MOUNT_ARG $(printf '%q ' "$@")"
+python3 -u -m disky_cloud.${MODULE:-static_names} $KIND $MOUNT_ARG $(printf '%q ' "$@")"
   else
     SRC=${SRC:-$(stage_src)}
     PYRMTS=$(stage_pyrmts)

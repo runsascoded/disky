@@ -10,7 +10,7 @@ from disky_cloud import static_merge as M
 
 OLD = "us-central1-docker.pkg.dev/p/r/scan@sha256:" + "a" * 64
 NEW = "us-central1-docker.pkg.dev/p/r/scan@sha256:" + "b" * 64
-def compact(pkg: str = "dt_cloud") -> str:
+def compact(pkg: str = "disky_cloud") -> str:
     """The raced compaction's command: as an image runs it (`append_runner.IMAGE_PKG`), or a staged tree's name."""
     return (f"python3 -u -m {pkg}.static_merge compact -g 2026-10-15cw.c003 -S scratch-b -C level:5 -r -j 8 -D 8 -A 8 -L 8 "
             "-M 270GB -p 48 -m /gcs/data-b")
@@ -22,7 +22,7 @@ LABELS = {"app": "disky", "deployment": "cw", "component": "static-names", "stag
           "batch-job-id": "sn-compact-x", "scan_id": "2026-11-26t1802"}
 
 
-def job(pkg: str = "dt_cloud") -> dict:
+def job(pkg: str = "disky_cloud") -> dict:
     return {
         "name": "projects/p/locations/us-east1/jobs/sn-compact-x",
         "uid": "u",
@@ -55,7 +55,7 @@ RACE_LABELS = {"app": "disky", "deployment": "cw", "component": "static-names", 
 @pytest.mark.parametrize("pkg", ["dt_cloud", "disky_cloud"])
 @pytest.mark.parametrize("adopt", [False, True])
 def test_race_spec_clones_the_compaction_onto_the_new_image(adopt: bool, pkg: str):
-    """Under either package name (`disky.renamed`): a compaction an image runs says `dt_cloud`, a staged tree its own."""
+    """Under either package name: a compaction an image runs says `disky_cloud` (`dt_cloud` in one submitted before the switch), a staged tree its own."""
     spec = M.race_spec(job(pkg), NEW, name="sn-race-2026-10-15cw-c004-r1717", root=ROOT, through="fold/spilled", adopt=adopt,
                        scratch="scratch-b", bucket="data-b")
     tail = (f" && rm -rf /stage/tmp/compact-probe /stage/out/gen && python3 -u -m {pkg}.static_merge race-adopt "

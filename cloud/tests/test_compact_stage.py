@@ -136,7 +136,7 @@ def test_compact_jobs_run_long_on_standard_vms():
     sr = _static_runner(1).compact_jobs("2026-10-10")
     assert ([shape(s) for _, s in iv], [shape(s) for _, s in sr]) == (
         [("compact", "STANDARD", 0, f"{ar.LONG_RUN_S}s")], [("compact", "STANDARD", 0, f"{ar.LONG_RUN_S}s"), ("compact-r2", "SPOT", 3, f"{ar.MAX_RUN_S}s")])
-    assert iv[0][1]["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["commands"][1].split("dt_cloud.interval_append ")[1] == (
+    assert iv[0][1]["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["commands"][1].split("disky_cloud.interval_append ")[1] == (
         f"compact -C level:1 -r -j 4 -M 90GB -p 16 {COMMON} -m /gcs/data")
 
 
@@ -222,7 +222,7 @@ def _compact_params(command: str) -> dict:
     bucket, from the job's env)."""
     from disky_cloud.static_merge import compact_cmd
 
-    args = command.split("dt_cloud.static_merge compact ", 1)[1].split()
+    args = command.split("disky_cloud.static_merge compact ", 1)[1].split()
     return compact_cmd.make_context("compact", ["-b", "data", *args]).params
 
 
@@ -607,7 +607,7 @@ def test_the_fold_fan_outs_helper_job_is_a_real_stage_job_named_by_the_compactio
     v = group["taskSpec"]["environment"]["variables"]
     assert {k: v.get(k) for k in ("DT_RECORD_SCAN", "DT_RECORD_GEN", "DT_JOB_NAME")} == {"DT_RECORD_SCAN": "2026-10-23T0702",
                                                                                     "DT_RECORD_GEN": f"static-names/{r.cfg.gen}", "DT_JOB_NAME": name}
-    args = cmd.split("dt_cloud.static_merge fold-shard ", 1)[1].split()
+    args = cmd.split("disky_cloud.static_merge fold-shard ", 1)[1].split()
     params = fold_shard_cmd.make_context("fold-shard", args).params
     assert params == {"checkpoint": url, "index": None, "jobs": 5, "mem": "180GB", "threads": 32, "plan": "folded/plan-2.json", "tmp": "/stage/tmp/fold-shard",
                       "code": "c0de"}

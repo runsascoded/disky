@@ -51,8 +51,8 @@ def site_commands() -> list[str]:
 
 
 def test_the_sites_job_commands_run():
-    """They name `dt_cloud`: older images have only that, newer ones the alias. Each runs `dt-cloud`'s CLI here."""
+    """They name `disky_cloud` (every live image has the rename). Each runs `dt-cloud`'s CLI here."""
     cmds = site_commands()
-    assert [c.count("from dt_cloud.") for c in cmds] == [2, 2]
+    assert [(c.count("from disky_cloud."), c.count("from dt_cloud.")) for c in cmds] == [(2, 0), (2, 0)]
     ref = run("-m", "disky_cloud.cli", "--help")[1].split("\n")[1:]
     assert [(code, out.split("\n")[1:] == ref) for code, out, _ in (run("-c", c, "--help") for c in cmds)] == [(0, True), (0, True)]

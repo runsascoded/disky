@@ -1477,9 +1477,9 @@ def merge_pending(store: RunStore, carry: Carry, mount: Path, *, tmp: Path, owne
 # ── Batch ──────────────────────────────────────────────────────────────────
 
 
-#: The package's name in a command an image runs: the name from before the rename (`dt_cloud`, `disky.renamed`), which
-#: every image answers to, built before it or after, so a coordinator newer than the profile's image still reaches it.
-IMAGE_PKG = "dt_cloud"
+#: The package's name in a command an image runs. Every deployment's live image has the rename; a staged tree still
+#: runs under its own dir's name (`task_pkg`), which is `dt_cloud` only in a tree staged before it.
+IMAGE_PKG = "disky_cloud"
 
 
 def task_pkg(p: Profile) -> str:

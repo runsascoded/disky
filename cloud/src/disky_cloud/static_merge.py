@@ -826,7 +826,7 @@ def race_probe_cmd(compact_cmd: str, *, scratch: str, bucket: str, root: str, th
                        "-K", f"{root}/ck", "-R", f"gs://{scratch}", "-t", through, "-U", f"{root}/upload", "-u", f"{root}/report.json"])
 
 
-#: A compaction's command, under either of the package's names (`disky.renamed`): an image submits it as `dt_cloud`.
+#: A compaction's command, under either of the package's names: an image submits it as `disky_cloud` (`dt_cloud` before 01-01's switch).
 RACE_COMPACT = re.compile(r"python3 -u -m (disky_cloud|dt_cloud)\.static_merge compact ")
 
 

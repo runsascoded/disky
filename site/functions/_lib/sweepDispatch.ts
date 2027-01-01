@@ -86,7 +86,7 @@ export const sweepScript = ({ cfg, mode, jobId, buckets, plan, store, reviewed, 
   if (!Number.isInteger(minDays) || minDays < 0) throw new Error('invalid soft-delete minimum')
   const run = runDir(cfg, jobId)
   const bflags = buckets.map(b => `-b ${b}`).join(' ')
-  const manifest = (out: string) => `${store.startsWith('r2://') ? R2_DT_CLOUD : 'dt-cloud'} sweep manifest -d "$SWEEP_DATE" --plan "${plan}" ${bflags} -i "${store}" -o "${out}"`
+  const manifest = (out: string) => `${store.startsWith('r2://') ? R2_DT_CLOUD_CLI : 'dt-cloud'} sweep manifest -d "$SWEEP_DATE" --plan "${plan}" ${bflags} -i "${store}" -o "${out}"`
   const pipeline = (command: string, work: string, source: string) =>
     `dt-cloud sweep ${command} -e xml -j 64 -B ${Math.max(1, Math.min(6, buckets.length))} -c ${pacing} -r 8000 -s ${minDays} ${bflags} -p "${plan}" -o "${run}" -w ${work} --for-real "${source}"`
   // A dry run re-lists each manifest dir to predict decisions. A real run deletes exact generations with no relist: a dry
@@ -99,9 +99,8 @@ export const sweepScript = ({ cfg, mode, jobId, buckets, plan, store, reviewed, 
 }
 
 /** `dt-cloud`, reading an `r2://` store: `r2_profile` turns the job's `R2_*` env into the credentials and endpoint a store
- * read takes. Under the package's old import name `dt_cloud`, which every image answers to (newer ones through
- * `disky.renamed`'s alias), since a site and its image are released apart. */
-const R2_DT_CLOUD = `python -c 'from os import environ; from dt_cloud.scan_steps import r2_profile; env = dict(environ); r2_profile(env); environ.update(env); from dt_cloud.cli import main; main()'`
+ * read takes. */
+const R2_DT_CLOUD_CLI = `python -c 'from os import environ; from disky_cloud.scan_steps import r2_profile; env = dict(environ); r2_profile(env); environ.update(env); from disky_cloud.cli import main; main()'`
 
 /** The trap every gcs executor job sets: on exit (success or failure) ping
  * the site's `/api/sweep/jobs` with the job's read grant. */

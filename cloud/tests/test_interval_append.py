@@ -1073,11 +1073,11 @@ def test_jobs_are_the_profiles_and_carry_the_cost_label(monkeypatch):
         assert spec["labels"] == {**want, "scan_id": scan.lower(), "stage": stage, "purpose": "interval-store", "gen": "g1", **upkeep}
     cmd = lambda s: s["taskGroups"][0]["taskSpec"]["runnables"][0]["container"]["commands"][1]  # noqa: E731
     assert [s["taskGroups"][0]["taskCount"] for s in (ranges, publish, r2, merge)] == [2, 1, 1, 1]
-    assert cmd(ranges) == ("set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m dt_cloud.interval_append ranges "
+    assert cmd(ranges) == ("set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m disky_cloud.interval_append ranges "
                            "-d 2026-08-04 -n 2 -M 90GB -p 16 -b data -g g1 -R g0 -S scr -m /gcs/data")
-    assert cmd(r2) == ("set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m dt_cloud.interval_append r2 "
+    assert cmd(r2) == ("set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m disky_cloud.interval_append r2 "
                        "-d 2026-08-04 -b data -g g1 -R g0 -S scr")
-    assert cmd(merge) == ("set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m dt_cloud.interval_append carry "
+    assert cmd(merge) == ("set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m disky_cloud.interval_append carry "
                           "-L 5 -M 90GB -p 16 -b data -g g1 -R g0 -S scr -m /gcs/data")
     context = {"DISKY_LABELS": "app=disky,deployment=t", "SCAN_RUN_ID": "root-uid"}
     assert r2["taskGroups"][0]["taskSpec"]["environment"] == {
@@ -1122,7 +1122,7 @@ def test_the_profile_drives_the_append(tmp_path):
     assert [ia.load_config(str(p), {}).p.name, ia.load_config(str(tmp_path / "x.json"), {}).p.gen] == ["dep", "g1"]
 
 
-PREP = "set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m dt_cloud.interval_append"
+PREP = "set -euo pipefail; mkdir -p /stage/tmp /stage/out && cd /stage && python3 -u -m disky_cloud.interval_append"
 R2_ENV = {
     "variables": {"STATIC_NAMES_BUCKET": "data", "STATIC_NAMES_SCRATCH": "scr", "R2_BUCKET": "r2b", "R2_ENDPOINT": "https://r2"},
     "secretVariables": {"R2_ACCESS_KEY_ID": "projects/proj/secrets/kid/versions/latest", "R2_SECRET_ACCESS_KEY": "projects/proj/secrets/sec/versions/latest"},

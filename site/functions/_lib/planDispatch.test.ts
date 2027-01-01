@@ -12,7 +12,7 @@ describe('plan-sweep dispatch script', () => {
       `(while sleep 60; do site_refresh; done) & PINGER=$!`,
       `trap 'kill $PINGER 2>/dev/null; site_refresh' EXIT`,
       'RUN="/gcs/d/sweep/cw/runs/j"',
-      `python -c 'from os import environ; from dt_cloud.scan_steps import r2_profile; env = dict(environ); r2_profile(env); environ.update(env); from dt_cloud.cli import main; main()' plan-sweep manifest "$RUN/plan.json" -d "$SWEEP_DATE" -o "$RUN"`,
+      `python -c 'from os import environ; from disky_cloud.scan_steps import r2_profile; env = dict(environ); r2_profile(env); environ.update(env); from disky_cloud.cli import main; main()' plan-sweep manifest "$RUN/plan.json" -d "$SWEEP_DATE" -o "$RUN"`,
       `dt-cloud plan-sweep execute ${real ? '--for-real ' : ''}-s 3 "$RUN"`,
     ]))
   })
