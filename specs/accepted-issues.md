@@ -1,6 +1,6 @@
 # Accepted issues: a known gap stated once, not once per run
 
-**Status:** built on `cloud` (site, `nominal` + `dt-cloud issues`, fleet); the D1 recipe `site/migrations/accepted-issues.sql` is pending on `cloud` since Ryan's go (#135, 2027-01-01), in `site/schema.sql`. It was held in `site/migrations/held/` from 12-22 until then: a pending recipe holds every deployment's site release until it's applied (`oa-release seal`), and the four dev releases after its first landing (4b7db03fd) failed there. The code still reads a database without the table as before (`accepted: []`; the routes and the CLI say "not set up"). Each deployment merges, applies it to its database and releases; `cloud` `git rm`s it once every deployment has merged it; then cw records its first acceptances (below). "As built" at the end records where the build refines the design.
+**Status:** built on `cloud` (site, `nominal` + `dt-cloud issues`, fleet) and live everywhere: the table is in `site/schema.sql`, and its recipe (`site/migrations/accepted-issues.sql`, landed with Ryan's go, #135) was applied to every deployment's database on 2027-01-01 (the r2 demo's, gcs's, cw's, r2's and hf's), then `git rm`'d from `cloud`. It had been held in `site/migrations/held/` from 12-22, since a pending recipe holds every deployment's site release until it's applied (`oa-release seal`). The code still reads a database without the table as before (`accepted: []`; the routes and the CLI say "not set up"). cw recorded the first acceptances on 01-01 (below). "As built" at the end records where the build refines the design.
 
 Ryan, 2026-12-21, about cw's `#cw-admin` runs thread and the fleet card: every cw run since about 12/09 reads ⚠️ "phase issues: bucket-check, lifecycle, soft-delete", and the fleet card adds "3 open" in orange and "no scheduled run since 12-07". Nobody is fixing those, and nobody needs to yet. That doesn't show how much of cw works, and it trains readers to skip ⚠️. A known, accepted gap that lasts weeks or months should be shown once, as a date range, not once per scan as if each were new.
 
@@ -20,7 +20,7 @@ Still once per run:
 
 ### 1. An acceptance record
 
-D1 table `accepted_issues`, created by recipe `site/migrations/accepted-issues.sql` and applied per database on Ryan's OK. Columns:
+D1 table `accepted_issues`, created by recipe `accepted-issues.sql` (applied per database on Ryan's OK; now in `site/schema.sql`). Columns:
 - `id`, `store`
 - `phase`: a step name, or `schedule` for a paused cron
 - `since_ts`, `why`
