@@ -286,7 +286,7 @@ def gaps(
 
 
 @main.command("wandb-mine")
-@option("-e", "--entity", envvar="WANDB_ENTITY", required=True, help="W&B entity to mine (default $WANDB_ENTITY)")
+@option("-e", "--entity", "raw_entities", envvar="WANDB_ENTITY", multiple=True, required=True, help="W&B entity to mine (repeatable or comma-separated; default $WANDB_ENTITY)")
 @option("-E", "--print-edges", is_flag=True, help="Print bisection-tree edges (valid --since/--until values for parallel workers) and exit")
 @option("-j", "--jobs", default=1, help="Concurrent (project, window) mining tasks — network-bound threads; ~8 is safe per API key")
 @option("-M", "--no-merge", is_flag=True, help="Skip the final concat (parallel range-workers; run once without to merge)")
@@ -295,7 +295,7 @@ def gaps(
 @option("-s", "--since", default=None, help="Window start (bisection-tree edge; see -E)")
 @option("-u", "--until", default=None, help="Window end (bisection-tree edge; see -E)")
 def wandb_mine(
-    entity: str,
+    raw_entities: tuple[str, ...],
     print_edges: bool,
     jobs: int,
     no_merge: bool,
@@ -305,14 +305,15 @@ def wandb_mine(
     until: str | None,
 ) -> None:
     """Mine W&B run metadata (identity + config gs:// paths) for attribution."""
-    from .wandb_mine import ROOT_SINCE, ROOT_UNTIL, mine_entity, window_edges
+    from .wandb_mine import ROOT_SINCE, ROOT_UNTIL, mine_entities, window_edges
 
     if print_edges:
         for edge in window_edges():
             print(edge)
         return
-    mine_entity(
-        entity,
+    entities = list(dict.fromkeys(e.strip() for raw in raw_entities for e in raw.split(",") if e.strip()))
+    mine_entities(
+        entities,
         out_path,
         project_filter,
         since=since or ROOT_SINCE,
