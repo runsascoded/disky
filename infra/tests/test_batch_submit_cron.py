@@ -19,14 +19,14 @@ POSTED = {**LABELLED, "notifications": NOTIFIED}
 SCRIPT = "#!/usr/bin/env bash\ndt-cloud batch submit -t -e -r 1800 scan-%Y%m%d \"$spec\"\n"
 
 
-def cron(tmp_path: Path, levels: list[str]) -> BatchSubmitCron:
+def cron(tmp_path: Path, levels: list[str], **kw) -> BatchSubmitCron:
     script = tmp_path / "job" / "scan-submit.sh"
     sub = submitter(tmp_path, SPEC, levels)
     script.write_text(SCRIPT)
     return BatchSubmitCron(
         "daily", project="p", region="us-east1", job="daily-submit", trigger="daily", schedule="0 7 * * *",
         submitter=sub, script=script, sa_email="job@p", image="img:latest", env={"SLACK_ALERT_CHANNEL": "C1"},
-        secret_env={"SLACK_BOT_TOKEN": "bot-token"}, notify=[TOPIC], adopt=Adopt(False),
+        secret_env={"SLACK_BOT_TOKEN": "bot-token"}, notify=[TOPIC], adopt=Adopt(False), **kw,
     )
 
 
@@ -57,6 +57,24 @@ def test_the_cron_runs_a_job_that_submits_the_rendered_spec(tmp_path, monkeypatc
             "gcp:cloudscheduler/job:Job", "https://us-east1-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/p/jobs/daily-submit:run", None,
             {"retryCount": 5, "maxRetryDuration": "1800s", "minBackoffDuration": "30s", "maxBackoffDuration": "300s", "maxDoublings": 4},
         )
+
+    return c.cron.name.apply(check)
+
+
+@pytest.mark.parametrize("pin_image, ignored", [(False, ["template.template.containers[0].image"]), (True, [])])
+@pulumi.runtime.test
+def test_the_image_is_left_to_deploys_unless_the_stack_pins_it(tmp_path, monkeypatch, pin_image, ignored):
+    """The stack's env is the job's either way; its image is too only under `pin_image` (else a deploy's `repoint`
+    moves it, and `up` never does)."""
+    mocks = Mocks()
+    pulumi.runtime.set_mocks(mocks, project="test", stack="test", preview=False)
+    monkeypatch.setenv("DISKY_LABELS", "app=disky,deployment=gcs")
+    c = cron(tmp_path, ["job", "allocation"], pin_image=pin_image)
+    assert c.ignored == ignored
+
+    def check(_):
+        _, job = mocks.resources["daily-submit"]
+        assert job["template"]["template"]["containers"][0]["image"] == "img:latest"
 
     return c.cron.name.apply(check)
 

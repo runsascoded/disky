@@ -673,9 +673,13 @@ class RunJobCron(ComponentResource):
 
     Pulumi owns the job's shell (account, limits, the secret env it reads, its
     `labels` on top of the provider's defaults, its `command`/`args` when given);
-    the image and plain env are a deploy's (`gcloud run jobs update`), so they
-    are `ignore_changes`, as `wrangler` owns a Pages deploy's contents under
-    `cf/`. Given `env`, the plain env is the stack's instead (no longer ignored).
+    the image and plain env are a deploy's (`gcloud run jobs update`, `image
+    promote`'s `repoint`), so they are `ignore_changes`, as `wrangler` owns a
+    Pages deploy's contents under `cf/`. Given `env`, the plain env is the
+    stack's instead (no longer ignored); with `pin_image`, the image is too: a
+    deployment whose stack pins its image by digest, and repoints nothing, moves
+    the job with each pin's `up` (else the job keeps the image it was created
+    with). `ignored`: the fields left to deploys.
     `retry`: the cron's (default `RETRY`: none); `cron_aliases`: the cron's
     former URNs, for a cron moving here from another component.
     """
@@ -703,6 +707,7 @@ class RunJobCron(ComponentResource):
         command: list[str] | None = None,
         args: list[str] | None = None,
         env: dict[str, str] | None = None,
+        pin_image: bool = False,
         retry: gcp.cloudscheduler.JobRetryConfigArgs = RETRY,
         description: str | None = None,
         cron_aliases: Sequence[pulumi.Input[str] | pulumi.Alias] = (),
@@ -712,6 +717,10 @@ class RunJobCron(ComponentResource):
     ):
         super().__init__(self.TYPE, name, None, opts)
         job_path = f"projects/{project}/locations/{region}/jobs/{job}"
+        self.ignored = [
+            *([] if pin_image else ["template.template.containers[0].image"]),
+            *([] if env is not None else ["template.template.containers[0].envs"]),
+        ]
         self.job = gcp.cloudrunv2.Job(
             job,
             project=project,
@@ -750,8 +759,7 @@ class RunJobCron(ComponentResource):
                 existing,
                 job_path,
                 parent=self,
-                ignore_changes=["template.template.containers[0].image", *([] if env is not None else ["template.template.containers[0].envs"]),
-                                "client", "clientVersion", "annotations", "launchStage"],
+                ignore_changes=[*self.ignored, "client", "clientVersion", "annotations", "launchStage"],
             ),
         )
         invoker = "roles/run.invoker"
