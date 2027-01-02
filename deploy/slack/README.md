@@ -15,6 +15,13 @@ Each deployment gets its own app, not a shared one: per-message sender overrides
 3. **Create.** api.slack.com/apps → *Create New App* → *From a manifest* → the workspace → paste the JSON → *Create*, then *Install to Workspace*.
 4. **Icon.** Under *Basic Information* → *Display Information* (the API can't set one), upload `icons/<key>.png`: the store's mark (the site's favicon, `scripts/marks/`) with its tiles filling the frame (`avatar`; Slack rounds the corners) at 1024 px, written by `node scripts/marks/build.mjs` for `gcs`, `cw`, `hf` and `r2` (and `disky`, the fleet bot). Add a key there for a new deployment.
 5. **Token.** Store the Bot User OAuth Token (`xoxb-…`) in each place below that the deployment uses, and nowhere else.
+6. **Run thread.** Opt in with a `nominal` block in the scan-run profile; whatever runs the scan (Batch, GitHub Actions, a laptop) then posts it from `scan-run start` and `finish`, given `SLACK_BOT_TOKEN` and the site grant `SITE_TOKEN` (the viewer scope):
+
+   ```json
+   "nominal": {"state": "r2://<bucket>/notifications/nominal", "site": "https://<host>", "channel": "<#<deploy>-admin's id>", "title": "<Store> scans", "monthly": true, "pin": true}
+   ```
+
+   `state` is a prefix the job can write on GCS, R2 or S3 (`gs://`, `r2://`, `s3://`). `disky cloud scan-run nominal -c <profile>` prints what it would post.
 
 | Where | Name | What it posts |
 |---|---|---|

@@ -482,6 +482,36 @@ def test_preview_never_calls_slack_or_writes_state_and_execute_is_idempotent(tmp
     assert slack.calls == []
 
 
+@pytest.mark.parametrize('state, lease', [
+    ('gs://data/notifications/nominal', 'gs://data/notifications/nominal/{ns}/coordinator.lease.json'),
+    ('r2://idx/notifications/nominal/', 'r2://idx/notifications/nominal/{ns}/coordinator.lease.json'),
+    ('s3://idx', 's3://idx/{ns}/coordinator.lease.json'),
+    ('/var/nominal', '/var/nominal/{ns}/lease.json'),
+])
+def test_the_thread_is_leased_beside_its_state_in_any_store(tmp_path, monkeypatch, state, lease):
+    """A deployment opts in from whatever store it has: `append_runner.lease_file` picks the store's conditional writes."""
+    import json
+    from dataclasses import asdict
+
+    from disky_cloud import append_runner, blobstore, probe
+
+    cfg = replace(CFG, state=state)
+    slack, leases, roots = Slack(), [], []
+    monkeypatch.setattr(probe, 'http_fetch', lambda *args: lambda path: SimpleNamespace(status=200, body=json.dumps(dict(configured=True, runs=history(2)))))
+    monkeypatch.setattr(N, 'Slack', lambda *args: slack)
+    monkeypatch.setattr(append_runner, 'lease_file', lambda url: leases.append(url) or LocalLeaseFile(tmp_path / 'lease.json'))
+    store = blobstore.Store(str(tmp_path / 'state'))
+    monkeypatch.setattr(blobstore, 'Store', lambda root: roots.append(root) or store)
+    assert N.run(asdict(cfg), {'SITE_TOKEN': 'viewer', 'SLACK_BOT_TOKEN': 'bot'}, None, 'r2', execute=True) == 'nominal: parent 1.0; 2 run replies'
+    assert (leases, roots) == ([lease.format(ns=N.state_key(cfg).split('/')[0])], [state])
+    assert sorted(store.listing('')) == [N.state_key(cfg)]
+
+
+def test_state_in_a_store_without_conditional_writes_is_refused():
+    with pytest.raises(ValueError, match=r'^nominal\.state: a gs://, r2:// or s3:// URL, or a local directory \(a lease needs conditional writes\)$'):
+        replace(CFG, state='hf://ns/nominal')
+
+
 def test_each_runs_reply_link_is_written_once_retried_after_a_failed_write_and_moves_with_its_reply():
     w = Writer()
     w.run(history(2))

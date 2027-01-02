@@ -5,7 +5,7 @@ icon) says what it is: a thread's kind, a run's outcome, the rolling reply (spec
 `Config.monthly` replaces those status threads with one thread per UTC month (`converge_monthly`,
 specs/admin-monthly-thread.md).
 
-The site's run summaries are the outcome oracle. A renewed object-generation lease serializes writers; a
+The site's run summaries are the outcome oracle. A renewed lease beside the state serializes writers; a
 persisted send intent and owned Slack message metadata recover a post whose response/state write was lost.
 Existing threads can be adopted without changing or deleting their replies. Nothing posts unless configured.
 """
@@ -135,8 +135,8 @@ class Config:
             raise ValueError("nominal.site: an HTTPS site URL without query or fragment")
         if not re.fullmatch(r"[CG][A-Z0-9]+", self.channel):
             raise ValueError("nominal.channel: a Slack channel ID")
-        if "://" in self.state and not self.state.startswith("gs://"):
-            raise ValueError("nominal.state: a GCS URL or local directory (generation lease required)")
+        if "://" in self.state and urlparse(self.state).scheme not in ("gs", "r2", "s3"):
+            raise ValueError("nominal.state: a gs://, r2:// or s3:// URL, or a local directory (a lease needs conditional writes)")
         if not self.state or not self.title or not self.store or not self.kind:
             raise ValueError("nominal: state, title, store and kind must be nonempty")
         if self.group not in GROUPS:
@@ -2459,7 +2459,7 @@ def run(
     (`link_threads`; best effort: a database without the column, migration `scan-run-thread-url`, only logs). `dry_run`:
     converge against the stored state and the channel as they are, reads real, each write recorded and listed
     (`DryRun`, `dry_text`), none made and no state written; the pin, canvas and run links aren't touched."""
-    from .append_runner import GcsLeaseFile, LocalLeaseFile, coordinator_lease
+    from .append_runner import coordinator_lease, lease_file
     from .blobstore import Store
     from .probe import http_fetch
 
@@ -2476,8 +2476,7 @@ def run(
     store = Store(cfg.state)
     prefix = str(uuid5(NAMESPACE_URL, cfg.namespace))
     key = state_key(cfg)
-    url = urlparse(cfg.state)
-    lease = GcsLeaseFile(url.netloc, f"{url.path.strip('/')}/{prefix}/coordinator.lease.json".lstrip('/')) if url.scheme else LocalLeaseFile(Path(cfg.state) / prefix / 'lease.json')
+    lease = lease_file(f"{cfg.state.rstrip('/')}/{prefix}/{'coordinator.lease.json' if '://' in cfg.state else 'lease.json'}")
 
     # The store's acceptances (specs/accepted-issues.md), as the last `read_rows` read them
     ledger: dict[str, list[dict]] = {'accepted': []}
