@@ -462,11 +462,12 @@ def test_add_names_its_stages(world, built, pss, tmp_path):  # noqa: F811
                                           "-r", str(RG), "-p", "2", "-M", MEM, "-K", "-t", DATES[BASE]], catch_exceptions=False)
     assert res.exit_code == 0, res.output
     got = _phases(res.stderr, "add g")
-    # The sorts run largest source first; their order isn't the point.
-    assert (got[:7], sorted(got[7:-2]), got[-2:]) == (
+    # The sorts run largest source first; their order isn't the point. The check then reads each served sort in turn.
+    sorts = ("path", "bysize", "reads", "slices", "slices-bytotal", "slices-bysize-user")
+    assert (got[:7], sorted(got[7:13]), got[13:]) == (
         ["read", "append", "merge", "upload", "compact", "fold ranges", "cut"],
-        sorted(f"sort {s}" for s in ("path", "bysize", "slices", "slices-bytotal", "slices-bysize-user", "reads")),
-        ["churn_stats", "(untagged)"],
+        sorted(f"sort {s}" for s in sorts),
+        ["churn_stats", "verify ranges", *(f"verify served {s}" for s in sorts), "(untagged)"],
     )
 
 
