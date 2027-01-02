@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # The static name-search build (specs/architecture/static-name-search.md, "Pipeline") on GCP Batch, beside the data
 # bucket. Every stage is `dt-cloud static-names …` from this checkout's committed `cloud/src/disky_cloud` and the engine
-# it imports, `src/disky` (staged beside it, content-addressed by their git trees: an image built before the package
-# rename has only `disk_tree`), in the deployment's job image, with the data bucket mounted at /gcs/$B, the scratch
-# bucket at /gcs/$S, and a local SSD at /stage.
+# it imports, `src/disky` (staged beside it, so the two match; content-addressed by their git trees), in the deployment's
+# job image, with the data bucket mounted at /gcs/$B, the scratch bucket at /gcs/$S, and a local SSD at /stage.
 #
 #   job/static-names.sh stage-src                 # upload HEAD's disky_cloud + disky trees → gs://$B/static-names/src/<tree>/ (prints <tree>)
 #   job/static-names.sh run KIND TASKS ARGS…      # one Batch job of TASKS tasks, each `python -m disky_cloud.$MODULE KIND -m /gcs/$B ARGS…`
