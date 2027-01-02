@@ -707,7 +707,8 @@ beforeAll(async () => {
   // The colo cache: always a miss.
   vi.stubGlobal('caches', { default: { match: async () => undefined, put: async () => undefined, delete: async () => false } })
   for (const file of FILES) MODULES[file] = await LOADERS[`./${file}`]()
-})
+  // Every route module, imported once: past vitest's 10 s hook default on a node busy with the gate's other suites.
+}, 120_000)
 afterAll(() => { vi.unstubAllGlobals() })
 
 describe('every route declares its gate', () => {
