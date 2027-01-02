@@ -21,7 +21,7 @@ Each deployment gets its own app, not a shared one: per-message sender overrides
    "nominal": {"state": "r2://<bucket>/notifications/nominal", "site": "https://<host>", "channel": "<#<deploy>-admin's id>", "title": "<Store> scans", "monthly": true, "pin": true}
    ```
 
-   `state` is a prefix the job can write on GCS, R2 or S3 (`gs://`, `r2://`, `s3://`). `disky cloud scan-run nominal -c <profile>` prints what it would post.
+   `state` is a prefix the job can write on GCS, R2 or S3 (`gs://`, `r2://`, `s3://`). An `r2://` state also needs the bucket's endpoint (`DISKY_R2_ENDPOINT_URL`, or the bucket's `buckets.yml` entry) and credentials that can write it (the `AWS_*` variables, or the entry's `profile`). `disky cloud scan-run nominal -c <profile>` prints what it would post.
 
 | Where | Name | What it posts |
 |---|---|---|
