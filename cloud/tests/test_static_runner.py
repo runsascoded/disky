@@ -394,15 +394,21 @@ def test_r2_job_spec():
     }
 
 
-@pytest.mark.parametrize("pkg", ["disky_cloud", "dt_cloud"])
-def test_task_command_from_mounted_source(pkg: str):
-    """A staged tree runs under its own dir's name, which precedes the image's code on the path: a tree staged before
-    the rename is `dt_cloud`."""
-    cfg = Profile(**{**CFG.__dict__, "src": (f"/gcs/data/static-names/src/t/{pkg}", "/gcs/data/static-names/src/pyrmts-r/pyrmts")})
+def test_task_command_from_mounted_source():
+    """A staged tree precedes the image's code on the path."""
+    cfg = Profile(**{**CFG.__dict__, "src": ("/gcs/data/static-names/src/t/disky_cloud", "/gcs/data/static-names/src/pyrmts-r/pyrmts")})
     assert sd.task_command(cfg, "static_append", ["shards", "-d", "2026-10-09T0001"]) == (
-        f"set -euo pipefail; mkdir -p /stage/tmp /stage/out /stage/src && cp -r /gcs/data/static-names/src/t/{pkg} "
-        f"/gcs/data/static-names/src/pyrmts-r/pyrmts /stage/src/ && cd /stage && PYTHONPATH=/stage/src python3 -u -m {pkg}.static_append "
+        "set -euo pipefail; mkdir -p /stage/tmp /stage/out /stage/src && cp -r /gcs/data/static-names/src/t/disky_cloud "
+        "/gcs/data/static-names/src/pyrmts-r/pyrmts /stage/src/ && cd /stage && PYTHONPATH=/stage/src python3 -u -m disky_cloud.static_append "
         "shards -d 2026-10-09T0001 -m /gcs/data")
+
+
+def test_task_command_refuses_a_tree_staged_before_the_rename():
+    cfg = Profile(**{**CFG.__dict__, "src": ("/gcs/data/static-names/src/t/dt_cloud", "/gcs/data/static-names/src/pyrmts-r/pyrmts")})
+    with pytest.raises(ValueError) as e:
+        sd.task_command(cfg, "static_append", ["shards", "-d", "2026-10-09T0001"])
+    assert str(e.value) == ("/gcs/data/static-names/src/t/dt_cloud: a tree staged before the package rename; stage it again "
+                            "(`job/static-names.sh stage-src`)")
 
 
 def test_job_ids_are_batch_safe():

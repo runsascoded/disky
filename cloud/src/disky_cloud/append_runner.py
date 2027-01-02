@@ -1477,16 +1477,16 @@ def merge_pending(store: RunStore, carry: Carry, mount: Path, *, tmp: Path, owne
 # ── Batch ──────────────────────────────────────────────────────────────────
 
 
-#: The package's name in a command an image runs. Every deployment's live image has the rename; a staged tree still
-#: runs under its own dir's name (`task_pkg`), which is `dt_cloud` only in a tree staged before it.
+#: The package's name in a command an image runs, and the dir a staged tree is under (`job/static-names.sh stage-src`).
 IMAGE_PKG = "disky_cloud"
 
 
 def task_pkg(p: Profile) -> str:
-    """The package a stage task runs: the staged tree's own dir name (`p.src`: it precedes the image's code on the
-    path, under whichever name it was staged), else `IMAGE_PKG`."""
-    staged = [Path(s).name for s in p.src if Path(s).name in ("disky_cloud", "dt_cloud")]
-    return staged[0] if staged else IMAGE_PKG
+    """The package a stage task runs, `IMAGE_PKG`: the image's code, or a staged tree's (`p.src`, which precedes it on
+    the path). A tree staged before the rename (`dt_cloud`) is refused: nothing answers to that name any more."""
+    if old := [s for s in p.src if Path(s).name == "dt_cloud"]:
+        raise ValueError(f"{old[0]}: a tree staged before the package rename; stage it again (`job/static-names.sh stage-src`)")
+    return IMAGE_PKG
 
 
 def task_command(p: Profile, module: str, args: list[str], *, mount: bool = True) -> str:

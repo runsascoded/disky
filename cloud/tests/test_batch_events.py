@@ -101,7 +101,7 @@ def compact_job(event: str = "catch-up", profile: str | None = "/app/job/interva
     return {
         "name": f"projects/123/locations/r/jobs/{JOB}",
         "taskGroups": [{"name": f"projects/123/locations/r/jobs/{JOB}/taskGroups/group0", "taskCount": "1", "parallelism": "1", "taskSpec": {
-            "runnables": [{"container": {"imageUri": IMAGE, "entrypoint": "bash", "commands": ["-c", "python3 -m dt_cloud.interval_append compact"],
+            "runnables": [{"container": {"imageUri": IMAGE, "entrypoint": "bash", "commands": ["-c", "python3 -m disky_cloud.interval_append compact"],
                                          "volumes": ["/mnt/disks/gcs/data:/gcs/data:ro"]}}],
             "environment": {"variables": variables, "secretVariables": {"CLOUDFLARE_API_TOKEN": "projects/p/secrets/t/versions/latest"}},
             "computeResource": {"cpuMilli": "32000", "memoryMib": "246400"}, "maxRetryCount": 0, "maxRunDuration": "57600s",

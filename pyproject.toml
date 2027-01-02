@@ -84,7 +84,7 @@ members = ["cloud"]
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-packages = ["disky", "disk_tree"]
+packages = ["disky"]
 
 [build-system]
 requires = ["hatchling"]
@@ -102,4 +102,4 @@ exclude = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/disky", "src/disk_tree"]
+packages = ["src/disky"]

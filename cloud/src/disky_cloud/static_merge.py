@@ -826,8 +826,8 @@ def race_probe_cmd(compact_cmd: str, *, scratch: str, bucket: str, root: str, th
                        "-K", f"{root}/ck", "-R", f"gs://{scratch}", "-t", through, "-U", f"{root}/upload", "-u", f"{root}/report.json"])
 
 
-#: A compaction's command, under either of the package's names: an image submits it as `disky_cloud` (`dt_cloud` before 01-01's switch).
-RACE_COMPACT = re.compile(r"python3 -u -m (disky_cloud|dt_cloud)\.static_merge compact ")
+#: A compaction's command, as an image or a staged tree runs it (`append_runner.IMAGE_PKG`).
+RACE_COMPACT = re.compile(rf"python3 -u -m {ar.IMAGE_PKG}\.static_merge compact ")
 
 
 def race_compact_cmd(job: dict) -> tuple[str, str]:
@@ -837,13 +837,6 @@ def race_compact_cmd(job: dict) -> tuple[str, str]:
     if not m:
         raise UsageError(f"race: {job.get('name')}'s command runs no `static_merge compact`: {script!r}")
     return script[:m.start()], script[m.start():]
-
-
-def race_pkg(compact_cmd: str) -> str:
-    """The package name the raced command runs under (the race's own steps use it too: the same image or staged tree)."""
-    m = RACE_COMPACT.match(compact_cmd)
-    assert m, compact_cmd
-    return m.group(1)
 
 
 def race_gen(compact_cmd: str) -> str:
@@ -872,7 +865,7 @@ def race_spec(job: dict, image: str, *, name: str, root: str, through: str, adop
     head, compact_cmd = race_compact_cmd(job)
     probe = race_probe_cmd(compact_cmd, scratch=scratch, bucket=bucket, root=root, through=through)
     # the probe's work and output leave the disk first: `compact --prebuilt` downloads the upload again
-    tail = (f" && rm -rf /stage/tmp/compact-probe /stage/out/gen && python3 -u -m {race_pkg(compact_cmd)}.static_merge race-adopt {shlex.quote(f'{root}/upload')}") if adopt else ""
+    tail = (f" && rm -rf /stage/tmp/compact-probe /stage/out/gen && python3 -u -m {ar.IMAGE_PKG}.static_merge race-adopt {shlex.quote(f'{root}/upload')}") if adopt else ""
     c["imageUri"] = image
     c["commands"] = [*c["commands"][:-1], head + probe + tail]
     v = ts.setdefault("environment", {}).setdefault("variables", {})

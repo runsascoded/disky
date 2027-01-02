@@ -444,13 +444,6 @@ cd site && pnpm dev
 `uv build` builds the engine's wheel (distribution `disky`, package `src/disky`; CLI only); there is no release workflow.
 `disky-cloud` (`cloud/`, package `disky_cloud`, command `dt-cloud`) is a workspace member installed from the lock, not published.
 
-**The old import names** (`specs/disky-rename.md` step 4): `disk_tree` and `dt_cloud` are stub packages (`src/disk_tree/`,
-`cloud/src/dt_cloud/`) that alias the new ones (`disky.renamed`): every `dt_cloud.X` is the module `disky_cloud.X` itself,
-and `python -m dt_cloud.X` runs it. Every deployment's live image has the rename, so commands an image runs say
-`disky_cloud` (`append_runner.IMAGE_PKG`, `job/static-names.sh SRC=image`, the site's sweep dispatchers `R2_DT_CLOUD_CLI`
-and `planSweepScript`). The stubs go once nothing still sends `dt_cloud`: each deployment's released site and its
-scheduled job bodies (cron, `BatchCron`).
-
 ## Data Flow
 
 1. `disk-tree bulk-list` writes a bucket's sharded object listing

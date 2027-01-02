@@ -65,7 +65,7 @@ disky = { workspace = true }
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/disky_cloud", "src/dt_cloud"]
+packages = ["src/disky_cloud"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
