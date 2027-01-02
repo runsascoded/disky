@@ -387,7 +387,8 @@ def served_answers(con, succ: Path, scans: dict, cols: dict[str, list[tuple[str,
         if lacking := sorted(need - have):
             failures.append(f"{rel}.parquet: lacks {', '.join(lacking)}")
             continue
-        got = measure(con, f"SELECT * FROM read_parquet({q(str(f))})", want)
+        with tm.phase(f"verify served {sort}"):
+            got = measure(con, f"SELECT * FROM read_parquet({q(str(f))})", want)
         if stage is not None:
             f.unlink()
         out[rel] = got["D"]
@@ -461,7 +462,11 @@ def summarize(*, old: str, new: str, manifest: str, runs: list[dict], seed: int,
 def connect(work: Path, threads: int, mem: str):
     """A DuckDB connection for the check: what `mem` (the process tree's) leaves this process (`tree_mem.stage_mem`)."""
     limit = tm.stage_mem(tm.Budget.measure(sn.mem_bytes(mem)), "the compaction check")
-    return sn.connect(threads, limit, work / "duckdb-verify"), sn.mem_bytes(limit)
+    con = sn.connect(threads, limit, work / "duckdb-verify")
+    # The check reads every file once. With DuckDB's cache of the parquet bytes it read, the served sorts' pass only filled
+    # the buffer pool toward the limit (gcs's c003 → c004: tree PSS 67 → 152 GiB over ~120 GB of sorts).
+    con.execute("SET enable_external_file_cache=false")
+    return con, sn.mem_bytes(limit)
 
 
 def check(pred: Path, succ: Path, work: Path, *, old: str, new: str, manifest: str, threads: int = 4, mem: str = "4GB", jobs: int = 1,
@@ -494,7 +499,8 @@ def check(pred: Path, succ: Path, work: Path, *, old: str, new: str, manifest: s
                 + f" in {monotonic() - t1:.1f}s ({done[0]}/{k} done)")
         return got
 
-    ranges = sn.each(con, one, list(range(k)), jobs)
+    with tm.phase("verify ranges"):
+        ranges = sn.each(con, one, list(range(k)), jobs)
     served, served_off, served_failures = served_answers(con, succ, succ_scans, ctx.cols)
     con.close()
     doc = summarize(old=old, new=new, manifest=manifest, runs=runs, seed=seed, ranges=ranges, served=served, served_off=served_off,
@@ -638,7 +644,8 @@ def verify_store(store: Store, new: str, work: Path, *, from_root: str | None = 
         rels = [f"{d}{t}/{name}.parquet" for t in tables for d in ("", *(f"{r}/" for r in run_keys))]
         _fetch(src, old_prefix, pred_list, rels, pred, f"verify {old}: {name}")
         _fetch(store, new_prefix, succ_list, [f"{t}/{name}.parquet" for t in (*tables, "pv", "rd")], succ, f"verify {new}: {name}")
-        ranges.append(got := check_range(con, ctx, i))
+        with tm.phase("verify ranges"):
+            ranges.append(got := check_range(con, ctx, i))
         log(f"verify {old} → {new}: range {i + 1}/{k} " + ("ok" if not got["failures"] else f"FAILED ({got['failures'][0]})")
             + f" in {monotonic() - t1:.1f}s")
         for d in (pred, succ):

@@ -403,3 +403,10 @@ def test_generation_gc_waits_on_a_passing_marker(compacted):
     _put(copy / ist.PREFIX / "g.c001" / icv.MARKER, None)
     _, recs = ggc.plan([Store(str(store)), Store(str(copy))], ist.PREFIX, [], now=compacted["now"], grace_s=0)
     assert [(r["gen"], r["action"], r["reason"]) for r in recs] == held
+
+
+def test_the_check_keeps_no_cache_of_what_it_read(tmp_path):
+    """The check reads each file once, so its connection keeps no cache of the parquet bytes it read. With the cache
+    on, gcs's c003 → c004 check grew toward DuckDB's limit while it read the served sorts."""
+    con, _ = icv.connect(tmp_path, 1, tree_mem())
+    assert con.execute("SELECT current_setting('enable_external_file_cache')").fetchone() == (False,)
